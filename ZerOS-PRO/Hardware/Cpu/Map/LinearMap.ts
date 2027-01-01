@@ -416,8 +416,7 @@ export namespace ZerOS {
       /* ---------------------------------------------------------------------- */
 
       /**
-       * 映射区从最后一颗核心的窗口终点开始，到兼容尾区之前为止。
-       * 核心窗口里的栈和堆不会被 mmap 占走。尾区也不进这张表。
+       * The mapped-file arena follows the core slots and ends at the task pool.
        * 机器布局以位地址给出，这里只在模块边界做一次整八位组折算。
        */
       const machineOrigin = BigInt(DataFloor + CoreCount * SlotBits) / 8n;

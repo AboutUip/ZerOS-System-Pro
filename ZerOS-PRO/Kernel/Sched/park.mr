@@ -1,30 +1,24 @@
-/* 只登记尚未回复的用户门。状态跟随调用者，不用循环次数模拟墙钟。 */
-/* 客机阻塞读写服务：7/8 走共享窗，78/79 直达调用方缓冲。 */
-deRfun parkGuestIo(long service): long;
-deRfun parkGuestWriting(long service): long;
-deRfun parkRead(long caller, long service): long;
-/* NIC 接收在内核中保留调用者的总超时，长等待交回调度器。 */
-deRfun parkNicReceive(long caller): long;
-deRfun parkWait(long caller, long target, long address, long service): long;
-deRfun parkTimer(long caller, long address): long;
-/* clock_nanosleep 的 realtime/monotonic 相对与 TIMER_ABSTIME 等待入口。 */
-deRfun parkClock(long caller, long clockId, long flags, long request, long remain): long;
-deRfun parkTimerRemain(long caller): void;
-deRfun parkSignal(long sender, long target, long signal): long;
-deRfun parkTask(long home): long;
+/* Wait queues for synchronous Wire requests and stopped jobs. */
 deRfun parkWaitKind(long pid, long core): long;
+deRfun parkReservedSlot(long core): long;
 deRfun parkForget(long caller): void;
-/* D2 fork shadow 挂起父核占位（kind=6）与释放清理。 */
-deRfun parkForkWait(long caller): void;
+deRfun parkSwapThread(long core, long tid): void;
+deRfun parkThreadReady(long tid): long;
+deRfun parkDiscard(long slot): void;
 deRfun parkForkWake(long caller): void;
 deRfun parkCapacity(): long;
-deRfun parkPump(long input, long io): void;
-/* Event-wait slice: console line reader, sync wait registration, stop/continue
-   suspend/resume, and per-event drain used from the supervisor batch loop. */
-deRfun parkConline(long caller): long;
-deRfun parkSyncStart(long caller, long fd, long writing): void;
+deRfun parkSyncObject(long caller, long fd, long writing): long;
+deRfun parkSyncDevice(long caller): long;
+deRfun parkDeviceChanged(): void;
+deRfun parkSyncChild(long caller, long pid): long;
+deRfun parkSyncUntil(long caller, long until): long;
 deRfun parkSyncReady(long caller): long;
 deRfun parkSyncRearm(long caller): long;
-deRfun parkSuspend(long caller): void;
+deRfun parkSuspend(long caller, long signal): void;
 deRfun parkResume(long caller): void;
 deRfun parkEventService(): void;
+deRfun parkEventServiceAt(long now): void;
+deRfun parkWakePending(): boolean;
+deRfun parkFaultSweep(): void;
+deRfun parkTakeStop(long parent, long target, long* signal): long;
+deRfun parkDropStop(long pid): void;

@@ -1,4 +1,4 @@
-/* ABI microbench smoke。 */
+/* Supervisor diagnostics; no user entry point. */
 import bench;
 import trap;
 import syscall;
@@ -6,6 +6,7 @@ import proc;
 import vfs;
 import fd;
 import pipe;
+import arena;
 import console;
 import machine;
 import cpu;
@@ -13,12 +14,9 @@ import memory;
 import board;
 import zxd2;
 import loader;
-import user;
 import dispatch;
 import sched;
 import park;
-import obr.sys.os;
-import obr.sys.atomic;
 
 /* 通过 64 B 管道环做往返校验；rounds * 64 字节。 */
 deRfun benchPipe(long table, long rounds): long {
@@ -53,33 +51,85 @@ deRfun benchPipe(long table, long rounds): long {
   return 0L;
 }
 
-deRfun benchFull(): long {
-  long self = procCurrentPid();
+deRfun sysconfCapacityCheck(): long {
+  long pid = procCurrentPid();
+  long table = procFdTable(pid);
+  long soft = 0L;
+  long hard = 0L;
+  limitRead(pid, 7L, &soft, &hard);
+  if (table < 0L || soft != fdCapacity(table) || hard != soft) { return -10L; }
+  long current = 0L;
+  long maximum = 0L;
+  long child = procFork(pid);
+  if (child < 1L) { return -11L; }
+  long result = 0L;
+  if (procLimitRead(child, 15L, &current, &maximum) != 0L) {
+    result = -12L;
+  } else if (procLimitWrite(child, 15L, 11L, 22L) != 0L
+      || procLimitRead(child, 15L, &current, &maximum) != 1L
+      || current != 11L || maximum != 22L) {
+    result = -13L;
+  }
+  long grand = 0L;
+  if (result == 0L) {
+    grand = procFork(child);
+    if (grand < 1L) {
+      result = -14L;
+    } else if (procLimitRead(grand, 15L, &current, &maximum) != 1L
+        || current != 11L || maximum != 22L) {
+      result = -15L;
+    } else if (procLimitWrite(grand, 15L, 5L, 9L) != 0L
+        || procLimitRead(child, 15L, &current, &maximum) != 1L
+        || current != 11L || maximum != 22L
+        || procLimitRead(grand, 15L, &current, &maximum) != 1L
+        || current != 5L || maximum != 9L) {
+      result = -16L;
+    }
+  }
+  if (grand > 0L) {
+    /* Reap before exiting the parent: orphan adoption changes the owner. */
+    if (procExit(grand, 0L) != 0L || procWaitFor(child, grand) != grand) {
+      if (result == 0L) { result = -17L; }
+    }
+  }
+  if (procExit(child, 0L) != 0L || procWaitFor(pid, child) != child) {
+    if (result == 0L) { result = -18L; }
+  }
+  return result;
+}
+
+
+deRfun benchRepeat(long self, long queries, long children): long {
   long index = 0L;
-  while (index < 1000000L) {
-    if (trapEntry(SyscallNo::Null, 0L, 0L, 0L, 0L, 0L, 0L) != 0L) {
+  while (index < queries) {
+    if (trapExLookup(trapCopyFromId()) != -14L) {
       return -1L;
     }
-    if (trapEntry(SyscallNo::GetPid, 0L, 0L, 0L, 0L, 0L, 0L) != self) {
+    if (procCurrentPid() != self) {
       return -2L;
     }
-    index = index + 1L;
+    if (threadPrimary(self) <= 0L) { return -3L; }
+    index++;
   }
   index = 0L;
-  while (index < 10000L) {
-    long child = trapEntry(SyscallNo::Fork, 0L, 0L, 0L, 0L, 0L, 0L);
+  while (index < children) {
+    long child = procFork(procCurrentPid());
     if (child < 0L) {
       return -3L;
     }
     if (procExit(child, index % 256L) != 0L) {
       return -4L;
     }
-    if (trapEntry(SyscallNo::Wait4, 0L, 0L, 0L, 0L, 0L, 0L) != child) {
+    if (procWaitFor(self, child) != child || procWaitStatus() != index % 256L) {
       return -5L;
     }
     index = index + 1L;
   }
   return 0L;
+}
+
+deRfun benchFull(): long {
+  return benchRepeat(procCurrentPid(), 1000000L, 10000L);
 }
 
 deRfun benchClearCpuSignals(): void {
@@ -215,198 +265,24 @@ deRfun benchMigration(): long {
   return 0L;
 }
 
-/* D2 guest IRQ affinity probe: boot a native AP guest image on core 15,
-   route ZXD2 completion lines 22..30 to it, let its real TVBR handler clear
-   each CQ and EOI, then reroute line 22 to resident core 2 with the kernel
-   handler and stop/restore the guest. Test-only diagnostic behind BenchGate. */
-const long BenchIrqCore = 15L;
-
-deRfun benchIrqZirqWrite(long offset, long value): void {
-  volatile int* cell = (volatile int*)(0xFFFF0000L + offset * 8L);
-  *cell = (int)(value & 0xFFFFFFFFL);
-}
-
-deRfun benchIrqZirqRead(long offset): long {
-  volatile int* cell = (volatile int*)(0xFFFF0000L + offset * 8L);
-  return (long)(*cell) & 0xFFFFFFFFL;
-}
-
-deRfun benchIrqStoreUser(long home, long word, long value): void {
-  memory::store64(value, home + 131072L + word * 64L);
-}
-
-deRfun benchIrqSmpLoad(long word): long {
-  return memory::load64(16777216L + word * 64L);
-}
-
-deRfun benchIrqSmpStore(long word, long value): void {
-  memory::store64(value, 16777216L + word * 64L);
-}
-
-deRfun benchGuestIrq(): long {
-  long target = BenchIrqCore;
-  if (procByCore(target) != 0L) {
-    return -30L;
-  }
-  long pid = procCurrentPid();
-  long core = procCore(pid);
-  if (procCoreSchedulable(core) != 1L || core == target) {
-    return -31L;
-  }
-  long home = userHome(core);
-  long i = 0L;
-  while (i < 112L) {
-    benchIrqStoreUser(home, i, 0L);
-    i = i + 1L;
-  }
-  i = 0L;
-  while (i < 120L) {
-    benchIrqSmpStore(3880L + i, 0L);
-    i = i + 1L;
-  }
-  long size = 0L;
-  long status = loaderReadString("/boot/zxd2ap", &size);
-  if (status != 0L) {
-    benchIrqStoreUser(home, 0L, -100L - status);
-    return -100L - status;
-  }
-  long base = loaderImageAt();
-  if (size < 64L || memory::loadOctet(base) != 90L || memory::loadOctet(base + 8L) != 78L
-      || memory::loadOctet(base + 16L) != 66L || memory::loadOctet(base + 24L) != 49L) {
-    benchIrqStoreUser(home, 0L, -110L);
-    return -110L;
-  }
-  procBound(target, loaderArena(target), loaderSlot());
-  obr::os::install(target, base, size);
-  procBound(target, loaderArena(target), loaderSlot());
-  long boot = obr::os::apBootDirect(target);
-  if (boot != 0L) {
-    benchIrqStoreUser(home, 0L, -120L + boot);
-    return -120L + boot;
-  }
-  /* Let the test AP driver reach its own CQ/EOI gates and the witnessed
-     completion slots. The kernel grants the driver window for this probe. */
-  procBound(target, 0L, 77312032768L);
-  obr::os::schedule(target);
-  long spins = 0L;
-  while (spins < 2000L && benchIrqSmpLoad(3890L) != 1L) {
-    obr::os::dwell(1L);
-    spins = spins + 1L;
-  }
-  if (benchIrqSmpLoad(3890L) != 1L) {
-    benchIrqStoreUser(home, 0L, -130L);
-    return -130L;
-  }
-  long mask = 1L << target;
-  long q = 0L;
-  while (q < 9L) {
-    long line = 22L + q;
-    long aff = 0x180L + line * 8L;
-    long prio = 0x100L + line * 4L;
-    benchIrqZirqWrite(aff, mask);
-    benchIrqZirqWrite(aff + 4L, 0L);
-    benchIrqZirqWrite(prio, q % 16L);
-    if (benchIrqZirqRead(aff) != mask || benchIrqZirqRead(aff + 4L) != 0L
-        || benchIrqZirqRead(prio) != (q % 16L)) {
-      benchIrqStoreUser(home, 0L, -140L - q);
-      return -140L - q;
+/* Exercise the installed supervisor IRQ handler. Each submission must
+   complete on its own line; stale completion words cannot satisfy a request. */
+deRfun benchQueueIrq(): long {
+  long base = (long)Zxd2Witness::Base;
+  long lines = (long)Zxd2Irq::Count;
+  for (long q = 0L; q < lines; q++) {
+    for (long i = 0L; i < lines; i++) {
+      memory::store64(0L, base + ((long)Zxd2Witness::RouteBase + i) * 8L);
     }
-    q = q + 1L;
-  }
-  long lineMask = 0L;
-  long coreMask = 0L;
-  long okCount = 0L;
-  long hits = 0L;
-  long lastLine = -1L;
-  long lastCore = -1L;
-  long reroute = -1L;
-  q = 0L;
-  while (q < 9L && status == 0L) {
-    long submitted = zxd2BenchSubmit(q);
-    if (submitted != 0L) {
-      status = -200L - q;
-      break;
-    }
-    long w = 3900L + q * 9L;
-    long wline = benchIrqSmpLoad(w);
-    long wq = benchIrqSmpLoad(w + 1L);
-    long wcore = benchIrqSmpLoad(w + 2L);
-    long wtag = benchIrqSmpLoad(w + 3L);
-    long wstatus = benchIrqSmpLoad(w + 4L);
-    long wused = benchIrqSmpLoad(w + 5L);
-    long wready = benchIrqSmpLoad(w + 6L);
-    long weoi = benchIrqSmpLoad(w + 7L);
-    long whit = benchIrqSmpLoad(w + 8L);
-    long expectedUsed = q == 0L ? 8L : 48L;
-    if (wline == 22L + q) { lineMask = lineMask | (1L << q); }
-    if (wcore == target) { coreMask = coreMask | (1L << target); }
-    if (whit >= 1L) { hits = hits + whit; }
-    if (wline == 22L + q && wq == q && wcore == target && wstatus == 0L
-        && wused == expectedUsed && weoi == 0L && whit >= 1L) {
-      okCount = okCount + 1L;
-    } else {
-      status = -230L - q;
-      break;
-    }
-    lastLine = wline;
-    lastCore = wcore;
-    long at = 16L + q * 9L;
-    benchIrqStoreUser(home, at + 0L, wline);
-    benchIrqStoreUser(home, at + 1L, wq);
-    benchIrqStoreUser(home, at + 2L, wcore);
-    benchIrqStoreUser(home, at + 3L, wtag);
-    benchIrqStoreUser(home, at + 4L, wstatus);
-    benchIrqStoreUser(home, at + 5L, wused);
-    benchIrqStoreUser(home, at + 6L, wready);
-    benchIrqStoreUser(home, at + 7L, weoi);
-    benchIrqStoreUser(home, at + 8L, whit);
-    q = q + 1L;
-  }
-  if (status == 0L && lineMask == 511L && coreMask == mask && okCount == 9L) {
-    /* Reroute line 22 from guest core 15 to kernel core 2 and submit queue 0
-       again: the guest handler witness must not change, while the kernel
-       handler must clear the CQ and complete the request. */
-    long beforeHits = benchIrqSmpLoad(3908L);
-    memory::store64(0L, 630040000L + 20L * 64L);
-    benchIrqZirqWrite(0x180L + 22L * 8L, 4L);
-    benchIrqZirqWrite(0x180L + 22L * 8L + 4L, 0L);
-    if (benchIrqZirqRead(0x180L + 22L * 8L) != 4L) {
-      status = -250L;
-    } else {
-      long second = zxd2BenchSubmitKernel(0L);
-      long afterHits = benchIrqSmpLoad(3908L);
-      if (second != 0L || afterHits != beforeHits
-          || memory::load64(630040000L + 20L * 64L) != 1L) {
-        status = -251L;
-      } else {
-        reroute = 1L;
-      }
+    if (zxd2BenchSubmitKernel(q) != 0L || zxd2Done() != 1L || zxd2Status() != 0L) { return -200L - q; }
+    long expected = q == 0L ? 8L : 48L;
+    if (memory::load64(base + (long)Zxd2Witness::Used * 8L) != expected) { return -210L - q; }
+    for (long i = 0L; i < lines; i++) {
+      long route = memory::load64(base + ((long)Zxd2Witness::RouteBase + i) * 8L);
+      if (route != (q == i ? 1L : 0L)) { return -230L - q; }
     }
   }
-  long kcpu = (target + 1L) * MachineSlotBits;
-  benchIrqSmpStore(3995L, status);
-  memory::store64(1L, kcpu + 16384L);
-  memory::fence();
-  obr::os::dwell(2L);
-  q = 0L;
-  while (q < 9L) {
-    long line = 22L + q;
-    long aff = 0x180L + line * 8L;
-    benchIrqZirqWrite(aff, 0xFFFFFFFFL);
-    benchIrqZirqWrite(aff + 4L, 0xFFFFFFFFL);
-    benchIrqZirqWrite(0x100L + line * 4L, 0L);
-    q = q + 1L;
-  }
-  procUnbound(target);
-  benchIrqStoreUser(home, 0L, status);
-  benchIrqStoreUser(home, 1L, lineMask);
-  benchIrqStoreUser(home, 2L, coreMask);
-  benchIrqStoreUser(home, 3L, okCount);
-  benchIrqStoreUser(home, 4L, hits);
-  benchIrqStoreUser(home, 5L, lastLine);
-  benchIrqStoreUser(home, 6L, lastCore);
-  benchIrqStoreUser(home, 7L, reroute);
-  return status;
+  return 0L;
 }
 
 deRfun benchPipeDrop(long id): void {
@@ -416,8 +292,8 @@ deRfun benchPipeDrop(long id): void {
   }
 }
 
-deRfun benchPipeOctet(long bit): long {
-  long value = memory::loadOctet(bit);
+deRfun benchPipeOctet(long address): long {
+  long value = memory::loadOctet(address);
   if (value < 0L) {
     value = value + 256L;
   }
@@ -428,6 +304,15 @@ deRfun benchPipeOctet(long bit): long {
    越过旧 64 KiB 固定环并扩到 1 MiB；5 KiB 写入在空间不足时返回 -11 而不是
    旧 4 KiB 阈值下的正短写；随后验证回绕读取和引用释放。 */
 deRfun benchPipeCapacity(): long {
+  long bytes = 1048576L + 65536L + 2L * 12000L;
+  long scratch = kernelArenaAlloc(bytes);
+  if (scratch == 0L) { return -51L; }
+  long result = benchPipeWithScratch(scratch);
+  kernelArenaFree(scratch, bytes);
+  return result;
+}
+
+deRfun benchPipeWithScratch(long srcAddress): long {
   long small = pipeAcquire();
   if (small < 1L) {
     return -1L;
@@ -451,24 +336,19 @@ deRfun benchPipeCapacity(): long {
 
   long big = 1048576L;
   long chunk = 65536L;
-  /* 源取 Load.obr 留在核心 0 暂存区的完整内核映像（只读已有字节）；搬运目标/模式
-     缓冲选监督窗口未占用尾部，按 64 KiB 分块读回并与源比较，不需要额外 1 MiB 连续目标。 */
-  long srcBit = 150000000L;
-  long chunkBit = 166000000L;
-  long patternBit = 167000000L;
-  long outBit = 167200000L;
-  if (memory::loadOctet(srcBit) == 0L) {
-    benchPipeDrop(bigId);
-    benchPipeDrop(small);
-    return -51L;
+  long chunkAddress = srcAddress + big;
+  long patternAddress = chunkAddress + chunk;
+  long outAddress = patternAddress + 12000L;
+  for (long offset = 0L; offset < big; offset += chunk) {
+    memory::repeat(srcAddress + offset, 1L + offset / chunk, chunk);
   }
   long index = 0L;
   while (index < 12000L) {
-    memory::storeOctet(index % 251L, patternBit + index * 8L);
+    memory::storeOctet(index % 251L, patternAddress + index);
     index = index + 1L;
   }
 
-  long wrote = pipeSend(bigId, srcBit, big);
+  long wrote = pipeSend(bigId, srcAddress, big);
   if (wrote != big || pipeSlotCapacity(bigId) < big
       || pipeAtomicBytes(bigId) != pipeSlotCapacity(bigId)) {
     benchPipeDrop(bigId);
@@ -477,53 +357,53 @@ deRfun benchPipeCapacity(): long {
   }
   long moved = 0L;
   while (moved < big) {
-    long got = pipeReceive(bigId, chunkBit, chunk);
+    long got = pipeReceive(bigId, chunkAddress, chunk);
     if (got != chunk) {
       benchPipeDrop(bigId);
       benchPipeDrop(small);
       return -53L;
     }
-    if (memory::compare(chunkBit, srcBit + moved * 8L, chunk) != 0L) {
+    if (memory::compare(chunkAddress, srcAddress + moved, chunk) != 0L) {
       benchPipeDrop(bigId);
       benchPipeDrop(small);
       return -54L;
     }
     moved = moved + chunk;
   }
-  if (pipeReceive(bigId, chunkBit, 1L) != -11L) {
+  if (pipeReceive(bigId, chunkAddress, 1L) != -11L) {
     benchPipeDrop(bigId);
     benchPipeDrop(small);
     return -55L;
   }
 
   /* 5 KiB 写满一部分后，再来一次 5 KiB：不得按旧 4 KiB 阈值短写 3192 B。 */
-  if (pipeSend(small, patternBit, 5000L) != 5000L) {
+  if (pipeSend(small, patternAddress, 5000L) != 5000L) {
     benchPipeDrop(bigId);
     benchPipeDrop(small);
     return -7L;
   }
-  if (pipeSend(small, patternBit, 5000L) != -11L) {
+  if (pipeSend(small, patternAddress, 5000L) != -11L) {
     benchPipeDrop(bigId);
     benchPipeDrop(small);
     return -8L;
   }
-  if (pipeReceive(small, outBit, 5000L) != 5000L
-      || memory::compare(patternBit, outBit, 5000L) != 0L) {
+  if (pipeReceive(small, outAddress, 5000L) != 5000L
+      || memory::compare(patternAddress, outAddress, 5000L) != 0L) {
     benchPipeDrop(bigId);
     benchPipeDrop(small);
     return -9L;
   }
-  if (pipeReceive(small, outBit, 1L) != -11L) {
+  if (pipeReceive(small, outAddress, 1L) != -11L) {
     benchPipeDrop(bigId);
     benchPipeDrop(small);
     return -10L;
   }
 
-  /* 回绕：写 6000、读 3000 后 tail 绕回环中；再写 4000（内核映像字节），读 7000 校验顺序。 */
-  if (pipeSend(small, patternBit, 6000L) != 6000L
-      || pipeReceive(small, outBit, 3000L) != 3000L
-      || pipeSend(small, srcBit, 4000L) != 4000L
-      || pipeReceive(small, outBit, 7000L) != 7000L) {
+  /* 回绕：写 6000、读 3000，再写 4000 个不同的字节，读 7000 校验顺序。 */
+  if (pipeSend(small, patternAddress, 6000L) != 6000L
+      || pipeReceive(small, outAddress, 3000L) != 3000L
+      || pipeSend(small, srcAddress, 4000L) != 4000L
+      || pipeReceive(small, outAddress, 7000L) != 7000L) {
     benchPipeDrop(bigId);
     benchPipeDrop(small);
     return -12L;
@@ -531,14 +411,14 @@ deRfun benchPipeCapacity(): long {
   index = 0L;
   while (index < 3000L) {
     long expected = (3000L + index) % 251L;
-    if (benchPipeOctet(outBit + index * 8L) != expected) {
+    if (benchPipeOctet(outAddress + index) != expected) {
       benchPipeDrop(bigId);
       benchPipeDrop(small);
       return -11L;
     }
     index = index + 1L;
   }
-  if (memory::compare(outBit + 3000L * 8L, srcBit, 4000L) != 0L) {
+  if (memory::compare(outAddress + 3000L, srcAddress, 4000L) != 0L) {
     benchPipeDrop(bigId);
     benchPipeDrop(small);
     return -12L;
@@ -959,7 +839,7 @@ deRfun benchGate(long mode): long {
   if (mode == 1L) { return benchForkCapacity(); }
   if (mode == 2L) { return benchThreadCapacity(); }
   if (mode == 4L) { return benchMigration(); }
-  if (mode == 5L) { return benchGuestIrq(); }
+  if (mode == 5L) { return benchQueueIrq(); }
   if (mode == 6L) { return fdCapacityCheck(); }
   if (mode == 7L) { return vfsCapacityCheck(); }
   if (mode == 8L) { return benchPipeCapacity(); }
@@ -2179,34 +2059,9 @@ deRfun d2RqWakePhases(long stop): long {
 }
 
 deRfun benchRun(): long {
-  long index = 0L;
-  while (index < 100L) {
-    if (trapEntry(SyscallNo::Null, 0L, 0L, 0L, 0L, 0L, 0L) != 0L) {
-      return -1L;
-    }
-    if (trapEntry(SyscallNo::GetPid, 0L, 0L, 0L, 0L, 0L, 0L) != 1L) {
-      return -2L;
-    }
-    if (trapEntry(SyscallNo::Yield, 0L, 0L, 0L, 0L, 0L, 0L) != 0L) {
-      return -3L;
-    }
-    index = index + 100L / 100L;
-  }
-  index = 0L;
-  while (index < 10L) {
-    long child = trapEntry(SyscallNo::Fork, 0L, 0L, 0L, 0L, 0L, 0L);
-    if (child < 0L) {
-      return -4L;
-    }
-    if (procExit(child, index % 256L) != 0L) {
-      return -5L;
-    }
-    if (trapEntry(SyscallNo::Wait4, 0L, 0L, 0L, 0L, 0L, 0L) != child) {
-      return -6L;
-    }
-    index = index + 1L;
-  }
-  /* per-process fd/OFD：父打开，fork 子复制 fd 表并共享 OFD；父 close 后子仍可读。 */
+  long result = benchRepeat(1L, 100L, 10L);
+  if (result != 0L) { return result; }
+  /* Shared open description: parent reads and closes, then child reaches EOF. */
   long node = vfsLookup("/etc/motd");
   if (node < 0L) {
     return -7L;
@@ -2219,27 +2074,22 @@ deRfun benchRun(): long {
   if (fd != 3L) {
     return -9L;
   }
-  long child = trapEntry(SyscallNo::Fork, 0L, 0L, 0L, 0L, 0L, 0L);
+  long child = procFork(procCurrentPid());
   if (child < 0L) {
     return -10L;
   }
   long childTable = procFdTable(child);
-  if (childTable < 0L || fdRead(childTable, fd, 6L) != 6L) {
+  if (childTable < 0L || fdRead(table, fd, 2L) != 2L) {
     return -11L;
   }
-  if (fdClose(table, fd) != 0L) {
+  if (fdClose(table, fd) != 0L || fdRead(childTable, fd, 6L) != 4L || fdRead(childTable, fd, 1L) != 0L) {
     return -12L;
   }
   if (procExit(child, 0L) != 0L) {
     return -13L;
   }
-  if (trapEntry(SyscallNo::Wait4, 0L, 0L, 0L, 0L, 0L, 0L) != child) {
+  if (procWaitFor(procCurrentPid(), child) != child) {
     return -14L;
   }
-  /* boot smoke 只跑 syscall/fork/fd；完整线程/进程容量在 /bin/bench 的
-     benchGate 里显式跑，不再拖慢每次启动。 */
-  return 0L;
-  /* 511 进程并发容量与 64 KiB/1 MiB 管道 smoke 已移到 benchGate（/bin/bench）；
-     启动路径只留 ABI 级 null/getpid/yield/fork/exit/wait 与 fd 共享。 */
-  return 0L;
+  return benchPipe(table, 1L);
 }

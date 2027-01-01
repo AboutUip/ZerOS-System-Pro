@@ -4,16 +4,15 @@
 import clk;
 
 /* 计数是 MMIO。同一地址要逐次读，不能被合并成一次。int 是 32 位，long 会读成 64 位而被设备拒绝。 */
-deRfun clkLoad(long bit): long {
-  volatile int* cell = (volatile int*)bit;
+deRfun clkLoad(long address): long {
+  volatile int* cell = (volatile int*)address;
   long raw = (long)(*cell);
   return raw & (long)ClkHalf::Mask;
 }
 
 deRfun clkAt(long byteOffset): long {
   long base = (long)ClkMmio::BarBase;
-  long step = (long)ClkMmio::Octet;
-  return clkLoad(base + byteOffset * step);
+  return clkLoad(base + byteOffset);
 }
 
 /* 窗口对不上就关闭。不空等设备出现。 */

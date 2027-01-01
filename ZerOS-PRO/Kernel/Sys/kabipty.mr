@@ -1,0 +1,3 @@
+/* Supervisor only. Supplying a descriptor value of zero is valid. */
+deRfun kabiJobTerminal(long pid, long placement, long tty, long mode, long* id): long;
+deRfun kabiJobHandoff(long pid, long id, long group, long mode): long;

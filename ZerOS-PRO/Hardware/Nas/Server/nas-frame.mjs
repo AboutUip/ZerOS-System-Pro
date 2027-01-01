@@ -19,8 +19,8 @@ export const NasFrameKindQueue = 3;
 export const NasFrameTransferCeil = 536870912;
 /** 载荷上界：64 B CQ 头加 512 MiB 结果正文。 */
 export const NasFramePayloadCeil = NasFrameTransferCeil + 64;
-/** 单连接同时打开的句柄上界。 */
-export const NasHandleMax = 4096;
+/** 参考 Offer 的句柄字段是 u16；同时打开的上界由文件树维护。 */
+export const NasHandleMax = 0xffff;
 
 export const NasStatusOk = 0;
 export const NasStatusNotFound = 2;
@@ -34,6 +34,12 @@ export const NasStatusExists = 11;
 export const NasStatusNotEmpty = 12;
 export const NasStatusBadArgument = 13;
 export const NasStatusStale = 14;
+export const NasStatusLost = 15;
+export const NasStatusNoData = 16;
+export const NasStatusDenied = 17;
+export const NasStatusResource = 18;
+export const NasStatusUnsupported = 19;
+export const NasStatusTimeout = 20;
 
 export const NasVerbStat = 1;
 export const NasVerbOpen = 2;
@@ -61,6 +67,7 @@ export const NasVerbGetxattr = 18;
 export const NasVerbSetxattr = 19;
 export const NasVerbListxattr = 20;
 export const NasVerbRemovexattr = 21;
+export const NasVerbWire = 22;
 
 const MaxSafeOffset = BigInt(Number.MAX_SAFE_INTEGER);
 
@@ -265,7 +272,7 @@ export function decodeControlPayload(payload) {
 
 function textFromOctets(bytes) {
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     return null;
   }
@@ -315,6 +322,244 @@ function emptyRequest() {
 
 function rejected(status) {
   return { status, verb: 0, request: null };
+}
+
+export function validRemoveChecks(checks, expectedObject, expectedModified) {
+  return Number.isInteger(checks) && checks >= 1 && checks <= 15 && [1, 2].includes(checks & 3)
+    && typeof expectedObject === "bigint" && BigInt.asUintN(64, expectedObject) === expectedObject
+    && typeof expectedModified === "bigint" && BigInt.asIntN(64, expectedModified) === expectedModified
+    && ((checks & 4) !== 0 || (expectedObject === 0n && (checks & 8) === 0))
+    && ((checks & 8) !== 0 || expectedModified === 0n);
+}
+
+export function parseNasWireRequest(op, input, replyMax) {
+  if (op === 32) {
+    const field = takeNasWirePath(input, 24);
+    if (field.status !== NasStatusOk) return field;
+    const checks = Number(input.readBigUInt64LE(0));
+    const expectedObject = input.readBigUInt64LE(8);
+    const expectedModified = input.readBigInt64LE(16);
+    if (field.next !== input.length || !validRemoveChecks(checks, expectedObject, expectedModified)) {
+      return { status: NasStatusBadArgument };
+    }
+    return { status: NasStatusOk, request: { op: "removeChecked", path: field.path, checks, expectedObject, expectedModified } };
+  }
+  if (op === 30 || op === 31) {
+    const volume = op === 30;
+    const resultSize = volume ? 16 : 8;
+    if (input.length !== (volume ? 0 : 8)) return { status: NasStatusBadArgument };
+    const handle = volume ? 0n : input.readBigUInt64LE(0);
+    if (!volume && (handle < 1n || handle > BigInt(NasHandleMax))) return { status: NasStatusBadHandle };
+    if (replyMax < resultSize) return { status: NasStatusTooLong, resultSize };
+    return { status: NasStatusOk, request: volume ? { op: "volumeUsage" } : { op: "allocatedBlocks", handle: Number(handle) } };
+  }
+  if (op === 29) {
+    const bad = { status: NasStatusBadArgument };
+    if (input.length < 32 || input.length > 8224) return bad;
+    const action = input.readBigUInt64LE(0);
+    const uid = input.readBigUInt64LE(8);
+    if (action > 5n || uid > 0xffffffffn) return bad;
+    const scope = takeNasWireField(input, 16, 4096);
+    if (scope.status !== NasStatusOk || (action === 0n) !== (scope.bytes.length === 0)
+        || (action >= 4n && scope.bytes.length < 33)) return bad;
+    const value = takeNasWireField(input, scope.next, 4096);
+    if (value.status !== NasStatusOk || value.next !== input.length
+        || (action === 2n || action === 5n) !== (value.bytes.length > 0)) return bad;
+    if (action !== 1n && action !== 4n && replyMax < 8) return { status: NasStatusTooLong, resultSize: 8 };
+    return { status: NasStatusOk, request: { op: "privateRecord", uid: Number(uid), action: Number(action),
+      scope: scope.bytes, value: value.bytes } };
+  }
+  if (op === 27 || op === 28) return parseOwnedCreation(op, input, replyMax);
+  if (op === 18 || op === 20 || op === 21 || (op >= 23 && op <= 26)) {
+    return parseMetadataWireRequest(op, input, replyMax);
+  }
+  const resultSize = op === 1 ? 8 : op === 22 ? 56 : 0;
+  let request;
+  if (op === 1 || op === 12 || op === 14) {
+    const at = op === 1 ? 8 : op === 12 ? 32 : 0;
+    const field = takeNasWirePath(input, at);
+    if (field.status !== NasStatusOk) return field;
+    if (field.next !== input.length) return { status: NasStatusBadArgument };
+    const { path } = field;
+    if (op === 1) {
+      const mode = input.readBigUInt64LE(0);
+      if (mode > 63n) return { status: NasStatusBadArgument };
+      request = { op: "open", path, openMode: Number(mode), directoryRead: mode === 1n };
+    } else if (op === 12) {
+      request = {
+        op: "setmeta", path, mode: Number(input.readBigUInt64LE(0)),
+        uid: input.readBigUInt64LE(8), gid: input.readBigUInt64LE(16),
+        modified: input.readBigInt64LE(24),
+      };
+    } else {
+      request = { op: "syncdir", path };
+    }
+  } else if (op === 4 || op === 13 || op === 22) {
+    if (input.length !== (op === 13 ? 16 : 8)) return { status: NasStatusBadArgument };
+    const handle = input.readBigUInt64LE(0);
+    if (handle < 1n || handle > BigInt(NasHandleMax)) return { status: NasStatusBadHandle };
+    request = { op: op === 4 ? "flush" : op === 13 ? "resize" : "statfd", handle: Number(handle) };
+    if (op === 13) request.length = Number(input.readBigUInt64LE(8));
+  } else {
+    return { status: NasStatusBadArgument };
+  }
+  if (replyMax < resultSize) return { status: NasStatusTooLong, resultSize };
+  return { status: NasStatusOk, request };
+}
+
+function parseOwnedCreation(op, input, replyMax) {
+  const directory = op === 27;
+  const first = directory ? 0 : 8;
+  const field = takeNasWirePath(input, first + 24);
+  if (field.status !== NasStatusOk) return field;
+  const permission = input.readBigUInt64LE(first);
+  const uid = input.readBigUInt64LE(first + 8);
+  const gid = input.readBigUInt64LE(first + 16);
+  const bad = { status: NasStatusBadArgument };
+  if (permission > 4095n || uid > 0xffffffffn || gid > 0xffffffffn) return bad;
+  const owned = { permission: Number(permission), uid: Number(uid), gid: Number(gid) };
+  if (directory) {
+    const label = takeNasWireField(input, field.next, 255);
+    if (label.status !== NasStatusOk) return label;
+    const context = textFromOctets(label.bytes);
+    if (context === null || label.next !== input.length) return bad;
+    return { status: NasStatusOk, request: { op: "mkdir", path: field.path, owned, context } };
+  }
+  const mode = input.readBigUInt64LE(0);
+  if (field.next !== input.length || mode > 63n || (mode & 12n) !== 12n || (mode & 3n) === 0n
+      || ((mode & 48n) !== 0n && (mode & 2n) === 0n)) return bad;
+  if (replyMax < 8) return { status: NasStatusTooLong, resultSize: 8 };
+  return { status: NasStatusOk, request: { op: "open", path: field.path, openMode: Number(mode), owned } };
+}
+
+function parseMetadataWireRequest(op, input, replyMax) {
+  const bad = { status: NasStatusBadArgument };
+  const pathAt = op === 23 || op === 26 ? 8 : op === 24 ? 56 : op === 25 ? 24 : 0;
+  const fd = (op === 23 || op === 24) && input.length >= 8 && input.readBigUInt64LE(0) !== 0xffffffffffffffffn;
+  const first = fd ? takeNasWireField(input, pathAt, 0) : takeNasWirePath(input, pathAt);
+  if (first.status !== NasStatusOk) return first;
+  const request = { path: first.path };
+  let end = first.next;
+  let resultSize = 0;
+  if (op === 23 || op === 24) {
+    if (fd) {
+      const handle = input.readBigUInt64LE(0);
+      if (handle < 1n || handle > BigInt(NasHandleMax)) return { status: NasStatusBadHandle };
+      request.handle = Number(handle);
+    }
+    request.op = op === 23 ? "statExtended" : "updateMetadata";
+    if (op === 24) {
+      const [mask, mode, uid, gid, accessed, modified] = [8, 16, 24, 32, 40, 48].map((at) => input.readBigUInt64LE(at));
+      if (mask < 1n || mask > 31n || mode > 0o7777n || uid > 0xffffffffn || gid > 0xffffffffn
+          || [mode, uid, gid, accessed, modified].some((value, index) => value !== 0n && !(mask & (1n << BigInt(index))))) {
+        return bad;
+      }
+      Object.assign(request, { mask: Number(mask), mode: Number(mode), uid: Number(uid), gid: Number(gid),
+        accessed: BigInt.asIntN(64, accessed), modified: BigInt.asIntN(64, modified) });
+    }
+  } else if (op === 25) {
+    const flags = input.readBigUInt64LE(0);
+    const expectedObject = input.readBigUInt64LE(8);
+    const expectedModified = input.readBigInt64LE(16);
+    if (flags > 7n || (flags & 3n) === 3n
+        || (!(flags & 2n) && (expectedObject !== 0n || expectedModified !== 0n))) return bad;
+    const second = takeNasWirePath(input, end);
+    if (second.status !== NasStatusOk) return second;
+    end = second.next;
+    Object.assign(request, { op: "rename", from: first.path, to: second.path,
+      checks: Number(flags), expectedObject, expectedModified });
+  } else if (op === 20) {
+    request.op = "listxattr";
+    resultSize = 8;
+  } else {
+    const name = takeNasWireField(input, end, 255);
+    if (name.status !== NasStatusOk) return name;
+    end = name.next;
+    request.name = textFromOctets(name.bytes);
+    if (op === 26) {
+      const flags = input.readBigUInt64LE(0);
+      if (flags > 2n) return bad;
+      const value = takeNasWireField(input, end, MetadataAttributeMax);
+      if (value.status !== NasStatusOk) return value;
+      end = value.next;
+      Object.assign(request, { op: "setxattr", flags: Number(flags), dataBytes: value.bytes });
+    } else {
+      request.op = op === 18 ? "getxattr" : "removexattr";
+      request.wire = true;
+      if (op === 18) resultSize = 8;
+    }
+  }
+  if (end !== input.length) return bad;
+  if (replyMax < resultSize) return { status: NasStatusTooLong, resultSize };
+  return { status: NasStatusOk, request };
+}
+
+export const MetadataAttributeMax = 4096;
+
+function takeNasWireField(input, at, maximum) {
+  if (input.length < at + 8) return { status: NasStatusBadArgument };
+  const count = input.readBigUInt64LE(at);
+  if (count > BigInt(input.length - at - 8)) return { status: NasStatusBadArgument };
+  if (count > BigInt(maximum)) return { status: NasStatusTooLong };
+  const next = at + 8 + Number(count);
+  return { status: NasStatusOk, bytes: input.subarray(at + 8, next), next };
+}
+
+export function takeNasWirePath(input, at) {
+  const field = takeNasWireField(input, at, PathMax);
+  if (field.status !== NasStatusOk) return field;
+  const path = textFromOctets(field.bytes);
+  if (path === null || !/^\/(?:[^/]+(?:\/[^/]+)*)?$/.test(path)
+      || path.includes("\0") || path.split("/").some((part) => part === "." || part === "..")) {
+    return { status: NasStatusBadName };
+  }
+  return { status: NasStatusOk, path, next: field.next };
+}
+
+export function encodeNasWireReply(op, reply) {
+  if (op === 30) {
+    const body = Buffer.alloc(16);
+    body.writeBigUInt64LE(reply.usedBytes, 0);
+    body.writeBigUInt64LE(reply.availableBytes, 8);
+    return body;
+  }
+  if (op === 31) {
+    const body = Buffer.alloc(8);
+    body.writeBigUInt64LE(reply.blocks);
+    return body;
+  }
+  if (op === 1 || op === 28) {
+    const body = Buffer.alloc(8);
+    body.writeBigUInt64LE(BigInt(reply.handle));
+    return body;
+  }
+  if (op === 22 || op === 23) {
+    const context = op === 23 ? Buffer.from(reply.context, "utf8") : null;
+    const body = Buffer.alloc(context === null ? 56 : 104 + context.length);
+    body.writeBigUInt64LE(BigInt(reply.ino), 0);
+    body.writeBigUInt64LE(BigInt(reply.kind), 8);
+    body.writeBigUInt64LE(BigInt(reply.size), 16);
+    body.writeBigInt64LE(reply.mtimeNs, 24);
+    body.writeBigUInt64LE(BigInt(reply.mode), 32);
+    body.writeBigUInt64LE(BigInt(reply.uid), 40);
+    body.writeBigUInt64LE(BigInt(reply.gid), 48);
+    if (context !== null) {
+      body.writeBigInt64LE(reply.accessed, 56);
+      body.writeBigInt64LE(reply.changed, 64);
+      body.writeBigUInt64LE(BigInt(reply.dev), 72);
+      body.writeBigUInt64LE(BigInt.asUintN(64, BigInt(reply.nlink)), 80);
+      body.writeBigUInt64LE(BigInt(reply.generation), 88);
+      body.writeBigUInt64LE(BigInt(context.length), 96);
+      context.copy(body, 104);
+    }
+    return body;
+  }
+  if (op === 18 || op === 20 || op === 29) {
+    const count = Buffer.alloc(8);
+    count.writeBigUInt64LE(BigInt(reply.dataBytes.length));
+    return Buffer.concat([count, reply.dataBytes]);
+  }
+  return Buffer.alloc(0);
 }
 
 /**
@@ -531,6 +776,7 @@ export function parseOfferRequest(request, replyMax) {
       return { status: NasStatusOk, verb, request: { ...emptyRequest(), op: "stat64", path: first.text } };
     }
     if (verb === NasVerbOpen) {
+      if (replyMax < 2) return rejected(NasStatusTooLong);
       return { status: NasStatusOk, verb, request: { ...emptyRequest(), op: "open", path: first.text, mode } };
     }
     if (verb === NasVerbMkdir) {

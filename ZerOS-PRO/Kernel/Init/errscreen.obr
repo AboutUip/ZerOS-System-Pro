@@ -1,8 +1,9 @@
 /* 错误屏：背景、ASCII 字段、字体就绪后的中文行都在这里画。
-   调用者必须先写完停笔握手并等回执，这里只读回 6272/6336 写进共享记录。
+   调用者必须先完成停笔握手并等回执，这里只将 FirmwareStop 和 FirmwareStopped 读回共享记录。
    面板宽高取自已发布的查询页（座位 4），不再写死 640×480。
    没有字体面时保持 ASCII 退路，不把中文交给点阵字形。 */
 import errscreen;
+import handoff;
 import termface;
 import machine;
 import memory;
@@ -16,7 +17,7 @@ const long ErrorInk = 16777215L;
 const long ErrorChineseInk = 16765514L;
 
 deRfun errorCell(long field): long {
-  return ErrorScreen::Base + field * 64L;
+  return ErrorScreen::Base + field * 8L;
 }
 
 deRfun errorStore(long field, long value): void {
@@ -88,12 +89,12 @@ deRfun errorChinese(long face, long size, long x, long baseline, string text, lo
   }
   long index = 0L;
   while (index < count) {
-    memory::store32((long)text[index], MachineFontBaseBits + index * 32L);
+    memory::store32((long)text[index], MachineFontBaseBytes + index * 4L);
     index = index + 1L;
   }
   errorTint(ink);
   obr::font::select(face, x, baseline);
-  obr::font::draw(MachineFontBaseBits, count);
+  obr::font::draw(MachineFontBaseBytes, count);
   errorTint(ErrorInk);
   return count;
 }
@@ -181,8 +182,8 @@ deRfun errorScreenShow(long mode, long code): long {
   errorStore(ErrorField::AsciiLines, lines);
   errorStore(ErrorField::ChineseCount, chinese);
   errorStore(ErrorField::ChineseFirst, firstScalar);
-  errorStore(ErrorField::PenStopRequested, memory::load64(6272L));
-  errorStore(ErrorField::PenStoppedAck, memory::load64(6336L));
+  errorStore(ErrorField::PenStopRequested, memory::load64(FirmwareStop));
+  errorStore(ErrorField::PenStoppedAck, memory::load64(FirmwareStopped));
   errorStore(ErrorField::Background, ErrorBackground);
   errorStore(ErrorField::AsciiInk, ErrorInk);
   errorStore(ErrorField::ChineseInk, ErrorChineseInk);

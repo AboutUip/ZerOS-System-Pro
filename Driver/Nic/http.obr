@@ -1,5 +1,5 @@
 /* HTTP/1.1 报文实现。请求写在调用者窗口的 home + http::RequestAt。
-   响应从调用方给出的位地址读，只读 count 个八位组。
+   响应从调用方给出的字节地址读，只读 count 个八位组。
    这一层不发送、不接收、不重传。 */
 import http;
 import memory;
@@ -13,11 +13,11 @@ struct HttpHead {
 }
 
 deRfun byteAt(long base, long index): long {
-  return memory::loadOctet(base + index * 8L) & 255L;
+  return memory::loadOctet(base + index) & 255L;
 }
 
 deRfun poke(long base, long index, long value): void {
-  memory::storeOctet(value & 255L, base + index * 8L);
+  memory::storeOctet(value & 255L, base + index);
 }
 
 deRfun fold(long ch): long {
@@ -225,7 +225,7 @@ deRfun valueSpan(long base, long colon, long lineEnd, long* addr, long* len): vo
     }
     end = end - 1L;
   }
-  *addr = base + start * 8L;
+  *addr = base + start;
   *len = end - start;
 }
 

@@ -2,37 +2,28 @@
    槽位是 64-bit 值，低 8 位是字节；不把环当 ABI，用户只经 syscall 写入。 */
 deRfun consoleInit(): long;
 deRfun consoleWrite(long value): long;
-/* 长输出直接铺格子。address 是位地址。中断时提前返回已经写下的个数。 */
+/* 内核日志批量输出，address 是物理字节地址。显示租约持有时禁止写入。 */
 deRfun consoleBurst(long address, long count): long;
 /* 小写入批量版：成功返回 1；接近环满时返回 0，由调用方回退逐字节。 */
 deRfun consoleWriteSpan(long address, long count): long;
-deRfun consoleBroke(long mode): long;
 deRfun consoleRead(): long;
 deRfun consoleCount(): long;
-/* P3 canonical TTY：输入行缓冲、行读取、键盘轮询。 */
-deRfun consoleInput(long value): long;
+/* 输出节点不接受字节输入。保留 fd 所需的拒绝和关闭状态。 */
 deRfun consoleInputCount(): long;
 deRfun consoleCheckReader(): long;
-/* 组合输入预览标量数；mode 0 读，mode 1 写。 */
-deRfun consoleComposeCount(long mode, long value): long;
 deRfun consoleReadLine(long address, long count): long;
-/* 输入环里已经有换行则为 1。不取走字节。 */
-deRfun consoleHasLine(): long;
-/* 没有更多输入。不把结束字节放进环。 */
 deRfun consoleEnded(): long;
-deRfun consoleMarkEnd(): long;
-deRfun consoleClearEnd(): long;
+/* 监督核只检查设备授权是否仍有效，不消费事件。 */
 deRfun consolePoll(): long;
-/* 监督核每轮喂入：先取滚轮，再把输出环收成格子。不新增系统调用。 */
+/* 维护输出网格和屏幕尺寸。 */
 deRfun consoleFeed(): void;
-/* P3 termios 最小面：bit0 canonical、bit1 echo、bit2 isig（读出/设置）。 */
-deRfun consoleTermios(long mode, long value): long;
 /* P3 作业控制：控制终端的当前前台进程组。 */
 deRfun consoleSetFg(long pgid): long;
 deRfun consoleGetFg(): long;
 deRfun consoleFgAt(long slot): long;
 deRfun consoleSetOwner(long pid): long;
 deRfun consoleOwner(): long;
+deRfun consoleOwnerAt(long slot): long;
 /* Clear foreground/owner when a terminal slot has no live session process. */
 deRfun consoleDetach(): void;
 
@@ -41,26 +32,15 @@ deRfun consoleCapacity(): long;
 deRfun consoleScreenCols(): long;
 deRfun consoleScreenRows(): long;
 deRfun consoleScreenOwner(): long;
-deRfun consolePalette(long fg, long bg, long cursor, long shape): long;
 deRfun consolePaper(): long;
 deRfun consoleInk(): long;
 deRfun consoleCaretColor(): long;
 deRfun consoleCaretShape(): long;
-deRfun consoleBlink(long now): void;
-deRfun consoleActivityStart(long row, long col, long frames, long count, long width, long periodMs): long;
-deRfun consoleActivityStop(): void;
-deRfun consoleScreenInput(long pid, long flags): long;
-deRfun consolePreviewEnabled(): boolean;
-deRfun consoleSetBlink(long milliseconds): long;
-deRfun consoleAlternate(long pid, boolean entering): long;
-deRfun consoleGridX(): long;
-deRfun consoleGridY(): long;
 deRfun consoleCells(long row): long;
 deRfun consoleAttrs(long row): long;
 deRfun consoleRowLen(long row): long;
 deRfun consoleGridPaint(long y, long start, long end): void;
 deRfun consoleGridPosition(long y, long x, boolean show): void;
-deRfun consoleGridScroll(long op, long count): void;
 /* 保证至少 need 个槽位并返回当前容量；仲裁区放不下时保持原容量返回。 */
 deRfun consoleReserve(long need): long;
 deRfun consoleRoute(long index): long;

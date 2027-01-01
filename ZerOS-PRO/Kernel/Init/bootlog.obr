@@ -2,7 +2,7 @@
 import bootlog;
 import memory;
 import obr.sys.nas;
-deRfun bootLogBase(): long { return 620000000L; }
+deRfun bootLogBase(): long { return 77500000L; }
 deRfun bootLogSize(long add): long {
   static long used = 0L;
   if (add < 0L) { used = 0L; } else { used = used + add; }
@@ -29,13 +29,13 @@ deRfun bootLog(string message): long {
   long count = (long)length(message);
   long used = bootLogSize(0L);
   if (count >= 1024L || used + count + 1L > 8192L) { return -28L; }
-  long base = bootLogBase() + used * 8L;
+  long base = bootLogBase() + used;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet((long)message[index], base + index * 8L);
+    memory::storeOctet((long)message[index], base + index);
     index = index + 1L;
   }
-  memory::storeOctet(10L, base + count * 8L);
+  memory::storeOctet(10L, base + count);
   return bootLogWrite(count + 1L);
 }
 
@@ -43,15 +43,15 @@ deRfun bootLogNum(string tag, long value): long {
   long count = (long)length(tag);
   long used = bootLogSize(0L);
   if (count > 1000L || used + count + 22L > 8192L) { return -28L; }
-  long base = bootLogBase() + used * 8L;
+  long base = bootLogBase() + used;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet((long)tag[index], base + index * 8L);
+    memory::storeOctet((long)tag[index], base + index);
     index = index + 1L;
   }
   long number = value;
   if (number < 0L) {
-    memory::storeOctet(45L, base + count * 8L);
+    memory::storeOctet(45L, base + count);
     count = count + 1L;
     number = 0L - number;
   }
@@ -61,11 +61,11 @@ deRfun bootLogNum(string tag, long value): long {
   }
   while (scale > 0L) {
     long digit = (number / scale) % 10L;
-    memory::storeOctet(48L + digit, base + count * 8L);
+    memory::storeOctet(48L + digit, base + count);
     count = count + 1L;
     scale = scale / 10L;
   }
-  memory::storeOctet(10L, base + count * 8L);
+  memory::storeOctet(10L, base + count);
   return bootLogWrite(count + 1L);
 }
 

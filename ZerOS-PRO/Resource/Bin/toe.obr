@@ -19,9 +19,8 @@
    哈希子目录能列，但原有操作数只扫给出的那一层，不往下走。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.sys.oct;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.env.args;
 import obr.env.env;
@@ -29,21 +28,12 @@ import obr.fs.dir;
 import obr.fs.file;
 import obr.fs.piece;
 
-deRfun err(long home, string text): void {
-  int count = length(text);
-  int index = 0;
-  long base = obr::proc::bytes(home);
-  while (index < count) {
-    obr::oct::put(base, (long)index, (long)text[index]);
-    index = index + 1;
-  }
-  if (count > 0) {
-    obr::proc::write(home, 2L, 0L, (long)count);
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun halt(long home, long code): int {
-  obr::print::flush(home);
+deRfun halt(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
@@ -91,7 +81,7 @@ deRfun longOf(string body): string {
 }
 
 /* 只列这一层。子目录的名字也占一行，不走进去。 */
-deRfun listDir(long home, string dir): long {
+deRfun listDir(string dir): long {
   list[string] names;
   try {
     names = obr::dir::names(dir)?;
@@ -114,12 +104,12 @@ deRfun listDir(long home, string dir): long {
       } catch (fail unread) {
       }
     }
-    obr::print::text(home, name);
-    obr::print::text(home, "\t");
+    obr::stdout::text(name);
+    obr::stdout::text("\t");
     if (have == 1L) {
-      obr::print::text(home, desc);
+      obr::stdout::text(desc);
     }
-    obr::print::text(home, "\n");
+    obr::stdout::text("\n");
     found = found + 1L;
   }
   return found;
@@ -133,7 +123,6 @@ deRfun pushDir(list[string] dirs, string path): void {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long ended = 0L;
@@ -147,15 +136,15 @@ deRfun main(array[string] args): int {
     try {
       item = obr::args::at(args, (long)index)?;
     } catch (fail missed) {
-      err(home, "toe: invalid option\n");
-      return halt(home, 1L);
+      err("toe: invalid option\n");
+      return halt(1L);
     }
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && length(item) >= 2 && item[0] == '-') {
       if (item == "-h" || item == "--help") {
-        obr::print::text(home, usage());
-        return halt(home, 0L);
+        obr::stdout::text(usage());
+        return halt(0L);
       }
       if (item == "-a") {
         all = 1L;
@@ -168,20 +157,20 @@ deRfun main(array[string] args): int {
       } else if (item == "-R") {
         index = index + 1;
         if (index >= count) {
-          err(home, "toe: option requires an argument\n");
-          return halt(home, 1L);
+          err("toe: option requires an argument\n");
+          return halt(1L);
         }
         string dir = "";
         try {
           dir = obr::args::at(args, (long)index)?;
         } catch (fail missed) {
-          err(home, "toe: option requires an argument\n");
-          return halt(home, 1L);
+          err("toe: option requires an argument\n");
+          return halt(1L);
         }
         pushDir(dirs, dir);
       } else {
-        err(home, "toe: invalid option\n");
-        return halt(home, 1L);
+        err("toe: invalid option\n");
+        return halt(1L);
       }
     } else {
       pushDir(dirs, item);
@@ -214,10 +203,10 @@ deRfun main(array[string] args): int {
   }
   long total = 0L;
   for (string dir in dirs) {
-    total = total + listDir(home, dir);
+    total = total + listDir(dir);
   }
   if (total == 0L) {
-    obr::print::text(home, "zeros\tZerOS console grid\n");
+    obr::stdout::text("zeros\tZerOS console grid\n");
   }
-  return halt(home, 0L);
+  return halt(0L);
 }

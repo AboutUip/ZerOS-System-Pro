@@ -1,19 +1,123 @@
-/* test-only harness: 10k wait/wake and the lockdep 10-minute model.
-   This file is not part of the cores product source list. It is linked only by
-   dev/Temp/irqwait/build-min-kernel.mjs (or another explicit test target). */
+/* Supervisor-only interrupt wait and lock-order diagnostics. */
+import proc;
+import obr.sys.atomic;
+import machine;
+import board;
 import irqstress;
-import syscall;
-import trap;
 import sched;
 import lock;
 import memory;
 import obr.sys.os;
+const long IrqWaitReadyBytes = 134688L;
+deRfun irqWaitToken(): long {
+  static var[long] next = 1L;
+  long token = next;
+  next = next + 1L;
+  return token;
+}
 
-const long IrqWaitResultBits = 1077760L;
-const long IrqWaitHistBits = 1103040L;
+deRfun irqWaitOn(long cpu, long line, long timeout): long {
+  if (cpu < 0L || cpu >= MachineCoreCount || line < 0L || line >= 32L || timeout < 0L) {
+    return -22L;
+  }
+  long tid = threadPrimary(procCurrentPid());
+  if (tid <= 0L) { return -3L; }
+  long token = irqWaitToken();
+  if (irqControllerLock(tid) != 0L) {
+    return -35L;
+  }
+  long generation = obr::os::irqWaitGeneration(cpu, line);
+  long armed = obr::os::irqWaitArm(cpu, line, tid, token, generation);
+  irqControllerUnlock(tid);
+  if (armed == 1L) {
+    return 0L;
+  }
+  if (armed != 0L) {
+    return -22L;
+  }
+  long queue = line % 8L;
+  long deadline = timeout > 0L ? schedClock() + timeout : 0L;
+  if (waitqLock(tid) != 0L) {
+    if (irqControllerLock(tid) == 0L) {
+      obr::os::irqWaitCancel(token);
+      irqControllerUnlock(tid);
+    }
+    return -35L;
+  }
+  waitqRemove(queue, tid);
+  long seq = waitqSeq(queue);
+  long sleepStatus = waitqSleep(queue, tid, timeout, seq);
+  waitqUnlock(tid);
+  if (sleepStatus != 0L) {
+    if (irqControllerLock(tid) == 0L) {
+      obr::os::irqWaitCancel(token);
+      irqControllerUnlock(tid);
+    }
+    return -11L;
+  }
+  memory::store64(1L, IrqWaitReadyBytes);
+  memory::fence();
+  long tries = 0L;
+  while (1) {
+    long wokenTask = 0L;
+    if (irqControllerLock(tid) == 0L) {
+      wokenTask = obr::os::irqWaitTake(cpu, line);
+      irqControllerUnlock(tid);
+    }
+    if (wokenTask == tid) {
+      if (waitqLock(tid) != 0L) {
+        return -35L;
+      }
+      waitqWake(queue, 1L);
+      if (schedLock(tid) == 0L) {
+        schedNeedResched(tid);
+        schedUnlock(tid);
+      }
+      waitqRemove(queue, tid);
+      waitqUnlock(tid);
+      memory::store64(0L, IrqWaitReadyBytes);
+      memory::fence();
+      return 0L;
+    }
+    if (deadline > 0L && schedClock() >= deadline) {
+      memory::store64(0L, IrqWaitReadyBytes);
+      memory::fence();
+      if (waitqLock(tid) == 0L) {
+        waitqRemove(queue, tid);
+        waitqUnlock(tid);
+      }
+      if (irqControllerLock(tid) == 0L) {
+        obr::os::irqWaitCancel(token);
+        irqControllerUnlock(tid);
+      }
+      return -110L;
+    }
+    if (tries >= 200000L) {
+      memory::store64(0L, IrqWaitReadyBytes);
+      memory::fence();
+      if (waitqLock(tid) == 0L) {
+        waitqRemove(queue, tid);
+        waitqUnlock(tid);
+      }
+      if (irqControllerLock(tid) == 0L) {
+        obr::os::irqWaitCancel(token);
+        irqControllerUnlock(tid);
+      }
+      return -110L;
+    }
+    tries = tries + 1L;
+    obr::os::dwell(1L);
+    schedTimerTick();
+  }
+}
+
+
+const long IrqWaitResultBytes = 134720L;
+const long IrqWaitHistBytes = 137880L;
 
 deRfun irqWaitLoop(long cpu, long line, long count): long {
-  memory::store64(0x4C4C4C4CL, 1078144L);
+  if (count <= 0L || line < 0L || line >= 32L || cpu < 0L || cpu >= MachineCoreCount) { return -22L; }
+  memory::store64(0x4C4C4C4CL, 134768L);
   long wakes = 0L;
   long missed = 0L;
   long min = 0L;
@@ -22,7 +126,7 @@ deRfun irqWaitLoop(long cpu, long line, long count): long {
   long i = 0L;
   long clear = 0L;
   while (clear < 256L) {
-    memory::store64(0L, IrqWaitHistBits + clear * 64L);
+    memory::store64(0L, IrqWaitHistBytes + clear * 8L);
     clear = clear + 1L;
   }
   while (i < count) {
@@ -30,22 +134,22 @@ deRfun irqWaitLoop(long cpu, long line, long count): long {
     long r = irqWaitOn(cpu, line, 120000L);
     long dt = schedClock() - t0;
     if (dt < 0L) dt = 0L;
-    wakes = wakes + 1L;
+    if (r == 0L) { wakes++; } else { missed++; }
     if (i == 0L || dt < min) min = dt;
     if (dt > max) max = dt;
     sum = sum + dt;
     long bucket = dt;
     if (bucket > 255L) bucket = 255L;
-    memory::store64(memory::load64(IrqWaitHistBits + bucket * 64L) + 1L, IrqWaitHistBits + bucket * 64L);
+    memory::store64(memory::load64(IrqWaitHistBytes + bucket * 8L) + 1L, IrqWaitHistBytes + bucket * 8L);
     i = i + 1L;
   }
-  memory::store64(wakes, IrqWaitResultBits);
-  memory::store64(missed, IrqWaitResultBits + 64L);
-  memory::store64(min, IrqWaitResultBits + 128L);
-  memory::store64(max, IrqWaitResultBits + 192L);
-  memory::store64(sum, IrqWaitResultBits + 256L);
-  memory::store64(count, IrqWaitResultBits + 320L);
-  return wakes;
+  memory::store64(wakes, IrqWaitResultBytes);
+  memory::store64(missed, IrqWaitResultBytes + 8L);
+  memory::store64(min, IrqWaitResultBytes + 16L);
+  memory::store64(max, IrqWaitResultBytes + 24L);
+  memory::store64(sum, IrqWaitResultBytes + 32L);
+  memory::store64(count, IrqWaitResultBytes + 40L);
+  return missed == 0L ? wakes : -110L;
 }
 
 deRfun lockdepStress(long ticks): long {
@@ -89,15 +193,15 @@ deRfun lockdepStress(long ticks): long {
       lockdepRelease(41L, 1L);
       irqControllerUnlock(1L);
       count = count + 1L;
-      memory::store64(count, 1078400L);
+      memory::store64(count, 134800L);
     }
     schedTimerTick();
     i = i + 1L;
   }
-  memory::store64(count, 1078400L);
-  memory::store64(lockdepInversions(), 1078464L);
-  memory::store64(start, 1078528L);
-  memory::store64(schedClock(), 1078592L);
-  memory::store64(schedClock() - start, 1078656L);
+  memory::store64(count, 134800L);
+  memory::store64(lockdepInversions(), 134808L);
+  memory::store64(start, 134816L);
+  memory::store64(schedClock(), 134824L);
+  memory::store64(schedClock() - start, 134832L);
   return 0L;
 }

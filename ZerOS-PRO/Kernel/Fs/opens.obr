@@ -1,186 +1,300 @@
-/* 把还开着的描述符按页收成文本，给 lsof 分批取走。
-   不限制 PID、FD 槽、行数或路径长度；游标按 32 位 FD 槽内打包，页容量由调用者给出并受用户界限约束。
-   不做：不按名字过滤，不读客根句柄背后的路径。 */
+/* The supervisor serializes process/descriptor mutations with this scan.
+   Keep one expiring, exact snapshot per caller. Recheck the complete visible
+   sequence before publishing a continuation, including already emitted rows. */
 import opens;
-import fd;
+import kabi;
+import clk;
 import proc;
+import fd;
+import fsmeta;
 import vfs;
 import memory;
-import machine;
-import board;
+import obr.text.text;
 
-const string OpensHeader = "PID FD NODE NAS PATH\n";
-const long OpensCursorStride = 4294967296L;
+const long OpensPageBytes = 65536L;
+const long OpensSnapshotBytes = 1048576L;
+const long OpensPoolBytes = 3145728L;
+const long OpensLifetimeNs = 30000000000L;
+/* Per-record private prefix: process generation, program token, table,
+   generation-tagged fd, private object id and grants. Only the suffix goes on Wire. */
+const long OpensPrivate = 56L;
+const long OpensRecord = 48L;
+const long OpensWork = OpensPrivate + OpensRecord + VfsPathMax + 8L + 720L;
 
-deRfun opensPut(long base, long* used, long cap, long value): void {
-  if (*used < 0L || *used >= cap) {
-    return;
-  }
-  memory::storeOctet(value & 255L, base + *used * 8L);
-  *used = *used + 1L;
+class OpensSnapshot {
+  long token;
+  long born;
+  long generation;
+  long program;
+  long uid;
+  long gid;
+  long permitted;
+  long effective;
+  long bounding;
+  long groups;
+  long base;
+  long capacity;
+  long size;
+  long position;
 }
 
-deRfun opensText(long base, long* used, long cap, string text): void {
-  int count = length(text);
-  int index = 0;
-  while (index < count) {
-    opensPut(base, used, cap, text[index]);
-    index = index + 1;
-  }
+/* Snapshot backing shares the arena with pipes and consoles. Reserve only
+   actual capacity; leave space for non-enumeration clients even under load. */
+deRfun opensBudget(long change): boolean {
+  static var[long] total = 0L;
+  if (change > OpensPoolBytes - total || change < -total) { return false; }
+  total += change;
+  return true;
 }
 
-deRfun opensDigits(long value): long {
-  if (value < 0L) {
-    value = 0L - value;
+deRfun opensSlots(long caller): array[OpensSnapshot] {
+  static array[OpensSnapshot] slots = new array[OpensSnapshot](8L);
+  if (caller >= (long)length(slots)) {
+    array[OpensSnapshot] grown = new array[OpensSnapshot](procCapacity() + 1L);
+    for (long i = 0L; i < (long)length(slots); i++) { grown[i] = slots[i]; }
+    slots = grown;
   }
-  if (value == 0L) {
-    return 1L;
-  }
-  long digits = 0L;
-  while (value > 0L) {
-    digits = digits + 1L;
-    value = value / 10L;
-  }
-  return digits;
+  return slots;
 }
 
-deRfun opensDec(long base, long* used, long cap, long value): void {
-  if (value < 0L) {
-    opensPut(base, used, cap, 45L);
-    value = 0L - value;
+deRfun opensClear(OpensSnapshot s): void {
+  if (s.capacity > 0L) {
+    memory::repeat(s.base, 0L, s.size);
+    kabiFree(s.base, s.capacity);
+    opensBudget(-s.capacity);
   }
-  if (value == 0L) {
-    opensPut(base, used, cap, 48L);
-    return;
-  }
-  long div = 1L;
-  long probe = value;
-  while (probe >= 10L) {
-    div = div * 10L;
-    probe = probe / 10L;
-  }
-  while (div > 0L) {
-    opensPut(base, used, cap, 48L + ((value / div) % 10L));
-    div = div / 10L;
-  }
+  s.token = 0L; s.base = 0L; s.capacity = 0L; s.size = 0L; s.position = 0L;
 }
 
-deRfun opensPathLen(long node, long nas): long {
-  if (node > 0L) {
-    string path = vfsPathOf(node);
-    return (long)length(path);
-  }
-  if (nas > 0L) {
-    return 5L;
-  }
-  return 7L;
+deRfun opensForget(long caller): void {
+  array[OpensSnapshot] slots = opensSlots(0L);
+  if (caller > 0L && caller < (long)length(slots) && slots[caller] != null) { opensClear(slots[caller]); }
 }
 
-deRfun opensRowLen(long pid, long slot, long node, long nas): long {
-  return opensDigits(pid) + 1L + opensDigits(slot) + 1L + opensDigits(node) + 1L
-    + opensDigits(nas) + 1L + opensPathLen(node, nas) + 1L;
-}
-
-deRfun opensWritePath(long base, long* used, long cap, long node, long nas): void {
-  if (node > 0L) {
-    string path = vfsPathOf(node);
-    int n = length(path);
-    int at = 0;
-    while (at < n) {
-      opensPut(base, used, cap, path[at]);
-      at = at + 1;
+deRfun opensReserve(OpensSnapshot s, long extra): long {
+  if (extra < 0L || extra > OpensSnapshotBytes - s.size) { return 6L; }
+  if (extra <= s.capacity - s.size) { return 0L; }
+  long capacity = s.capacity == 0L ? 1024L : s.capacity;
+  while (capacity < s.size + extra) { capacity *= 2L; }
+  if (!opensBudget(capacity - s.capacity)) { return 6L; }
+  long fresh = kabiAlloc(capacity);
+  if (fresh == 0L) { opensBudget(s.capacity - capacity); return 6L; }
+  if (s.capacity > 0L) {
+    if (memory::move(fresh, s.base, s.size) != s.size) {
+      kabiFree(fresh, capacity); opensBudget(s.capacity - capacity); return 14L;
     }
-  } else if (nas > 0L) {
-    opensText(base, used, cap, "(nas)");
+    memory::repeat(s.base, 0L, s.size);
+    kabiFree(s.base, s.capacity);
+  }
+  s.base = fresh; s.capacity = capacity;
+  return 0L;
+}
+
+/* Group membership and capability changes may revoke access even when the
+   effective primary pair stays unchanged. The group vector precedes rows. */
+deRfun opensSubject(OpensSnapshot s, long caller, boolean resume): long {
+  long generation = procGeneration(caller); long program = procProgToken(caller);
+  long uid = procUid(caller); long gid = procGid(caller);
+  long permitted = procCapsPermitted(caller); long effective = procCapsEffective(caller);
+  long bounding = procCapsBounding(caller); long groups = procGroupCount(caller);
+  if (generation <= 0L || uid < 0L || gid < 0L || uid != procEuid(caller) || gid != procEgid(caller)
+      || !procCanDisclose(caller, caller)) { return resume ? 9L : 3L; }
+  if (groups < 0L || groups > OpensSnapshotBytes / 8L) { return resume ? 9L : 6L; }
+  if (resume) {
+    if (generation != s.generation || program != s.program || uid != s.uid || gid != s.gid
+        || permitted != s.permitted || effective != s.effective || bounding != s.bounding || groups != s.groups) { return 9L; }
   } else {
-    opensText(base, used, cap, "(anon)");
+    long status = opensReserve(s, groups * 8L);
+    if (status != 0L) { return status; }
+    s.generation = generation; s.program = program; s.uid = uid; s.gid = gid;
+    s.permitted = permitted; s.effective = effective; s.bounding = bounding;
+    s.groups = groups; s.size = groups * 8L; s.position = s.size;
   }
+  for (long i = 0L; i < groups; i++) {
+    long group = procGroupAt(caller, i);
+    if (group < 0L) { return 9L; }
+    if (resume) {
+      if (kabiLoad(s.base + i * 8L) != group) { return 9L; }
+    } else { kabiStore(s.base + i * 8L, group); }
+  }
+  return 0L;
 }
 
-deRfun opensRow(long base, long* used, long cap, long pid, long slot, long node, long nas): void {
-  opensDec(base, used, cap, pid);
-  opensPut(base, used, cap, 32L);
-  opensDec(base, used, cap, slot);
-  opensPut(base, used, cap, 32L);
-  opensDec(base, used, cap, node);
-  opensPut(base, used, cap, 32L);
-  opensDec(base, used, cap, nas);
-  opensPut(base, used, cap, 32L);
-  opensWritePath(base, used, cap, node, nas);
-  opensPut(base, used, cap, 10L);
+/* Prepare a counted absolute guest path with the needDir word and trailing
+   zero used by fmGuard. Never expose a NAS handle as a name or object. */
+deRfun opensPath(long path, string name): long {
+  if (length(name) == 0 || name[0] != '/') { return 0L; }
+  long n = obr::text::encode(path + 8L, VfsPathMax, name);
+  if (n < 1L || memory::span(path + 8L, n, 1L, 255L) != n) { return 0L; }
+  kabiStore(path - 8L, 0L); kabiStore(path, n);
+  memory::storeOctet(0L, path + 8L + n);
+  return n;
 }
 
-deRfun opensFill(long home, long caller): long {
-  long cursor = memory::load64(home + 192L);
-  long cap = memory::load64(home + 256L);
-  if (cursor < 0L || cap < 0L) {
-    return -22L;
-  }
-  long bound = query(1L, 9L, caller);
-  if (bound < 131072L) {
-    return -22L;
-  }
-  long avail = (bound - 131072L) / 8L;
-  if (cap > avail) {
-    cap = avail;
-  }
-  long base = home + 131072L;
-  long used = 0L;
-  if (cursor == 0L) {
-    long header = (long)length(OpensHeader);
-    if (header > cap) {
-      return -28L;
+/* An invisible entry has bytes=0 and cannot affect the page size or cursor.
+   Look up the open object independently of its name. In particular a renamed
+   or replaced path must not turn its new occupant into the open object. */
+deRfun opensRecord(long caller, long member, long table, long fd, long work, long* bytes): long {
+  *bytes = 0L;
+  long wire = work + OpensPrivate;
+  long path = wire + 40L;
+  long stat = path + 8L + VfsPathMax + 8L;
+  long device = 0L; long object = 0L; long kind = 0L; long n = 0L;
+  long privateObject = 0L;
+  long binding = fdHandle(table, fd);
+  if (binding < 0L) { return 9L; }
+  if (fdIsPipe(table, fd) == 1L) {
+    privateObject = fdPipeOf(table, fd);
+  } else {
+    long handle = fdNasOf(table, fd);
+    long dirDev = 0L; long dirId = fdNasDirectoryId(table, fd, &dirDev);
+    if (dirId < 0L) { return 9L; }
+    boolean remote = handle > 0L || dirId > 0L;
+    long node = fdNode(table, fd);
+    string name = "";
+    if (remote) { name = fdNasPathOf(table, fd); }
+    else {
+      if (node < 0L) { return 0L; }
+      privateObject = vfsObject(node);
+      if (!fdObjectMatches(table, fd, privateObject)) { return 9L; }
+      name = vfsPathOf(node);
     }
-    opensText(base, &used, cap, OpensHeader);
-  }
-  long pid = 1L;
-  long slot = 0L;
-  if (cursor > 0L) {
-    long raw = cursor - 1L;
-    pid = raw / OpensCursorStride;
-    slot = raw % OpensCursorStride;
-    if (pid < 1L || pid > procCapacity() || slot < 0L) {
-      return -22L;
-    }
-  }
-  long next = 0L;
-  long done = 0L;
-  while (pid <= procCapacity() && done == 0L) {
-    long table = procFdTable(pid);
-    if (table < 0L) {
-      pid = pid + 1L;
-      slot = 0L;
-      continue;
-    }
-    long slotCount = fdSlotCount(table);
-    if (slot >= slotCount) {
-      pid = pid + 1L;
-      slot = 0L;
-      continue;
-    }
-    while (slot < slotCount) {
-      if (fdUsed(table, slot) == 1L) {
-        long node = fdNode(table, slot);
-        long nas = fdNasOf(table, slot);
-        long rowLen = opensRowLen(pid, slot, node, nas);
-        if (used + rowLen > cap) {
-          if (used == 0L) {
-            return -28L;
-          }
-          next = pid * OpensCursorStride + slot + 1L;
-          done = 1L;
-          break;
-        }
-        opensRow(base, &used, cap, pid, slot, node, nas);
+    n = opensPath(path, name);
+    long resolved = -1L; long nas = 0L;
+    if (n > 0L) {
+      long check = fmGuard(caller, path, 4L, &resolved, &nas);
+      if (check == 3L || check == 31L || check == 10L || check == 18L) { return 0L; }
+      if (check != 0L) { return check; }
+    } else if (length(name) != 0 || member != caller || handle <= 0L) { return 0L; }
+    if (remote) {
+      if (n > 0L && nas != 1L) { return 0L; }
+      long status = fmStatNas(handle > 0L ? handle : -1L, path, stat);
+      if (status == 3L || status == 31L) { return 0L; }
+      if (status == 10L || status == 24L) { return 9L; }
+      if (status != 0L) { return status; }
+      device = kabiLoad(stat + 72L); object = kabiLoad(stat); kind = kabiLoad(stat + 8L);
+      if (device <= 0L || object <= 0L || (kind != 1L && kind != 2L)) { return 14L; }
+      if (dirId > 0L && (dirDev != device || dirId != object || kind != 2L)) { return 9L; }
+      if (handle > 0L && n > 0L) {
+        long named = stat + 360L;
+        status = fmStatNas(-1L, path, named);
+        if (status == 3L || status == 31L) { return 0L; }
+        if (status == 10L) { return 9L; }
+        if (status != 0L) { return status; }
+        if (kabiLoad(named) != object || kabiLoad(named + 72L) != device || kabiLoad(named + 8L) != kind) { return 9L; }
       }
-      slot = slot + 1L;
+    } else {
+      if (resolved != node || nas != 0L) { return 0L; }
+      long status = kabiNodeMeta(node, stat);
+      if (status == 0L) {
+        device = 1L; object = kabiLoad(stat); kind = kabiLoad(stat + 8L);
+        if (object != privateObject) { return 9L; }
+      } else if (status != 2L) { return status; }
     }
-    if (done == 0L) {
-      pid = pid + 1L;
-      slot = 0L;
+    if (procFileDenied(caller, n > 0L ? path : 0L, device, object, resolved)) { return 0L; }
+  }
+  kabiStore(work, procGeneration(member)); kabiStore(work + 8L, procProgToken(member));
+  kabiStore(work + 16L, table); kabiStore(work + 24L, binding); kabiStore(work + 32L, privateObject);
+  kabiStore(work + 40L, procCapsPermitted(member)); kabiStore(work + 48L, procCapsEffective(member));
+  kabiStore(wire, member); kabiStore(wire + 8L, fd);
+  kabiStore(wire + 16L, device); kabiStore(wire + 24L, object); kabiStore(wire + 32L, kind);
+  kabiStore(path, n);
+  *bytes = OpensPrivate + OpensRecord + n;
+  return 0L;
+}
+
+deRfun opensDropWork(long work): void {
+  memory::repeat(work, 0L, OpensWork);
+  kabiFree(work, OpensWork);
+}
+
+deRfun opensScan(OpensSnapshot s, long caller, boolean resume, long room, long* used): long {
+  long work = kabiAlloc(OpensWork);
+  if (work == 0L) { return 6L; }
+  defer opensDropWork(work);
+  long at = s.groups * 8L;
+  long limit = procCapacity();
+  for (long member = 1L; member <= limit; member++) {
+    if (procState(member) != 1L || !procCanDisclose(caller, member)) { continue; }
+    if ((long)(procCapsPermitted(member) & ~s.permitted) != 0L
+        || (long)(procCapsEffective(member) & ~s.effective) != 0L) { continue; }
+    long table = procFdTable(member);
+    if (table < 0L) { continue; }
+    long slots = fdSlotCount(table);
+    for (long fd = 0L; fd < slots; fd++) {
+      if (fdDeviceSlot(fd) || fdUsed(table, fd) != 1L) { continue; }
+      long bytes = 0L;
+      long status = opensRecord(caller, member, table, fd, work, &bytes);
+      if (status != 0L) { return status; }
+      if (bytes == 0L) { continue; }
+      if (resume) {
+        if (bytes > s.size - at || memory::compare(work, s.base + at, bytes) != 0L) { return 9L; }
+      } else {
+        if (at == s.position && 16L + bytes - OpensPrivate > room) {
+          *used = 16L + bytes - OpensPrivate; return 11L;
+        }
+        status = opensReserve(s, bytes);
+        if (status != 0L) { return status; }
+        if (memory::move(s.base + at, work, bytes) != bytes) { return 14L; }
+        s.size += bytes;
+      }
+      at += bytes;
     }
   }
-  memory::store64(used, home + 128L);
-  memory::store64(next, home + 320L);
+  return at == s.size ? 0L : 9L;
+}
+
+deRfun opensPage(long caller, long cursor, long room, long buf, long* used): long {
+  static var[long] serial = 0L;
+  *used = 0L;
+  if (procSupervised(caller)) { return 3L; }
+  if (room < 0L || (room > 0L && buf <= 0L)) { return 1L; }
+  if (room > OpensPageBytes) { room = OpensPageBytes; }
+  boolean resume = cursor != 0L;
+  if (caller <= 0L || caller > procCapacity() || procState(caller) != 1L) { return resume ? 9L : 3L; }
+  array[OpensSnapshot] slots = opensSlots(caller);
+  long now = 0L;
+  if (clkMonotonic(&now) != 0L || now < 0L) { opensForget(caller); return resume ? 9L : 14L; }
+  for (long i = 1L; i < (long)length(slots); i++) {
+    if (slots[i] != null && slots[i].token != 0L
+        && (now < slots[i].born || now - slots[i].born >= OpensLifetimeNs)) { opensClear(slots[i]); }
+  }
+  if (resume && (slots[caller] == null || slots[caller].token != cursor)) { return 9L; }
+  if (slots[caller] == null) { slots[caller] = new OpensSnapshot(); }
+  OpensSnapshot s = slots[caller];
+  if (!resume) { opensClear(s); s.born = now; }
+  long status = opensSubject(s, caller, resume);
+  if (status == 0L) { status = opensScan(s, caller, resume, room, used); }
+  if (status != 0L) { opensClear(s); return status; }
+  /* Metadata I/O may have crossed the deadline while validating the page. */
+  if (clkMonotonic(&now) != 0L || now < s.born || now - s.born >= OpensLifetimeNs) {
+    opensClear(s); return 9L;
+  }
+
+  long end = s.position;
+  long size = 16L;
+  while (end < s.size) {
+    long bytes = OpensRecord + kabiLoad(s.base + end + OpensPrivate + 40L);
+    if (size + bytes > room) {
+      if (size == 16L) { *used = size + bytes; return 11L; }
+      break;
+    }
+    size += bytes; end += OpensPrivate + bytes;
+  }
+  if (size > room) { opensClear(s); *used = size; return 11L; }
+  boolean finished = end == s.size;
+  if (!finished && serial == 0x7FFFFFFFFFFFFFFFL) { opensClear(s); return 6L; }
+  long out = buf + 16L;
+  while (s.position < end) {
+    long row = s.base + s.position + OpensPrivate;
+    long bytes = OpensRecord + kabiLoad(row + 40L);
+    if (memory::move(out, row, bytes) != bytes) { opensClear(s); return 14L; }
+    s.position += OpensPrivate + bytes;
+    out += bytes;
+  }
+  if (finished) { opensClear(s); }
+  else { serial += 1L; s.token = serial; }
+  kabiStore(buf, s.token); kabiStore(buf + 8L, finished ? 1L : 0L);
+  *used = size;
   return 0L;
 }

@@ -1,0 +1,2 @@
+/* paths is the first record of the supervisor's length-checked snapshot. */
+deRfun managedFiles(long parent, long child, long cwdHandle, long paths, long pathCount): long;

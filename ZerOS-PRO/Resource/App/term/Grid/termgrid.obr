@@ -1,0 +1,1125 @@
+#VERSION 2
+import termgrid;
+import memory;
+
+const long GRID_DEFAULT = 0xd0d0d0L;
+const ulong GRID_RGB = 0xffffffUL;
+const ulong GRID_COLORS = 0xffffffffffffUL;
+const ulong GRID_INVERSE = 1UL << 48UL;
+const ulong GRID_WIDTH = 1UL << 56UL;
+const long GRID_BATCH = 65536L;
+
+deRfun tgClamp(long n, long low, long high): long {
+    if (n < low) return low;
+    if (n > high) return high;
+    return n;
+}
+
+deRfun tgDimensions(long cols, long rows): boolean {
+    return cols > 0L && cols <= 4090L && rows > 0L && rows <= 4096L && cols * rows <= 1048576L;
+}
+
+deRfun tgScreen(TermGrid* g): TermGridScreen* {
+    if (g.alt != 0L) return &g.alternate;
+    return &g.primary;
+}
+
+/* Each line owns a capacity, logical width, soft-wrap flag and cell pairs. An
+   unwritten cell stores scalar 0 with width 1; a continuation has width 0. */
+deRfun tgLine(long lines, long row): long { return memory::load64(lines + row * 8L); }
+deRfun tgCell(long line, long col): long { return line + 24L + col * 16L; }
+deRfun tgCellWidth(long cell): long { return (long)((ulong)memory::load64(cell + 8L) >> 56UL); }
+
+deRfun tgColors(long style): long {
+    ulong colors = (ulong)style & GRID_COLORS;
+    if (((ulong)style & GRID_INVERSE) != 0UL) return (long)(((colors & GRID_RGB) << 24UL) | (colors >> 24UL));
+    return (long)colors;
+}
+
+deRfun tgBlank(long line, long first, long end, long colors): void {
+    long cell = tgCell(line, first);
+    long stop = tgCell(line, end);
+    while (cell < stop) {
+        memory::store64(0L, cell);
+        memory::store64((long)((ulong)colors | GRID_WIDTH), cell + 8L);
+        cell = cell + 16L;
+    }
+}
+
+deRfun tgClearLine(long line, long cols, long colors): void {
+    memory::store64(cols, line + 8L);
+    memory::store64(0L, line + 16L);
+    tgBlank(line, 0L, cols, colors);
+}
+
+// The live screens and history share the explicit heap. Under pressure,
+// evict only the oldest off-screen rows, keeping the visible viewport valid
+// even if allocating the replacement screen ultimately fails.
+private deRfun tgScreenAlloc(TermGrid* g, long bytes): long {
+    long block = (long)memory::alloc(bytes);
+    while (block == 0L && g.used > g.back) {
+        long oldest = tgLine(g.history, g.head);
+        memory::store64(0L, g.history + g.head * 8L);
+        g.head = (g.head + 1L) % g.limit;
+        g.used -= 1L;
+        memory::free((byte*)oldest);
+        if (g.selection != 0L && (g.anchorRow < g.lineBase - g.used || g.endRow < g.lineBase - g.used)) {
+            g.selection = 0L;
+            tgDirtyAll(g);
+        }
+        block = (long)memory::alloc(bytes);
+    }
+    return block;
+}
+
+deRfun tgNewLine(TermGrid* g, long cols): long {
+    long capacity = ((cols + 15L) / 16L) * 16L;
+    long bytes = 24L + capacity * 16L;
+    long line = g == null ? (long)memory::alloc(bytes) : tgScreenAlloc(g, bytes);
+    if (line != 0L) memory::store64(capacity, line);
+    return line;
+}
+
+deRfun tgFreeLines(long lines, long rows): void {
+    if (lines == 0L) return;
+    long row = 0L;
+    while (row < rows) {
+        memory::free((byte*)tgLine(lines, row));
+        row = row + 1L;
+    }
+    memory::free((byte*)lines);
+}
+
+deRfun tgNewLines(TermGrid* g, long cols, long rows): long {
+    long lines = tgScreenAlloc(g, rows * 8L);
+    if (lines == 0L) return 0L;
+    long row = 0L;
+    while (row < rows) {
+        long line = tgNewLine(g, cols);
+        if (line == 0L) {
+            tgFreeLines(lines, row);
+            return 0L;
+        }
+        tgClearLine(line, cols, GRID_DEFAULT);
+        memory::store64(line, lines + row * 8L);
+        row = row + 1L;
+    }
+    return lines;
+}
+
+deRfun tgResetScreen(TermGridScreen* s, long rows): void {
+    s.row = 0L; s.col = 0L; s.wrap = 0L;
+    s.savedRow = 0L; s.savedCol = 0L; s.savedWrap = 0L; s.savedStyle = GRID_DEFAULT; s.savedOrigin = 0L;
+    s.top = 0L; s.bottom = rows - 1L; s.origin = 0L;
+    s.style = GRID_DEFAULT;
+}
+
+deRfun tgDirtyAll(TermGrid* g): void {
+    if (g.dirty != 0L) memory::repeat(g.dirty, 1L, g.rows);
+}
+
+deRfun tgDirtyLine(TermGrid* g, long row): void {
+    if (g.alt == 0L) row = row + g.back;
+    if (row < g.rows) memory::storeOctet(1L, g.dirty + row);
+}
+
+deRfun gridInit(TermGrid* g, long cols, long rows, long history): long {
+    if (g == null) return -22L;
+    memory::repeat((long)g, 0L, sizeof(TermGrid) / 8L);
+    if (!tgDimensions(cols, rows) || history < 0L || history > 65536L) return -22L;
+    g.rows = rows;
+    g.cols = cols;
+    g.limit = history;
+    g.dirty = (long)memory::alloc(rows);
+    if (g.dirty == 0L) return -12L;
+    g.primary.lines = tgNewLines(g, cols, rows);
+    if (g.primary.lines == 0L) {
+        gridDispose(g);
+        return -12L;
+    }
+    tgResetScreen(&g.primary, rows);
+    tgResetScreen(&g.alternate, rows);
+    g.visible = 1L;
+    g.blink = 1L; g.blinkMillis = 500L; g.cursorLit = true;
+    g.autoWrap = 1L;
+    gridEpoch(g, 0L);
+    return 0L;
+}
+
+deRfun tgDiscardHistory(TermGrid* g): void {
+    long i = 0L;
+    while (i < g.used) {
+        memory::free((byte*)tgLine(g.history, (g.head + i) % g.limit));
+        i = i + 1L;
+    }
+    memory::free((byte*)g.history);
+    g.history = 0L; g.used = 0L; g.head = 0L; g.back = 0L;
+}
+
+deRfun gridDispose(TermGrid* g): void {
+    if (g == null) return;
+    tgDiscardHistory(g);
+    tgFreeLines(g.primary.lines, g.rows);
+    tgFreeLines(g.alternate.lines, g.rows);
+    memory::free((byte*)g.dirty);
+    memory::repeat((long)g, 0L, sizeof(TermGrid) / 8L);
+}
+
+deRfun gridEpoch(TermGrid* g, long epoch): void {
+    g.epoch = epoch;
+    g.sentVisible = -1L;
+    tgDirtyAll(g);
+}
+
+deRfun gridDirtyRow(TermGrid* g, long row): void {
+    if (row >= 0L && row < g.rows) memory::storeOctet(1L, g.dirty + row);
+}
+
+deRfun gridBlinkInterval(TermGrid* g, long value, long bytes): void {
+    if (bytes <= 0L) return;
+    long millis = 0L;
+    for (long i = 0L; i < bytes; i += 1L) {
+        long digit = memory::loadOctet(value + i) - 48L;
+        if (digit < 0L || digit > 9L) return;
+        millis = millis * 10L + digit;
+        if (millis > 5000L) return;
+    }
+    if (millis != 0L && millis < 100L) return;
+    g.blinkMillis = millis;
+    g.cursorChange += 1L;
+}
+
+deRfun gridControl(TermGrid* g, fn(long,long):long callback): void { g.control = callback; }
+deRfun gridAlternate(TermGrid* g): long { return g.alt; }
+
+deRfun tgHistoryReady(TermGrid* g): boolean {
+    if (g.limit == 0L) return false;
+    if (g.history == 0L) g.history = (long)memory::alloc(g.limit * 8L);
+    return g.history != 0L;
+}
+
+/* Takes ownership of line, returns the evicted line, if any. */
+deRfun tgHistoryPush(TermGrid* g, long line): long {
+    long slot = (g.head + g.used) % g.limit;
+    long evicted = 0L;
+    if (g.used == g.limit) {
+        evicted = tgLine(g.history, slot);
+        g.head = (g.head + 1L) % g.limit;
+    } else g.used = g.used + 1L;
+    memory::store64(line, g.history + slot * 8L);
+    return evicted;
+}
+
+deRfun tgOldest(TermGrid* g): long {
+    if (g.alt != 0L) return 0L;
+    return g.lineBase - g.used;
+}
+
+deRfun tgViewTop(TermGrid* g): long {
+    if (g.alt != 0L) return 0L;
+    return g.lineBase - g.back;
+}
+
+deRfun tgLogicalLine(TermGrid* g, long row): long {
+    if (g.alt != 0L) return tgLine(g.alternate.lines, row);
+    long rel = row - g.lineBase;
+    if (rel >= 0L) return tgLine(g.primary.lines, rel);
+    return tgLine(g.history, (g.head + g.used + rel) % g.limit);
+}
+
+/* Copying/resizing is deliberately non-reflowing. Do not expose a wide lead
+   if the viewport or the resized row cuts off its continuation. */
+deRfun tgWidth(long line, long col, long cols): long {
+    if (col >= memory::load64(line + 8L)) return 1L;
+    long width = tgCellWidth(tgCell(line, col));
+    if (width == 2L && col + 1L == cols) return 1L;
+    return width;
+}
+
+deRfun tgResizeSource(long lines, long oldRows, long drop, long row): long {
+    if (row + drop >= oldRows) return 0L;
+    return tgLine(lines, row + drop);
+}
+
+deRfun tgResizeAbort(long next, long rows, long lines, long oldRows, long drop): void {
+    long row = 0L;
+    while (row < rows) {
+        long to = tgLine(next, row);
+        if (to != tgResizeSource(lines, oldRows, drop, row)) memory::free((byte*)to);
+        row = row + 1L;
+    }
+    memory::free((byte*)next);
+}
+
+/* Stage allocations before mutating the old screen. Borrow any row whose
+   backing storage already fits, even if the logical width changes. */
+deRfun tgResizeLines(TermGrid* g, long lines, long cols, long rows, long oldRows, long drop): long {
+    long next = tgScreenAlloc(g, rows * 8L);
+    if (next == 0L) return 0L;
+    long row = 0L;
+    while (row < rows) {
+        long to = tgResizeSource(lines, oldRows, drop, row);
+        if (to == 0L || memory::load64(to) < cols) to = tgNewLine(g, cols);
+        if (to == 0L) {
+            tgResizeAbort(next, row, lines, oldRows, drop);
+            return 0L;
+        }
+        memory::store64(to, next + row * 8L);
+        row = row + 1L;
+    }
+    return next;
+}
+
+deRfun tgResizeCommit(long next, long cols, long rows, long lines, long oldRows, long drop): void {
+    long row = 0L;
+    while (row < rows) {
+        long from = tgResizeSource(lines, oldRows, drop, row);
+        long to = tgLine(next, row);
+        if (from == 0L) tgClearLine(to, cols, GRID_DEFAULT);
+        else {
+            long oldCols = memory::load64(from + 8L);
+            if (from == to) memory::store64(0L, lines + (row + drop) * 8L);
+            else memory::moveBytes(tgCell(to, 0L), tgCell(from, 0L), tgClamp(oldCols, 0L, cols) * 16L);
+            if (oldCols < cols) tgBlank(to, oldCols, cols, GRID_DEFAULT);
+            if (cols < oldCols && tgCellWidth(tgCell(to, cols - 1L)) == 2L) tgBlank(to, cols - 1L, cols, GRID_DEFAULT);
+            if (oldCols != cols) memory::store64(0L, to + 16L);
+            memory::store64(cols, to + 8L);
+        }
+        row = row + 1L;
+    }
+    tgFreeLines(lines, oldRows);
+}
+
+deRfun tgResized(TermGridScreen* s, long cols, long rows, long lines, long drop): void {
+    s.lines = lines;
+    s.row = tgClamp(s.row - drop, 0L, rows - 1L);
+    s.col = tgClamp(s.col, 0L, cols - 1L);
+    s.savedRow = tgClamp(s.savedRow - drop, 0L, rows - 1L);
+    s.savedCol = tgClamp(s.savedCol, 0L, cols - 1L);
+    s.wrap = 0L; s.savedWrap = 0L;
+    s.top = 0L; s.bottom = rows - 1L;
+}
+
+deRfun gridResize(TermGrid* g, long cols, long rows): long {
+    if (g == null || g.dirty == 0L || !tgDimensions(cols, rows)) return -22L;
+    if (cols == g.cols && rows == g.rows) return 0L;
+    long dirty = tgScreenAlloc(g, rows);
+    if (dirty == 0L) return -12L;
+    long drop = tgClamp(g.primary.row - rows + 1L, 0L, g.rows);
+    long primary = tgResizeLines(g, g.primary.lines, cols, rows, g.rows, drop);
+    if (primary == 0L) {
+        memory::free((byte*)dirty);
+        return -12L;
+    }
+    long alternate = 0L;
+    long altDrop = tgClamp(g.alternate.row - rows + 1L, 0L, g.rows);
+    if (g.alternate.lines != 0L) {
+        alternate = tgResizeLines(g, g.alternate.lines, cols, rows, g.rows, altDrop);
+        if (alternate == 0L) {
+            tgResizeAbort(primary, rows, g.primary.lines, g.rows, drop);
+            memory::free((byte*)dirty);
+            return -12L;
+        }
+    }
+    if (drop != 0L && tgHistoryReady(g)) {
+        long i = 0L;
+        while (i < drop) {
+            long line = tgLine(g.primary.lines, i);
+            memory::free((byte*)tgHistoryPush(g, line));
+            memory::store64(0L, g.primary.lines + i * 8L);
+            i = i + 1L;
+        }
+    }
+    if (g.back != 0L) g.back = tgClamp(g.back + drop, 0L, g.used);
+    g.lineBase = g.lineBase + drop;
+    tgResizeCommit(primary, cols, rows, g.primary.lines, g.rows, drop);
+    if (alternate != 0L) tgResizeCommit(alternate, cols, rows, g.alternate.lines, g.rows, altDrop);
+    memory::free((byte*)g.dirty);
+    tgResized(&g.primary, cols, rows, primary, drop);
+    tgResized(&g.alternate, cols, rows, alternate, altDrop);
+    g.cols = cols; g.rows = rows; g.dirty = dirty;
+    g.selection = 0L;
+    gridEpoch(g, g.epoch);
+    return 0L;
+}
+
+deRfun gridScrollBack(TermGrid* g, long delta): void {
+    if (g.alt != 0L) return;
+    long back = g.back + tgClamp(delta, -g.used, g.used);
+    back = tgClamp(back, 0L, g.used);
+    if (back != g.back) {
+        g.back = back;
+        tgDirtyAll(g);
+    }
+}
+
+deRfun tgClearSelection(TermGrid* g): void {
+    if (g.selection == 0L) return;
+    g.selection = 0L;
+    tgDirtyAll(g);
+}
+
+deRfun tgBefore(long row, long col, long otherRow, long otherCol): boolean {
+    return row < otherRow || (row == otherRow && col < otherCol);
+}
+
+deRfun gridSelect(TermGrid* g, long row, long col, long phase): void {
+    if (g.dirty == 0L) return;
+    if (phase == 0L) { tgClearSelection(g); return; }
+    if (phase < 1L || phase > 3L || (phase != 1L && g.selection != 1L)) return;
+    row = tgViewTop(g) + tgClamp(row, 0L, g.rows - 1L);
+    col = tgClamp(col, 0L, g.cols - 1L);
+    if (tgWidth(tgLogicalLine(g, row), col, g.cols) == 0L) col = col - 1L;
+    if (phase == 1L) {
+        g.anchorRow = row; g.anchorCol = col;
+    }
+    g.endRow = row; g.endCol = col;
+    g.selection = 1L;
+    if (phase == 3L) g.selection = 2L;
+    tgDirtyAll(g);
+}
+
+deRfun tgScalar(long line, long col, long cols): long {
+    if (col >= memory::load64(line + 8L)) return 0L;
+    long cell = tgCell(line, col);
+    if (col + 1L == cols && tgCellWidth(cell) == 2L) return 0L;
+    return memory::load64(cell);
+}
+
+deRfun tgUtfWrite(long dest, long scalar): long {
+    long count = 1L;
+    if (scalar >= 0x80L) count = 2L;
+    if (scalar >= 0x800L) count = 3L;
+    if (scalar >= 0x10000L) count = 4L;
+    if (dest == 0L) return count;
+    long tail = count - 1L;
+    while (tail > 0L) {
+        memory::storeOctet(128L | (scalar & 63L), dest + tail);
+        scalar = scalar >> 6L;
+        tail = tail - 1L;
+    }
+    if (count > 1L) scalar = scalar | ((255L << (8L - count)) & 255L);
+    memory::storeOctet(scalar, dest);
+    return count;
+}
+
+deRfun tgCopySelection(TermGrid* g, long dest): long {
+    if (g.selection == 0L) return 0L;
+    long firstRow = g.anchorRow; long firstCol = g.anchorCol;
+    long lastRow = g.endRow; long lastCol = g.endCol;
+    if (tgBefore(lastRow, lastCol, firstRow, firstCol)) {
+        firstRow = g.endRow; firstCol = g.endCol;
+        lastRow = g.anchorRow; lastCol = g.anchorCol;
+    }
+    long size = 0L;
+    long row = firstRow;
+    while (row <= lastRow) {
+        long line = tgLogicalLine(g, row);
+        long first = 0L; long end = g.cols - 1L;
+        if (row == firstRow) first = firstCol;
+        if (row == lastRow) end = lastCol;
+        /* Preserve literal spaces, trim only unwritten trailing cells. */
+        while (end >= first && tgWidth(line, end, g.cols) != 0L && tgScalar(line, end, g.cols) == 0L) end = end - 1L;
+        long col = first;
+        while (col <= end) {
+            long width = tgWidth(line, col, g.cols);
+            if (width == 0L) { col = col + 1L; continue; }
+            long scalar = tgScalar(line, col, g.cols);
+            if (scalar == 0L) scalar = 32L;
+            long to = 0L;
+            if (dest != 0L) to = dest + size;
+            size = size + tgUtfWrite(to, scalar);
+            col = col + width;
+        }
+        if (row < lastRow && (memory::load64(line + 16L) == 0L || memory::load64(line + 8L) != g.cols)) {
+            if (dest != 0L) memory::storeOctet(10L, dest + size);
+            size = size + 1L;
+        }
+        row = row + 1L;
+    }
+    return size;
+}
+
+deRfun gridCopy(TermGrid* g, long dest, long cap): long {
+    if (g == null || g.dirty == 0L || dest < 0L) return -22L;
+    long size = tgCopySelection(g, 0L);
+    if (dest == 0L) return size;
+    if (cap < size) return -28L;
+    if (size > 0L) tgCopySelection(g, dest);
+    return size;
+}
+
+deRfun tgPresentLine(TermGrid* g, long row, long dest): void {
+    long logical = tgViewTop(g) + row;
+    long line = tgLogicalLine(g, logical);
+    memory::store64(row, dest);
+    memory::store64(0L, dest + 8L);
+    memory::store64(g.cols, dest + 16L);
+    long out = dest + 24L;
+    long kept = tgClamp(memory::load64(line + 8L), 0L, g.cols);
+    if (kept > 0L) memory::moveBytes(out, tgCell(line, 0L), kept * 16L);
+    // Pad with the same wire cell, using block copies instead of two stores
+    // and glyph/selection checks per column on each short-line repaint.
+    long padding = g.cols - kept;
+    if (padding > 0L) {
+        long blank = out + kept * 16L;
+        memory::store64(32L, blank);
+        memory::store64((long)((ulong)GRID_DEFAULT | GRID_WIDTH), blank + 8L);
+        for (long filled = 1L; filled < padding;) {
+            long count = tgClamp(padding - filled, 1L, filled);
+            memory::moveBytes(blank + filled * 16L, blank, count * 16L);
+            filled += count;
+        }
+    }
+    for (long col = 0L; col < kept; col += 1L) {
+        long cell = out + col * 16L;
+        if (col + 1L == g.cols && tgCellWidth(cell) == 2L) {
+            memory::store64(32L, cell);
+            memory::store64((long)(((ulong)memory::load64(cell + 8L) & GRID_COLORS) | GRID_WIDTH), cell + 8L);
+        } else if (memory::load64(cell) == 0L && tgCellWidth(cell) != 0L) memory::store64(32L, cell);
+    }
+    if (g.selection == 0L) return;
+    long firstRow = g.anchorRow; long firstCol = g.anchorCol;
+    long lastRow = g.endRow; long lastCol = g.endCol;
+    if (tgBefore(lastRow, lastCol, firstRow, firstCol)) {
+        firstRow = g.endRow; firstCol = g.endCol;
+        lastRow = g.anchorRow; lastCol = g.anchorCol;
+    }
+    if (logical < firstRow || logical > lastRow) return;
+    for (long col = 0L; col < g.cols; col += 1L) {
+        long cell = out + col * 16L;
+        ulong attr = (ulong)memory::load64(cell + 8L);
+        long lead = col;
+        if ((attr >> 56UL) == 0UL) lead = col - 1L;
+        if (!tgBefore(logical, lead, firstRow, firstCol) && !tgBefore(lastRow, lastCol, logical, lead)) {
+            memory::store64((long)((attr & ~GRID_COLORS) | 0x335577ffffffUL), cell + 8L);
+        }
+    }
+}
+
+deRfun gridPresent(TermGrid* g, long dest, long cap): long {
+    if (g == null || g.dirty == 0L || cap < 0L) return -22L;
+    long first = memory::span(g.dirty, g.rows, 0L, 0L);
+    TermGridScreen* s = tgScreen(g);
+    long visible = g.visible;
+    if (!g.cursorLit || (g.alt == 0L && g.back != 0L)) visible = 0L;
+    long row = s.row; long col = s.col;
+    if (visible == 0L) { row = 0L; col = 0L; }
+    if (first == g.rows && g.sentVisible == visible && g.sentRow == row && g.sentCol == col) return 0L;
+    if (dest <= 0L) return -22L;
+    long spanBytes = 24L + g.cols * 16L;
+    if (cap < 48L || (first != g.rows && cap < 48L + spanBytes)) return -28L;
+    cap = tgClamp(cap, 48L, GRID_BATCH);
+    long size = 48L;
+    long spans = 0L;
+    long current = first;
+    while (current < g.rows && size + spanBytes <= cap) {
+        tgPresentLine(g, current, dest + size);
+        memory::storeOctet(0L, g.dirty + current);
+        current = current + 1L;
+        current = current + memory::span(g.dirty + current, g.rows - current, 0L, 0L);
+        size = size + spanBytes;
+        spans = spans + 1L;
+    }
+    memory::store64(g.epoch, dest);
+    memory::store64(visible, dest + 8L);
+    memory::store64(row, dest + 16L);
+    memory::store64(col, dest + 24L);
+    memory::store64(spans, dest + 32L);
+    memory::store64(0L, dest + 40L);
+    g.sentVisible = visible; g.sentRow = row; g.sentCol = col;
+    return size;
+}
+
+deRfun tgSave(TermGridScreen* s): void {
+    s.savedRow = s.row; s.savedCol = s.col; s.savedWrap = s.wrap; s.savedStyle = s.style;
+    s.savedOrigin = s.origin;
+}
+
+deRfun tgRestore(TermGridScreen* s): void {
+    s.row = s.savedRow; s.col = s.savedCol; s.wrap = s.savedWrap; s.style = s.savedStyle;
+    s.origin = s.savedOrigin;
+}
+
+deRfun tgSwitch(TermGrid* g, long alt, long mode): void {
+    if (g.alt == alt) return;
+    if (alt == 1L) {
+        if (mode == 1049L) {
+            tgResetScreen(&g.alternate, g.rows);
+            long row = 0L;
+            while (row < g.rows) {
+                tgClearLine(tgLine(g.alternate.lines, row), g.cols, GRID_DEFAULT);
+                row = row + 1L;
+            }
+        }
+    } else if (mode == 1047L) {
+        long row = 0L;
+        while (row < g.rows) {
+            tgClearLine(tgLine(g.alternate.lines, row), g.cols, GRID_DEFAULT);
+            row = row + 1L;
+        }
+    }
+    g.alt = alt;
+    g.cursorChange += 1L;
+    g.selection = 0L;
+    tgDirtyAll(g);
+}
+
+deRfun tgScroll(TermGrid* g, TermGridScreen* s, long top, long bottom, long count, boolean up, boolean keep): void {
+    long lines = s.lines;
+    long from = top; long to = bottom;
+    long view = tgViewTop(g);
+    if (!up) { from = bottom; to = top; }
+    while (count > 0L) {
+        long line = tgLine(lines, from);
+        long blank = line;
+        if (keep) {
+            if (tgHistoryReady(g)) {
+                blank = 0L;
+                if (g.used == g.limit) {
+                    long oldest = tgLine(g.history, g.head);
+                    if (memory::load64(oldest) >= g.cols) blank = oldest;
+                }
+                if (blank == 0L) blank = tgNewLine(null, g.cols);
+                /* When the heap fills before the configured line limit,
+                   recycle an older row and retain the newest contiguous suffix. */
+                while (blank == 0L && g.used > 0L) {
+                    long oldest = tgLine(g.history, g.head);
+                    g.head = (g.head + 1L) % g.limit;
+                    g.used = g.used - 1L;
+                    if (memory::load64(oldest) >= g.cols) blank = oldest;
+                    else memory::free((byte*)oldest);
+                }
+                if (blank != 0L) {
+                    long evicted = tgHistoryPush(g, line);
+                    if (evicted != blank) memory::free((byte*)evicted);
+                } else {
+                    blank = line;
+                }
+            }
+            g.lineBase = g.lineBase + 1L;
+            if (g.back != 0L) g.back = tgClamp(g.back + 1L, 0L, g.used);
+            if (g.selection != 0L && (g.anchorRow < tgOldest(g) || g.endRow < tgOldest(g))) tgClearSelection(g);
+        }
+        long address = lines + top * 8L;
+        long size = (bottom - top) * 8L;
+        if (up) memory::moveBytes(address, address + 8L, size);
+        else memory::moveBytes(address + 8L, address, size);
+        tgClearLine(blank, g.cols, tgColors(s.style));
+        memory::store64(blank, lines + to * 8L);
+        count = count - 1L;
+    }
+    if (keep) {
+        if (view != tgViewTop(g)) tgDirtyAll(g);
+        else tgDirtyLine(g, bottom);
+    }
+    else {
+        long base = g.lineBase;
+        if (g.alt != 0L) base = 0L;
+        if (g.selection != 0L && !(g.anchorRow < base + top && g.endRow < base + top) &&
+            !(g.anchorRow > base + bottom && g.endRow > base + bottom)) tgClearSelection(g);
+        while (top <= bottom) {
+            tgDirtyLine(g, top);
+            top = top + 1L;
+        }
+    }
+}
+
+deRfun tgIndex(TermGrid* g, TermGridScreen* s, boolean reverse): void {
+    s.wrap = 0L;
+    if (reverse) {
+        if (s.row == s.top) tgScroll(g, s, s.top, s.bottom, 1L, false, false);
+        else s.row = tgClamp(s.row - 1L, 0L, g.rows - 1L);
+    } else if (s.row == s.bottom) {
+        tgScroll(g, s, s.top, s.bottom, 1L, true, g.alt == 0L && s.top == 0L && s.bottom == g.rows - 1L);
+    } else s.row = tgClamp(s.row + 1L, 0L, g.rows - 1L);
+}
+
+deRfun tgErase(TermGrid* g, TermGridScreen* s, long row, long first, long end): void {
+    if (end <= first) return;
+    long line = tgLine(s.lines, row);
+    if (tgCellWidth(tgCell(line, first)) == 0L) first = first - 1L;
+    if (end < g.cols && tgCellWidth(tgCell(line, end)) == 0L) end = end + 1L;
+    tgBlank(line, first, end, tgColors(s.style));
+    if (end == g.cols) memory::store64(0L, line + 16L);
+    tgDirtyLine(g, row);
+}
+
+deRfun tgEraseDisplay(TermGrid* g, TermGridScreen* s, long mode): void {
+    if (mode == 3L) {
+        if (g.alt == 0L) {
+            tgDiscardHistory(g);
+            tgClearSelection(g);
+            tgDirtyAll(g);
+        }
+        return;
+    }
+    long row = 0L; long end = g.rows;
+    if (mode == 0L) row = s.row;
+    if (mode == 1L) end = s.row + 1L;
+    if (mode < 0L || mode > 2L) return;
+    while (row < end) {
+        long firstCol = 0L; long endCol = g.cols;
+        if (row == s.row && mode == 0L) firstCol = s.col;
+        if (row == s.row && mode == 1L) endCol = s.col + 1L;
+        tgErase(g, s, row, firstCol, endCol);
+        row = row + 1L;
+    }
+}
+
+deRfun tgShiftCells(TermGrid* g, TermGridScreen* s, long count, boolean insert): void {
+    long line = tgLine(s.lines, s.row);
+    long right = g.cols - count;
+    if (tgCellWidth(tgCell(line, s.col)) == 0L) tgErase(g, s, s.row, s.col, s.col + 1L);
+    if (insert) {
+        if (right > s.col && tgCellWidth(tgCell(line, right)) == 0L) {
+            tgErase(g, s, s.row, right, right + 1L);
+        }
+        memory::moveBytes(tgCell(line, s.col + count), tgCell(line, s.col), (right - s.col) * 16L);
+        tgBlank(line, s.col, s.col + count, tgColors(s.style));
+    } else {
+        long start = s.col + count;
+        if (start < g.cols && tgCellWidth(tgCell(line, start)) == 0L) {
+            tgErase(g, s, s.row, start, start + 1L);
+        }
+        memory::moveBytes(tgCell(line, s.col), tgCell(line, start), (right - s.col) * 16L);
+        tgBlank(line, right, g.cols, tgColors(s.style));
+    }
+    memory::store64(0L, line + 16L);
+    tgDirtyLine(g, s.row);
+}
+
+deRfun tgCharWidth(long ch): long {
+    if (ch < 0x300L) return 1L;
+    if ((ch >= 0x300L && ch <= 0x36fL) || (ch >= 0x1ab0L && ch <= 0x1affL) ||
+        (ch >= 0x1dc0L && ch <= 0x1dffL) || (ch >= 0x200bL && ch <= 0x200fL) ||
+        (ch >= 0x20d0L && ch <= 0x20ffL) || (ch >= 0xfe00L && ch <= 0xfe0fL) ||
+        (ch >= 0xfe20L && ch <= 0xfe2fL) || ch == 0xfeffL ||
+        (ch >= 0xe0100L && ch <= 0xe01efL)) return 0L;
+    if ((ch >= 0x1100L && ch <= 0x115fL) || ch == 0x2329L || ch == 0x232aL ||
+        (ch >= 0x2e80L && ch <= 0xa4cfL && ch != 0x303fL) ||
+        (ch >= 0xac00L && ch <= 0xd7a3L) || (ch >= 0xf900L && ch <= 0xfaffL) ||
+        (ch >= 0xfe10L && ch <= 0xfe19L) || (ch >= 0xfe30L && ch <= 0xfe6fL) ||
+        (ch >= 0xff01L && ch <= 0xff60L) || (ch >= 0xffe0L && ch <= 0xffe6L) ||
+        (ch >= 0x1f300L && ch <= 0x1faffL) || (ch >= 0x20000L && ch <= 0x3fffdL)) return 2L;
+    return 1L;
+}
+
+deRfun tgPut(TermGrid* g, long scalar): void {
+    long width = tgCharWidth(scalar);
+    if (width == 0L) return;
+    TermGridScreen* s = tgScreen(g);
+    if (width > g.cols || (width == 2L && s.col == g.cols - 1L && g.autoWrap == 0L)) {
+        width = 1L; scalar = 0xfffdL;
+    }
+    if ((s.wrap != 0L && g.autoWrap != 0L) || (width == 2L && s.col == g.cols - 1L)) {
+        long previous = tgLine(s.lines, s.row);
+        /* If a wide glyph does not fit, leave the last column blank. */
+        if (s.wrap == 0L) tgErase(g, s, s.row, s.col, g.cols);
+        memory::store64(1L, previous + 16L);
+        s.col = 0L;
+        tgIndex(g, s, false);
+    }
+    long line = tgLine(s.lines, s.row);
+    long col = s.col;
+    long cell = tgCell(line, col);
+    long stop = col + width;
+    /* Repair only wide glyphs straddling an overwritten range. */
+    if (tgCellWidth(cell) == 0L) tgBlank(line, col - 1L, col, tgColors(s.style));
+    if (stop < g.cols && tgCellWidth(tgCell(line, stop)) == 0L) {
+        tgBlank(line, stop, stop + 1L, tgColors(s.style));
+    }
+    long colors = tgColors(s.style);
+    memory::store64(scalar, cell);
+    memory::store64((long)((ulong)colors | ((ulong)width << 56UL)), cell + 8L);
+    if (width == 2L) {
+        memory::store64(0L, cell + 16L);
+        memory::store64(colors, cell + 24L);
+    }
+    if (stop == g.cols) {
+        s.col = stop - 1L;
+        s.wrap = g.autoWrap;
+        memory::store64(0L, line + 16L);
+    } else s.col = stop;
+    tgDirtyLine(g, s.row);
+}
+
+deRfun tgPalette(long n): long {
+    if (n < 8L) {
+        long level = 205L;
+        if (n == 7L) level = 229L;
+        return ((n & 1L) * level << 16L) | ((n & 2L) * level << 7L) | ((n & 4L) * level >> 2L);
+    }
+    if (n == 8L) return 0x7f7f7fL;
+    if (n < 16L) return ((n & 1L) * 255L << 16L) | ((n & 2L) * 255L << 7L) | ((n & 4L) * 255L >> 2L);
+    if (n >= 232L) return (8L + (n - 232L) * 10L) * 0x010101L;
+    n = n - 16L;
+    long r = n / 36L; long g = (n / 6L) % 6L; long b = n % 6L;
+    if (r != 0L) r = 55L + r * 40L;
+    if (g != 0L) g = 55L + g * 40L;
+    if (b != 0L) b = 55L + b * 40L;
+    return (r << 16L) | (g << 8L) | b;
+}
+
+deRfun tgSgr(TermGridScreen* s, long params, long count): void {
+    long i = 0L;
+    ulong style = (ulong)s.style;
+    while (i < count) {
+        long n = memory::load64(params + i * 8L);
+        long color = -1L;
+        long shift = 0L;
+        if (n <= 0L) style = (ulong)GRID_DEFAULT;
+        else if (n == 7L) style = style | GRID_INVERSE;
+        else if (n == 27L) style = style & ~GRID_INVERSE;
+        else if (n == 39L) color = GRID_DEFAULT;
+        else if (n == 49L) { color = 0L; shift = 24L; }
+        else if (n >= 30L && n <= 37L) color = tgPalette(n - 30L);
+        else if (n >= 40L && n <= 47L) { color = tgPalette(n - 40L); shift = 24L; }
+        else if (n >= 90L && n <= 97L) color = tgPalette(n - 82L);
+        else if (n >= 100L && n <= 107L) { color = tgPalette(n - 92L); shift = 24L; }
+        else if (n == 38L || n == 48L || n == 58L) {
+            if (n == 48L) shift = 24L;
+            i = i + 1L;
+            if (i == count) break;
+            long kind = memory::load64(params + i * 8L);
+            if (kind == 5L) {
+                i = i + 1L;
+                if (i == count) break;
+                long index = memory::load64(params + i * 8L);
+                if (index >= 0L && index <= 255L) color = tgPalette(index);
+            } else if (kind == 2L) {
+                if (i + 3L >= count) break;
+                long r = memory::load64(params + (i + 1L) * 8L);
+                long g = memory::load64(params + (i + 2L) * 8L);
+                long b = memory::load64(params + (i + 3L) * 8L);
+                if (r >= 0L && r <= 255L && g >= 0L && g <= 255L && b >= 0L && b <= 255L) color = (r << 16L) | (g << 8L) | b;
+                i = i + 3L;
+            } else break;
+            if (n == 58L) color = -1L;
+        }
+        if (color >= 0L) style = (style & ~(GRID_RGB << (ulong)shift)) | ((ulong)color << (ulong)shift);
+        i = i + 1L;
+    }
+    s.style = (long)style;
+}
+
+deRfun tgNotify(TermGrid* g, long frame): void {
+    fn(long,long):long callback = g.control;
+    if (callback != null) callback(frame, g.length);
+}
+
+deRfun tgModes(TermGrid* g, long frame, long params, long count, long set): long {
+    long i = 0L;
+    if (set != 0L && g.alternate.lines == 0L) {
+        while (i < count) {
+            long mode = memory::load64(params + i * 8L);
+            if (mode == 47L || mode == 1047L || mode == 1049L) {
+                g.alternate.lines = tgNewLines(g, g.cols, g.rows);
+                if (g.alternate.lines == 0L) return -12L;
+                break;
+            }
+            i = i + 1L;
+        }
+        i = 0L;
+    }
+    boolean notify = false;
+    while (i < count) {
+        long n = memory::load64(params + i * 8L);
+        TermGridScreen* s = tgScreen(g);
+        if (n == 6L) {
+            s.origin = set;
+            s.row = 0L;
+            if (set != 0L) s.row = s.top;
+            s.col = 0L; s.wrap = 0L;
+        } else if (n == 7L) {
+            g.autoWrap = set;
+            if (set == 0L) s.wrap = 0L;
+        } else if (n == 12L) {
+            if (g.blink != set) g.cursorChange += 1L;
+            g.blink = set;
+        } else if (n == 25L) {
+            if (g.visible != set) g.cursorChange += 1L;
+            g.visible = set;
+        }
+        else if (n == 47L || n == 1047L || n == 1049L) tgSwitch(g, set, n);
+        else if (n == 1048L) {
+            if (set == 1L) tgSave(s);
+            else tgRestore(s);
+        } else if (n == 2004L) notify = true;
+        i = i + 1L;
+    }
+    if (notify) tgNotify(g, frame);
+    return 0L;
+}
+
+deRfun tgCsi(TermGrid* g, long final): long {
+    long frame = (long)&g.frame[0];
+    long cursor = 2L;
+    long prefix = memory::loadOctet(frame + cursor);
+    if (prefix >= 60L && prefix <= 63L) cursor = cursor + 1L;
+    else prefix = 0L;
+    array[long, 32] values;
+    long params = (long)&values[0];
+    long count = 1L;
+    long value = -1L;
+    while (cursor < g.length - 1L) {
+        long ch = memory::loadOctet(frame + cursor);
+        if (ch >= 48L && ch <= 57L) {
+            if (value < 0L) value = 0L;
+            value = tgClamp(value * 10L + ch - 48L, 0L, 1000000L);
+        } else if (ch == 59L && count < 32L) {
+            memory::store64(value, params + (count - 1L) * 8L);
+            count = count + 1L;
+            value = -1L;
+        } else return 0L;
+        cursor = cursor + 1L;
+    }
+    memory::store64(value, params + (count - 1L) * 8L);
+    if (prefix != 0L) {
+        if (final == 117L) tgNotify(g, frame);
+        if (prefix == 63L && (final == 104L || final == 108L)) {
+            return tgModes(g, frame, params, count, final == 104L ? 1L : 0L);
+        }
+        return 0L;
+    }
+    TermGridScreen* s = tgScreen(g);
+    long p = memory::load64(params);
+    long n = p;
+    if (n < 1L) n = 1L;
+    long q = -1L;
+    if (count > 1L) q = memory::load64(params + 8L);
+    long top = 0L; long bottom = g.rows - 1L;
+    if (s.origin != 0L) { top = s.top; bottom = s.bottom; }
+    if (final == 109L) tgSgr(s, params, count);
+    else if (final == 115L) tgSave(s);
+    else if (final == 117L) tgRestore(s);
+    else if (final == 65L || final == 70L) {
+        if (s.row >= s.top) top = s.top;
+        s.row = tgClamp(s.row - n, top, bottom);
+        if (final == 70L) s.col = 0L;
+        s.wrap = 0L;
+    } else if (final == 66L || final == 69L || final == 101L) {
+        if (s.row <= s.bottom) bottom = s.bottom;
+        s.row = tgClamp(s.row + n, top, bottom);
+        if (final == 69L) s.col = 0L;
+        s.wrap = 0L;
+    } else if (final == 67L || final == 97L || final == 68L) {
+        if (final == 68L) n = -n;
+        s.col = tgClamp(s.col + n, 0L, g.cols - 1L);
+        s.wrap = 0L;
+    } else if (final == 71L || final == 96L) {
+        s.col = tgClamp(n - 1L, 0L, g.cols - 1L); s.wrap = 0L;
+    } else if (final == 72L || final == 102L || final == 100L) {
+        s.row = tgClamp(top + n - 1L, top, bottom);
+        if (final != 100L) s.col = tgClamp(q - 1L, 0L, g.cols - 1L);
+        s.wrap = 0L;
+    } else if (final == 74L) {
+        tgEraseDisplay(g, s, tgClamp(p, 0L, 1000000L));
+        s.wrap = 0L;
+    } else if (final == 75L) {
+        if (p <= 0L) tgErase(g, s, s.row, s.col, g.cols);
+        else if (p == 1L) tgErase(g, s, s.row, 0L, s.col + 1L);
+        else if (p == 2L) tgErase(g, s, s.row, 0L, g.cols);
+        s.wrap = 0L;
+    } else if (final == 88L) {
+        tgErase(g, s, s.row, s.col, tgClamp(s.col + n, 0L, g.cols));
+        s.wrap = 0L;
+    } else if (final == 64L || final == 80L) {
+        tgShiftCells(g, s, tgClamp(n, 1L, g.cols - s.col), final == 64L);
+        s.wrap = 0L;
+    } else if (final == 76L || final == 77L) {
+        if (s.row >= s.top && s.row <= s.bottom) {
+            tgScroll(g, s, s.row, s.bottom, tgClamp(n, 1L, s.bottom - s.row + 1L), final == 77L, false);
+            s.wrap = 0L;
+        }
+    } else if (final == 83L || final == 84L) {
+        tgScroll(g, s, s.top, s.bottom, tgClamp(n, 1L, s.bottom - s.top + 1L), final == 83L,
+            final == 83L && g.alt == 0L && s.top == 0L && s.bottom == g.rows - 1L);
+        s.wrap = 0L;
+    } else if (final == 114L) {
+        if (q < 1L) q = g.rows;
+        if (n <= g.rows && q <= g.rows && (n < q || g.rows == 1L)) {
+            s.top = n - 1L; s.bottom = q - 1L;
+            s.row = 0L;
+            if (s.origin != 0L) s.row = s.top;
+            s.col = 0L; s.wrap = 0L;
+        }
+    }
+    return 0L;
+}
+
+deRfun tgC0(TermGrid* g, long ch): void {
+    TermGridScreen* s = tgScreen(g);
+    if (ch == 8L) { s.col = tgClamp(s.col - 1L, 0L, g.cols - 1L); s.wrap = 0L; }
+    else if (ch == 9L) { s.col = tgClamp((s.col / 8L + 1L) * 8L, 0L, g.cols - 1L); s.wrap = 0L; }
+    else if (ch >= 10L && ch <= 12L) tgIndex(g, s, false);
+    else if (ch == 13L) { s.col = 0L; s.wrap = 0L; }
+}
+
+deRfun tgReset(TermGrid* g): void {
+    g.alt = 0L; g.visible = 1L; g.autoWrap = 1L;
+    g.blink = 1L; g.cursorChange += 1L;
+    g.selection = 0L; g.lineBase = 0L;
+    tgDiscardHistory(g);
+    tgResetScreen(&g.primary, g.rows);
+    tgResetScreen(&g.alternate, g.rows);
+    long row = 0L;
+    while (row < g.rows) {
+        tgClearLine(tgLine(g.primary.lines, row), g.cols, GRID_DEFAULT);
+        if (g.alternate.lines != 0L) tgClearLine(tgLine(g.alternate.lines, row), g.cols, GRID_DEFAULT);
+        row = row + 1L;
+    }
+    tgDirtyAll(g);
+}
+
+/* Parser states live across calls. Control strings are bounded; overflow
+   discards through the terminator, never spilling payload into the screen. */
+const long TG_GROUND = 0L;
+const long TG_ESC = 1L;
+const long TG_ESC_INTERMEDIATE = 2L;
+const long TG_CSI = 3L;
+const long TG_CSI_IGNORE = 4L;
+const long TG_OSC = 5L;
+const long TG_STRING = 6L;
+const long TG_OSC_ESC = 7L;
+const long TG_STRING_ESC = 8L;
+
+deRfun tgAsciiMatch(long address, string expected): boolean {
+    long i = 0L;
+    while (i < (long)length(expected)) {
+        if (memory::loadOctet(address + i) != (long)expected[i]) return false;
+        i = i + 1L;
+    }
+    return true;
+}
+
+deRfun tgOscNotify(TermGrid* g, long terminatorBytes): void {
+    const string blink = "1337;CursorBlink=";
+    long frame = (long)&g.frame[0];
+    long offset = 2L + (long)length(blink);
+    if (g.length > offset + terminatorBytes && tgAsciiMatch(frame + 2L, blink)) {
+        gridBlinkInterval(g, frame + offset, g.length - terminatorBytes - offset);
+        return;
+    }
+    const string prefix = "1337;TextInput=";
+    long valueOffset = 2L + (long)length(prefix);
+    long valueBytes = g.length - terminatorBytes - valueOffset;
+    if (valueBytes != 3L && valueBytes != 4L && valueBytes != 6L && valueBytes != 10L && valueBytes != 12L) return;
+    if (!tgAsciiMatch(frame + 2L, prefix)) return;
+    long value = frame + valueOffset;
+    if ((valueBytes == 3L && tgAsciiMatch(value, "off")) ||
+        (valueBytes == 4L && tgAsciiMatch(value, "text")) ||
+        (valueBytes == 6L && tgAsciiMatch(value, "secret")) ||
+        (valueBytes == 10L && tgAsciiMatch(value, "text-paste")) ||
+        (valueBytes == 12L && tgAsciiMatch(value, "secret-paste"))) tgNotify(g, frame);
+}
+
+deRfun tgStringByte(TermGrid* g, long ch): void {
+    boolean osc = g.parser == TG_OSC || g.parser == TG_OSC_ESC;
+    boolean st = g.parser >= TG_OSC_ESC && ch == 92L;
+    if (osc && g.length != 0L) {
+        if (g.length == 128L) g.length = 0L;
+        else {
+            g.frame[g.length] = (byte)ch;
+            g.length = g.length + 1L;
+        }
+    }
+    if (st || (osc && ch == 7L)) {
+        g.parser = TG_GROUND;
+        if (osc) tgOscNotify(g, st ? 2L : 1L);
+    } else if (osc) g.parser = ch == 27L ? TG_OSC_ESC : TG_OSC;
+    else g.parser = ch == 27L ? TG_STRING_ESC : TG_STRING;
+}
+
+deRfun tgEscape(TermGrid* g, long ch): void {
+    g.parser = TG_GROUND;
+    if (ch == 91L) {
+        g.frame[0] = (byte)27L; g.frame[1] = (byte)91L;
+        g.length = 2L;
+        g.parser = TG_CSI;
+    } else if (ch == 93L) {
+        g.frame[0] = (byte)27L; g.frame[1] = (byte)93L;
+        g.length = 2L;
+        g.parser = TG_OSC;
+    }
+    else if (ch == 80L || ch == 88L || ch == 94L || ch == 95L) g.parser = TG_STRING;
+    else if (ch >= 32L && ch <= 47L) g.parser = TG_ESC_INTERMEDIATE;
+    else {
+        TermGridScreen* s = tgScreen(g);
+        if (ch == 55L) tgSave(s);
+        else if (ch == 56L) tgRestore(s);
+        else if (ch == 68L || ch == 69L || ch == 77L) {
+            if (ch == 69L) s.col = 0L;
+            tgIndex(g, s, ch == 77L);
+        } else if (ch == 99L) tgReset(g);
+    }
+}
+
+deRfun tgStartUtf(TermGrid* g, long ch): void {
+    if (ch < 194L || ch > 244L) { tgPut(g, 0xfffdL); return; }
+    g.utfLow = 128L; g.utfHigh = 191L;
+    g.utfNeed = 1L; g.utfCode = ch & 31L;
+    if (ch >= 224L) { g.utfNeed = 2L; g.utfCode = ch & 15L; }
+    if (ch >= 240L) { g.utfNeed = 3L; g.utfCode = ch & 7L; }
+    if (ch == 224L) g.utfLow = 160L;
+    if (ch == 237L) g.utfHigh = 159L;
+    if (ch == 240L) g.utfLow = 144L;
+    if (ch == 244L) g.utfHigh = 143L;
+}
+
+deRfun tgFeedByte(TermGrid* g, long ch): long {
+    if (g.utfNeed != 0L) {
+        if (ch >= g.utfLow && ch <= g.utfHigh) {
+            g.utfCode = (g.utfCode << 6L) | (ch & 63L);
+            g.utfNeed = g.utfNeed - 1L;
+            g.utfLow = 128L; g.utfHigh = 191L;
+            if (g.utfNeed == 0L && (g.utfCode < 128L || g.utfCode >= 160L)) tgPut(g, g.utfCode);
+            return 0L;
+        }
+        g.utfNeed = 0L;
+        tgPut(g, 0xfffdL);
+    }
+    if (ch == 24L || ch == 26L) { g.parser = TG_GROUND; return 0L; }
+    if (g.parser >= TG_OSC) {
+        tgStringByte(g, ch);
+        return 0L;
+    }
+    if (ch == 27L) { g.parser = TG_ESC; return 0L; }
+    if (ch < 32L) { tgC0(g, ch); return 0L; }
+    if (ch == 127L) return 0L;
+    if (g.parser == TG_GROUND) {
+        if (ch < 128L) tgPut(g, ch);
+        else tgStartUtf(g, ch);
+    } else if (g.parser == TG_ESC) tgEscape(g, ch);
+    else if (g.parser == TG_ESC_INTERMEDIATE) {
+        if (ch >= 48L) g.parser = TG_GROUND;
+    } else {
+        boolean final = ch >= 64L && ch <= 126L;
+        if (g.parser == TG_CSI && g.length < 128L && ch < 128L) {
+            g.frame[g.length] = (byte)ch;
+            g.length = g.length + 1L;
+            if (final) {
+                long status = tgCsi(g, ch);
+                /* ENOMEM on alt allocation leaves the final byte retryable. */
+                if (status < 0L) { g.length = g.length - 1L; return status; }
+                g.parser = TG_GROUND;
+            }
+        } else g.parser = final ? TG_GROUND : TG_CSI_IGNORE;
+    }
+    return 0L;
+}
+
+deRfun gridFeed(TermGrid* g, long bytes, long count): long {
+    if (g == null || g.dirty == 0L || count < 0L || bytes < 0L || (count > 0L && bytes == 0L)) return -22L;
+    long i = 0L;
+    TermGridScreen* screen = tgScreen(g);
+    long row = screen.row; long col = screen.col;
+    long change = g.cursorChange;
+    while (i < count) {
+        long status = tgFeedByte(g, memory::loadOctet(bytes + i) & 255L);
+        if (g.cursorChange == change && (screen.row != row || screen.col != col)) g.cursorChange += 1L;
+        if (status < 0L) return i > 0L ? i : status;
+        i = i + 1L;
+    }
+    return i;
+}

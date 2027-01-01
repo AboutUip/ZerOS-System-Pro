@@ -1,5 +1,2 @@
-/* 测试用接口。不链进默认内核。 */
 deRfun affinitySelfTest(long pid): long;
-deRfun affinityProcessWindowTest(): long;
-deRfun affinityUserSpawn(long core): long;
 deRfun affinityRecordGet(long index): long;

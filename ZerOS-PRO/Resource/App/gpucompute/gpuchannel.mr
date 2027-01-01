@@ -1,0 +1,11 @@
+/* ZGP2 client for the authorized GPU device channel. */
+namespace gpuchannel {
+deRfun open(): long;
+/* Resource IDs and fences are nonzero unsigned wire words. */
+deRfun buffer(long fd, long bytes, long* id): long;
+deRfun surface(long fd, long width, long height, long* id): long;
+deRfun upload(long fd, long resource, long offset, long data, long bytes): long;
+deRfun download(long fd, long resource, long offset, long data, long bytes): long;
+deRfun batch(long fd, long commands, long bytes, long* fence): long;
+deRfun wait(long fd, long fence): long;
+}

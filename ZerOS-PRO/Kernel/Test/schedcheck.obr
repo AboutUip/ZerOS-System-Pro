@@ -1,0 +1,53 @@
+import probe;
+import dispatch;
+import affinity;
+import cpu;
+import proc;
+import sched;
+import bench;
+import bootcheck;
+import swqprodtest;
+import sldstress;
+import trap;
+import kabi;
+
+deRfun main(): int {
+  long sq = probeStart();
+  if (sq == 0L || trapInit() != 0L) { return 1; }
+  long pid = procCurrentPid();
+  long tid = threadPrimary(pid);
+  dispatchResetStats();
+  long limit = dispatchStat(5L);
+  if (limit < 2L || limit > 64L || dispatchStat(6L) != -22L) { return 2; }
+  dispatchNoteBatch(0L); dispatchNoteBatch(1L); dispatchNoteBatch(2L); dispatchNoteBatch(limit);
+  if (dispatchStat(0L) != 3L || dispatchStat(1L) != limit + 3L || dispatchStat(2L) != 2L
+      || dispatchStat(3L) != limit || dispatchStat(4L) != 1L) { return 3; }
+  dispatchResetStats();
+  for (long i = 0L; i < 5L; i++) { if (dispatchStat(i) != 0L) { return 4; } }
+  if (schedPreemptDisable(tid) != 1L || schedPreemptDisable(tid) != 2L) { return 5; }
+  if (schedNeedResched(tid) != 0L || schedPreemptEnable(tid) != 0L || waitqWait(0L, tid, waitqSeq(0L)) != -22L) { return 6; }
+  if (schedPreemptEnable(tid) != 1L || schedPreemptCount(tid) != 0L) { return 7; }
+  long core = cpuCurrent();
+  if (cpuTopHalfEnter(core, 5L) != 0L || cpuTopHalfEnter(core, 6L) != 0L || cpuIrqNest(core) != 2L) { return 8; }
+  if (waitqSleep(0L, tid, 1L, waitqSeq(0L)) != -22L || cpuTopHalfLeave(core, 6L) != 0L) { return 9; }
+  if (waitqWait(0L, tid, waitqSeq(0L)) != -22L || cpuTopHalfLeave(core, 5L) != 0L || cpuIrqNest(core) != 0L) { return 10; }
+  if (waitqWait(0L, tid, waitqSeq(0L)) != 0L || waitqWake(0L, 1L) != 1L || waitqWoken(0L, tid) != 1L) { return 11; }
+  if (affinitySelfTest(pid) != 0L) { return (int)(262143L - affinityRecordGet(1L)); }
+  long queues = swqProdRun(8L);
+  if (queues != 0L) { return (int)(400L - queues); }
+  long locks = sldStressRun(2L);
+  if (locks != 0L) { return (int)(500L - locks); }
+  long limits = benchGate(10L);
+  if (limits != 0L) { return (int)(100L - limits); }
+  long pipes = benchGate(8L);
+  if (pipes != 0L) { return (int)(200L - pipes); }
+  long scheduled = benchGate(27L);
+  if (scheduled != 0L) { return (int)(600L - scheduled); }
+  long woken = benchGate(29L);
+  if (woken != 0L) { return (int)(700L - woken); }
+  if (procSetCurrent(1L) != 0L) { return 12; }
+  long boot = bootCheck(trapInit());
+  if (boot != 0L) { return (int)(300L - boot); }
+  kabiFree(sq, 512L);
+  return 0;
+}

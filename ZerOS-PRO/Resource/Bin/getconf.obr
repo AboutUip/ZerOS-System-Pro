@@ -2,7 +2,7 @@
    形式是 getconf [-a] [-v] [-h] [--help] [--] [name]。
    一项一个参数。短旗标不粘成 -av。不认 --name=value。值不是粘在旗标上的。
    下标 0 是程序名。选项只在第一个操作数之前。单独一项 -- 之后都是操作数。
-   数值经系统调用 95 向内核读取，不在命令里另写一份上限：
+   数值通过系统配置查询读取，不在命令里另写一份上限：
    ARG_MAX/LINE_MAX/NAME_MAX/OPEN_MAX/PATH_MAX，以及 _NPROCESSORS_ONLN、PAGESIZE、CLK_TCK。
    -a 按字母序每行一个名字，不带数值。-v 接受，不改变输出，也不另收规格名。
    不认识的名字写 getconf: 名字: unknown variable，退出 1。
@@ -13,11 +13,10 @@
 #DYN
 import obr.env.args;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys;
-import obr.sys.print;
+import obr.abi.core;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.text.num;
-import obr.text.text;
 
 deRfun argAt(array[string] args, long index): string {
   try {
@@ -38,31 +37,18 @@ deRfun isOpt(string item): int {
   return 1;
 }
 
-deRfun err(long home, string text): void {
-  int n = length(text);
-  int at = 0;
-  while (at < n) {
-    int take = n - at;
-    if (take > 256) {
-      take = 256;
-    }
-    string part = text.sub(at, take);
-    long room = obr::text::span(part);
-    if (room > 0L && obr::text::encode(obr::proc::bytes(home), room, part) == room) {
-      obr::proc::write(home, 2L, 0L, room);
-    }
-    at = at + take;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: getconf [-a] [-v] [-h] [--help] [--] [name]\n");
+deRfun usage(): void {
+  obr::stdout::text("usage: getconf [-a] [-v] [-h] [--help] [--] [name]\n");
 }
 
 deRfun lookup(string name, long* value): int {
@@ -87,7 +73,7 @@ deRfun lookup(string name, long* value): int {
   if (selector < 0L) {
     return 0;
   }
-  long got = obr::sys::sysconf(selector);
+  long got = obr::abi::sysconf(selector);
   if (got < 0L) {
     return 0;
   }
@@ -96,7 +82,6 @@ deRfun lookup(string name, long* value): int {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -113,8 +98,8 @@ deRfun main(array[string] args): int {
       break;
     }
     if (item == "-h" || item == "--help") {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     }
     if (item == "-a") {
       all = 1;
@@ -122,8 +107,8 @@ deRfun main(array[string] args): int {
     } else if (item == "-v") {
       index = index + 1;
     } else {
-      err(home, "getconf: invalid option\n");
-      return stop(home, 1L);
+      err("getconf: invalid option\n");
+      return stop(1L);
     }
   }
   while (index < count) {
@@ -131,24 +116,24 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (all == 1) {
-    obr::print::text(home, "ARG_MAX\nCLK_TCK\nLINE_MAX\nNAME_MAX\nNPROCESSORS_ONLN\nOPEN_MAX\nPAGESIZE\nPAGE_SIZE\nPATH_MAX\n_NPROCESSORS_ONLN\n");
-    return stop(home, 0L);
+    obr::stdout::text("ARG_MAX\nCLK_TCK\nLINE_MAX\nNAME_MAX\nNPROCESSORS_ONLN\nOPEN_MAX\nPAGESIZE\nPAGE_SIZE\nPATH_MAX\n_NPROCESSORS_ONLN\n");
+    return stop(0L);
   }
   int n = length(names);
   if (n < 1) {
-    err(home, "getconf: missing operand\n");
-    return stop(home, 1L);
+    err("getconf: missing operand\n");
+    return stop(1L);
   }
   if (n > 1) {
-    err(home, "getconf: too many operands\n");
-    return stop(home, 1L);
+    err("getconf: too many operands\n");
+    return stop(1L);
   }
   long value = 0L;
   string name = names[0];
   if (lookup(name, &value) == 0) {
-    err(home, "getconf: " + name + ": unknown variable\n");
-    return stop(home, 1L);
+    err("getconf: " + name + ": unknown variable\n");
+    return stop(1L);
   }
-  obr::print::text(home, obr::num::text(value) + "\n");
-  return stop(home, 0L);
+  obr::stdout::text(obr::num::text(value) + "\n");
+  return stop(0L);
 }

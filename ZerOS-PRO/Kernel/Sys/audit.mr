@@ -5,5 +5,7 @@ deRfun auditInit(): long;
 deRfun auditCount(): long;
 deRfun auditOverwritten(): long;
 deRfun auditAppend(long pid, long kind, long arg0, long arg1, long result): long;
-/* 记录写到 address*8 起的 6 个字：seq/pid/kind/arg0/arg1/result。 */
+/* 从字节地址 address 起写 6 个字：seq/pid/kind/arg0/arg1/result。 */
 deRfun auditRead(long index, long address): long;
+/* Sanitized 107 view: count and seven words; -1 selects count only. */
+deRfun auditAccounting(long index, long address): long;

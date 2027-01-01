@@ -1,7 +1,7 @@
 /**
  * 客程序连续两次读单调纳秒。
  * 用 esbuild 打一份临时脚本，映像用已经编好的 obrc.exe 编译。
- * 跑完删掉脚本和映像。记录留在 dev/Debug/clk-drv-20261210/。
+ * 诊断输出写入独立临时目录。
  * 不占用 5173 或 5181。不把驱动阶段记成已经做完。
  */
 
@@ -16,9 +16,10 @@ const esbuild = require("../../../../Toolchain/node_modules/esbuild/lib/main.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
-const outDir = path.join(repo, "dev", "Debug", "clk-drv-20261210");
+import os from "node:os";
+const outDir = fs.mkdtempSync(path.join(process.env.ZEROS_TEST_TMP || os.tmpdir(), "ClkMmioCheck-"));
 const bundlePath = path.join(outDir, "clk-mmio-check.bundle.mjs");
-const imagePath = path.join(outDir, "clk-read.znb");
+const imagePath = path.join(outDir, "clk-read.zbin");
 const logPath = path.join(outDir, "clk-mmio-check.log");
 const jsonPath = path.join(outDir, "clk-mmio-check.json");
 const guestPath = path.join(repo, "ZerOS-PRO", "Hardware", "Clock", "Test", "ClkRead.obr");
@@ -70,7 +71,7 @@ let report = null;
 let failed = null;
 try {
   const header = fs.readFileSync(headerPath, "utf8");
-  if (!header.includes("BarBase = 30098849792L") || !header.includes("CountLo = 32") || !header.includes("CountHi = 36")) {
+  if (!header.includes("BarBase = 9663741952L") || !header.includes("CountLo = 32") || !header.includes("CountHi = 36")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkMmioCheck] driver window is missing");
   }
   const driver = fs.readFileSync(driverPath, "utf8");
@@ -82,14 +83,11 @@ try {
     throw new Error("[ZerOS.Hardware.Cpu.ClkMmioCheck] guest read is missing");
   }
   execFileSync(
-    path.join(repo, "Compiler", "ObrCompiler", "obrc.exe"),
+    process.env.OBRC || path.join(repo, "Compiler", "ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc"),
     [
       guestPath,
       driverPath,
-      "-version",
-      "2",
-      "-slot",
-      "0",
+      "--freestanding",
       "-I",
       path.join(repo, "Compiler", "ObrCompiler", "lib"),
       "-I",
@@ -104,7 +102,7 @@ try {
   const image = fs.readFileSync(imagePath);
   const loaded = await import(pathToFileURL(bundlePath).href);
   report = await loaded.ZerOS.Hardware.Cpu.runClkMmioCheck(image);
-  if (report.complete !== false || report.ordered !== true || report.rax !== 0 || report.reads !== 8) {
+  if (report.complete !== false || report.ordered !== true || report.r0 !== 0 || report.reads !== 8) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkMmioCheck] monotonic reads did not stay ordered");
   }
 } catch (error) {
@@ -113,14 +111,13 @@ try {
   fs.rmSync(bundlePath, { force: true });
   fs.rmSync(imagePath, { force: true });
   fs.rmSync(`${imagePath}.debug`, { force: true });
-  fs.rmSync(`${imagePath}.zap`, { force: true });
 }
 
 const record = {
   device: "clock",
   driverPhase: "open",
   complete: false,
-  passed: failed === null && report !== null && report.ordered === true && report.pageExcluded === true && report.trngSeparated === true && report.reads === 8 && report.rax === 0,
+  passed: failed === null && report !== null && report.ordered === true && report.pageExcluded === true && report.trngSeparated === true && report.reads === 8 && report.r0 === 0,
   note: "guest read monotonic nanoseconds twice; driver phase is not finished",
   error: failed,
   report,

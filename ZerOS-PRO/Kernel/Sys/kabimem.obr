@@ -1,0 +1,593 @@
+/* OS 49 owns address-space edits. OS 51 is the only path between a stopped
+   task and kernel buffers. Addresses and extents are in bytes. */
+import kabimem;
+import kabi;
+import syscall;
+import machine;
+import charge;
+import proc;
+import fd;
+import memory;
+import park;
+import clk;
+import user;
+import obr.sys.os;
+import obr.sys.nas;
+
+class KabiMapping {
+  long owner;
+  boolean rollback;
+  long generation;
+  long window;
+  long address;
+  long logical;
+  long rounded;
+  long rights;
+  long shared;
+  long backing;
+  long offset;
+  /* An unpublished fd table pins slot zero, including the original open
+     description across close, rename, unlink, and descriptor reuse. */
+  long table;
+  long object;
+  long nas;
+  long baseline;
+}
+
+class KabiWordWait {
+  long sq;
+  long tag;
+  long pid;
+  long generation;
+  long address;
+  long backing;
+  long offset;
+  long deadline;
+  long state;
+}
+
+const long WordWaiting = 1L;
+const long WordWoken = 2L;
+const long WordStale = 3L;
+const long MapMax = 0x7fffffffffffffffL;
+const long MapChunk = 65536L;
+const long MapStart = 0x1000000000L;
+const long MapEnd = 0x2000000000L;
+
+private deRfun mapSerial(): long {
+  static long next = 0L;
+  if (next == MapMax) { return 0L; }
+  next++;
+  return next;
+}
+
+private deRfun mapSlots(long need): array[KabiMapping] {
+  static array[KabiMapping] maps = new array[KabiMapping](8L);
+  long cap = (long)length(maps);
+  if (need > cap) {
+    array[KabiMapping] next = new array[KabiMapping](cap * 2L);
+    for (long i = 0L; i < cap; i++) { next[i] = maps[i]; }
+    maps = next;
+  }
+  return maps;
+}
+
+private deRfun wordSlots(long need): array[KabiWordWait] {
+  static array[KabiWordWait] waits = new array[KabiWordWait](8L);
+  long cap = (long)length(waits);
+  if (need > cap) {
+    array[KabiWordWait] next = new array[KabiWordWait](cap * 2L);
+    for (long i = 0L; i < cap; i++) { next[i] = waits[i]; }
+    waits = next;
+  }
+  return waits;
+}
+
+private deRfun mapNew(): KabiMapping {
+  array[KabiMapping] maps = mapSlots(0L);
+  long i = 0L;
+  while (i < (long)length(maps) && maps[i] != null && maps[i].owner != 0L) { i++; }
+  if (i == (long)length(maps)) { maps = mapSlots(i + 1L); }
+  if (maps[i] == null) { maps[i] = new KabiMapping(); }
+  KabiMapping item = maps[i];
+  item.rollback = false;
+  item.table = -1L; item.object = 0L; item.nas = 0L; item.baseline = 0L;
+  item.backing = 0L; item.offset = 0L;
+  return item;
+}
+
+private deRfun mapFind(long pid, long address, long bytes): KabiMapping {
+  long generation = procGeneration(pid);
+  if (generation <= 0L || bytes <= 0L) { return null; }
+  array[KabiMapping] maps = mapSlots(0L);
+  for (long i = 0L; i < (long)length(maps); i++) {
+    KabiMapping item = maps[i];
+    if (item != null && !item.rollback && item.owner == pid && item.generation == generation
+        && address >= item.address && address - item.address <= item.logical - bytes) { return item; }
+  }
+  return null;
+}
+
+/* Revoke the virtual view, not other aliases of its backing. Keep a tombstone
+   until the pending SQ is settled, even if a new map reuses the same VA. */
+private deRfun mapInvalidate(KabiMapping item): void {
+  array[KabiWordWait] waits = wordSlots(0L);
+  boolean changed = false;
+  for (long i = 0L; i < (long)length(waits); i++) {
+    KabiWordWait w = waits[i];
+    if (w != null && w.sq != 0L && w.pid == item.owner && w.generation == item.generation
+        && w.address >= item.address && w.address - item.address < item.logical) {
+      w.state = WordStale; changed = true;
+    }
+  }
+  if (changed) { parkDeviceChanged(); }
+}
+
+/* Count the pages not covered by another published view of this backing.
+   Called before publishing or after detaching. Work in page numbers so a
+   rounded final page at a large file offset cannot overflow a signed byte end. */
+private deRfun mapExclusivePages(KabiMapping item): long {
+  long pages = item.rounded / MachineVmPageBytes;
+  if (item.shared == 0L) { return pages; }
+  long at = item.offset / MachineVmPageBytes;
+  long end = at + pages; long unique = 0L;
+  array[KabiMapping] maps = mapSlots(0L);
+  while (at < end) {
+    long covered = at; long next = end;
+    for (long i = 0L; i < (long)length(maps); i++) {
+      KabiMapping peer = maps[i];
+      if (peer == null || peer.owner == 0L || peer.backing != item.backing) { continue; }
+      long first = peer.offset / MachineVmPageBytes;
+      long last = first + peer.rounded / MachineVmPageBytes;
+      if (first <= at && last > covered) { covered = last; }
+      if (first > at && first < next) { next = first; }
+    }
+    if (covered > at) { at = covered; }
+    else { unique += next - at; at = next; }
+  }
+  return unique;
+}
+
+private deRfun mapRelease(KabiMapping item): void {
+  /* Successful exec has already installed a different window and reset its
+     accounting. Never debit a replacement space or a recycled PID. */
+  if (item.owner > 0L && procGeneration(item.owner) == item.generation && procWindowBase(item.owner) == item.window) {
+    procAccountMapping(item.owner, -item.rounded);
+  }
+  if (item.owner > 0L) {
+    item.owner = 0L;
+    chargeRelease(mapExclusivePages(item));
+  }
+  if (item.table >= 0L) { fdTableFree(item.table); item.table = -1L; }
+  if (item.baseline != 0L) { kabiFree(item.baseline, item.logical); item.baseline = 0L; }
+}
+
+deRfun kabiForgetMemory(long pid): void {
+  if (pid <= 0L) { return; }
+  array[KabiWordWait] waits = wordSlots(0L);
+  for (long i = 0L; i < (long)length(waits); i++) {
+    if (waits[i] != null && waits[i].pid == pid) { waits[i].sq = 0L; }
+  }
+  array[KabiMapping] maps = mapSlots(0L);
+  for (long i = 0L; i < (long)length(maps); i++) {
+    if (maps[i] != null && maps[i].owner == pid) { mapRelease(maps[i]); }
+  }
+}
+
+/* The configured and remaining mapping budget is denominated in pages. */
+deRfun kabiMappingCount(long pid): long {
+  long generation = procGeneration(pid);
+  array[KabiMapping] maps = mapSlots(0L);
+  long pages = 0L;
+  for (long i = 0L; i < (long)length(maps); i++) {
+    KabiMapping item = maps[i];
+    if (item != null && item.owner == pid && item.generation == generation && generation > 0L) {
+      pages += item.rounded / MachineVmPageBytes;
+    }
+  }
+  return pages;
+}
+
+deRfun kabiMapLimit(long pid): long {
+  long current = 0L; long maximum = 0L;
+  limitRead(pid, 9L, &current, &maximum);
+  if (current <= 0L) { return 0L; }
+  long pages = current / MachineVmPageBytes;
+  long virtualPages = (MapEnd - MapStart) / MachineVmPageBytes;
+  long capacity = chargeCapacity();
+  if (pages > virtualPages) { pages = virtualPages; }
+  return pages < capacity ? pages : capacity;
+}
+
+deRfun kabiMapRemaining(long pid, long configured): long {
+  long left = configured - kabiMappingCount(pid);
+  if (left <= 0L) { return 0L; }
+  long available = chargeAvailable();
+  return left < available ? left : available;
+}
+
+private deRfun mapPin(KabiMapping item, long table, long file): long {
+  long pin = fdTableAlloc();
+  if (pin < 0L) { return pin; }
+  long status = fdTransfer(table, file, pin, 0L);
+  if (status != 0L) { fdTableFree(pin); return status; }
+  item.table = pin;
+  return 0L;
+}
+
+private deRfun mapFile(KabiMapping item, long pid, long handle): long {
+  long table = procFdTable(pid);
+  long file = fdResolveHandle(table, handle);
+  if (file < 0L) { return kabiStatus(file); }
+  long check = fdCheckIo(table, file, false, true, item.offset, item.logical);
+  if (check != 0L) { return check == -9L ? 3L : kabiStatus(check); }
+  if (item.shared == 1L && item.rights >= 2L) {
+    /* Writeback must be able to read the live range via OS 51. */
+    if (item.rights == 2L) { return 3L; }
+    check = fdCheckIo(table, file, true, true, item.offset, item.logical);
+    if (check != 0L) { return check == -9L ? 3L : kabiStatus(check); }
+  }
+  long meta = kabiAlloc(56L);
+  if (meta == 0L) { return 6L; }
+  long nas = fdNasOf(table, file);
+  long status = nas > 0L ? kabiNasMeta(0L, meta, table, file) : kabiNodeMeta(fdNode(table, file), meta);
+  if (status == 0L) {
+    item.object = kabiLoad(meta);
+    if (item.object <= 0L || kabiLoad(meta + 8L) != 1L) { status = 1L; }
+  }
+  kabiFree(meta, 56L);
+  if (status != 0L) { return status; }
+  item.nas = nas > 0L ? 1L : 0L;
+  if (item.shared == 1L) {
+    array[KabiMapping] maps = mapSlots(0L);
+    for (long i = 0L; i < (long)length(maps); i++) {
+      KabiMapping peer = maps[i];
+      if (peer != null && peer.owner > 0L && peer.shared == 1L && peer.nas == item.nas
+          && peer.object == item.object && peer.generation == procGeneration(peer.owner)) {
+        item.backing = peer.backing;
+        break;
+      }
+    }
+  }
+  return kabiStatus(mapPin(item, table, file));
+}
+
+private deRfun mapTransfer(long core, long action, long address, long physical, long bytes): long {
+  long got = obr::os::taskTransfer(core, action, address, physical, bytes);
+  if (got < 0L) { return kabiStatus(got); }
+  return got == bytes ? 0L : 14L;
+}
+
+/* Aliases observe one CPU backing. Carry the last synchronized bytes across
+   overlapping views as well; otherwise a later sync can replay old writes. */
+private deRfun mapCopyBaseline(KabiMapping dest, long offset, long data, long bytes): void {
+  long first = offset > dest.offset ? offset : dest.offset;
+  long end = offset + bytes;
+  if (end > dest.offset + dest.logical) { end = dest.offset + dest.logical; }
+  if (first < end) {
+    memory::move(dest.baseline + (first - dest.offset), data + (first - offset), end - first);
+  }
+}
+
+private deRfun mapPublishBaseline(long backing, long offset, long data, long bytes): void {
+  array[KabiMapping] maps = mapSlots(0L);
+  for (long i = 0L; i < (long)length(maps); i++) {
+    KabiMapping dest = maps[i];
+    if (dest != null && dest.owner > 0L && dest.backing == backing && dest.baseline != 0L) {
+      mapCopyBaseline(dest, offset, data, bytes);
+    }
+  }
+}
+
+private deRfun mapShare(KabiMapping item, long core): long {
+  long desc = kabiAlloc(24L);
+  if (desc == 0L) { return 6L; }
+  kabiStore(desc, item.backing);
+  kabiStore(desc + 8L, item.offset);
+  kabiStore(desc + 16L, item.logical);
+  long status = mapTransfer(core, 4L, item.address, desc, item.rounded);
+  kabiFree(desc, 24L);
+  if (status != 0L || item.baseline == 0L) { return status; }
+  array[KabiMapping] maps = mapSlots(0L);
+  for (long i = 0L; i < (long)length(maps); i++) {
+    KabiMapping peer = maps[i];
+    if (peer != null && peer.owner > 0L && peer.backing == item.backing && peer.baseline != 0L) {
+      mapCopyBaseline(item, peer.offset, peer.baseline, peer.logical);
+    }
+  }
+  return 0L;
+}
+
+/* A short read is not EOF. The CPU zeroes new pages, including padding. */
+private deRfun mapPopulate(KabiMapping item, long core, long scratch): long {
+  long done = 0L;
+  while (done < item.logical) {
+    long n = item.logical - done;
+    if (n > MapChunk) { n = MapChunk; }
+    long at = item.baseline == 0L ? scratch : item.baseline + done;
+    long got = fdPositioned(item.table, 0L, false, item.offset + done, at, n);
+    if (got < 0L) { return kabiStatus(got); }
+    if (got > n) { return 14L; }
+    if (got == 0L) {
+      if (item.baseline != 0L) { memory::repeat(at, 0L, item.logical - done); }
+      break;
+    }
+    long status = mapTransfer(core, 2L, item.address + done, at, got);
+    if (status != 0L) { return status; }
+    done += got;
+  }
+  if (item.rights != 3L) {
+    long status = obr::os::mapRange(core, 3L, item.address, item.rounded, item.rights);
+    if (status != 0L) { return status < 0L ? kabiStatus(status) : 14L; }
+  }
+  return 0L;
+}
+
+private deRfun mapInstall(KabiMapping item, long core): long {
+  long scratch = 0L; long size = item.logical;
+  if (size > MapChunk) { size = MapChunk; }
+  if (item.table >= 0L) {
+    if (item.shared == 1L && item.rights == 3L) {
+      item.baseline = kabiAlloc(item.logical);
+      if (item.baseline == 0L) { return 6L; }
+    } else {
+      scratch = kabiAlloc(size);
+      if (scratch == 0L) { return 6L; }
+    }
+  }
+  long base = obr::os::mapRange(core, 2L, 0L, item.rounded, item.table >= 0L ? 3L : item.rights);
+  long status = 0L;
+  if (base < 0L) { status = kabiStatus(base); }
+  else if (base < MapStart || base % MachineVmPageBytes != 0L || base > MapEnd - item.rounded) { status = 4L; }
+  else {
+    item.address = base;
+    if (item.table >= 0L) { status = mapPopulate(item, core, scratch); }
+    if (status == 0L && item.shared == 1L) { status = mapShare(item, core); }
+  }
+  if (scratch != 0L) { kabiFree(scratch, size); }
+  if (status != 0L && base > 0L && obr::os::mapRange(core, 4L, base, item.rounded, 0L) != 0L) {
+    /* The CPU still owns the temporary private extent. Never advertise it
+       as free or as a successfully shared file view. */
+    item.address = base; item.rollback = true;
+    return 14L;
+  }
+  return status;
+}
+
+private deRfun mapRetryRollback(long core, long pid, long generation): boolean {
+  array[KabiMapping] maps = mapSlots(0L);
+  for (long i = 0L; i < (long)length(maps); i++) {
+    KabiMapping item = maps[i];
+    if (item == null || !item.rollback || item.owner != pid || item.generation != generation) { continue; }
+    if (obr::os::mapRange(core, 4L, item.address, item.rounded, 0L) != 0L) { return false; }
+    mapRelease(item);
+  }
+  return true;
+}
+
+deRfun kabiMemory(long core, long pid, long op, long buf): long {
+  long generation = procGeneration(pid);
+  if (generation <= 0L) { return 9L; }
+  long page = MachineVmPageBytes;
+  long address = kabiLoad(buf);
+  long bytes = kabiLoad(buf + 8L);
+  long rights = op == 19L ? 0L : kabiLoad(buf + 16L);
+  long offset = 0L; long privateMap = 0L;
+  if (op == 18L) {
+    privateMap = kabiLoad(buf + 32L);
+    offset = bytes;
+    if (privateMap < 0L || privateMap > 1L || (address == 0L && offset != 0L)) { return 1L; }
+    if (offset < 0L) { return 5L; }
+    bytes = kabiLoad(buf + 16L);
+    rights = kabiLoad(buf + 24L);
+  } else if (op != 19L && op != 20L) { return 2L; }
+  else if (address <= 0L || address % page != 0L) { return 1L; }
+  if (op != 19L && (rights < 1L || rights > 31L)) { return 1L; }
+  if (rights > 3L) { return 3L; }
+  if (bytes == 0L) { return 1L; }
+  if (bytes < 0L || bytes > MapMax - (page - 1L) || offset > MapMax - bytes) { return 5L; }
+  if (privateMap == 0L && offset % page != 0L) { return 1L; }
+  long rounded = ((bytes + page - 1L) / page) * page;
+  if (op != 18L) {
+    if (address > MapMax - rounded) { return 5L; }
+    KabiMapping item = mapFind(pid, address, 1L);
+    if (item == null) { return 9L; }
+    if (item.address != address || item.logical != bytes) { return 1L; }
+    if ((long)(item.rights & rights) != rights) { return 3L; }
+    if (item.baseline != 0L && rights == 2L) { return 3L; }
+    long result = obr::os::mapRange(core, op == 19L ? 4L : 3L, address, rounded, rights);
+    if (result != 0L) { return result < 0L ? kabiStatus(result) : 14L; }
+    if (rights % 2L == 0L) { mapInvalidate(item); }
+    if (op == 19L) { mapRelease(item); }
+    else { item.rights = rights; }
+    return 0L;
+  }
+  long pages = rounded / page;
+  if (!mapRetryRollback(core, pid, generation)) { return 14L; }
+  if (pages > kabiMapRemaining(pid, kabiMapLimit(pid))) { return 6L; }
+  KabiMapping item = mapNew();
+  item.logical = bytes; item.rounded = rounded; item.rights = rights;
+  item.shared = 1L - privateMap; item.offset = offset;
+  long status = address == 0L ? 0L : mapFile(item, pid, address);
+  if (status == 0L && item.backing == 0L) {
+    item.backing = mapSerial();
+    if (item.backing == 0L) { status = 6L; }
+  }
+  /* OS 49 first allocates the whole private extent. Only after OS 51
+     succeeds can overlapping shared pages return their temporary charge. */
+  if (status == 0L && !chargeReserve(pages)) { status = 6L; }
+  if (status == 0L) {
+    status = mapInstall(item, core);
+    if (item.rollback) {
+      mapRelease(item);
+      item.shared = 0L; item.backing = 0L;
+      item.owner = pid; item.generation = generation; item.window = procWindowBase(pid);
+      procAccountMapping(pid, rounded);
+      return status;
+    }
+    chargeRelease(status == 0L ? pages - mapExclusivePages(item) : pages);
+  }
+  if (status != 0L) { mapRelease(item); return status; }
+  item.owner = pid; item.generation = generation; item.window = procWindowBase(pid);
+  procAccountMapping(pid, rounded);
+  kabiStore(buf, item.address);
+  return 0L;
+}
+
+/* Compare against the last committed image, not against current file bytes:
+   concurrent writes to untouched file offsets must survive a partial sync. */
+private deRfun mapWriteChanges(KabiMapping item, long start, long data, long bytes): long {
+  long old = item.baseline + start;
+  if (memory::compare(old, data, bytes) == 0L) { return 0L; }
+  long dirty = 0L; long i = 0L;
+  while (i < bytes) {
+    if (memory::loadOctet(old + i) == memory::loadOctet(data + i)) { i++; continue; }
+    long first = i;
+    while (i < bytes && memory::loadOctet(old + i) != memory::loadOctet(data + i)) { i++; }
+    while (first < i) {
+      long wrote = fdPositioned(item.table, 0L, true, item.offset + start + first, data + first, i - first);
+      if (wrote < 0L) { return wrote; }
+      if (wrote == 0L || wrote > i - first) { return -5L; }
+      mapPublishBaseline(item.backing, item.offset + start + first, data + first, wrote);
+      dirty += wrote; first += wrote;
+    }
+  }
+  return dirty;
+}
+
+deRfun kabiSync(long core, long pid, long buf): long {
+  long address = kabiLoad(buf); long bytes = kabiLoad(buf + 8L);
+  if (address <= 0L || bytes == 0L) { return 1L; }
+  if (bytes < 0L || address > MapMax - bytes) { return 5L; }
+  KabiMapping item = mapFind(pid, address, bytes);
+  if (item == null) { return 9L; }
+  if (item.shared == 0L || item.table < 0L || item.baseline == 0L) { kabiStore(buf, 0L); return 0L; }
+  /* Preflight the entire live span before changing the open object. A failed
+     transfer (including an overlapping SQ/CQ lease) writes nothing. */
+  long snapshot = kabiAlloc(bytes);
+  if (snapshot == 0L) { return 6L; }
+  long status = mapTransfer(core, 1L, address, snapshot, bytes);
+  long dirty = 0L;
+  if (status == 0L) {
+    dirty = mapWriteChanges(item, address - item.address, snapshot, bytes);
+    if (dirty < 0L) { status = kabiStatus(dirty); }
+    else if (item.nas != 0L) { status = kabiNasStatus(obr::nas::flush(fdNasOf(item.table, 0L))); }
+  }
+  kabiFree(snapshot, bytes);
+  if (status == 0L) { kabiStore(buf, dirty); }
+  return status;
+}
+
+/* Fork copies the CPU space separately. Reserve the accounting and file pins
+   before publication; on failure the child is still an unpublished candidate. */
+deRfun kabiForkMemory(long parent, long child): long {
+  long generation = procGeneration(parent);
+  long target = procGeneration(child);
+  if (parent == child || generation <= 0L || target <= 0L) { return -22L; }
+  if (kabiMappingCount(child) != 0L) { return -16L; }
+  array[KabiMapping] maps = mapSlots(0L);
+  for (long i = 0L; i < (long)length(maps); i++) {
+    KabiMapping source = maps[i];
+    if (source == null || source.owner != parent || source.generation != generation) { continue; }
+    if (source.rollback) { kabiForgetMemory(child); return -16L; }
+    /* Each view consumes resource 9. Shared pages are already resident;
+       private COW pages reserve enough space for a later write fault. */
+    long pages = source.rounded / MachineVmPageBytes;
+    if (pages > kabiMapLimit(child) - kabiMappingCount(child)) { kabiForgetMemory(child); return -12L; }
+    KabiMapping item = mapNew();
+    item.address = source.address; item.logical = source.logical; item.rounded = source.rounded;
+    item.rights = source.rights; item.offset = source.offset; item.shared = source.shared;
+    item.backing = source.shared == 1L ? source.backing : mapSerial();
+    item.nas = source.nas; item.object = source.object;
+    if (item.backing == 0L) { kabiForgetMemory(child); return -75L; }
+    if (source.table >= 0L) {
+      long result = mapPin(item, source.table, 0L);
+      if (result != 0L) { kabiForgetMemory(child); return result; }
+    }
+    if (source.baseline != 0L) {
+      item.baseline = kabiAlloc(item.logical);
+      if (item.baseline == 0L) { mapRelease(item); kabiForgetMemory(child); return -12L; }
+      memory::move(item.baseline, source.baseline, item.logical);
+    }
+    if (item.shared == 0L && !chargeReserve(pages)) {
+      mapRelease(item); kabiForgetMemory(child); return -12L;
+    }
+    item.owner = child; item.generation = target; item.window = procWindowBase(child);
+    procAccountMapping(child, item.rounded);
+  }
+  return 0L;
+}
+
+deRfun kabiWordCancel(long sq): void {
+  if (sq <= 0L) { return; }
+  array[KabiWordWait] waits = wordSlots(0L);
+  for (long i = 0L; i < (long)length(waits); i++) {
+    if (waits[i] != null && waits[i].sq == sq) { waits[i].sq = 0L; }
+  }
+}
+
+private deRfun wordWake(long backing, long offset, long count): long {
+  array[KabiWordWait] waits = wordSlots(0L);
+  long woke = 0L; long now = 0L;
+  for (long i = 0L; i < (long)length(waits) && woke < count; i++) {
+    KabiWordWait w = waits[i];
+    if (w == null || w.sq == 0L || w.state != WordWaiting || w.backing != backing || w.offset != offset) { continue; }
+    if (w.generation != procGeneration(w.pid)) { w.sq = 0L; continue; }
+    /* The dispatcher settles timeouts independently. Do not spend a wake on
+       an expired call while it is still waiting for its dispatch turn. */
+    if (w.deadline > 0L) {
+      if (now == 0L && clkMonotonic(&now) != 0L) { now = 0L; }
+      if (now >= w.deadline) { continue; }
+    }
+    w.state = WordWoken; woke++;
+  }
+  if (woke > 0L) { parkDeviceChanged(); }
+  return woke;
+}
+
+/* All word operations are serialized by the supervisor. Once admitted, an SQ
+   stays queued across the park recheck and unrelated device notifications.
+   Only wakeword selects waiters; every selected waiter re-reads the u64. */
+deRfun kabiWord(long core, long pid, long op, long sq, long buf): long {
+  if (op != 50L && op != 51L) { return 2L; }
+  long address = kabiLoad(buf); long argument = kabiLoad(buf + 8L);
+  if (sq <= 0L || address <= 0L || address % 8L != 0L || (op == 51L && argument < 0L)) { return 1L; }
+  long tag = kabiLoad(sq + 24L);
+  long generation = procGeneration(pid);
+  array[KabiWordWait] waits = wordSlots(0L);
+  long free = (long)length(waits); long previous = -1L; long tail = 0L;
+  for (long i = 0L; i < (long)length(waits); i++) {
+    KabiWordWait w = waits[i];
+    if (w != null && w.sq == sq) {
+      if (w.pid != pid || w.generation != generation || w.tag != tag) { w.sq = 0L; }
+      else if (w.state == WordStale || w.address != address || op != 50L) { w.sq = 0L; return 9L; }
+      else { previous = i; }
+    }
+    if ((w == null || w.sq == 0L) && free == (long)length(waits)) { free = i; }
+    if (w != null && w.sq != 0L) { tail = i + 1L; }
+  }
+  KabiMapping item = mapFind(pid, address, 8L);
+  if (item == null) { kabiWordCancel(sq); return 9L; }
+  if (item.shared == 0L || item.rights % 2L == 0L) { kabiWordCancel(sq); return 3L; }
+  long offset = item.offset + (address - item.address);
+  if (offset % 8L != 0L) { return 1L; }
+  if (previous >= 0L && waits[previous].backing != item.backing) { kabiWordCancel(sq); return 9L; }
+  if (kabiExpired(sq)) { kabiWordCancel(sq); return 13L; }
+  if (previous >= 0L && waits[previous].state == WordWaiting) { return UserBlocked; }
+  long status = mapTransfer(core, 3L, address, buf, 8L);
+  if (previous >= 0L) { waits[previous].sq = 0L; }
+  if (status != 0L) { return status; }
+  if (op == 51L) { kabiStore(buf, wordWake(item.backing, offset, argument)); return 0L; }
+  if (previous >= 0L || kabiLoad(buf) != argument) { return 0L; }
+  /* Preserve admission order when a cancellation leaves a hole. A broadcast
+     can then walk the table once, without sorting or per-waiter rescans. */
+  if (free == (long)length(waits)) { waits = wordSlots(free + 1L); }
+  if (waits[free] == null) { waits[free] = new KabiWordWait(); }
+  KabiWordWait waiter = waits[free];
+  while (free + 1L < tail) { waits[free] = waits[free + 1L]; free++; }
+  waits[free] = waiter;
+  waiter.sq = sq; waiter.tag = tag; waiter.pid = pid; waiter.generation = generation;
+  waiter.address = address; waiter.backing = item.backing; waiter.offset = offset;
+  waiter.deadline = kabiLoad(sq + 80L); waiter.state = WordWaiting;
+  return UserBlocked;
+}

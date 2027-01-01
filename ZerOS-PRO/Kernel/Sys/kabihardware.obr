@@ -1,0 +1,72 @@
+import kabi;
+import proc;
+import terminals;
+import console;
+import ptty;
+import Share;
+import board;
+import Gpu.gpu;
+
+/* The seat numbers on this interface select public fields only. CPU field
+   five has a different meaning on the board and must never reach query(). */
+private deRfun hardwareField(long seat, long field, long index): boolean {
+  if (index < 0L || field < 0L) { return false; }
+  if (seat == 5L) { return field == 0L ? index < 4L : field <= 3L && index < 256L; }
+  if (seat == 4L) { return field <= 2L && index == 0L; }
+  if (seat < 1L || seat > 3L) { return false; }
+  if (field >= 2L && field <= 4L) { return index < 64L; }
+  if (index != 0L || seat == 2L) { return false; }
+  return field <= 1L || (seat == 1L && (field == 5L || field == 6L));
+}
+
+private deRfun hardwareValue(long core, long seat, long field, long index): long {
+  if (seat == 1L && field == 5L) { return core; }
+  if (seat == 1L && field == 6L) { return query(1L, 6L, core); }
+  boolean identifier = seat == 5L ? field != 0L : seat <= 3L && field >= 2L;
+  if (seat == 5L && identifier) {
+    long state = query(5L, 0L, index / 64L);
+    if (state <= 0L) { return state; }
+  }
+  long value = query(seat, field, index);
+  if (identifier && (value < 32L || value > 126L)) { return 0L; }
+  return value;
+}
+
+private deRfun displayAuthorized(long pid): boolean {
+  if (procCap(pid, CapPlatformBridge) != 1L) { return false; }
+  long slot = terminalOf(pid); long sid = procSid(pid);
+  if (slot < 0L || slot != consoleVisible(-1L) || sid <= 0L || !terminalOwns(sid)
+      || terminalOf(sid) != slot || consoleFgAt(slot) != procPgid(sid)) { return false; }
+  long tty = procCtty(pid);
+  if (tty < PtyFirstNode || tty >= PtyNodeLimit) { return false; }
+  long id = tty - PtyFirstNode; long group = procPgid(pid);
+  /* pttyGetFg also rejects hung-up endpoints and stale group generations. */
+  return group > 0L && pttyCreatedBy(id, sid) && pttyController(id) == sid && pttyGetFg(id) == group;
+}
+
+deRfun kabiHardware(long core, long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  *used = 0L;
+  if (pid <= 0L || procCurrentPid() != pid || procByCore(core) != pid || procState(pid) != 1L
+      || procIsRestrictedDriver(pid) != 0L || procSupervised(pid)) { return 3L; }
+  if (input != 24L || (op != 111L && op != 112L)) { return 1L; }
+  if (op == 112L && !displayAuthorized(pid)) { return 3L; }
+  kabiCopy(sq + 48L, 0L, buf, 24L, false);
+  long first = kabiLoad(buf); long second = kabiLoad(buf + 8L); long third = kabiLoad(buf + 16L);
+  if (op == 111L) {
+    if (!hardwareField(first, second, third)) { return 1L; }
+    if (room < 8L) { *used = 8L; return 11L; }
+    if (kabiExpired(sq)) { return 13L; }
+    long value = hardwareValue(core, first, second, third);
+    if (value < 0L) { return 14L; }
+    kabiStore(buf, value); *used = 8L;
+    return 0L;
+  }
+  if (first == 0L) {
+    if (second < 1L || second > 32768L || third < 1L || third > 32768L || second * third > 67108864L) { return 1L; }
+  } else if (first != 1L || second != 0L || third != 0L) { return 1L; }
+  if (kabiExpired(sq)) { return 13L; }
+  /* Same resize/follow operation as panel::apply/follow. The kernel's gpu
+     module owns a fence queue; the physical intrinsic is in Gpu.gpu. */
+  long status = gpu::accel(39L, second, third, first, 0.0);
+  return status > 0L ? 14L : kabiStatus(status);
+}

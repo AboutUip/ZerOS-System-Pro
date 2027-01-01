@@ -1,98 +1,130 @@
-/* 客根文件的打开、读写、删除、建目录和改时间。
-   设备、伪终端、控制台和已经在节点表里的目录不在这里。
-   静态普通文件的嵌套字符串不再交给客程序。客根没有这份路径，打开就是没有。
-   删除不碰节点 0 到 299；新建文件、建目录和删除都要看静态父目录的写权限。
-   300 起的动态节点和只在客根上的项才删；客根上还有孩子时交回 12。
-   建目录只建客根上的一层，父层不在就交回 2。
-   打开文件时只有在节点表里认得出父目录这一层时才补客根上的父目录，不会凭空造出整条路径。
-   可选模式由调用方在 +384 写标签、+448 写权限，没有标签就用 0755 去掉 umask。
-   改时间在调用方只改一侧时用客根的当前时刻补另一侧；stat 失败按真实状态交回。 */
+/* NAS file opens, removals and atomic creation for normalized KABI paths. */
 import nasfd;
 import vfs;
+import Share;
 import fd;
 import proc;
 import audit;
-import guestdir;
 import memory;
 import security;
 import fsmeta;
 import obr.sys.nas;
+import kabi;
 
-/* 服务 10 的可选模式口。客程序不共享头文件，mkdir.obr 里有一份相同的数。 */
-const long NasMkdirTagSlot = 384L;
-const long NasMkdirValueSlot = 448L;
-const long NasMkdirModeTag = 0x5A45524F534D4B44L;
-const long NasMkdirContextTagSlot = 512L;
-const long NasMkdirContextLenSlot = 576L;
-const long NasMkdirContextBits = 2048L;
-const long NasMkdirContextTag = 0x5A45524F534D4B43L;
+/* Confirm exact guest spelling, including each directory component. A
+   successful lookup alone may have used a folded name or a short alias. */
+private deRfun nasExactChild(long path, long start, long bytes, long raw): boolean {
+  long token = 0L; long cursor = 0L;
+  boolean found = false;
+  for (long page = 0L; page < 32L; page++) {
+    long id = 0L; long next = 0L; long end = 0L; long total = 0L; long body = 0L;
+    long status = obr::nas::listAt(path, token, cursor, 32768L, span[byte](raw, 32793L), &id, &next, &end, &total, &body);
+    if (status != 0L || id <= 0L) { break; }
+    if (token != 0L && token != id) { obr::nas::release(id); break; }
+    token = id;
+    if (next > total || next <= cursor || body < 0L || body > 32768L || (end != 0L && end != 1L)
+        || (end == 1L && next != total)) { break; }
+    long at = raw + 25L;
+    while (body >= 31L) {
+      long n = memory::load16(at + 29L) & 65535L;
+      if (n <= 0L || n > body - 31L) { break; }
+      if (n == bytes && memory::compare(start, at + 31L, n) == 0L) { found = true; }
+      cursor++; at += n + 31L; body -= n + 31L;
+    }
+    if (body != 0L || cursor != next) { found = false; break; }
+    if (found || end != 0L) { break; }
+  }
+  return token > 0L && obr::nas::release(token) == 0L && found;
+}
 
-deRfun nasfdParentInfo(long counted, long* pmode, long* puid, long* pgid): long {
-  long len = memory::load64(counted);
-  if (len < 1L || len > 8192L) { return -1L; }
-  long cut = len;
-  while (cut > 1L && memory::loadOctet(counted + 64L + (cut - 1L) * 8L) != 47L) {
-    cut = cut - 1L;
+private deRfun nasVerifyRead(long pid, long path, long dev, long ino, long handle, long ofd, long kind, long dest, long bytes): boolean {
+  long work = kabiAlloc(32793L);
+  if (work == 0L) { return false; }
+  defer kabiFree(work, 32793L);
+  defer memory::repeat(work, 0L, 32793L);
+  long n = kabiLoad(path); long start = 1L; long parent = 0L;
+  defer kabiStore(path, n);
+  long table = procFdTable(pid);
+  for (long pos = 1L; n > 1L && pos <= n; pos++) {
+    if (pos < n && memory::loadOctet(path + 8L + pos) != 47L) { continue; }
+    kabiStore(path, start == 1L ? 1L : start - 1L);
+    if (fmStatNas(-1L, path, work) != 0L || kabiLoad(work + 8L) != 2L || kabiLoad(work + 72L) != dev
+        || procFileDenied(pid, path, dev, kabiLoad(work), -1L)
+        || !fdGuardMatch(table, vfsCountedText(path), dev, kabiLoad(work), kabiLoad(work + 88L))) { return false; }
+    parent = kabiLoad(work);
+    if (!nasExactChild(path, path + 8L + start, pos - start, work)) { return false; }
+    start = pos + 1L;
   }
-  long parentLen = cut > 1L ? cut - 1L : 1L;
-  memory::store64(parentLen, counted);
-  long kind = 0L; long size = 0L; long mode = 0L; long uid = 0L; long gid = 0L;
-  long dev = 0L; long ino = 0L; long nlink = 1L; long ctxLen = 0L;
-  long st = obr::nas::statxAt(counted, &kind, &size, &mode, &uid, &gid, &dev, &ino, &nlink, 0L, 0L, &ctxLen);
-  memory::store64(len, counted);
-  if (st == 0L) {
-    *pmode = mode;
-    *puid = uid;
-    *pgid = gid;
-    return 0L;
+  kabiStore(path, n);
+  if (fmStatNas(-1L, path, work) != 0L || kabiLoad(work) != ino || kabiLoad(work + 8L) != kind
+      || kabiLoad(work + 72L) != dev || (kind == 1L && kabiLoad(work + 80L) != 1L) || procFileDenied(pid, path, dev, ino, -1L)
+      || !fdGuardMatch(table, vfsCountedText(path), dev, ino, kabiLoad(work + 88L))) { return false; }
+  if (dest != 0L) {
+    /* Bind the result to the very observation checked above. Never return
+       the context, a directory listing, or a second unchecked lookup. */
+    if (!nasManagedVisible(pid, path, work)) { return false; }
+    /* Directory link counts can include invisible child directories. */
+    if (kind == 2L) { kabiStore(work + 80L, -1L); }
+    kabiStore(work + 96L, 0L);
+    memory::move(dest, work, bytes);
+    return true;
   }
-  return -1L;
+  if (handle < 0L) { return true; }
+  long object = work + 360L;
+  if (fmStatNas(handle, 0L, object) != 0L || memory::compare(object, work, 56L) != 0L
+      || memory::compare(object + 72L, work + 72L, 32L + kabiLoad(work + 96L)) != 0L
+      || nasPermitPath(path, pid, 0L, 4L) != 0L) { return false; }
+  fdPinRead(ofd, dev, ino, parent, kabiLoad(work + 88L));
+  return true;
+}
+
+/* Caller has verified the parent chain and the exact final spelling (a
+   frozen list entry or nasExactChild). Apply both overlay and NAS policy
+   to the single stat record from which the wire reply will be copied. */
+deRfun nasManagedVisible(long pid, long path, long stat): boolean {
+  long kind = kabiLoad(stat + 8L); long mode = kabiLoad(stat + 32L); long uid = kabiLoad(stat + 40L);
+  long dev = kabiLoad(stat + 72L); long ino = kabiLoad(stat); long links = kabiLoad(stat + 80L);
+  if ((kind != 1L && kind != 2L) || dev <= 0L || ino <= 0L || links <= 0L || (kind == 1L && links != 1L)
+      || kabiLoad(stat + 88L) <= 0L || (long)(mode & 3072L) != 0L) { return false; }
+  long node = vfsLookupUser(path + 8L);
+  if (procFileDenied(pid, path, dev, ino, node)) { return false; }
+  boolean image = kind == 1L && node >= 0L;
+  long want = kind == 2L || image ? 5L : 4L;
+  if (node >= 0L) {
+    if (vfsProtect(node) != 0L || vfsPermitPid(node, pid, 0L, want) != 0L) { return false; }
+    if (image) {
+      if (vfsKind(node) != 2L || vfsSystem(node) != 1L || vfsFileCaps(node) != 0L
+          || (long)(vfsMode(node) & 3072L) != 0L || uid != 0L || (long)(mode & 18L) != 0L) { return false; }
+    } else if (vfsKind(node) != 1L) { return false; }
+  }
+  return nasPermitSubject(uid, kabiLoad(stat + 48L), mode, 0L, pid, 0L, want, false) == 0L
+      && securityPermitRaw(stat + 104L, kabiLoad(stat + 96L), procEuid(pid), procEgid(pid), 0L, want) == 0L;
+}
+
+/* Both metadata formats use the same admission as managed reads. Static
+   overlays are limited to searchable directories and trusted images;
+   neither this operation nor its result grants a descriptor or execution. */
+deRfun nasManagedStat(long pid, long path, long dest, long bytes): long {
+  if (pid != procCurrentPid() || !procSupervised(pid) || procFileRuleSize(pid) <= 0L
+      || procCapsEffective(pid) != 0L || (bytes != 56L && bytes != 104L)) { return 3L; }
+  long nas = 0L; long node = -1L;
+  if (fmGuard(pid, path, 4L, &node, &nas) != 0L || nas != 1L) { return 3L; }
+  long kind = 0L; long dev = 0L; long ino = 0L;
+  if (nasPermitPathObject(path, pid, 0L, 4L, false, &kind, &dev, &ino) != 0L
+      || (node >= 0L && vfsProtect(node) != 0L)) { return 3L; }
+  if (kind == 2L) {
+    if ((node >= 0L && (vfsKind(node) != 1L || vfsSearchPid(node, pid, 0L) != 0L))
+        || nasPermitPath(path, pid, 0L, 5L) != 0L) { return 3L; }
+  } else if (kind == 1L) {
+    if (kabiLoad(path - 8L) != 0L) { return 3L; }
+    if (node >= 0L && (vfsKind(node) != 2L || vfsSystem(node) != 1L
+        || vfsGuardPath(path, path + 8L, pid, 0L, 5L, &nas, &node) != 0L || nas != 1L)) { return 3L; }
+  } else { return 3L; }
+  return nasVerifyRead(pid, path, dev, ino, -1L, -1L, kind, dest, bytes) ? 0L : 3L;
 }
 
 deRfun nasErrno(long status): long {
-  if (status == 2L) {
-    return 2L;
-  }
-  if (status == 3L) {
-    return 3L;
-  }
-  if (status == 4L) {
-    return 4L;
-  }
-  if (status == 6L) {
-    return 6L;
-  }
-  if (status == 12L) {
-    return 12L;
-  }
-  if (status == 7L) {
-    return 7L;
-  }
-  if (status == 11L) {
-    return 11L;
-  }
-  if (status == 13L) {
-    return 13L;
-  }
-  return 5L;
-}
-
-deRfun nasMode(long flags): long {
-  if (flags == 1L) {
-    return 1L;
-  }
-  if (flags == 2L) {
-    return 2L;
-  }
-  if (flags == 3L) {
-    return 3L;
-  }
-  return 0L;
-}
-
-/* path 是 guestPath 交回的字节地址。计数字符串在它前面 64 位。 */
-deRfun nasCounted(long path): long {
-  return path * 8L - 64L;
+  return status >= 0L && status <= 16L ? status : 8L;
 }
 
 /* 父目录在节点表里的静态目录时按它的写权限判断。动态节点是客根目录的影子，
@@ -105,7 +137,7 @@ deRfun nasfdParentDenied(long counted, long len): long {
   /* 截掉末级名字，只解析到父目录，再恢复原路径上的斜杠。 */
   long cut = len;
   while (cut > 1L) {
-    if (memory::loadOctet(counted + 64L + (cut - 1L) * 8L) == 47L) {
+    if (memory::loadOctet(counted + 8L + cut - 1L) == 47L) {
       break;
     }
     cut = cut - 1L;
@@ -113,10 +145,10 @@ deRfun nasfdParentDenied(long counted, long len): long {
   if (cut <= 1L) {
     return 0L;
   }
-  long slashAt = counted + 64L + (cut - 1L) * 8L;
+  long slashAt = counted + 8L + cut - 1L;
   long saved = memory::loadOctet(slashAt);
   memory::storeOctet(0L, slashAt);
-  long parent = vfsResolveUser(procCwd(pid), (counted + 64L) / 8L);
+  long parent = vfsResolveUser(procCwd(pid), counted + 8L);
   long denied = 0L;
   if (parent > 0L && vfsSystem(parent) == 1L && vfsKind(parent) == 1L
       && vfsPermitPid(parent, pid, procCapsEffective(pid), 2L) != 0L) {
@@ -126,125 +158,121 @@ deRfun nasfdParentDenied(long counted, long len): long {
   return denied;
 }
 
-deRfun nasfdOpen(long table, long path, long flags, long node): long {
-  long counted = nasCounted(path);
-  long mode = nasMode(flags);
-  /* 先直接打开。正常文件的读、写、读写和追加都只需这一笔 NAS 往返；
-     目录和不存在才需要额外判断。 */
-  long pid = procCurrentPid();
+deRfun nasOpenError(long status): long {
+  if (status == 1L || status == 10L) { return -19L; }
+  if (status == 2L) { return -2L; }
+  if (status == 3L) { return -20L; }
+  if (status == 4L) { return -21L; }
+  if (status == 5L) { return -9L; }
+  if (status == 14L) { return -116L; }
+  if (status == 15L) { return -107L; }
+  if (status == 16L) { return -61L; }
+  if (status == 7L) { return -36L; }
+  if (status == 6L || status == 13L) { return -22L; }
+  if (status == 9L) { return -16L; }
+  if (status == 11L) { return -17L; }
+  if (status == 12L) { return -39L; }
+  return -5L;
+}
+
+/* Metadata, label inheritance and publication are one NAS transaction. The
+   volume resolves setgid from the parent at commit, using egid as fallback. */
+deRfun nasfdCreateParent(long counted, long pid): long {
+  if (procSupervised(pid)) { return -13L; }
   long caps = procCapsEffective(pid);
-  long want = 4L;
-  if (flags == 1L || flags == 3L) { want = 2L; }
-  else if (flags == 2L) { want = 6L; }
-  long ekind = 0L;
-  long esize = 0L;
-  long emode = 0L;
-  long euid = 0L;
-  long egid = 0L;
-  long est = obr::nas::statMeta64At(counted, &ekind, &esize, &emode, &euid, &egid);
-  long created = 0L;
-  if (est == 0L) {
-    if (nasPermitPath(counted, pid, caps, want) != 0L) {
-      auditAppend(pid, 12L, 0L, want, -13L);
-      return -1L;
-    }
-  } else if (est == 2L) {
-    if (procFileDenied(pid, counted, 0L, 0L, node)) { return -13L; }
-    if (mode == 0L) {
-      return -2L;
-    }
-    if (nasPermitParent(counted, pid, caps) != 0L) {
-      return -1L;
-    }
-    created = 1L;
+  if (nasPathUnderEtc(counted) == 1L && procCap(pid, SecurityCap) != 1L) { return -1L; }
+  long path = counted + 8L;
+  long len = memory::load64(counted);
+  if (len < 1L || len > VfsPathMax) { return -36L; }
+  if (vfsPermitPid(0L, pid, caps, 1L) != 0L) { return -13L; }
+  long last = 0L;
+  for (long i = 1L; i < len; i++) {
+    if (memory::loadOctet(path + i) == 47L) { last = i; }
+  }
+  for (long i = 1L; i <= last; i++) {
+    if (memory::loadOctet(path + i) != 47L) { continue; }
+    memory::storeOctet(0L, path + i);
+    long parent = vfsLookupUser(path);
+    memory::storeOctet(47L, path + i);
+    if (parent < 0L) { continue; }
+    if (vfsKind(parent) != 1L) { return -20L; }
+    // Local parents also require write permission before their child can be
+    // materialized. A missing NAS parent must not conceal a denied VFS write.
+    long want = i == last ? 3L : 1L;
+    if (vfsPermitPid(parent, pid, caps, want) != 0L) { return -13L; }
+  }
+  long parent = nasPermitParentResult(counted, pid, caps);
+  if (parent == 2L) { return -2L; }
+  return parent == 0L ? 0L : -13L;
+}
+
+deRfun nasfdOpenMode(long table, long path, long flags, long node, long permission, long wireMode): long {
+  long pid = procCurrentPid();
+  if (pid <= 0L || procFdTable(pid) != table) { return -13L; }
+  boolean restricted = procSupervised(pid);
+  if (restricted && (node >= 0L || flags != 0L || wireMode != 1L || procFileRuleSize(pid) == 0L)) { return -13L; }
+  long counted = path - 8L;
+  if (procFileDenied(pid, counted, 0L, 0L, node)) { return -1L; }
+  long want = flags == 0L ? 4L : (flags == 2L ? 6L : 2L);
+  long kind = 0L; long dev = 0L; long ino = 0L;
+  long access = nasPermitPathObject(counted, pid, procCapsEffective(pid), want, false, &kind, &dev, &ino);
+  if (restricted && (access != 0L || kind != 1L || !nasVerifyRead(pid, counted, dev, ino, -1L, -1L, 1L, 0L, 0L))) { return -13L; }
+  boolean create = access == 2L;
+  if (create) {
+    if (node >= 0L || (long)(wireMode & 4L) == 0L) { return -2L; }
+    long parent = nasfdCreateParent(counted, pid);
+    if (parent != 0L) { return parent; }
   } else {
-    return -5L;
+    if (access != 0L) { auditAppend(pid, 12L, 0L, want, -13L); return -13L; }
+    if ((long)(wireMode & 8L) != 0L) { return -17L; }
+    if (kind == 2L && flags != 0L) { return -21L; }
   }
-  long handle = 0L;
-  long opened = obr::nas::openAt(counted, mode, &handle);
-  if (opened == 4L) {
-    if (flags != 0L) {
-      return -21L;
-    }
-    if (node < 0L || vfsKind(node) != 1L) {
-      long made = vfsMkdirUser(procCwd(procCurrentPid()), path, 493L, procEuid(procCurrentPid()), procEgid(procCurrentPid()), procCapsEffective(procCurrentPid()));
-      if (made < 0L) {
-        return made;
-      }
-      node = made;
-    }
-    return fdOpenNode(table, node, flags);
-  }
-  if (opened != 0L) {
-    if (opened != 2L || mode == 0L) {
-      return 0L - nasErrno(opened);
-    }
-    /* 新建文件时，父目录是静态系统目录就要有写权限；已经有这个文件时不看父目录。 */
-    if (nasfdParentDenied(counted, memory::load64(counted)) == 1L) {
-      return -1L;
-    }
-    /* 父目录只在节点表里，客根上还没有这一层。先补上再创建文件。
-       父目录必须先在节点表里认出来，不能为一条根本不存在的路径造出父目录。 */
-    long len = memory::load64(counted);
-    long cut = len;
-    while (cut > 1L) {
-      if (memory::loadOctet(counted + 64L + (cut - 1L) * 8L) == 47L) {
-        break;
-      }
-      cut = cut - 1L;
-    }
-    if (cut > 1L) {
-      long parentLen = cut - 1L;
-      long slashAt = counted + 64L + parentLen * 8L;
-      long saved = memory::loadOctet(slashAt);
-      memory::store64(parentLen, counted);
-      memory::storeOctet(0L, slashAt);
-      long parent = vfsResolveUser(procCwd(procCurrentPid()), path);
-      if (parent >= 0L && vfsKind(parent) == 1L) {
-        obr::nas::mkdirAt(counted);
-      }
-      memory::storeOctet(saved, slashAt);
-      memory::store64(len, counted);
-      memory::storeOctet(0L, counted + 64L + len * 8L);
-      opened = obr::nas::openAt(counted, mode, &handle);
-    }
-    if (opened != 0L) {
-      return 0L - nasErrno(opened);
-    }
-  }
-  if (created == 1L) {
-    long newMode = 438L & ~procUmask(pid, 0L, 0L);
-    long pMode = 0L; long pUid = 0L; long pGid = 0L;
-    long newGid = procEgid(pid);
-    if (nasfdParentInfo(counted, &pMode, &pUid, &pGid) == 0L && (long)(pMode & 1024L) != 0L) {
-      newGid = pGid;
-    }
-    long mst = obr::nas::metaAt(counted, newMode, procEuid(pid), newGid);
-    if (mst != 0L) {
-      obr::nas::close(handle);
-      return nasErrno(mst);
-    }
-    fsEventCounted(counted, FsEventCreate);
-  } else if (mode != 0L) {
-    fsEventCounted(counted, FsEventModify);
-  }
-  long anchor = node;
-  if (anchor < 0L) {
-    anchor = 0L;
-  }
+  /* Reserve capacity before any operation that can change the volume. */
+  long anchor = kind == 2L || node < 0L ? 0L : node;
   long ofd = ofdAlloc(anchor, flags, 0L);
-  if (ofd < 0L) {
-    obr::nas::close(handle);
-    return ofd;
-  }
-  fdNasSet(ofd, handle);
-  fdNasSetCounted(ofd, counted);
+  if (ofd < 0L) { return ofd; }
   long index = fdTakeSlot(table, ofd);
-  if (index < 0L) {
-    ofdPut(ofd);
+  if (index < 0L) { ofdPut(ofd); return index; }
+  if (kind == 2L) {
+    fdNasSetCounted(ofd, counted);
+    fdNasDirectory(table, index, dev, ino);
     return index;
   }
-  auditAppend(procCurrentPid(), 4L, handle, flags, index);
+  long handle = 0L;
+  long opened = 0L;
+  if (create) {
+    long mode = permission & ~procUmask(pid, 0L, 0L);
+    opened = obr::nas::createOwnedAt(counted, wireMode | 12L, mode, procEuid(pid), procEgid(pid), &handle);
+  } else {
+    /* Open without create or truncate. A replaced object must not be mutated. */
+    opened = obr::nas::openModeAt(counted, wireMode & ~28L, &handle);
+  }
+  if (opened != 0L || handle <= 0L) {
+    fdClose(table, index);
+    if (!create && (opened == 2L || opened == 4L)) { return -116L; }
+    return opened != 0L ? nasOpenError(opened) : -5L;
+  }
+  fdNasSet(ofd, handle);
+  if (restricted) {
+    if (!nasVerifyRead(pid, counted, dev, ino, handle, ofd, 1L, 0L, 0L)) { fdClose(table, index); return -116L; }
+  }
+  if (!create) {
+    long object = 0L; long openedKind = 0L; long size = 0L; long modified = 0L;
+    long mode = 0L; long uid = 0L; long gid = 0L;
+    long status = obr::nas::statfd(handle, &object, &openedKind, &size, &modified, &mode, &uid, &gid);
+    if (status != 0L || object != ino || openedKind != 1L) {
+      fdClose(table, index);
+      return status != 0L ? nasOpenError(status) : -116L;
+    }
+    if ((long)(wireMode & 16L) != 0L) {
+      status = obr::nas::resize(handle, 0L);
+      if (status != 0L) { fdClose(table, index); return nasOpenError(status); }
+      fsEventCounted(counted, FsEventModify);
+    }
+  } else { fsEventCounted(counted, FsEventCreate); }
+  if ((long)(wireMode & 32L) != 0L) { fdSetAppend(table, index); }
+  fdNasSetCounted(ofd, counted);
+  auditAppend(pid, 4L, handle, flags, index);
   return index;
 }
 
@@ -269,17 +297,14 @@ deRfun nasfdDrop(long status): long {
   return 5L;
 }
 
-deRfun nasfdUnlink(long home): long {
-  long path = guestPath(home);
-  if (path < 0L) {
-    return 13L;
-  }
+deRfun nasfdRemovePath(long path): long {
   long pid = procCurrentPid();
-  long counted = nasCounted(path);
+  if (procSupervised(pid)) { return -13L; }
+  long counted = path - 8L;
   long node = vfsResolveUser(procCwd(pid), path);
   /* 父目录是节点表里的系统目录时，没有写权限就不删里面的项。 */
   if (nasfdParentDenied(counted, memory::load64(counted)) == 1L) {
-    return -1L;
+    return -13L;
   }
   if (nasStickyDenied(counted, pid, procCapsEffective(pid)) == 1L) {
     return -1L;
@@ -299,117 +324,37 @@ deRfun nasfdUnlink(long home): long {
       return nasErrno(seen);
     }
     fsEventCounted(counted, FsEventDelete);
+    fdNasUnlinkPath(vfsCountedText(counted));
     auditAppend(pid, 16L, node, 0L, 0L);
     return 0L;
   }
   long seen = obr::nas::unlinkAt(counted);
   if (seen == 0L) {
     fsEventCounted(counted, FsEventDelete);
+    fdNasUnlinkPath(vfsCountedText(counted));
     auditAppend(pid, 16L, 0L, 0L, 0L);
     return 0L;
   }
   return nasErrno(seen);
 }
 
-/* 服务 10。只建客根上的一层目录，父层不在就交回 2。
-   节点表里已经有这个路径时交回 11，避免客根上的同名目录遮住静态节点。
-   调用方在 +384 写了标签时，+448 的低 9 位就是这一层新建目录的权限。 */
-deRfun nasfdMkdir(long home): long {
-  long path = guestPath(home);
-  if (path < 0L) {
-    return 13L;
-  }
+/* Both KABI 32 and 97 supply a normalized counted path. */
+deRfun nasfdMkdirPath(long path, long mode, long context, long contextBytes): long {
   long pid = procCurrentPid();
-  long counted = nasCounted(path);
-  /* 父目录是节点表里的系统目录时，没有写权限就不建。 */
-  if (nasfdParentDenied(counted, memory::load64(counted)) == 1L) {
-    return -1L;
+  long counted = path - 8L;
+  if (pid <= 0L || mode < 0L || mode > 4095L || contextBytes < 0L || contextBytes > 255L) { return 13L; }
+  if (contextBytes > 0L) {
+    if (procCap(pid, SecurityCap) != 1L) { return -1L; }
+    if (securityValidRaw(context, contextBytes) != 1L) { return 13L; }
   }
-  long kind = 0L;
-  long size = 0L;
-  long seen = obr::nas::statAt(counted, &kind, &size);
-  if (seen == 0L) {
-    return 11L;
-  }
-  if (seen != 2L) {
-    return nasErrno(seen);
-  }
-  if (vfsResolveUser(procCwd(pid), path) >= 0L) {
-    return 11L;
-  }
-  /* 先抄走可选模式。NAS 请求走监督核槽，不依赖调用者的 home，但这里仍先固定下来。 */
-  long mode = 493L & ~procUmask(pid, 0L, 0L);
-  if (memory::load64(home + NasMkdirTagSlot) == NasMkdirModeTag) {
-    mode = memory::load64(home + NasMkdirValueSlot) & 4095L;
-  }
-  long hasContext = 0L;
-  long contextLen = 0L;
-  if (memory::load64(home + NasMkdirContextTagSlot) == NasMkdirContextTag) {
-    contextLen = memory::load64(home + NasMkdirContextLenSlot);
-    if (contextLen < 0L || contextLen > 255L) { return 13L; }
-    if (contextLen > 0L) {
-      if (procCap(pid, SecurityCap) != 1L) { return -1L; }
-      if (securityValidRaw(home + NasMkdirContextBits, contextLen) == 0L) { return 13L; }
-      hasContext = 1L;
-    }
-  }
-  long gid = procEgid(pid);
-  long pMode = 0L; long pUid = 0L; long pGid = 0L;
-  if (nasfdParentInfo(counted, &pMode, &pUid, &pGid) == 0L && (long)(pMode & 1024L) != 0L) {
-    mode = mode | 1024L;
-    gid = pGid;
-  }
-  long made = obr::nas::mkdirAt(counted);
-  if (made != 0L) {
-    return nasErrno(made);
-  }
-  long stamped = obr::nas::metaAt(counted, mode, procEuid(pid), gid);
-  if (stamped == 0L && hasContext == 1L) {
-    stamped = obr::nas::setxattrAt(counted, "security.selinux", home + NasMkdirContextBits, contextLen);
-  }
-  fsEventCounted(counted, FsEventCreate);
-  auditAppend(pid, 15L, 0L, mode, stamped);
-  if (stamped != 0L) {
-    return nasErrno(stamped);
-  }
-  return 0L;
-}
-
-deRfun nasfdUtime(long home): long {
-  long path = guestPath(home);
-  if (path < 0L) {
-    return 13L;
-  }
-  long counted = nasCounted(path);
-  long upid = procCurrentPid();
-  if (nasPermitPath(counted, upid, procCapsEffective(upid), 2L) != 0L) {
-    return -1L;
-  }
-  long setAccess = memory::load64(home + 128L);
-  long setModify = memory::load64(home + 192L);
-  long access = memory::load64(home + 256L);
-  long modify = memory::load64(home + 320L);
-  if (setAccess == 0L || setModify == 0L) {
-    long kind = 0L;
-    long size = 0L;
-    long seen = obr::nas::statAt(counted, &kind, &size);
-    if (seen != 0L) {
-      return nasErrno(seen);
-    }
-    long stamp = obr::nas::statStamp();
-    if (setAccess == 0L) {
-      access = stamp;
-    }
-    if (setModify == 0L) {
-      modify = stamp;
-    }
-  }
-  long status = obr::nas::utimeAt(counted, access, modify);
-  if (status != 0L) {
-    return nasErrno(status);
-  }
-  if (modify != 0L) {
-    fsEventCounted(counted, FsEventAttrib);
-  }
-  return 0L;
+  long node = vfsResolveUser(procCwd(pid), path);
+  if (procFileDenied(pid, counted, 0L, 0L, node)) { return -1L; }
+  if (node >= 0L) { return 11L; }
+  long parent = nasfdCreateParent(counted, pid);
+  if (parent != 0L) { return parent; }
+  mode = mode & ~procUmask(pid, 0L, 0L);
+  long status = obr::nas::makeDirectoryOwnedAt(counted, mode, procEuid(pid), procEgid(pid), context, contextBytes);
+  auditAppend(pid, 15L, 0L, mode, status);
+  if (status == 0L) { fsEventCounted(counted, FsEventCreate); }
+  return status;
 }

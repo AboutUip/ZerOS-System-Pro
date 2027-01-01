@@ -6,7 +6,7 @@ import crashlog;
 import memory;
 import obr.sys.nas;
 
-deRfun crashLogBase(): long { return 622000000L; }
+deRfun crashLogBase(): long { return 77750000L; }
 deRfun crashLogRoom(): long { return 16384L; }
 
 /* mark 1 清空 used/over；mark 2 置 over；add<0 清 used；否则累加 used。
@@ -102,7 +102,7 @@ deRfun crashLogPut(long octet): void {
       return;
     }
   }
-  memory::storeOctet(octet & 255L, crashLogBase() + used * 8L);
+  memory::storeOctet(octet & 255L, crashLogBase() + used);
   crashLogState(1L, 0L);
 }
 

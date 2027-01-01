@@ -1,0 +1,121 @@
+import kabiguard;
+import kabi;
+import fsmeta;
+import proc;
+import fd;
+import vfs;
+import Share;
+import ptty;
+import memory;
+import obr.sys.nas;
+import obr.text.text;
+
+/* The root of a prepared tree has no ordinary wait parent, no user image,
+   no CPU binding and no prior policy. The fresh PTY binds it to the owner. */
+private deRfun guardCandidate(long parent, long child): boolean {
+  if (parent <= 0L || child <= 0L || child > procCapacity() || parent != procCurrentPid()) { return false; }
+  long tty = procCtty(child);
+  long id = tty - PtyFirstNode;
+  if (tty < PtyFirstNode || tty >= PtyNodeLimit || !pttyManagedFresh(id, parent)) { return false; }
+  long files = procFdTable(child);
+  if (files <= 0L || fdWireUsed(files) != 3L) { return false; }
+  for (long slot = 0L; slot < 3L; slot++) {
+    if (fdPty(files, slot, 2L) != id || fdNode(files, slot) != tty) { return false; }
+  }
+  if (!fdExclusivePair(procFdTable(parent), files, id)) { return false; }
+  for (long p = procAllFirst(); p > 0L; p = procAllNext(p)) {
+    if (p == child || procCtty(p) == tty) { return false; }
+  }
+  long tid = threadPrimary(child);
+  return procManagedEligible(parent) && child != parent
+      && procState(child) == 1L && procManagedObject(child) > 0L && procSupervised(child)
+      && procPpid(child) == 0L && procPgid(child) == child && procSid(child) == procSid(parent)
+      && procUid(child) == procUid(parent) && procEuid(child) == procUid(parent)
+      && procGid(child) == procGid(parent) && procEgid(child) == procGid(parent)
+      && procCapsBounding(child) == 0L && procCapsEffective(child) == 0L
+      && procCore(child) == -1L && procLoaded(child) == 0L && procProgToken(child) == 0L
+      && procWindowSpan(child) == 0L && tid > 0L && procThreadResident(tid) == 0L && procThreadCtxSlot(tid) == 0L
+      && files != procFdTable(parent) && procFileRuleSize(child) == 0L;
+}
+
+private deRfun guardDeny(long child, long record, long work): long {
+  long n = memory::load64(record);
+  if (n < 2L || n > VfsPathMax || memory::loadOctet(record + 8L) != 47L) { return -22L; }
+  long raw = work + VfsPathRawOffset;
+  memory::move(raw, record + 8L, n); memory::storeOctet(0L, raw + n);
+  for (long i = 0L; i < n; i++) {
+    long c = memory::loadOctet(raw + i) & 255L;
+    if (c < 32L || c == 92L || c == 58L || c == 127L) { return -22L; }
+  }
+  long path = work + 8L;
+  if (vfsNormalizeUser(0L, raw, path) != n || memory::compare(path + 8L, raw, n) != 0L) { return -22L; }
+  long node = vfsLookupUser(raw);
+  long kind = 0L; long size = 0L; long mode = 0L; long uid = 0L; long gid = 0L;
+  long dev = 0L; long ino = 0L; long links = 0L; long ctx = 0L;
+  long st = obr::nas::statxAt(path, &kind, &size, &mode, &uid, &gid, &dev, &ino, &links, 0L, 0L, &ctx);
+  if (st == 2L) { dev = 0L; ino = 0L; }
+  else if (st != 0L || dev <= 0L || ino <= 0L || links <= 0L || (kind != 1L && kind != 2L)) { return -13L; }
+  return procFileRuleAppend(child, path, dev, ino, node);
+}
+
+private deRfun guardCwd(long parent, long child, long handle, long work): long {
+  long node = procCwd(parent); long path = work + 8L;
+  long dev = 0L; long ino = 0L;
+  string text = "";
+  boolean inheritedNas = handle == -1L && node == -1L;
+  if (handle != -1L) {
+    long table = procFdTable(parent); long fd = fdResolveHandle(table, handle);
+    if (fd < 0L) { return fd; }
+    if (!fdReadOnlyDirectory(table, fd)) { return -20L; }
+    ino = fdNasDirectoryId(table, fd, &dev);
+    if (ino < 0L) { return ino; }
+    if (ino == 0L) { node = fdNode(table, fd); }
+    else { text = fdNasPathOf(table, fd); node = vfsLookup(text); }
+  } else if (inheritedNas) {
+    text = procCwdPath(parent, path);
+    node = vfsLookup(text);
+  }
+  if (!inheritedNas && ino == 0L) {
+    if (node < 0L) { return -116L; }
+    text = vfsPathOf(node);
+  }
+  if (node >= 0L && (vfsKind(node) != 1L || (node != 0L && vfsSystem(node) != 1L))) { return -116L; }
+  if (length(text) < 1 || obr::text::span(text) > VfsPathMax || obr::text::put(path, text) != 0L || vfsLookup(text) != node) { return -116L; }
+  memory::storeOctet(0L, path + 8L + memory::load64(path));
+  memory::store64(1L, work);
+  long checkedNode = -1L; long nas = 0L;
+  if (fmGuard(child, path, 0L, &checkedNode, &nas) != 0L || checkedNode != node) { return -13L; }
+  long want = handle == -1L ? 1L : 5L;
+  if (node >= 0L && (vfsSearchPid(node, child, 0L) != 0L
+      || (handle != -1L && vfsPermitPid(node, child, 0L, 4L) != 0L))) { return -13L; }
+  long kind = 0L; long d = 0L; long i = 0L;
+  long st = nasPermitPathObject(path, child, 0L, want, false, &kind, &d, &i);
+  if (st != 0L && st != 2L) { return -13L; }
+  if (st == 0L && kind != 2L) { return -20L; }
+  if (handle != -1L && (ino == 0L ? st != 2L : (st != 0L || d != dev || i != ino))) { return -116L; }
+  if (inheritedNas && (st != 0L || !procNasCwdMatches(parent, text, d, i))) { return -116L; }
+  if (st == 0L) { return procSetNasCwd(child, text, d, i); }
+  if (node < 0L) { return -116L; }
+  return procSetCwd(child, node);
+}
+
+deRfun managedFiles(long parent, long child, long cwdHandle, long paths, long pathCount): long {
+  if (paths <= 0L || pathCount < 1L || pathCount > 16L || cwdHandle < -1L) { return -22L; }
+  if (!guardCandidate(parent, child)) { return -13L; }
+  long bytes = VfsPathWorkBytes;
+  long work = kabiAlloc(bytes);
+  if (work == 0L) { return -12L; }
+  defer kabiFree(work, bytes);
+  defer memory::repeat(work, 0L, bytes);
+  long previous = procFileRuleBegin(child);
+  if (previous < 0L) { return previous; }
+  long status = previous == 0L ? 0L : -13L;
+  for (long i = 0L; i < pathCount && status == 0L; i++) {
+    status = guardDeny(child, paths, work);
+    if (status == 0L) { paths += 8L + memory::load64(paths); }
+  }
+  if (status == 0L) { status = guardCwd(parent, child, cwdHandle, work); }
+  if (status == 0L) { fdGuardBegin(procFdTable(child)); }
+  if (status != 0L) { procFileRuleRestore(child, previous); }
+  return status;
+}

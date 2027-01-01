@@ -2,10 +2,11 @@
    映像名、参数和同一行的统计都来自服务 174。完整兼容范围见 Documents/ProcessTools.md。 */
 #VERSION 2
 #DYN
+import obr.abi.core;
+import obr.sys.stdout;
+import obr.fs.stream;
 import procview;
-import obr.proc.proc;
 import obr.proc.exit;
-import obr.sys.print;
 import obr.text.text;
 import obr.text.width;
 import obr.term.termio;
@@ -53,20 +54,20 @@ struct Ps {
   boolean context;
 }
 
-deRfun psUsage(long home): void {
-  obr::print::text(home, "Usage: ps [options]\n\n");
-  obr::print::text(home, "Selection: -A, -e all; -a terminals except session leaders; -d except leaders\n");
-  obr::print::text(home, "  -p, --pid LIST   --ppid LIST   -q, --quick-pid LIST   -C COMMANDS\n");
-  obr::print::text(home, "  -u, --user LIST  -U, --User LIST  -g, --group LIST  -G, --Group LIST\n");
-  obr::print::text(home, "  -s, --sid LIST   -t, --tty LIST   -N, --deselect   -r running  -n NAMELIST\n");
-  obr::print::text(home, "Output: -f full  -F extra full  -j jobs  -l long  -H hierarchy  --forest\n");
-  obr::print::text(home, "  -L, -T, -m threads  -P processor  -y omit flags  -c scheduler\n");
-  obr::print::text(home, "  -o, --format FORMAT  -O FORMAT  --sort [+|-]KEY,...  -w, -ww wide\n");
-  obr::print::text(home, "  --no-headers  --headers  --cols N  --rows N  --cumulative\n");
-  obr::print::text(home, "  -D FORMAT (lstart)  --signames  -M, Z labels  --context\n");
-  obr::print::text(home, "BSD: ax, aux, axf, u, j, l, v, s, H, T, p, t, U, o, k, h, n, c, r, S\n");
-  obr::print::text(home, "Fields: ps L. Override with FIELD[:WIDTH][=HEADER]; empty headers hide the heading.\n");
-  obr::print::text(home, "  -h, --help  -V, --version\n");
+deRfun psUsage(): void {
+  obr::stdout::text("Usage: ps [options]\n\n");
+  obr::stdout::text("Selection: -A, -e all; -a terminals except session leaders; -d except leaders\n");
+  obr::stdout::text("  -p, --pid LIST   --ppid LIST   -q, --quick-pid LIST   -C COMMANDS\n");
+  obr::stdout::text("  -u, --user LIST  -U, --User LIST  -g, --group LIST  -G, --Group LIST\n");
+  obr::stdout::text("  -s, --sid LIST   -t, --tty LIST   -N, --deselect   -r running  -n NAMELIST\n");
+  obr::stdout::text("Output: -f full  -F extra full  -j jobs  -l long  -H hierarchy  --forest\n");
+  obr::stdout::text("  -L, -T, -m threads  -P processor  -y omit flags  -c scheduler\n");
+  obr::stdout::text("  -o, --format FORMAT  -O FORMAT  --sort [+|-]KEY,...  -w, -ww wide\n");
+  obr::stdout::text("  --no-headers  --headers  --cols N  --rows N  --cumulative\n");
+  obr::stdout::text("  -D FORMAT (lstart)  --signames  -M, Z labels  --context\n");
+  obr::stdout::text("BSD: ax, aux, axf, u, j, l, v, s, H, T, p, t, U, o, k, h, n, c, r, S\n");
+  obr::stdout::text("Fields: ps L. Override with FIELD[:WIDTH][=HEADER]; empty headers hide the heading.\n");
+  obr::stdout::text("  -h, --help  -V, --version\n");
 }
 
 /* 负列宽左对齐。内部格式也使用相同列目录，允许标题单独覆盖。 */
@@ -75,13 +76,14 @@ deRfun psCatalog(): string {
     + "uid:5:UID euid:5:EUID ruid:5:RUID gid:5:GID egid:5:EGID rgid:5:RGID user:-8:USER uname:-8:USER euser:-8:EUSER ruser:-8:RUSER group:-8:GROUP egroup:-8:EGROUP rgroup:-8:RGROUP "
     + "comm:-15:COMMAND ucmd:-15:CMD ucomm:-15:COMMAND fname:-8:COMMAND args:-27:COMMAND command:-27:COMMAND cmd:-27:CMD exe:-27:EXE tty:-8:TT tt:-8:TT tname:-8:TTY "
     + "state:-1:S s:-1:S stat:-4:STAT nice:3:NI ni:3:NI pri:3:PRI priority:3:PRI opri:3:PRI psr:3:PSR cpuid:3:CPU lastcpu:3:CPU pcpu:4:%CPU %cpu:4:%CPU c:2:C cp:3:CP pmem:4:%MEM %mem:4:%MEM "
-    + "time:8:TIME cputime:8:TIME times:5:TIME cputimes:5:TIME bsdtime:6:TIME etime:11:ELAPSED etimes:7:ELAPSED stime:5:STIME start:8:STARTED start_time:5:START lstart:24:STARTED bsdstart:5:START "
-    + "vsz:6:VSZ vsize:6:VSZ rss:5:RSS rssize:5:RSS rsz:5:RSZ sz:5:SZ size:5:SIZE wchan:-6:WCHAN nwchan:6:WCHAN flags:1:F f:1:F flag:1:F addr:-4:ADDR class:-3:CLS cls:-3:CLS policy:-3:POL sched:3:SCH "
+     + "time:8:TIME time+:9:TIME+ cputime:8:TIME times:5:TIME cputimes:5:TIME bsdtime:6:TIME etime:11:ELAPSED etimes:7:ELAPSED stime:5:STIME start:8:STARTED start_time:5:START lstart:24:STARTED bsdstart:5:START "
+     + "vsz:6:VSZ vsize:6:VSZ rss:5:RSS rssize:5:RSS rsz:5:RSZ shr:5:SHR sz:5:SZ size:5:SIZE wchan:-6:WCHAN nwchan:6:WCHAN flags:1:F f:1:F flag:1:F addr:-4:ADDR class:-3:CLS cls:-3:CLS policy:-3:POL sched:3:SCH "
     + "pending:16:PENDING sig:16:PENDING sig_pend:16:PENDING blocked:16:BLOCKED sigmask:16:BLOCKED sig_block:16:BLOCKED ignored:16:IGNORED sigignore:16:IGNORED sig_ignore:16:IGNORED caught:16:CAUGHT sigcatch:16:CAUGHT sig_catch:16:CAUGHT "
-    + "maj_flt:6:MAJFL min_flt:6:MINFL trs:5:TRS drs:5:DRS stackp:16:STACKP esp:16:ESP eip:16:EIP timeout:5:TMOUT alarm:5:ALARM label:-31:LABEL context:-31:CONTEXT";
+     + "maj_flt:6:MAJFL min_flt:6:MINFL trs:5:TRS drs:5:DRS stackp:16:STACKP esp:16:ESP eip:16:EIP timeout:5:TMOUT alarm:5:ALARM label:-31:LABEL context:-31:CONTEXT "
+     + "generation:10:GENERATION runns:12:RUN_NS blockedns:12:BLOCKED_NS committed:10:COMMITTED commit:10:COMMITTED";
 }
 deRfun psSep(char c): boolean { return c == ',' || c == ' ' || c == '\t'; }
-deRfun psList(long home): void {
+deRfun psList(): void {
   string all = psCatalog();
   int i = 0;
   while (i < length(all)) {
@@ -93,7 +95,7 @@ deRfun psList(long home): void {
     i = i + 1;
     start = i;
     while (i < length(all) && all[i] != ' ') { i = i + 1; }
-    obr::print::text(home, name + "\t" + all.sub(start, i - start) + "\n");
+    obr::stdout::text(name + "\t" + all.sub(start, i - start) + "\n");
     i = i + 1;
   }
 }
@@ -187,7 +189,7 @@ deRfun psFormat(Ps* p, string text, boolean sorting): boolean {
       start = i;
       while (i < n && !psSep(text[i]) && text[i] != '=') { i = i + 1; }
       width = pvDecimal(text.sub(start, i - start));
-      if (width < 1L || width > obr::proc::ioOctets()) { return false; }
+      if (width < 1L || width > obr::stream::chunkOctets()) { return false; }
     }
     string header = "";
     boolean override = !sorting && i < n && text[i] == '=';
@@ -215,7 +217,9 @@ deRfun psDefaults(Ps* p): boolean {
   else if (p.bsdFormat == "s") { cols = "uid,pid,pending,blocked,ignored,caught,stat,tname,bsdtime,args"; }
   else if (p.bsdFormat == "v") { cols = "pid,tname,stat,bsdtime,maj_flt,trs,drs,rss,pmem,args"; }
   else if (p.bsdFormat == "X") { cols = "pid,stackp,esp,eip,timeout,alarm,stat,tname,bsdtime,args"; }
-  else if (p.bsd && !p.full && !p.detailed && !p.jobs) { cols = "pid,tname,stat,bsdtime,args"; }
+  else if (p.bsd && !p.full && !p.detailed && !p.jobs) {
+    cols = p.threadKey == "" ? "pid,tname,stat,bsdtime,args" : "pid," + p.threadKey + ",tname,stat,bsdtime,args";
+  }
   else {
     if (p.detailed) { cols = p.noFlags ? "s," : "f,s,"; }
     if (p.full) { cols = cols + "user=UID,"; }
@@ -257,9 +261,9 @@ deRfun psSelect(Ps* p, View* v, string flag, string text): boolean {
     string item = text.sub(start, i - start);
     long id = pvDecimal(item);
     string kind = flag;
-    if (kind == "-u" || kind == "-U") { id = pvLookup(v.users, item); }
+    if (id < 0L && (kind == "-u" || kind == "-U")) { id = pvLookup(pvDatabase(v, false), item); }
     if (kind == "-g" && id < 0L) { kind = "--group"; }
-    if (kind == "-G" || kind == "--group") { id = pvLookup(v.groups, item); }
+    if (id < 0L && (kind == "-G" || kind == "--group")) { id = pvLookup(pvDatabase(v, true), item); }
     if (kind != "-C" && kind != "-t" && id < 0L) { return false; }
     if ((kind == "-p" || kind == "-q") && id == 0L) { return false; }
     p.selectors.push(kind);
@@ -276,13 +280,12 @@ deRfun psArgument(Ps* p, View* v, string flag, string value): boolean {
   if (flag == "--sort") { return psFormat(p, value, true); }
   if (flag == "--cols" || flag == "--columns" || flag == "--width" || flag == "--lines" || flag == "--rows") {
     long number = pvDecimal(value);
-    if (number < 1L || number > obr::proc::ioOctets()) { return false; }
+    if (number < 1L || number > obr::stream::chunkOctets()) { return false; }
     if (flag == "--rows" || flag == "--lines") { p.page = number; } else { v.width = number; }
     return true;
   }
   if (flag == "-n") {
-    if (obr::text::span(value) > 8192L || obr::text::put(obr::proc::path(v.home), value) != 0L) { return false; }
-    return obr::proc::stat(v.home) == 0L;
+    return obr::abi::access(value, 4L) == 0L;
   }
   if (flag == "--pid") { flag = "-p"; }
   if (flag == "--quick-pid") { flag = "-q"; }
@@ -321,9 +324,9 @@ deRfun psFlag(Ps* p, string flag): boolean {
   else if (flag == "--forest" || flag == "f") { p.forest = 1L; }
   else if (flag == "-L" || flag == "-T" || flag == "H") {
     p.threads = 1L;
-    if (flag != "H") { p.threadKey = flag == "-L" ? "lwp" : "spid"; }
+    p.threadKey = flag == "-L" ? "lwp" : (flag == "-T" ? "spid" : "tid");
   }
-  else if (flag == "-m" || flag == "m") { p.threads = 2L; }
+  else if (flag == "-m" || flag == "m") { p.threads = 2L; p.threadKey = "tid"; }
   else if (flag == "--no-headers" || flag == "--no-heading" || flag == "h") { p.suppress = true; }
   else if (flag == "--headers") { p.repeat = true; }
   else if (flag == "--cumulative" || flag == "S") { p.cumulative = true; }
@@ -345,12 +348,11 @@ deRfun psParse(Ps* p, View* v, array[string] args): int {
   p.bsdFormat = ""; p.threadKey = ""; p.preload = "";
   p.page = pvDecimal(pvEnv("LINES"));
   v.width = pvDecimal(pvEnv("COLUMNS"));
-  if (obr::proc::gridInfo(v.home) == 0L) {
-    if (p.page < 1L) { p.page = obr::proc::slot(v.home, 192L); }
-    if (v.width < 1L) {
-      long cols = obr::proc::slot(v.home, 128L);
-      try { if (obr::termio::isTerminal(1L)?) { v.width = cols; } } catch (fail noTty) { v.width = 0L; }
-    }
+  long rows = 0L;
+  long cols = 0L;
+  if (obr::abi::termSize(1L, &rows, &cols) == 0L) {
+    if (p.page < 1L) { p.page = rows; }
+    if (v.width < 1L) { v.width = cols; }
   }
   if (p.page < 2L) { p.page = 24L; }
   int index = 1;
@@ -361,9 +363,9 @@ deRfun psParse(Ps* p, View* v, array[string] args): int {
     if (n == 0 || item == "-") { return 1; }
     if (item == "--") { if (index != length(args)) { return 1; } break; }
     if (item == "-h" && length(args) > 2) { p.suppress = true; continue; }
-    if (item == "--help" || item == "-h" || (n >= 7 && item.sub(0, 7) == "--help=")) { psUsage(v.home); return 2; }
-    if (item == "--version" || item == "-V" || item == "V") { obr::print::text(v.home, "ps (ZerOS) 1.0\n"); return 2; }
-    if (item == "L") { psList(v.home); return 2; }
+    if (item == "--help" || item == "-h" || (n >= 7 && item.sub(0, 7) == "--help=")) { psUsage(); return 2; }
+    if (item == "--version" || item == "-V" || item == "V") { obr::stdout::text("ps (ZerOS) 1.0\n"); return 2; }
+    if (item == "L") { psList(); return 2; }
     if (item == "--signames") { v.signames = true; continue; }
     if (n > 2 && item[0] == '-' && item[1] == '-') {
       if (psFlag(p, item)) { continue; }
@@ -421,10 +423,12 @@ deRfun psParse(Ps* p, View* v, array[string] args): int {
 
 deRfun psWanted(Ps* p, View* v, long row): boolean {
   long pid = pvWord(row, 0L);
-  boolean terminal = pvWord(row, 8L) >= 0L;
+  string tty = pvTty(v, row);
+  boolean terminal = tty != "";
   boolean leader = pid == pvWord(row, 13L);
-  boolean mine = pvWord(row, 6L) == pvSys(v, 13L);
-  boolean same = terminal && v.self != 0L && pvWord(row, 8L) == pvWord(v.self, 8L) && pvWord(row, 10L) == pvWord(v.self, 10L);
+  long owner = pvWord(row, 6L);
+  boolean mine = row == v.self || (owner >= 0L && owner == v.euid);
+  boolean same = row == v.self || (terminal && tty == v.tty);
   boolean yes = p.all || (p.nonleaders && !leader) || (p.ttyOnly && terminal && !leader) || (p.thisTty && same);
   if (p.anyUser || p.noTty) { yes = yes || ((p.anyUser || mine) && (terminal || p.noTty)); }
   else if (!p.all && !p.nonleaders && !p.ttyOnly && !p.thisTty && length(p.selectors) == 0) { yes = mine && (p.bsd ? terminal : same); }
@@ -441,14 +445,14 @@ deRfun psWanted(Ps* p, View* v, long row): boolean {
     else if (key == "-G") { yes = pvWord(row, 5L) == id; }
     else if (key == "--group") { yes = pvWord(row, 7L) == id; }
     else if (key == "-C") { yes = pvCommand(row) == p.values[i]; }
-    else if (key == "-t") { yes = pvTtyMatches(row, p.values[i]); }
+    else if (key == "-t") { yes = pvTtyMatches(v, row, p.values[i]); }
     i = i + 1;
   }
   if (p.invert) { yes = !yes; }
-  return yes && (!p.running || pvState(row) == 82L);
+  return yes && (!p.running || p.threads != 0L || pvState(row) == 82L);
 }
 
-deRfun psRow(Ps* p, View* v, long row, boolean child): void {
+deRfun psRow(Ps* p, View* v, long row): void {
   int col = 0;
   while (col < length(p.keys)) {
     string key = p.keys[col];
@@ -466,8 +470,7 @@ deRfun psRow(Ps* p, View* v, long row, boolean child): void {
       if (p.numeric && (key == "group" || key == "egroup")) { key = "gid"; right = true; }
       if (p.numeric && key == "rgroup") { key = "rgid"; right = true; }
       if (p.shortName && (key == "args" || key == "cmd" || key == "command")) { key = "comm"; }
-      if (child && (key == "pid" || key == "ppid" || key == "tname" || key == "args" || key == "ucmd" || key == "cmd" || key == "comm")) { pvByte(v, 45L); }
-      else { pvField(v, row, key, p.cumulative); }
+      pvField(v, row, key, p.cumulative);
     }
     pvAlign(v, before, width, right, last);
     col = col + 1;
@@ -476,9 +479,38 @@ deRfun psRow(Ps* p, View* v, long row, boolean child): void {
 }
 
 deRfun psOutput(Ps* p, View* v): int {
-  if (!pvTake(v, p.threads == 1L ? 2L : 1L, null, p.cumulative)) { pvError(v.home, "ps: cannot read process list"); return 1; }
-  View threads;
-  if (p.threads == 2L && (!pvInit(&threads) || !pvTake(&threads, 2L, null, p.cumulative))) { return 1; }
+  if (!pvTake(v, false)) { pvError("ps: cannot read process list"); return 1; }
+  boolean defaultSelection = !p.nonleaders && length(p.selectors) == 0;
+  boolean selectDetail = p.running || (!p.all && (p.ttyOnly || p.thisTty || (p.noTty && !p.anyUser)
+    || (defaultSelection && !p.noTty)));
+  int option = 0;
+  while (!selectDetail && option < length(p.selectors)) {
+    string key = p.selectors[option];
+    selectDetail = key == "-t" || key == "-u" || key == "-G" || key == "--group";
+    option += 1;
+  }
+  boolean detail = p.threads != 0L;
+  boolean threadFields = false;
+  boolean taskStats = p.running;
+  boolean systemStats = false;
+  for (int col = 0; col < length(p.keys); col++) {
+    string key = p.keys[col];
+    detail = detail || (pvNeedsDetail(key) && !(p.shortName && (key == "args" || key == "cmd" || key == "command")));
+    taskStats = taskStats || pvNeedsTaskStats(key);
+    systemStats = systemStats || pvNeedsSystemStats(key);
+    threadFields = threadFields || pvNeedsThreadFields(key);
+  }
+  for (int col = 0; col < length(p.sortKeys); col++) {
+    string key = p.sortKeys[col];
+    if (length(key) > 1 && (key[0] == '-' || key[0] == '+')) { key = key.sub(1, length(key) - 1); }
+    detail = detail || pvNeedsDetail(key);
+    taskStats = taskStats || pvNeedsTaskStats(key);
+    systemStats = systemStats || pvNeedsSystemStats(key);
+    threadFields = threadFields || pvNeedsThreadFields(key);
+  }
+  detail = detail || threadFields;
+  if (systemStats) { pvReadSystem(v); }
+  if (selectDetail) { pvDetails(v, true, taskStats); }
   long kept = 0L;
   long i = 0L;
   while (i < v.rows) {
@@ -487,6 +519,9 @@ deRfun psOutput(Ps* p, View* v): int {
     i = i + 1L;
   }
   v.rows = kept;
+  if (!selectDetail && detail) { pvDetails(v, true, taskStats); }
+  if (p.threads == 0L && threadFields) { pvThreadFields(v); }
+  boolean flatThreads = p.threads == 1L && p.forest == 0L;
   if (p.quick) {
     long at = 0L;
     int pick = 0;
@@ -501,23 +536,22 @@ deRfun psOutput(Ps* p, View* v): int {
       }
       pick = pick + 1;
     }
-  } else { pvSort(v, p.sortKeys, p.cumulative); }
+  } else if (!flatThreads) { pvSort(v, p.sortKeys, p.cumulative); }
   if (p.forest != 0L) { pvTree(v, p.forest); }
+  if (p.threads != 0L) {
+    long missed = pvThreads(v, p.threads == 2L, p.forest != 0L, p.running);
+    if (missed < 0L) { pvError("ps: cannot allocate thread snapshot"); return 1; }
+    if (missed > 0L) { pvError("ps: thread snapshot incomplete"); }
+    if (flatThreads && !p.quick) { pvSort(v, p.sortKeys, p.cumulative); }
+    kept = v.rows;
+  }
   boolean head = p.showHead && !p.suppress;
-  if (head) { psRow(p, v, 0L, false); }
+  if (head) { psRow(p, v, 0L); }
   i = 0L;
   while (i < kept) {
-    if (i > 0L && head && p.repeat && i % (p.page - 1L) == 0L) { psRow(p, v, 0L, false); }
+    if (i > 0L && head && p.repeat && i % (p.page - 1L) == 0L) { psRow(p, v, 0L); }
     long row = pvRow(v, i);
-    psRow(p, v, row, false);
-    if (p.threads == 2L) {
-      long j = 0L;
-      while (j < threads.rows) {
-        long thread = pvRow(&threads, j);
-        if (pvWord(thread, 34L) == pvWord(row, 34L)) { psRow(p, v, thread, true); }
-        j = j + 1L;
-      }
-    }
+    psRow(p, v, row);
     i = i + 1L;
   }
   if (kept == 0L || v.error != 0L) { return 1; }
@@ -532,9 +566,8 @@ deRfun main(array[string] args): int {
     int gate = psParse(&p, &view, args);
     if (gate == 0) { code = psOutput(&p, &view); }
     else if (gate == 2) { code = 0; }
-    else { pvError(view.home, "ps: invalid option, list or format; try 'ps --help'"); }
+    else { pvError("ps: invalid option, list or format; try 'ps --help'"); }
   }
-  if (obr::print::flush(view.home) != 0L) { code = 1; }
-  obr::exit::once((long)code);
+  if (obr::stdout::flush() != 0L) { code = 1; }
   return code;
 }

@@ -1,0 +1,468 @@
+#VERSION 2
+import imedict;
+import imeindex;
+import memory;
+import obr.zcp3;
+
+deRfun octet(long addr): long { return memory::loadOctet(addr) & 255L; }
+
+deRfun sourceAddr(ImeDict* dict, long sourceId): long { return dict.sources + sourceId * 112L; }
+deRfun edgeAddr(ImeDict* dict, long edge): long { return dict.edges + edge * 24L; }
+
+deRfun imeDictSourceBytes(long capacity): long {
+    if (capacity < 1L || capacity > 256L) return -1L;
+    return capacity * 112L;
+}
+
+deRfun imeDictEdgeBytes(long capacity): long {
+    if (capacity < 0L || capacity > 4096L) return -1L;
+    return capacity * 24L;
+}
+
+deRfun diagnostic(ImeDict* dict, long status, long column): long {
+    dict.status = status;
+    dict.diagSource = dict.active;
+    dict.diagLine = dict.activeLine;
+    dict.diagColumn = column;
+    return status;
+}
+
+deRfun space(long ch): boolean { return ch == 32L || ch == 9L; }
+
+deRfun skipSpace(long start, long end): long {
+    while (start < end && space(octet(start))) start = start + 1L;
+    return start;
+}
+
+deRfun trimEnd(long start, long end): long {
+    while (end > start && space(octet(end - 1L))) end = end - 1L;
+    return end;
+}
+
+/* Header keywords are compared directly against the UTF-8 line, not by constructing strings. */
+deRfun same(long src, long len, string keyword): boolean {
+    if (len != (long)length(keyword)) return false;
+    long i = 0L;
+    while (i < len) {
+        if (octet(src + i) != (long)keyword[i]) return false;
+        i = i + 1L;
+    }
+    return true;
+}
+
+deRfun validName(long src, long len): boolean {
+    if (len < 1L || len > 64L || octet(src) == 46L) return false;
+    long i = 0L;
+    while (i < len) {
+        long ch = octet(src + i);
+        if (!((ch >= 97L && ch <= 122L) || (ch >= 65L && ch <= 90L) ||
+              (ch >= 48L && ch <= 57L) || ch == 95L || ch == 45L || ch == 46L)) return false;
+        i = i + 1L;
+    }
+    return true;
+}
+
+deRfun internSource(ImeDict* dict, long src, long len): long {
+    long id = 0L;
+    while (id < dict.sourceCount) {
+        long known = sourceAddr(dict, id);
+        if (memory::load64(known + 64L) == len && memory::compare(known, src, len) == 0L) return id;
+        id = id + 1L;
+    }
+    if (id == dict.sourceCap) return -1L;
+    long record = sourceAddr(dict, id);
+    memory::moveBytes(record, src, len);
+    memory::store64(len, record + 64L);
+    memory::store64(-1L, record + 72L);  /* next dependency */
+    memory::store64(-1L, record + 80L);  /* last dependency */
+    memory::store64(0L, record + 88L);   /* unseen, active, finished */
+    memory::store64(-1L, record + 96L);  /* parent source */
+    memory::store64(-1L, record + 104L); /* importing edge */
+    dict.sourceCount = id + 1L;
+    return id;
+}
+
+deRfun openSource(ImeDict* dict, long id, long parent, long edge): void {
+    long record = sourceAddr(dict, id);
+    memory::store64(1L, record + 88L);
+    memory::store64(parent, record + 96L);
+    memory::store64(edge, record + 104L);
+    dict.active = id;
+    dict.phase = 0L;
+    dict.activeLine = 0L;
+    dict.lineLen = 0L;
+    dict.section = 0L;
+    dict.named = 0L;
+    dict.columnsSeen = 0L;
+    dict.importsSeen = 0L;
+    dict.columns = 3L;
+    dict.textCol = 0L;
+    dict.codeCol = 1L;
+    dict.weightCol = 2L;
+}
+
+deRfun imeDictStart(ImeDict* dict, long rootName, long nameLen): long {
+    dict.active = -1L;
+    dict.activeLine = 0L;
+    dict.status = 0L;
+    dict.diagSource = -1L;
+    dict.diagLine = 0L;
+    dict.diagColumn = 0L;
+    dict.diagOther = -1L;
+    dict.bytes = 0L;
+    dict.lines = 0L;
+    dict.rowsChecked = 0L;
+    dict.rowsAccepted = 0L;
+    dict.sourcesDone = 0L;
+    dict.sourceCount = 0L;
+    dict.edgeCount = 0L;
+    if (dict.line <= 0L || dict.lineCap < 1L || dict.lineCap > 16384L || dict.sources <= 0L ||
+        dict.sources % 8L != 0L || imeDictSourceBytes(dict.sourceCap) < 0L ||
+        imeDictEdgeBytes(dict.edgeCap) < 0L || (dict.edgeCap > 0L && (dict.edges <= 0L || dict.edges % 8L != 0L))) {
+        return diagnostic(dict, -11L, 0L);
+    }
+    if (!validName(rootName, nameLen)) return diagnostic(dict, -16L, 0L);
+    long root = internSource(dict, rootName, nameLen);
+    openSource(dict, root, -1L, -1L);
+    return 0L;
+}
+
+deRfun imeDictName(ImeDict* dict, long sourceId, long* length): long {
+    *length = 0L;
+    if (sourceId < 0L || sourceId >= dict.sourceCount) return 0L;
+    long record = sourceAddr(dict, sourceId);
+    *length = memory::load64(record + 64L);
+    return record;
+}
+
+deRfun dependency(ImeDict* dict, long src, long len): long {
+    if (!validName(src, len)) return diagnostic(dict, -16L, src - dict.line + 1L);
+    if (dict.edgeCount == dict.edgeCap) return diagnostic(dict, -11L, src - dict.line + 1L);
+    long target = internSource(dict, src, len);
+    if (target < 0L) return diagnostic(dict, -11L, src - dict.line + 1L);
+    long owner = sourceAddr(dict, dict.active);
+    long id = dict.edgeCount;
+    long edge = edgeAddr(dict, id);
+    memory::store64(target, edge);
+    memory::store64(dict.activeLine, edge + 8L);
+    memory::store64(-1L, edge + 16L);
+    long last = memory::load64(owner + 80L);
+    if (last < 0L) memory::store64(id, owner + 72L);
+    else memory::store64(id, edgeAddr(dict, last) + 16L);
+    memory::store64(id, owner + 80L);
+    dict.edgeCount = id + 1L;
+    return 0L;
+}
+
+deRfun column(ImeDict* dict, long src, long len): long {
+    if (same(src, len, "text") && dict.textCol < 0L) dict.textCol = dict.columns;
+    else if (same(src, len, "code") && dict.codeCol < 0L) dict.codeCol = dict.columns;
+    else if (same(src, len, "weight") && dict.weightCol < 0L) dict.weightCol = dict.columns;
+    else return diagnostic(dict, -14L, src - dict.line + 1L);
+    dict.columns = dict.columns + 1L;
+    return 0L;
+}
+
+/* Only simple plain or quoted scalars are supported in these two lists and name. */
+deRfun scalar(ImeDict* dict, long section, long src, long end): long {
+    src = skipSpace(src, end);
+    end = trimEnd(src, end);
+    if (src < end && (octet(src) == 34L || octet(src) == 39L)) {
+        if (end - src < 2L || octet(end - 1L) != octet(src)) return diagnostic(dict, -12L, src - dict.line + 1L);
+        src = src + 1L;
+        end = end - 1L;
+    }
+    long len = end - src;
+    if (section == 1L) return column(dict, src, len);
+    if (section == 2L) return dependency(dict, src, len);
+    long name = sourceAddr(dict, dict.active);
+    if (!validName(src, len) || memory::load64(name + 64L) != len || memory::compare(name, src, len) != 0L) {
+        return diagnostic(dict, -16L, src - dict.line + 1L);
+    }
+    dict.named = 1L;
+    return 0L;
+}
+
+deRfun flowList(ImeDict* dict, long section, long src, long end): long {
+    if (end - src < 2L || octet(src) != 91L || octet(end - 1L) != 93L) {
+        return diagnostic(dict, -12L, src - dict.line + 1L);
+    }
+    src = src + 1L;
+    end = end - 1L;
+    src = skipSpace(src, end);
+    while (src < end) {
+        long split = src;
+        /* Accepted scalars cannot contain a comma, even when quoted. */
+        while (split < end && octet(split) != 44L) split = split + 1L;
+        long status = scalar(dict, section, src, split);
+        if (status < 0L) return status;
+        if (split == end) break;
+        src = skipSpace(split + 1L, end);
+    }
+    return 0L;
+}
+
+deRfun commentEnd(long start, long end): long {
+    long pos = start;
+    long quote = 0L;
+    while (pos < end) {
+        long ch = octet(pos);
+        if (quote != 0L) {
+            if (quote == 34L && ch == 92L && pos + 1L < end) pos = pos + 1L;
+            else if (ch == quote) quote = 0L;
+        } else if (ch == 34L || ch == 39L) quote = ch;
+        else if (ch == 35L && (pos == start || space(octet(pos - 1L)))) return trimEnd(start, pos);
+        pos = pos + 1L;
+    }
+    return trimEnd(start, end);
+}
+
+deRfun headerLine(ImeDict* dict, long base, long start, long end): long {
+    end = commentEnd(start, end);
+    if (dict.phase == 0L) {
+        if (!same(start, end - start, "---") || start != base) return diagnostic(dict, -12L, 1L);
+        dict.phase = 1L;
+        return 0L;
+    }
+    if (same(start, end - start, "...") && start == base) {
+        if (dict.named == 0L) return diagnostic(dict, -16L, 1L);
+        if (dict.textCol < 0L || dict.codeCol < 0L) return diagnostic(dict, -14L, 1L);
+        dict.phase = 2L;
+        return 0L;
+    }
+    /* A block sequence can use an indentless `- item` as well as indentation. */
+    boolean item = octet(start) == 45L && start + 1L < end && space(octet(start + 1L));
+    if (item && (dict.section == 1L || dict.section == 2L)) return scalar(dict, dict.section, start + 1L, end);
+    if (start != base) {
+        if (dict.section == 3L) return 0L;
+        return diagnostic(dict, -12L, start - dict.line + 1L);
+    }
+    long colon = start;
+    while (colon < end && octet(colon) != 58L) colon = colon + 1L;
+    if (colon == end || (colon + 1L < end && !space(octet(colon + 1L)))) return diagnostic(dict, -12L, start - dict.line + 1L);
+    long len = trimEnd(start, colon) - start;
+    long value = skipSpace(colon + 1L, end);
+    dict.section = 0L;
+    if (same(start, len, "name")) {
+        if (dict.named != 0L) return diagnostic(dict, -12L, 1L);
+        return scalar(dict, 0L, value, end);
+    }
+    long section = 0L;
+    if (same(start, len, "columns")) {
+        if (dict.columnsSeen != 0L) return diagnostic(dict, -14L, 1L);
+        dict.columnsSeen = 1L;
+        dict.columns = 0L;
+        dict.textCol = -1L;
+        dict.codeCol = -1L;
+        dict.weightCol = -1L;
+        section = 1L;
+    } else if (same(start, len, "import_tables")) {
+        if (dict.importsSeen != 0L) return diagnostic(dict, -12L, 1L);
+        dict.importsSeen = 1L;
+        section = 2L;
+    } else if (same(start, len, "use_preset_vocabulary")) {
+        if (!same(value, end - value, "false")) return diagnostic(dict, -22L, value - dict.line + 1L);
+        return 0L;
+    } else {
+        /* Rime metadata is opaque; it cannot change explicit-row parsing. Reject YAML
+           constructs that could indirectly supply name, columns or imports. */
+        if (!validName(start, len) || (value < end && (octet(value) == 38L || octet(value) == 42L || octet(value) == 33L))) {
+            return diagnostic(dict, -12L, 1L);
+        }
+        dict.section = 3L;
+        return 0L;
+    }
+    if (value == end) {
+        dict.section = section;
+        return 0L;
+    }
+    return flowList(dict, section, value, end);
+}
+
+deRfun weightValue(long start, long end): long {
+    start = skipSpace(start, end);
+    end = trimEnd(start, end);
+    if (start == end) return 0L;
+    boolean percentage = octet(end - 1L) == 37L;
+    if (percentage) end = end - 1L;
+    if (start == end || octet(start) < 48L || octet(start) > 57L) return -1L;
+    long weight = 0L;
+    while (start < end) {
+        long digit = octet(start) - 48L;
+        if (digit == -2L && percentage && start + 1L < end) {
+            start = start + 1L;
+            if (octet(start) >= 53L) weight = weight + 1L;
+            while (start < end) {
+                digit = octet(start) - 48L;
+                if (digit < 0L || digit > 9L) return -1L;
+                start = start + 1L;
+            }
+            break;
+        }
+        if (digit < 0L || digit > 9L) return -1L;
+        weight = weight * 10L + digit;
+        if (weight > 2147483647L) return -1L;
+        start = start + 1L;
+    }
+    if (weight > 2147483647L) return -1L;
+    return weight;
+}
+
+deRfun bodyLine(ImeDict* dict, ImeIndex* idx, long base, long end): long {
+    dict.rowsChecked = dict.rowsChecked + 1L;
+    long text = 0L; long textLen = 0L;
+    long code = end; long codeLen = 0L;
+    long weight = 0L;
+    long field = 0L;
+    long start = base;
+    while (start <= end) {
+        if (field >= dict.columns) return diagnostic(dict, -14L, start - dict.line + 1L);
+        long tab = obr::zcp3::locate(start, end - start, 9L, 1L);
+        long split = end;
+        if (tab >= 0L) split = start + tab;
+        if (field == dict.textCol) {
+            text = start;
+            textLen = split - start;
+        } else if (field == dict.codeCol) {
+            code = skipSpace(start, split);
+            codeLen = trimEnd(code, split) - code;
+        } else if (field == dict.weightCol) {
+            weight = weightValue(start, split);
+            if (weight < 0L) return diagnostic(dict, -18L, start - dict.line + 1L);
+        }
+        field = field + 1L;
+        start = split + 1L;
+    }
+    if (textLen == 0L) {
+        long col = end - dict.line + 1L;
+        if (text != 0L) col = text - dict.line + 1L;
+        return diagnostic(dict, -15L, col);
+    }
+    if (codeLen == 0L) return diagnostic(dict, -19L, code - dict.line + 1L);
+    long status = imeIndexAdd(idx, text, textLen, code, codeLen, weight);
+    if (status == -2L) return diagnostic(dict, -17L, code - dict.line + 1L);
+    if (status != 0L) return diagnostic(dict, -11L, 1L);
+    dict.rowsAccepted = dict.rowsAccepted + 1L;
+    return 0L;
+}
+
+deRfun parseLine(ImeDict* dict, ImeIndex* idx, long startAt, long count): long {
+    long buffer = dict.line;
+    dict.line = startAt;
+    long status = parseLineAt(dict, idx, count);
+    dict.line = buffer;
+    return status;
+}
+
+deRfun parseLineAt(ImeDict* dict, ImeIndex* idx, long count): long {
+    dict.activeLine = dict.activeLine + 1L;
+    dict.lines = dict.lines + 1L;
+    long base = dict.line;
+    long end = base + count;
+    if (end > base && octet(end - 1L) == 13L) end = end - 1L;
+    if (dict.activeLine == 1L && end - base >= 3L && octet(base) == 239L &&
+        octet(base + 1L) == 187L && octet(base + 2L) == 191L) base = base + 3L;
+    long start = skipSpace(base, end);
+    /* Count a nonblank, noncomment body line as checked even when UTF-8 is invalid. */
+    long invalid = imeUtf8(base, end - base);
+    if (invalid >= 0L) {
+        if (dict.phase == 2L && start < end && octet(start) != 35L) dict.rowsChecked = dict.rowsChecked + 1L;
+        return diagnostic(dict, -13L, base - dict.line + invalid + 1L);
+    }
+    if (start == end || octet(start) == 35L) return 0L;
+    if (dict.phase != 2L) return headerLine(dict, base, start, end);
+    return bodyLine(dict, idx, base, end);
+}
+
+deRfun imeDictFeed(ImeDict* dict, ImeIndex* idx, long src, long len): long {
+    if (dict.status < 0L) return dict.status;
+    if (dict.active < 0L || len < 0L) return -10L;
+    long i = 0L;
+    while (i < len) {
+        long count = len - i;
+        if (count > 256L) count = 256L;
+        long spare = dict.lineCap - dict.lineLen;
+        if (count > spare + 1L) count = spare + 1L;
+        long newline = obr::zcp3::locate(src + i, count, 10L, 1L);
+        if (newline >= 0L) count = newline;
+        if (count > spare) {
+            dict.bytes = dict.bytes + count;
+            dict.activeLine = dict.activeLine + 1L;
+            return diagnostic(dict, -11L, dict.lineCap + 1L);
+        }
+        if (newline >= 0L && dict.lineLen == 0L) {
+            dict.bytes = dict.bytes + count + 1L;
+            long status = parseLine(dict, idx, src + i, count);
+            if (status < 0L) return status;
+            i = i + count + 1L;
+            continue;
+        }
+        if (count > 0L) memory::moveBytes(dict.line + dict.lineLen, src + i, count);
+        dict.lineLen = dict.lineLen + count;
+        dict.bytes = dict.bytes + count;
+        i = i + count;
+        if (newline >= 0L) {
+            dict.bytes = dict.bytes + 1L;
+            i = i + 1L;
+            long status = parseLineAt(dict, idx, dict.lineLen);
+            if (status < 0L) return status;
+            dict.lineLen = 0L;
+        }
+    }
+    return len;
+}
+
+deRfun imeDictFinishSource(ImeDict* dict, ImeIndex* idx): long {
+    if (dict.status < 0L) return dict.status;
+    if (dict.active < 0L) return -10L;
+    if (dict.lineLen > 0L) {
+        long status = parseLineAt(dict, idx, dict.lineLen);
+        if (status < 0L) return status;
+    }
+    if (dict.phase != 2L) return diagnostic(dict, -12L, 1L);
+    dict.sourcesDone = dict.sourcesDone + 1L;
+    long id = dict.active;
+    while (id >= 0L) {
+        long owner = sourceAddr(dict, id);
+        long next = memory::load64(owner + 72L);
+        if (next < 0L) {
+            memory::store64(2L, owner + 88L);
+            id = memory::load64(owner + 96L);
+            continue;
+        }
+        long edge = edgeAddr(dict, next);
+        memory::store64(memory::load64(edge + 16L), owner + 72L);
+        long target = memory::load64(edge);
+        long state = memory::load64(sourceAddr(dict, target) + 88L);
+        if (state == 2L) continue;
+        if (state == 1L) {
+            dict.active = id;
+            dict.activeLine = memory::load64(edge + 8L);
+            dict.diagOther = target;
+            return diagnostic(dict, -20L, 0L);
+        }
+        openSource(dict, target, id, next);
+        return 1L;
+    }
+    dict.active = -1L;
+    return 0L;
+}
+
+deRfun imeDictMissing(ImeDict* dict): long {
+    if (dict.status < 0L) return dict.status;
+    if (dict.active < 0L || dict.activeLine != 0L || dict.lineLen != 0L) return -10L;
+    long source = sourceAddr(dict, dict.active);
+    long from = memory::load64(source + 104L);
+    dict.diagOther = dict.active;
+    if (from >= 0L) {
+        dict.active = memory::load64(source + 96L);
+        dict.activeLine = memory::load64(edgeAddr(dict, from) + 8L);
+    }
+    return diagnostic(dict, -21L, 0L);
+}
+
+deRfun imeDictBuildStart(ImeDict* dict, ImeIndex* idx, ImeIndexWork* work): long {
+    if (dict.status < 0L) return dict.status;
+    if (dict.active >= 0L || dict.sourcesDone == 0L || dict.sourcesDone != dict.sourceCount || idx.rows != dict.rowsAccepted) return -10L;
+    return imeBuildStart(idx, work);
+}

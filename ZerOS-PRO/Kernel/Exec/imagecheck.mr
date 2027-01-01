@@ -1,12 +1,9 @@
-/* 共享映像契约：Boot/Load、K/Exec、动态库与 System Loader 共用的有效 imageBytes。
-   上限来自 MachineImageBudgetOctets（MachineSpec 生成）；所有格式必须恰好用尽 size。 */
-const long ImagecheckRoleAny = 0L;
 const long ImagecheckRoleExec = 1L;
 const long ImagecheckRoleLibrary = 2L;
 const long ImagecheckRoleDriver = 3L;
 const long ImagecheckSizeError = -7L;
 const long ImagecheckFormatError = -8L;
-const long ImagecheckUnsupportedError = -38L;
 
 deRfun imagecheckBudget(): long;
+deRfun imagecheckModuleName(long base, long at, long len): long;
 deRfun imagecheckValidAt(long base, long size, long role): long;

@@ -62,11 +62,14 @@ deRfun updateDiff(Vim* v): void {
   View* left = null;
   View* right = null;
   for (View* w in v.views) {
-    if (w.tab != v.win.tab) { continue; }
+    if (!w.diff || w.tab != v.win.tab) { continue; }
     if (left == null) { left = w; }
     else if (w.doc != left.doc) { right = w; break; }
   }
   if (left == null || right == null) { v.diffA = null; v.diffB = null; return; }
+  alignDiff(v, left, right);
+}
+private deRfun alignDiff(Vim* v, View* left, View* right): void {
   if (v.diffA == left && v.diffB == right && left.doc == v.diffDocA && right.doc == v.diffDocB &&
       v.diffVersionA == left.doc.head && v.diffVersionB == right.doc.head) { return; }
   v.diffA = left; v.diffB = right;
@@ -75,6 +78,7 @@ deRfun updateDiff(Vim* v): void {
   v.differences = new list[Difference]();
   int m = lineCount(right.doc);
   compareRange(v, 0, lineCount(left.doc), 0, m, new array[int](m + 1), new array[int](m + 1));
+  if (left.doc.readFailed || right.doc.readFailed) { v.diffA = null; v.diffB = null; return; }
   left.alignment = new list[int](); left.alignedAt = new list[int]();
   right.alignment = new list[int](); right.alignedAt = new list[int]();
   int x = 0; int y = 0;
@@ -90,7 +94,7 @@ deRfun updateDiff(Vim* v): void {
 }
 deRfun diffJump(Vim* v, int step, int count): void {
   updateDiff(v);
-  if (v.diffA == null || !v.opt.diff) { return; }
+  if (v.diffA == null || (v.win != v.diffA && v.win != v.diffB)) { return; }
   for (int i = 0; i < length(v.differences); i++) {
     Difference d = v.differences[step == 1 ? i : length(v.differences) - 1 - i];
     int y = low(last(v), v.win == v.diffA ? d.a : d.b);
@@ -98,25 +102,60 @@ deRfun diffJump(Vim* v, int step, int count): void {
   }
   problem(v, "E384: No more changes");
 }
-deRfun transferDiff(Vim* v, int first, int lastRow, boolean put): void {
-  updateDiff(v);
+deRfun transferDiff(Vim* v, int first, int lastRow, boolean range, boolean put, string spec): void {
   View* original = v.win;
-  if (v.diffA == null || (v.win != v.diffA && v.win != v.diffB)) { problem(v, "E100: No other buffer in diff mode"); return; }
-  boolean atLeft = original == v.diffA;
-  if (put) { focus(v, atLeft ? v.diffB : v.diffA); }
-  boolean targetLeft = v.win == v.diffA;
-  Document* source = targetLeft ? v.diffDocB : v.diffDocA;
+  if (!original.diff) { problem(v, "E99: Current buffer is not in diff mode"); return; }
+  View* peer = null;
+  spec = trim(spec);
+  boolean byNumber = spec != "";
+  for (char c in spec) { if (!digit(c)) { byNumber = false; } }
+  boolean ambiguous = false;
+  for (View* w in v.views) {
+    if (!w.diff || w.tab != original.tab) { continue; }
+    if (spec != "" && (byNumber ? spec == number(bufferId(v, w.doc)) : spec == w.doc.path)) { peer = w; ambiguous = false; break; }
+    if (spec == "" ? w.doc == original.doc : (byNumber || matchFrom(v, w.doc.path, spec, 0) < 0)) { continue; }
+    if (peer != null && peer.doc != w.doc) { ambiguous = true; }
+    peer = w;
+  }
+  if (ambiguous) { problem(v, "E101: More than one matching diff buffer"); return; }
+  if (peer == null) { problem(v, "E100: No other matching buffer in diff mode"); return; }
+  if (peer.doc == original.doc) { return; }
+  alignDiff(v, original, peer);
+  if (v.diffA == null) { problem(v, "E513: Cannot read diff buffers"); return; }
+  int chosen = -1;
+  if (!range) {
+    int tail = last(v);
+    for (int i = 0; i < length(v.differences); i++) {
+      Difference d = v.differences[i];
+      if (first >= d.a && first <= d.aEnd) { chosen = i; break; }
+      if (first == tail && d.a == first + 1 && d.a == d.aEnd) { chosen = i; }
+    }
+  }
+  if (put) { focus(v, peer); }
+  beginEdit(v);
+  Document* source = put ? original.doc : peer.doc;
   boolean changed = false;
   for (int i = length(v.differences) - 1; i >= 0; i--) {
     Difference d = v.differences[i];
-    int start = atLeft ? d.a : d.b;
-    int stop = atLeft ? d.aEnd : d.bEnd;
-    if (start == stop) { start = high(0, start - 1); stop = start + 1; }
-    if (start > lastRow || stop <= first) { continue; }
-    int a = targetLeft ? d.a : d.b;
-    int b = targetLeft ? d.b : d.a;
-    int n = (targetLeft ? d.aEnd : d.bEnd) - a;
-    int m = (targetLeft ? d.bEnd : d.aEnd) - b;
+    if (!range && i != chosen) { continue; }
+    int x = d.a; int y = d.b;
+    int nLeft = d.aEnd - x; int nRight = d.bEnd - y;
+    if (range) {
+      if (nLeft == 0) {
+        if (first >= x || lastRow < x) { continue; }
+      } else {
+        if (x > lastRow || d.aEnd <= first) { continue; }
+        int skip = high(0, first - x);
+        int trimEnd = high(0, d.aEnd - 1 - lastRow);
+        x += skip; nLeft -= skip + trimEnd;
+        int peerSkip = low(skip, nRight);
+        y += peerSkip; nRight = high(0, nRight - peerSkip - trimEnd);
+      }
+    }
+    int a = put ? y : x;
+    int b = put ? x : y;
+    int n = put ? nRight : nLeft;
+    int m = put ? nLeft : nRight;
     for (int j = 0; j < low(n, m); j++) { putLine(v, a + j, rowAt(source, b + j)); }
     if (n > m) { cutLines(v, a + m, a + n - 1); }
     for (int j = n; j < m; j++) { addLine(v, a + j, rowAt(source, b + j)); }

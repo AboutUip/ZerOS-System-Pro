@@ -11,10 +11,10 @@
    net 只装入一份静态配置，obr.fs 和 obr.proc 没有路由表可改。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.env.args;
-import obr.sys.print;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 import obr.text.num;
 import net;
@@ -49,35 +49,19 @@ deRfun dashed(string token): long {
   return 1L;
 }
 
-deRfun sayErr(long home, string text): void {
-  long total = (long)length(text);
-  long offset = 0L;
-  while (offset < total) {
-    long chunk = total - offset;
-    if (chunk > 512L) {
-      chunk = 512L;
-    }
-    string part = text.sub((int)offset, (int)chunk);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote < 0L) {
-      return;
-    }
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    offset = offset + chunk;
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: ip [-4] [-o] [-f file] [-h] [--help]\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: ip [-4] [-o] [-f file] [-h] [--help]\n");
+  obr::stdout::flush();
 }
 
 deRfun ipText(long value): string {
@@ -117,7 +101,6 @@ deRfun macText(long value): string {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long count = argCount(args);
   long index = 1L;
   long ended = 0L;
@@ -126,37 +109,37 @@ deRfun main(array[string] args): int {
     long ok = 0L;
     string token = nth(args, index, &ok);
     if (ok == 0L) {
-      sayErr(home, "ip: invalid option\n");
-      return stop(home, 1L);
+      sayErr("ip: invalid option\n");
+      return stop(1L);
     }
     if (ended == 0L && token == "--") {
       ended = 1L;
     } else if (ended == 0L && (token == "-h" || token == "--help")) {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (ended == 0L && token == "-f") {
       index = index + 1L;
       if (index >= count) {
-        sayErr(home, "ip: missing operand\n");
-        return stop(home, 1L);
+        sayErr("ip: missing operand\n");
+        return stop(1L);
       }
       path = nth(args, index, &ok);
       if (ok == 0L) {
-        sayErr(home, "ip: missing operand\n");
-        return stop(home, 1L);
+        sayErr("ip: missing operand\n");
+        return stop(1L);
       }
     } else if (ended == 0L && (token == "-4" || token == "-o")) {
       index = index;
     } else if (ended == 0L && dashed(token) == 1L) {
-      sayErr(home, "ip: invalid option\n");
-      return stop(home, 1L);
+      sayErr("ip: invalid option\n");
+      return stop(1L);
     }
     index = index + 1L;
   }
-  NetConfig cfg = net::load(home, path);
+  NetConfig cfg = net::load(path);
   if (cfg.ok == 0L) {
-    obr::print::text(home, "ip: invalid network.conf\n");
-    return stop(home, 1L);
+    obr::stdout::text("ip: invalid network.conf\n");
+    return stop(1L);
   }
   string line = "ip ";
   if (cfg.dhcp == 1L) {
@@ -178,6 +161,6 @@ deRfun main(array[string] args): int {
   } else {
     line = line + "unknown";
   }
-  obr::print::text(home, line + "\n");
-  return stop(home, 0L);
+  obr::stdout::text(line + "\n");
+  return stop(0L);
 }

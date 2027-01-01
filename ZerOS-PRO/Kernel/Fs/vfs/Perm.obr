@@ -15,13 +15,13 @@ deRfun permTextOct(string text, long index): long {
 
 deRfun vfsRenameUserPid(long cwd, long oldAddress, long newAddress, long pid): long {
   if (pid < 1L) { return -3L; }
-  const long oldBits = 644431168L;
-  const long newBits = 644496896L;
-  long normalized = vfsNormalizeUser(cwd, oldAddress, oldBits);
+  const long oldBytes = 80553896L;
+  const long newBytes = 80562112L;
+  long normalized = vfsNormalizeUser(cwd, oldAddress, oldBytes);
   if (normalized < 0L) { return normalized; }
-  normalized = vfsNormalizeUser(cwd, newAddress, newBits);
+  normalized = vfsNormalizeUser(cwd, newAddress, newBytes);
   if (normalized < 0L) { return normalized; }
-  return vfsRenameCounted(oldBits, newBits, procEuid(pid), procCapsEffective(pid), pid);
+  return vfsRenameCounted(oldBytes, newBytes, procEuid(pid), procCapsEffective(pid), pid);
 }
 
 deRfun vfsPermitHas(long caps, long bit): long {
@@ -109,13 +109,35 @@ deRfun vfsPermit(long node, long uid, long gid, long caps, long want): long {
   return 0L;
 }
 
+deRfun vfsSearchPid(long node, long pid, long caps): long {
+  return vfsPermitSubject(node, pid, caps, 1L, false);
+}
+
 deRfun vfsPermitPid(long node, long pid, long caps, long want): long {
+  /* Managed cwd is fixed at admission. Ordinary path traversal instead
+     uses vfsSearchPid plus the NAS ancestor walk. */
+  if (want == 1L && procFileRuleSize(pid) > 0L && vfsKind(node) == 1L) { return -1L; }
+  return vfsPermitSubject(node, pid, caps, want, false);
+}
+
+/* procInGroup includes the effective gid. access(2) must see only the real
+   primary gid plus the process's actual supplementary memberships. */
+deRfun vfsSubjectGroup(long pid, long group, boolean real): boolean {
+  if (!real) { return procInGroup(pid, group) == 1L; }
+  long count = procGroupCount(pid);
+  for (long i = 0L; i < count; i++) {
+    if (procGroupAt(pid, i) == group) { return true; }
+  }
+  return false;
+}
+
+deRfun vfsPermitSubject(long node, long pid, long caps, long want, boolean real): long {
   if (pid < 1L || node < 0L || node >= vfsCapacity() || vfsKind(node) == 0L) {
     return -1L;
   }
   if (procFileDenied(pid, 0L, 0L, 0L, node)) { return -1L; }
-  long uid = procEuid(pid);
-  long gid = procEgid(pid);
+  long uid = real ? procUid(pid) : procEuid(pid);
+  long gid = real ? procGid(pid) : procEgid(pid);
   if (securityPermitText(vfsContext(node), uid, gid, caps, want) != 0L) {
     return -1L;
   }
@@ -132,7 +154,7 @@ deRfun vfsPermitPid(long node, long pid, long caps, long want): long {
     if (want % 2L == 0L) {
       return 0L;
     }
-    long execute = vfsMode(node) % 8L;
+    long execute = vfsMode(node) % 2L;
     if ((vfsMode(node) / 64L) % 2L == 1L || (vfsMode(node) / 8L) % 2L == 1L) {
       execute = 1L;
     }
@@ -141,7 +163,7 @@ deRfun vfsPermitPid(long node, long pid, long caps, long want): long {
   long bits = vfsMode(node) % 8L;
   if (vfsOwnerUid(node) == uid) {
     bits = (vfsMode(node) / 64L) % 8L;
-  } else if (vfsOwnerGid(node) == gid || (vfsOwnerGid(node) > 0L && procInGroup(pid, vfsOwnerGid(node)) == 1L)) {
+  } else if (vfsOwnerGid(node) == gid || vfsSubjectGroup(pid, vfsOwnerGid(node), real)) {
     bits = (vfsMode(node) / 8L) % 8L;
   }
   if ((want / 4L) % 2L == 1L && (bits / 4L) % 2L != 1L) {
@@ -162,7 +184,7 @@ deRfun nasPathLen(long counted): long {
 }
 
 deRfun nasPathByte(long counted, long index): long {
-  return memory::loadOctet(counted + 64L + index * 8L) & 255L;
+  return memory::loadOctet(counted + 8L + index) & 255L;
 }
 
 deRfun nasPathEqual(long counted, string path): long {
@@ -196,15 +218,15 @@ deRfun nasPathUnderEtc(long counted): long {
   return nasPathByte(counted, 4L) == 47L ? 1L : 0L;
 }
 
-const long NasPermitCtxBits = 659600000L;
+const long NasPermitCtxBytes = 82450000L;
 
 /* Read NAS metadata through statx (with old-server fallback). Context lands in
-   NasPermitCtxBits as byte-spaced octets and is validated by securityPermitRaw. */
+   NasPermitCtxBytes as byte-spaced octets and is validated by securityPermitRaw. */
 deRfun nasPermitRead(long counted, long* kind, long* size, long* mode, long* uid, long* gid, long* ctxLen): long {
   long dev = 0L;
   long ino = 0L;
   long nlink = 1L;
-  long st = obr::nas::statxAt(counted, kind, size, mode, uid, gid, &dev, &ino, &nlink, NasPermitCtxBits, 255L, ctxLen);
+  long st = obr::nas::statxAt(counted, kind, size, mode, uid, gid, &dev, &ino, &nlink, NasPermitCtxBytes, 255L, ctxLen);
   if (st == 0L) {
     return 0L;
   }
@@ -215,11 +237,13 @@ deRfun nasPermitRead(long counted, long* kind, long* size, long* mode, long* uid
   return obr::nas::statMeta64At(counted, kind, size, mode, uid, gid);
 }
 
-deRfun nasPermitMeta(long fuid, long fgid, long fmode, long ctxLen, long pid, long caps, long want): long {
+deRfun nasPermitSubject(long fuid, long fgid, long fmode, long ctxLen, long pid, long caps, long want, boolean real): long {
   if (want == 0L) {
     return 0L;
   }
-  if (ctxLen > 0L && securityPermitRaw(NasPermitCtxBits, ctxLen, fuid, fgid, caps, want) != 0L) {
+  long uid = real ? procUid(pid) : procEuid(pid);
+  long gid = real ? procGid(pid) : procEgid(pid);
+  if (ctxLen > 0L && securityPermitRaw(NasPermitCtxBytes, ctxLen, uid, gid, caps, want) != 0L) {
     return -1L;
   }
   long mode = fmode & 511L;
@@ -233,12 +257,10 @@ deRfun nasPermitMeta(long fuid, long fgid, long fmode, long ctxLen, long pid, lo
     }
     return 0L;
   }
-  long uid = procEuid(pid);
-  long gid = procEgid(pid);
   long bits = mode % 8L;
   if (uid == fuid) {
     bits = (mode / 64L) % 8L;
-  } else if (fgid == gid || (fgid >= 0L && procInGroup(pid, fgid) == 1L)) {
+  } else if (fgid == gid || (fgid >= 0L && vfsSubjectGroup(pid, fgid, real))) {
     bits = (mode / 8L) % 8L;
   }
   if ((want / 4L) % 2L == 1L && (bits / 4L) % 2L != 1L) { return -1L; }
@@ -249,10 +271,45 @@ deRfun nasPermitMeta(long fuid, long fgid, long fmode, long ctxLen, long pid, lo
 
 /* 0 允许；-1 拒绝；2 目标不存在；其它负数由 NAS 映射。 */
 deRfun nasPermitPath(long counted, long pid, long caps, long want): long {
+  return nasPermitPathSubject(counted, pid, caps, want, false);
+}
+
+deRfun nasPermitPathSubject(long counted, long pid, long caps, long want, boolean real): long {
+  return nasPermitPathObject(counted, pid, caps, want, real, null, null, null);
+}
+
+/* No hidden application state, alternate streams or ambiguous path segments.
+   Non-ASCII bytes have already passed the VFS UTF-8 normalizer. */
+deRfun managedName(long path, long n): boolean {
+  if (n == 1L) { return true; }
+  long first = 1L;
+  for (long i = 1L; i <= n; i++) {
+    long c = i == n ? 47L : nasPathByte(path, i);
+    if (c < 32L || c == 127L || c == 92L || c == 58L || (i == first && c == 46L)) { return false; }
+    if (c != 47L) { continue; }
+    if (i == first || nasPathByte(path, i - 1L) == 32L || nasPathByte(path, i - 1L) == 46L) { return false; }
+    if (first == 1L) {
+      memory::store64(i, path);
+      boolean reserved = nasPathEqual(path, "/etc") == 1L || nasPathEqual(path, "/dev") == 1L
+          || nasPathEqual(path, "/proc") == 1L || nasPathEqual(path, "/sys") == 1L
+          || nasPathEqual(path, "/run") == 1L || nasPathEqual(path, "/var") == 1L;
+      memory::store64(n, path);
+      if (reserved) { return false; }
+    }
+    first = i + 1L;
+  }
+  return true;
+}
+
+/* An existing open must authorize the same object it eventually receives. */
+deRfun nasPermitPathObject(long counted, long pid, long caps, long want, boolean real,
+                          long* objectKind, long* objectDev, long* objectIno): long {
   long len = nasPathLen(counted);
   if (len < 1L || len > 8192L || nasPathByte(counted, 0L) != 47L) {
     return -1L;
   }
+  boolean restricted = procFileRuleSize(pid) > 0L;
+  if (restricted && (!managedName(counted, len) || (long)(want & 2L) != 0L || procFileDenied(pid, counted, 0L, 0L, -1L))) { return -1L; }
   /* 受保护 /etc 树：写都要 CAP_FS_ETC；shadow/sudoers 读也要 CAP_FS_ETC。 */
   if (nasPathUnderEtc(counted) == 1L) {
     if ((want / 2L) % 2L == 1L && vfsPermitHas(caps, 35L) != 1L) {
@@ -276,10 +333,16 @@ deRfun nasPermitPath(long counted, long pid, long caps, long want): long {
       long auid = 0L;
       long agid = 0L;
       long actx = 0L;
-      long ast = nasPermitRead(counted, &akind, &asize, &amode, &auid, &agid, &actx);
+      long ast = 0L;
+      if (restricted) {
+        long ad = 0L; long ai = 0L; long al = 0L;
+        ast = obr::nas::statxAt(counted, &akind, &asize, &amode, &auid, &agid, &ad, &ai, &al, NasPermitCtxBytes, 255L, &actx);
+        if (ast != 0L || ad <= 0L || ai <= 0L || procFileDenied(pid, counted, ad, ai, -1L)) { ast = -1L; }
+      } else { ast = nasPermitRead(counted, &akind, &asize, &amode, &auid, &agid, &actx); }
       memory::store64(len, counted);
-      if (ast == 0L && akind == 2L) {
-        if (nasPermitMeta(auid, agid, amode, actx, pid, caps, 1L) != 0L) {
+      if (ast != 0L && ast != 2L) { return -1L; }
+      if (ast == 0L) {
+        if (akind != 2L || nasPermitSubject(auid, agid, amode, actx, pid, caps, 1L, real) != 0L) {
           return -1L;
         }
       }
@@ -293,12 +356,14 @@ deRfun nasPermitPath(long counted, long pid, long caps, long want): long {
   long fgid = 0L;
   long fctx = 0L;
   long st = 0L;
-  if (procFileRuleSize(pid) == 0L) {
+  long dev = 0L; long ino = 0L;
+  if (objectIno == null && procFileRuleSize(pid) == 0L) {
     st = nasPermitRead(counted, &kind, &size, &mode, &fuid, &fgid, &fctx);
   } else {
-    long dev = 0L; long ino = 0L; long links = 0L;
-    st = obr::nas::statxAt(counted, &kind, &size, &mode, &fuid, &fgid, &dev, &ino, &links, NasPermitCtxBits, 255L, &fctx);
+    long links = 0L;
+    st = obr::nas::statxAt(counted, &kind, &size, &mode, &fuid, &fgid, &dev, &ino, &links, NasPermitCtxBytes, 255L, &fctx);
     if (st == 0L && (dev <= 0L || ino <= 0L)) { return -1L; }
+    if (restricted && st == 0L && kind == 1L && links != 1L) { return -1L; }
     if (procFileDenied(pid, counted, dev, ino, -1L)) { return -1L; }
   }
   if (st == 2L) {
@@ -307,8 +372,41 @@ deRfun nasPermitPath(long counted, long pid, long caps, long want): long {
   if (st != 0L) {
     return -1L;
   }
-  if (nasPermitMeta(fuid, fgid, mode, fctx, pid, caps, want) != 0L) {
+  if (nasPermitSubject(fuid, fgid, mode, fctx, pid, caps, want, real) != 0L) {
     return -1L;
+  }
+  if (objectIno != null) { *objectKind = kind; *objectDev = dev; *objectIno = ino; }
+  return 0L;
+}
+
+deRfun vfsAccessReal(long pid, long path, long want, boolean needDir): long {
+  long counted = path - 8L;
+  long caps = 0L;
+  if (procUid(pid) == 0L) { caps = procCapsPermitted(pid) & procCapsBounding(pid); }
+  long n = memory::load64(counted);
+  if (want < 0L || want > 7L || n < 1L) { return -22L; }
+  if (n > VfsPathMax) { return -36L; }
+  /* Check every existing VFS prefix, including those overlaying NAS. */
+  if (n > 1L && vfsPermitSubject(0L, pid, caps, 1L, true) != 0L) { return -13L; }
+  for (long i = 1L; i < n; i++) {
+    if (nasPathByte(counted, i) != 47L) { continue; }
+    memory::storeOctet(0L, path + i);
+    long parent = vfsLookupUser(path);
+    memory::storeOctet(47L, path + i);
+    if (parent >= 0L && (vfsKind(parent) != 1L || vfsPermitSubject(parent, pid, caps, 1L, true) != 0L)) { return -13L; }
+  }
+  long node = vfsLookupUser(path);
+  if (procFileDenied(pid, counted, 0L, 0L, node)) { return -13L; }
+  if (node >= 0L && vfsPermitSubject(node, pid, caps, want, true) != 0L) { return -13L; }
+  long nas = nasPermitPathSubject(counted, pid, caps, want, true);
+  if (nas != 0L && nas != 2L) { return -13L; }
+  if (nas == 2L && node < 0L) { return -2L; }
+  if (needDir) {
+    if (node >= 0L && vfsKind(node) != 1L) { return -20L; }
+    if (nas == 0L) {
+      long kind = 0L; long size = 0L;
+      if (obr::nas::statAt(counted, &kind, &size) != 0L || kind != 2L) { return -20L; }
+    }
   }
   return 0L;
 }
@@ -322,6 +420,17 @@ deRfun vfsGuardPath(long counted, long pathByte, long pid, long caps, long want,
   if (nodeOut != null) { *nodeOut = -1L; }
   if (pid < 1L || pathByte < 0L) { return -13L; }
   long node = vfsResolveUser(procCwd(pid), pathByte);
+  if (procFileRuleSize(pid) > 0L) {
+    /* Image and dependency admission is separate from user open. No
+       ambient executable or library from a mutable application directory. */
+    long kind = 0L; long size = 0L; long mode = 0L; long uid = 0L; long gid = 0L;
+    long dev = 0L; long ino = 0L; long links = 0L; long ctx = 0L;
+    if ((want != 1L && want != 4L && want != 5L)
+        || obr::nas::statxAt(counted, &kind, &size, &mode, &uid, &gid, &dev, &ino, &links, 0L, 0L, &ctx) != 0L
+        || uid != 0L || kind != 1L || links != 1L || (long)(mode & 3090L) != 0L
+        || (node >= 0L && (vfsFileCaps(node) != 0L || (long)(vfsMode(node) & 3072L) != 0L))
+        || procFileDenied(pid, counted, dev, ino, node)) { return -13L; }
+  }
   long vfsOk = 0L;
   if (node >= 0L) {
     if (vfsPermitPid(node, pid, caps, want) != 0L) { return -13L; }
@@ -364,6 +473,10 @@ deRfun nasStickyDenied(long counted, long pid, long caps): long {
 
 /* 对父目录检查写+执行（2|1）；用于新建、删除、mkdir 等。 */
 deRfun nasPermitParent(long counted, long pid, long caps): long {
+  return nasPermitParentResult(counted, pid, caps) == 0L ? 0L : -1L;
+}
+
+deRfun nasPermitParentResult(long counted, long pid, long caps): long {
   long len = nasPathLen(counted);
   if (len < 1L || nasPathByte(counted, 0L) != 47L) {
     return -1L;
@@ -376,6 +489,5 @@ deRfun nasPermitParent(long counted, long pid, long caps): long {
   memory::store64(parentLen, counted);
   long st = nasPermitPath(counted, pid, caps, 3L);
   memory::store64(len, counted);
-  if (st == 0L) { return 0L; }
-  return -1L;
+  return st;
 }

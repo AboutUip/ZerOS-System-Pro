@@ -17,13 +17,14 @@
    没有 16 位或 32 位宽字符）；-T 和 --target（这几组没有对象格式名）；
    --version。GNU 的 -o 不单列，八进制用 -t 的 %o。
    --radix 单独一个字母也不收；-t 仍是格式串。等号形式是 invalid option。
-   obr.fs.file 按 UTF-8 读文本，二进制扫描仍走 obr.proc 的 read。    当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。
+   通过 obr.fs.stream 读取原始字节。
 */
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.proc.proc;
-import obr.proc.exit;
 import obr.text.text;
 import memory;
 
@@ -31,65 +32,43 @@ deRfun usage(): string {
   return "usage: strings [-h|--help] [-a|--all] [-f|--print-file-name] [-n|--bytes N] [-t|--format FMT] [-s|--output-separator SEP] [--] [FILE...]\n";
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  long base = obr::proc::bytes(home);
-  while (index < count) {
-    char ch = text[(int)index];
-    long bit = ch;
-    obr::oct::put(base + index * 8L, 0L, bit);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun writeErrSpan(long home, long addr, long count): void {
+deRfun writeErrSpan(long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, obr::oct::get(addr + (offset + index) * 8L));
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
+    if (chunk > obr::stream::chunkOctets()) { chunk = obr::stream::chunkOctets(); }
+    long wrote = obr::stream::write(2L, addr + offset, chunk);
+    if (wrote <= 0L || wrote > chunk) { return; }
+    offset = offset + wrote;
   }
 }
 
-deRfun writeUtf8(long home, string text): void {
+deRfun writeUtf8(string text): void {
   long bytes = obr::text::span(text);
   if (bytes < 1L) {
     return;
   }
-  long block = obr::proc::alloc(home, (bytes + 8L) * 8L);
+  long block = obr::mem::alloc((bytes + 8L));
   if (block == 0L) {
     return;
   }
   if (obr::text::encode(block, bytes, text) != bytes) {
     return;
   }
-  writeErrSpan(home, block, bytes);
+  writeErrSpan(block, bytes);
 }
 
 deRfun stop(long code): int {
-  obr::exit::once(code);
-  if (code == 0L) {
-    return 0;
-  }
-  return 1;
+  return (int)code;
 }
 
-deRfun help(long home): int {
-  obr::print::text(home, usage());
-  obr::print::flush(home);
+deRfun help(): int {
+  obr::stdout::text(usage());
+  obr::stdout::flush();
   return stop(0L);
 }
 
@@ -147,7 +126,7 @@ deRfun octetsToText(long addr, long count): string {
   array[long] scalars = new array[long](n);
   int index = 0;
   while (index < n) {
-    scalars[index] = obr::oct::get(addr + (long)index * 8L);
+    scalars[index] = obr::oct::get(addr + (long)index);
     index = index + 1;
   }
   return obr::text::from(scalars, (long)n);
@@ -204,7 +183,7 @@ deRfun prefixOf(string fmt, long offset, string* out): long {
   return 0L;
 }
 
-deRfun emitHit(long home, string name, long named, string body, long offset, long hasFmt, string fmt, string sep): long {
+deRfun emitHit(string name, long named, string body, long offset, long hasFmt, string fmt, string sep): long {
   string line = "";
   if (named == 1L) {
     line = name + ": ";
@@ -212,138 +191,71 @@ deRfun emitHit(long home, string name, long named, string body, long offset, lon
   if (hasFmt == 1L) {
     string pre = "";
     if (prefixOf(fmt, offset, &pre) != 0L) {
-      writeErr(home, "strings: invalid format\n");
+      writeErr("strings: invalid format\n");
       return 1L;
     }
     line = line + pre;
   }
   line = line + body + sep;
-  if (obr::print::text(home, line) != 0L) {
-    writeErr(home, "strings: write error\n");
+  if (obr::stdout::text(line) != 0L) {
+    writeErr("strings: write error\n");
     return 1L;
   }
   return 0L;
 }
 
-/* 跳过一段不可打印字节。span 一次数完同一区间，不再逐字节离开。 */
-deRfun skipGap(long buf, long n, long index): long {
-  while (index < n) {
-    long bit = obr::oct::get(buf + index * 8L);
-    if (printable(bit) == 1L) {
-      return index;
-    }
-    long rest = n - index;
-    long jump = 0L;
-    if (bit < 9L) {
-      jump = memory::span(buf + index * 8L, rest, 0L, 8L);
-    } else if (bit < 32L) {
-      jump = memory::span(buf + index * 8L, rest, 10L, 31L);
-    } else {
-      jump = memory::span(buf + index * 8L, rest, 127L, 255L);
-    }
-    if (jump < 1L) {
-      index = index + 1L;
-    } else {
-      index = index + jump;
-    }
-  }
-  return index;
-}
-
-
-deRfun scanBuf(long home, string name, long named, long minLen, long hasFmt, string fmt, string sep, long baseOff, long buf, long n): long {
-  long index = 0L;
-  while (index < n) {
-    index = skipGap(buf, n, index);
-    if (index >= n) {
-      return 0L;
-    }
-    long runStart = index;
-    long runLen = 0L;
-    while (index < n && printable(obr::oct::get(buf + index * 8L)) == 1L) {
-      long bit = obr::oct::get(buf + index * 8L);
-      if (bit >= 32L && bit <= 126L) {
-        long rest = n - index;
-        long jump = memory::span(buf + index * 8L, rest, 32L, 126L);
-        if (jump < 1L) {
-          jump = 1L;
-        }
-        runLen = runLen + jump;
-        index = index + jump;
-      } else {
-        runLen = runLen + 1L;
-        index = index + 1L;
-      }
-    }
-    if (runLen >= minLen) {
-      string body = octetsToText(buf + runStart * 8L, runLen);
-      if (emitHit(home, name, named, body, baseOff + runStart, hasFmt, fmt, sep) != 0L) {
-        return 1L;
-      }
-    }
-  }
-  return 0L;
-}
-
-deRfun scanFd(long home, long fd, string name, long named, long minLen, long hasFmt, string fmt, string sep): long {
-  long hold = obr::proc::alloc(home, 65536L * 8L);
-  if (hold == 0L) {
-    writeErr(home, "strings: out of memory\n");
-    return 1L;
-  }
+deRfun scanFd(long fd, string name, long named, long minLen, long hasFmt, string fmt, string sep): long {
+  long cap = 65536L;
+  long block = obr::mem::alloc(cap);
+  if (block == 0L) { writeErr("strings: out of memory\n"); return 1L; }
+  defer obr::mem::free(block, cap);
   long offset = 0L;
-  long reading = 1L;
-  while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, 65536L) != 0L) {
-      writeErr(home, "strings: read error\n");
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 0L) {
-      writeErr(home, "strings: read error\n");
-      return 1L;
-    }
-    if (n == 0L) {
-      reading = 0L;
-    } else {
-      if (n > 65536L) {
-        n = 65536L;
+  long start = 0L;
+  string pending = "";
+  while (true) {
+    long n = obr::stream::read(fd, block, cap);
+    if (n < 0L) { writeErr("strings: read error\n"); return 1L; }
+    if (n == 0L) { break; }
+    long at = 0L;
+    while (at < n) {
+      if (printable(obr::oct::get(block + at)) == 0L) {
+        if ((long)length(pending) >= minLen && emitHit(name, named, pending, start, hasFmt, fmt, sep) != 0L) { return 1L; }
+        pending = "";
+        at = at + 1L;
+      } else {
+        if (length(pending) == 0) { start = offset + at; }
+        long begin = at;
+        while (at < n && printable(obr::oct::get(block + at)) == 1L) { at = at + 1L; }
+        if ((long)length(pending) > 2147483647L - (at - begin)) {
+          writeErr("strings: printable run is too long\n");
+          return 1L;
+        }
+        pending = pending + octetsToText(block + begin, at - begin);
       }
-      memory::move(hold, obr::proc::bytes(home), n);
-      if (scanBuf(home, name, named, minLen, hasFmt, fmt, sep, offset, hold, n) != 0L) {
-        return 1L;
-      }
-      offset = offset + n;
     }
+    offset = offset + n;
   }
+  if ((long)length(pending) >= minLen) { return emitHit(name, named, pending, start, hasFmt, fmt, sep); }
   return 0L;
 }
 
-deRfun scanFile(long home, string path, long named, long minLen, long hasFmt, string fmt, string sep, long* failed): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    writeErr(home, "strings: ");
-    writeUtf8(home, path);
-    writeErr(home, ": No such file or directory\n");
+deRfun scanFile(string path, long named, long minLen, long hasFmt, string fmt, string sep, long* failed): long {
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
+    writeErr("strings: ");
+    writeUtf8(path);
+    writeErr(": No such file or directory\n");
     *failed = 1L;
     return 0L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    writeErr(home, "strings: ");
-    writeUtf8(home, path);
-    writeErr(home, ": No such file or directory\n");
-    *failed = 1L;
-    return 0L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long status = scanFd(home, fd, path, named, minLen, hasFmt, fmt, sep);
+  long status = scanFd(fd, path, named, minLen, hasFmt, fmt, sep);
   if (fd != 0L) {
-    obr::proc::close(home, fd);
+    obr::stream::close(fd);
   }
   return status;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long minLen = 4L;
   long hasFmt = 0L;
   long named = 0L;
@@ -358,7 +270,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       opt = 0L;
     } else if (word == "-h" || word == "--help") {
-      return help(home);
+      return help();
     } else if (word == "-a" || word == "--all") {
       index = index + 1;
     } else if (word == "-f" || word == "--print-file-name") {
@@ -367,13 +279,13 @@ deRfun main(array[string] args): int {
     } else if (word == "-n" || word == "--bytes") {
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "strings: invalid number\n");
+        writeErr("strings: invalid number\n");
         return stop(1L);
       }
       string num = args[index];
       long value = 0L;
       if (parsePos(num, &value) == 0L) {
-        writeErr(home, "strings: invalid number\n");
+        writeErr("strings: invalid number\n");
         return stop(1L);
       }
       minLen = value;
@@ -381,7 +293,7 @@ deRfun main(array[string] args): int {
     } else if (word == "-t" || word == "--format") {
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "strings: missing operand\n");
+        writeErr("strings: missing operand\n");
         return stop(1L);
       }
       fmt = args[index];
@@ -390,7 +302,7 @@ deRfun main(array[string] args): int {
     } else if (word == "-s" || word == "--output-separator") {
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "strings: missing operand\n");
+        writeErr("strings: missing operand\n");
         return stop(1L);
       }
       sep = args[index];
@@ -399,7 +311,7 @@ deRfun main(array[string] args): int {
       char ch = word[0];
       long bit = ch;
       if (bit == 45L && length(word) >= 2) {
-        writeErr(home, "strings: invalid option\n");
+        writeErr("strings: invalid option\n");
         return stop(1L);
       }
       opt = 0L;
@@ -414,7 +326,7 @@ deRfun main(array[string] args): int {
   int n = count - index;
   if (n == 0) {
     string label = "{standard input}";
-    if (scanFd(home, 0L, label, named, minLen, hasFmt, fmt, sep) != 0L) {
+    if (scanFd(0L, label, named, minLen, hasFmt, fmt, sep) != 0L) {
       return stop(1L);
     }
   }
@@ -423,18 +335,18 @@ deRfun main(array[string] args): int {
     string path = args[index + cursor];
     if (path == "-") {
       string label = "-";
-      if (scanFd(home, 0L, label, named, minLen, hasFmt, fmt, sep) != 0L) {
+      if (scanFd(0L, label, named, minLen, hasFmt, fmt, sep) != 0L) {
         return stop(1L);
       }
     } else {
-      if (scanFile(home, path, named, minLen, hasFmt, fmt, sep, &failed) != 0L) {
+      if (scanFile(path, named, minLen, hasFmt, fmt, sep, &failed) != 0L) {
         return stop(1L);
       }
     }
     cursor = cursor + 1;
   }
-  if (obr::print::flush(home) != 0L) {
-    writeErr(home, "strings: write error\n");
+  if (obr::stdout::flush() != 0L) {
+    writeErr("strings: write error\n");
     return stop(1L);
   }
   if (failed != 0L) {

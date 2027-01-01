@@ -484,6 +484,8 @@ export namespace ZerOS {
       function checkIrq(device: IommuDevice): void {
         const domain = bind(device, 30);
         mapAt(device, domain, FirstIova, RamA, MapPerm.ToDevice);
+        writeAt(device, IommuRegister.Ctrl, CtrlBit.FaultIrqEnable);
+        expectEqual(readAt(device, IommuRegister.Ctrl), CtrlBit.FaultIrqEnable, "arm only the fault line");
         enable(device, true);
         expectTrue(!device.lineAsserted(), "line low before fault");
         expectTranslate(device, domain, SecondIova, BusAccess.Read, FaultReason.OutOfRange);
@@ -521,6 +523,23 @@ export namespace ZerOS {
         }
         expectTrue(device.pteAt(domain, FirstIova) === null, "tables released");
         expectTranslate(device, domain, FirstIova, BusAccess.Read, FaultReason.OutOfRange);
+      }
+
+      function checkInvalidateAll(device: IommuDevice): void {
+        const first = bind(device, 55);
+        const second = bind(device, 56);
+        mapAt(device, first, FirstIova, RamA, MapPerm.Both);
+        mapAt(device, second, FirstIova, RamB, MapPerm.Both);
+        enable(device, false);
+        expectPa(device, first, FirstIova, BusAccess.Read, RamA);
+        expectPa(device, second, FirstIova, BusAccess.Read, RamB);
+        writeAt(device, IommuRegister.Invalidate, InvalidateBit.All);
+        expectEqual(readAt(device, IommuRegister.InvalidateComplete), CompleteBit.Done, "all complete");
+        expectEqual(readAt(device, IommuRegister.Status) & StatusBit.Error, 0, "all status");
+        for (const domain of [first, second]) {
+          expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0n, "invalidate all keeps tables");
+          expectTrue(device.releaseTables(domain).ok, "invalidate all covers both domains");
+        }
       }
 
       function checkStaleCover(device: IommuDevice): void {
@@ -767,10 +786,13 @@ export namespace ZerOS {
         mark("irq");
         checkIrq(createIommuDevice());
 
-        mark("invalidate");
-        checkInvalidate(createIommuDevice());
+         mark("invalidate");
+         checkInvalidate(createIommuDevice());
 
-        mark("stale-cover");
+         mark("invalidate-all");
+         checkInvalidateAll(createIommuDevice());
+
+         mark("stale-cover");
         checkStaleCover(createIommuDevice());
 
         mark("stall-timeout");

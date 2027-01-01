@@ -1,0 +1,822 @@
+/* ZKABI2 synchronous requests. CPU owns the pinned snapshot, tag sequence,
+   backing-store alias checks and write grants through pass/release. All
+   offsets below are bytes, including offsets within a split scalar. */
+import kabi;
+import kabiinspect;
+import kabimem;
+import kabimodule;
+import kabithread;
+import kabijoblaunch;
+import dispatch;
+import memory;
+import machine;
+import arena;
+import proc;
+import fd;
+import opens;
+import ptty;
+import devicebus;
+import inputhub;
+import auth;
+import kabicred;
+import session;
+import fsmeta;
+import rng;
+import vfs;
+import syscall;
+import clk;
+import user;
+import park;
+import obr.text.text;
+import obr.sys.os;
+
+/* os::request publishes the SQ, CQ and vectors in supervisor RAM. Local
+   stack and heap addresses used by kabiLoad/Store are independent of it. */
+const long KabiBusEnd = MachineRamBytes;
+deRfun kabiLoad(long address): long { return memory::load64(address); }
+deRfun kabiStore(long address, long value): void { memory::store64(value, address); }
+deRfun kabiAlloc(long size): long { return kernelArenaAlloc(size); }
+deRfun kabiFree(long address, long size): void { kernelArenaFree(address, size); }
+
+deRfun kabiNow(): long {
+  long now = 0L;
+  if (clkMonotonic(&now) != 0L) { return 0L; }
+  return now;
+}
+
+deRfun kabiExpired(long sq): boolean {
+  long deadline = kabiLoad(sq + 80L);
+  return deadline > 0L && kabiNow() >= deadline;
+}
+
+deRfun kabiComplete(long sq, long status, long used, long detail): long {
+  if (kabiLoad(sq + 32L) == 50L) { kabiWordCancel(sq); }
+  long cq = kabiLoad(sq + 88L);
+  memory::move(cq, sq, 32L);
+  kabiStore(cq + 32L, status);
+  kabiStore(cq + 40L, status == 0L ? used : 0L);
+  kabiStore(cq + 48L, status == 11L ? detail : 0L);
+  kabiStore(cq + 56L, kabiNow());
+  return status;
+}
+
+deRfun kabiCancel(long sq): long {
+  return kabiComplete(sq, kabiExpired(sq) ? 13L : 12L, 0L, 0L);
+}
+
+deRfun kabiStatus(long err): long {
+  if (err >= 0L) { return 0L; }
+  if (err == -1L) { return 3L; }
+  if (err == -2L || err == -3L || err == -10L) { return 10L; }
+  if (err == -116L) { return 9L; }
+  if (err == -11L) { return 7L; }
+  if (err == -125L) { return 12L; }
+  if (err == -110L) { return 13L; }
+  if (err == -12L) { return 6L; }
+  if (err == -14L) { return 4L; }
+  if (err == -16L) { return 8L; }
+  if (err == -17L) { return 17L; }
+  if (err == -32L || err == -19L) { return 16L; }
+  if (err == -107L) { return 15L; }
+  if (err == -75L) { return 5L; }
+  if (err == -95L || err == -38L) { return 2L; }
+  if (err == -20L) { return 18L; }
+  if (err == -21L) { return 19L; }
+  if (err == -39L) { return 20L; }
+  if (err == -25L) { return 21L; }
+  if (err == -36L) { return 22L; }
+  if (err == -28L) { return 23L; }
+  if (err == -9L) { return 24L; }
+  if (err == -7L) { return 25L; }
+  if (err == -61L) { return 26L; }
+  if (err == -29L) { return 27L; }
+  if (err == -23L || err == -24L) { return 28L; }
+  if (err == -4L) { return 29L; }
+  if (err == -6L) { return 30L; }
+  if (err == -13L) { return 31L; }
+  if (err == -8L) { return 32L; }
+  if (err == -18L) { return 33L; }
+  if (err == -22L || err == -74L) { return 1L; }
+  return 14L;
+}
+
+/* Revoked device bindings and capability denials are not POSIX path errors. */
+deRfun kabiDeviceStatus(long err): long {
+  if (err == -13L) { return 3L; }
+  if (err == -9L) { return 9L; }
+  return kabiStatus(err);
+}
+
+/* Return logical span, or a negated wire status. No pointer arithmetic
+   until the whole table is representable on the physical bus. */
+deRfun kabiSpan(long pair): long {
+  long table = kabiLoad(pair);
+  long count = kabiLoad(pair + 8L);
+  if (count == 0L) { return table == 0L ? 0L : -1L; }
+  if (table <= 0L || table % 8L != 0L || table >= KabiBusEnd) { return -4L; }
+  if (count < 0L || count > (KabiBusEnd - table) / 16L) { return -5L; }
+  long total = 0L;
+  for (long i = 0L; i < count; i++) {
+    long base = kabiLoad(table);
+    long bytes = kabiLoad(table + 8L);
+    if (bytes == 0L) { return -1L; }
+    if (base < 0L || base > KabiBusEnd || bytes < 0L || bytes > KabiBusEnd - base || bytes > KabiBusEnd - total) { return -5L; }
+    total += bytes;
+    table += 16L;
+  }
+  return total;
+}
+
+/* Both the vector span and [skip,skip+bytes) have been checked. */
+deRfun kabiCopy(long pair, long skip, long buffer, long bytes, boolean scatter): void {
+  long table = kabiLoad(pair);
+  while (bytes > 0L) {
+    long n = kabiLoad(table + 8L);
+    if (skip >= n) { skip -= n; }
+    else {
+      long at = kabiLoad(table) + skip;
+      n -= skip;
+      skip = 0L;
+      if (n > bytes) { n = bytes; }
+      if (scatter) { memory::move(at, buffer, n); }
+      else { memory::move(buffer, at, n); }
+      bytes -= n;
+      buffer += n;
+    }
+    table += 16L;
+  }
+}
+
+deRfun kabiWriting(long sq): long {
+  long op = kabiLoad(sq + 32L);
+  return op == 8L || op == 10L ? 1L : 0L;
+}
+
+deRfun kabiPark(long core, long pid, long sq): long {
+  long op = kabiLoad(sq + 32L);
+  if (op == 28L || op == 50L || op == 81L || op == 85L) { return parkSyncDevice(core); }
+  if (op == 3L || op == 26L || op == 83L || op == 102L) { return parkSyncChild(core, pid); }
+  long arg = 0L;
+  kabiCopy(sq + 48L, 0L, (long)&arg, 8L, false);
+  if (op == 24L) { return parkSyncUntil(core, arg); }
+  if (deviceChannelHandle(arg) != 0L) { return parkSyncDevice(core); }
+  long fd = fdResolveHandle(procFdTable(pid), arg);
+  return parkSyncObject(core, fd, op == 8L || op == 10L ? 1L : 0L);
+}
+
+deRfun kabiPath(long pid, long sq, long skip, long n, long buf): long {
+  if (n < 1L) { return -22L; }
+  if (n > VfsPathMax) { return -36L; }
+  long raw = buf + VfsPathRawOffset;
+  kabiCopy(sq + 48L, skip, raw, n, false);
+  long i = 0L;
+  while (i < n) {
+    long scalar = 0L;
+    i = obr::text::next(raw, n, i, &scalar);
+    if (i < 0L || scalar == 0L) { return -22L; }
+  }
+  memory::storeOctet(0L, raw + n);
+  long lengthBytes = vfsNormalizePid(pid, raw, buf + 8L);
+  if (lengthBytes < 0L) { return lengthBytes; }
+  return buf + 16L;
+}
+
+/* Force directory semantics even without a trailing slash. Check type before
+   execute permission so a regular file reports ENOTDIR. */
+private deRfun kabiChdir(long pid, long sq, long path, long bytes): long {
+  if (procSupervised(pid) || procFileRuleSize(pid) > 0L) { return 31L; }
+  long node = -1L; long nas = 0L;
+  /* A component discarded by '..' must still be a searchable directory. */
+  long raw = path - 8L + VfsPathRawOffset;
+  boolean restore = false;
+  for (long pos = 0L; pos + 1L < bytes; pos++) {
+    if ((pos > 0L && memory::loadOctet(raw + pos - 1L) != 47L)
+        || memory::loadOctet(raw + pos) != 46L || memory::loadOctet(raw + pos + 1L) != 46L
+        || (pos + 2L < bytes && memory::loadOctet(raw + pos + 2L) != 47L)) { continue; }
+    if (kabiExpired(sq)) { return 13L; }
+    long cut = pos == 0L ? 1L : pos;
+    memory::storeOctet(0L, raw + cut);
+    long prefix = vfsNormalizePid(pid, raw, path);
+    memory::storeOctet(46L, raw + cut);
+    if (prefix < 0L) { return kabiStatus(prefix); }
+    long check = fmGuard(pid, path, 1L, &node, &nas);
+    if (check != 0L) { return check; }
+    restore = true;
+  }
+  if (restore) {
+    long normalized = vfsNormalizePid(pid, raw, path);
+    if (normalized < 0L) { return kabiStatus(normalized); }
+  }
+  kabiStore(path - 8L, 1L);
+  long status = fmGuard(pid, path, 0L, &node, &nas);
+  if (status != 0L) { return status; }
+  long caps = procCapsEffective(pid);
+  if (node >= 0L && vfsPermitPid(node, pid, caps, 1L) != 0L) { return 31L; }
+  if (nas == 1L) {
+    long kind = 0L; long dev = 0L; long ino = 0L;
+    long st = nasPermitPathObject(path, pid, caps, 1L, false, &kind, &dev, &ino);
+    if (st == 2L) { return 10L; }
+    if (st != 0L) { return 31L; }
+    if (kind != 2L) { return 18L; }
+    if (kabiExpired(sq)) { return 13L; }
+    return kabiStatus(procSetNasCwd(pid, vfsCountedText(path), dev, ino));
+  }
+  if (kabiExpired(sq)) { return 13L; }
+  return kabiStatus(procSetCwd(pid, node));
+}
+
+const long KabiSmallBuffer = 56L;
+
+deRfun kabiIo(long pid, long sq, long op, long buf, long input, long room, long* used): long {
+  boolean guarded = op == 85L;
+  boolean writing = op == 8L || op == 10L || guarded;
+  boolean positioned = op == 9L || op == 10L;
+  long header = guarded ? 32L : (positioned ? 24L : 16L);
+  long table = procFdTable(pid);
+  long handle = kabiLoad(buf);
+  boolean device = deviceChannelHandle(handle) != 0L;
+  boolean privateFrame = device && handle % 4294967296L == 0x40000003L;
+  if (device && guarded) { return 9L; }
+  if (device && positioned) { return 27L; }
+  long fd = device ? handle : fdResolveHandle(table, handle);
+  if (fd < 0L) { return guarded ? 9L : kabiStatus(fd); }
+  long master = -1L;
+  if (guarded) {
+    master = fdPty(table, fd, 1L);
+    if (master < 0L || !pttyCreatedBy(master, pid)) { return 9L; }
+  }
+  long offset = positioned ? kabiLoad(buf + 8L) : 0L;
+  long n = kabiLoad(buf + header - 8L);
+  if (n < 0L || (writing && n != input - header)) { return 1L; }
+  if (device) {
+    long limit = deviceChannelLimit(pid, handle, writing);
+    if (limit < 0L) { return kabiDeviceStatus(limit); }
+    if (n > limit) { return 1L; }
+  } else {
+    long check = fdCheckIo(table, fd, writing, positioned, offset, n);
+    if (check != 0L) { return kabiStatus(check); }
+  }
+  *used = !writing && n > 0L ? 9L : 8L;
+  if (room < *used) { return 11L; }
+  if (!writing && n > room - 8L) { n = room - 8L; }
+  /* One object operation, even for a split atomic pipe write. Stage reads
+     until success so a failed object cannot dirty any output segment. Small
+     payloads fit in the unused tail of the dispatch buffer after the header. */
+  if (n >= KabiBusEnd - 8L) { return 6L; }
+  long data = 0L;
+  boolean separate = n > KabiSmallBuffer - header;
+  if (n > 0L) {
+    data = separate ? kabiAlloc(n) : buf + header;
+    if (data == 0L) { return 6L; }
+    if (writing) { kabiCopy(sq + 48L, header, data, n, false); }
+  }
+  long actual = 0L;
+  if (kabiExpired(sq)) {
+    if (privateFrame && n > 0L) { memory::repeat(data, 0L, n); }
+    if (separate) { kabiFree(data, n); }
+    return 13L;
+  }
+  if (guarded) {
+    /* No yield between validation and publication. A retry gathers the
+       pinned SQ again, including the original subscription and serial. */
+    if (!deviceChannelCurrent(pid, kabiLoad(buf + 8L), kabiLoad(buf + 16L), master)) {
+      if (separate) { kabiFree(data, n); }
+      return 9L;
+    }
+    actual = fdWriteUser(table, fd, data, n);
+  } else if (device) { actual = writing ? deviceChannelWrite(pid, fd, data, n) : deviceChannelRead(pid, fd, data, n); }
+  else if (positioned) { actual = fdPositioned(table, fd, writing, offset, data, n); }
+  else if (writing) { actual = fdWriteUser(table, fd, data, n); }
+  else { actual = fdReadUser(table, fd, data, n); }
+  if (actual >= 0L && actual <= n) {
+    if (device && actual > 0L) { parkDeviceChanged(); }
+    if (!device && writing && actual > 0L) { syscallPtySignal(table, fd); }
+    if (!writing) { kabiCopy(sq + 64L, 8L, data, actual, true); }
+  }
+  if (privateFrame && n > 0L) { memory::repeat(data, 0L, n); }
+  if (separate) { kabiFree(data, n); }
+  if (actual == -11L) { return UserBlocked; }
+  if (privateFrame && op == 7L && actual < -0x40000000L && actual >= -0x40010000L) {
+    /* The device retains a complete reply until the read buffer fits it. */
+    long needed = -actual - 0x40000000L + 8L;
+    if (needed <= room) { return 1L; }
+    *used = needed;
+    return 11L;
+  }
+  if (actual < 0L) { return device ? kabiDeviceStatus(actual) : kabiStatus(actual); }
+  if (actual > n) { return 15L; }
+  if (writing && n > 0L && actual == 0L) { return 7L; }
+  kabiStore(buf, actual);
+  *used = writing ? 8L : 8L + actual;
+  return 0L;
+}
+
+private deRfun kabiWatchEvents(long pid, long table, boolean restricted, long handle, long mask): long {
+  if (mask < 1L || mask > 7L) { return -1L; }
+  if (deviceChannelHandle(handle) != 0L) {
+    long events = deviceChannelReady(pid, handle, mask);
+    return events < 0L ? -kabiDeviceStatus(events) : (long)(events & mask);
+  }
+  if (restricted) { return -3L; }
+  long fd = fdResolveHandle(table, handle);
+  if (fd < 0L) { return -kabiStatus(fd); }
+  long events = fdWatch(table, fd, mask);
+  return events < 0L ? -kabiStatus(events) : (long)(events & mask);
+}
+
+deRfun kabiWatch(long pid, long sq, long input, long room): long {
+  if (input <= 0L || input % 16L != 0L) { return kabiComplete(sq, 1L, 0L, 0L); }
+  if (room < input / 2L) { return kabiComplete(sq, 11L, 0L, input / 2L); }
+  if (input >= KabiBusEnd - 8L) { return kabiComplete(sq, 6L, 0L, 0L); }
+  long table = procFdTable(pid);
+  boolean restricted = procIsRestrictedDriver(pid) != 0L;
+  if (input == 16L) {
+    /* Gather both words before querying the object or writing an aliased
+       output vector. A one-record watch needs no arena allocation. */
+    long handle = 0L; long mask = 0L;
+    long vector = kabiLoad(sq + 48L);
+    if (kabiLoad(vector + 8L) == 16L) {
+      long base = kabiLoad(vector);
+      handle = kabiLoad(base); mask = kabiLoad(base + 8L);
+    } else {
+      kabiCopy(sq + 48L, 0L, (long)&handle, 8L, false);
+      kabiCopy(sq + 48L, 8L, (long)&mask, 8L, false);
+    }
+    long events = kabiWatchEvents(pid, table, restricted, handle, mask);
+    if (events == 0L) { return UserBlocked; }
+    if (events > 0L) { kabiCopy(sq + 64L, 0L, (long)&events, 8L, true); }
+    return kabiComplete(sq, events < 0L ? -events : 0L, 8L, 0L);
+  }
+  long items = kabiAlloc(input);
+  if (items == 0L) { return kabiComplete(sq, 6L, 0L, 0L); }
+  kabiCopy(sq + 48L, 0L, items, input, false);
+  long status = 0L; boolean ready = false;
+  for (long i = 0L; i < input; i += 16L) {
+    long handle = kabiLoad(items + i); long mask = kabiLoad(items + i + 8L);
+    long events = kabiWatchEvents(pid, table, restricted, handle, mask);
+    if (events < 0L) { status = -events; break; }
+    if (events != 0L) { ready = true; }
+    kabiStore(items + i / 2L, events);
+  }
+  if (status == 0L && ready) { kabiCopy(sq + 64L, 0L, items, input / 2L, true); }
+  kabiFree(items, input);
+  if (status == 0L && !ready) { return UserBlocked; }
+  return kabiComplete(sq, status, input / 2L, 0L);
+}
+
+const long KabiCredRoom = 32776L;
+const long KabiCredInput = 2048L;
+const long KabiRecordRoom = 4104L;
+const long KabiRecordInput = 8216L;
+
+deRfun kabiRevokeSubject(long pid): void {
+  authRevokePid(pid);
+  deviceBusRevokePid(pid);
+  inputHubDropPid(pid);
+  kabiReleaseAll(pid);
+  kabiDropCursor(pid);
+  opensForget(pid);
+  parkDeviceChanged();
+}
+
+deRfun kabiRun(long core, long pid, long sq, long input, long room, long buf, long* used): long {
+  long op = kabiLoad(sq + 32L);
+  long header = 0L;
+  long need = 0L;
+  if (op == 113L || op == 114L || op == 116L) {
+    if (procIsRestrictedDriver(pid) != 0L || procSupervised(pid)) { return 3L; }
+    if (input != (op == 113L ? 0L : (op == 114L ? 16L : 32L))) { return 1L; }
+    long maxBytes = kabiSnapshotMax(op);
+    long capacity = room < maxBytes ? room : maxBytes;
+    long status = kabiResources(pid, op, sq, input, capacity, buf, used);
+    if (status < 0L || status > KabiStatusMax || *used < 0L || *used > maxBytes) { return 15L; }
+    if (status == 0L) {
+      if (*used > capacity || (op != 113L && *used != maxBytes)) { return 15L; }
+      if (op == 113L) {
+        if (*used < 64L || (*used - 64L) % 32L != 0L || kabiLoad(buf + 8L) != (*used - 64L) / 32L) { return 15L; }
+      }
+    }
+    return status;
+  }
+  if (op == 115L) {
+    if (procIsRestrictedDriver(pid) != 0L || procSupervised(pid)) { return 3L; }
+    if (input != 16L) { return 1L; }
+    kabiCopy(sq + 48L, 0L, buf, input, false);
+    long source = kabiLoad(buf); long bytes = kabiLoad(buf + 8L);
+    if (bytes < 1L || bytes > 4194304L) { return 1L; }
+    if (source <= 0L || source > 9223372036854775807L - bytes) { return 4L; }
+    *used = 32L;
+    if (room < *used) { return 11L; }
+    // Only the CPU can resolve this address inside the suspended caller's
+    // mapping. The result lives in kernel scratch until successful completion.
+    if (kabiExpired(sq)) { return 13L; }
+    long result = obr::os::taskTransfer(core, 5L, source, buf, bytes);
+    if (result < 0L) { return kabiStatus(result); }
+    if (result != 32L) { return 15L; }
+    return kabiExpired(sq) ? 13L : 0L;
+  }
+  if (op == 111L || op == 112L) {
+    if (procIsRestrictedDriver(pid) != 0L || procSupervised(pid)) { return 3L; }
+    if (input != 24L) { return 1L; }
+    need = op == 111L ? 8L : 0L;
+    long status = kabiHardware(core, pid, op, sq, input, room < need ? room : need, buf, used);
+    if (status < 0L || status > KabiStatusMax || (status == 0L && (*used != need || room < need))) { return 15L; }
+    return status;
+  }
+  if (op >= 104L && op <= 109L) {
+    if (procIsRestrictedDriver(pid) != 0L || procSupervised(pid)) { return 3L; }
+    /* The record provider decides disclosure before checking the caller's
+       capacity. In particular a denied query must not become SMALL. */
+    if (op == 106L || op == 107L) {
+      need = op == 106L ? 48L : 64L;
+      long query = kabiQuery(pid, op, sq, input, room < need ? room : need, buf, used);
+      if (query < 0L || query > KabiStatusMax || (query == 0L && (*used != need || room < need))) { return 15L; }
+      return query;
+    }
+    if (op == 105L) {
+      if (input < 9L) { return 1L; }
+      if (input > VfsPathMax + 8L) { return 22L; }
+    } else {
+      header = op == 104L ? 0L : (op == 108L ? 32L : 24L);
+      if (input != header) { return 1L; }
+    }
+    need = op == 104L ? 32L : (op == 108L ? 16L : 8L);
+    long result = 0L;
+    long capacity = room < need ? room : need;
+    if (op <= 105L) { result = kabiVolume(pid, op, sq, input, capacity, buf, used); }
+    else { result = kabiPolicy(pid, op, sq, input, capacity, buf, used); }
+    if (result < 0L || result > KabiStatusMax || (result == 0L && (*used != need || room < need))) { return 15L; }
+    return result;
+  }
+  if (op == 42L || op == 43L) {
+    if (procIsRestrictedDriver(pid) != 0L) { return 3L; }
+    *used = 8L;
+    if (room < 8L) { return 11L; }
+    /* The module handler gathers and validates its counted text once. */
+    long result = kabiModule(core, pid, op, sq, input, room, buf, used);
+    if (result < 0L || result > KabiStatusMax || (result == 0L && *used != 8L)) { return 14L; }
+    return result;
+  }
+  if ((op >= 90L && op <= 98L) || op == 110L) {
+    if (procIsRestrictedDriver(pid) != 0L) { return 3L; }
+    long result = fsmetaRequest(pid, op, sq, input, room, buf, used);
+    if (result < 0L || result > KabiStatusMax || (result == 0L && (*used < 0L || *used > room))) { return 15L; }
+    return result;
+  }
+  if (op >= 83L && op <= 88L) {
+    if (procIsRestrictedDriver(pid) != 0L) { return 3L; }
+    if (op == 85L) {
+      if (input < 32L) { return 1L; }
+      kabiCopy(sq + 48L, 0L, buf, 32L, false);
+      return kabiIo(pid, sq, op, buf, input, room, used);
+    }
+    return kabiJob(pid, op, sq, input, room, buf, used);
+  }
+  if (op >= 76L && op <= 82L) { return kabiManage(pid, op, sq, input, room, buf, used); }
+  if (op >= 60L && op <= 67L) {
+    if (input > KabiCredInput) { return 1L; }
+    if (procIsRestrictedDriver(pid) != 0L) { return 3L; }
+    kabiCopy(sq + 48L, 0L, buf, input, false);
+    if (kabiExpired(sq)) { return 13L; }
+    long status = kabiCred(pid, op, buf, input, room < KabiCredRoom ? room : KabiCredRoom, used);
+    /* A credential policy denial never reports filesystem permissions. */
+    if (status == 31L) { status = 3L; }
+    if (status == 0L && op == 67L) {
+      sessionIdentityChanged(pid);
+      kabiRevokeSubject(pid);
+      procRefreshNetwork(pid);
+    }
+    if (status == 0L && (*used < 0L || *used > room || *used > KabiCredRoom)) { return 14L; }
+    return status;
+  }
+  if (op == 23L || op == 44L || (op >= 52L && op <= 54L) || op == 89L || op == 99L) {
+    if (procIsRestrictedDriver(pid) != 0L) { return 3L; }
+    return kabiInspect(pid, op, sq, input, room, buf, used);
+  }
+  if (op >= 70L && op <= 75L) {
+    if (procIsRestrictedDriver(pid) != 0L) { return 3L; }
+    return kabiSystem(pid, op, sq, input, room, buf, used);
+  }
+  if (op == 101L || op == 102L) {
+    if (procIsRestrictedDriver(pid) != 0L || procSupervised(pid)) { return 3L; }
+    if (op == 101L && input > 1048576L) { return 25L; }
+    if (op == 101L ? input < 32L : input != 16L) { return 1L; }
+    need = op == 101L ? 24L : 16L;
+    if (room < need) { *used = need; return 11L; }
+    long result = kabiManaged(core, pid, op, sq, input, room, buf, used);
+    if (op == 102L && result == UserBlocked) { return result; }
+    if (result < 0L || result > KabiStatusMax || (result == 0L && *used != need)) { return 15L; }
+    return result;
+  }
+  if (op == 103L) {
+    if (procIsRestrictedDriver(pid) != 0L || procSupervised(pid)) { return 3L; }
+    if (input < 24L) { return 1L; }
+    if (input > KabiRecordInput) { return 25L; }
+    long capacity = room < KabiRecordRoom ? room : KabiRecordRoom;
+    long result = kabiPrivate(core, pid, sq, input, capacity, buf, used);
+    if (result < 0L || result > KabiStatusMax) { return 15L; }
+    if (result == 0L && (*used < 8L || *used > capacity || kabiLoad(buf) != *used - 8L)) { return 15L; }
+    return result;
+  }
+  if (op == 100L) {
+    if (procIsRestrictedDriver(pid) != 0L) { return 3L; }
+    if (input < 32L) { return 1L; }
+    if (input > 1048576L) { return 25L; }
+    long result = kabiLaunchJob(core, pid, sq, input, room, buf, used);
+    if (result < 0L || result > KabiStatusMax) { return 15L; }
+    if (result == 0L && (*used < 32L || *used > 272L || *used > room || *used % 16L != 0L)) { return 15L; }
+    return result;
+  }
+  if (op == 2L || op == 39L) {
+    if (procIsRestrictedDriver(pid) != 0L) { return 3L; }
+    if (input < (op == 2L ? 32L : 24L)) { return 1L; }
+    *used = op == 2L ? 8L : 0L;
+    if (room < *used) { return 11L; }
+    if (input >= KabiBusEnd - 8L) { return 6L; }
+    kabiCopy(sq + 48L, 0L, buf, 8L, false);
+    long pathBytes = kabiLoad(buf);
+    if (pathBytes < 0L || pathBytes > input - 16L) { return 1L; }
+    if (pathBytes > VfsPathMax) { return 22L; }
+    kabiCopy(sq + 48L, 8L + pathBytes, buf, 8L, false);
+    long argumentBytes = kabiLoad(buf);
+    if (argumentBytes < 0L || argumentBytes > input - 16L - pathBytes) { return 1L; }
+    if (argumentBytes > KabiArgumentBytes) { return 25L; }
+    long launch = kabiAlloc(input);
+    if (launch == 0L) { return 6L; }
+    kabiCopy(sq + 48L, 0L, launch, input, false);
+    if (kabiExpired(sq)) { kabiFree(launch, input); return 13L; }
+    long result = kabiLaunch(core, pid, op, launch, input, buf);
+    kabiFree(launch, input);
+    if (result == UserRescheduled) {
+      dispatchForgetProcess(pid);
+      kabiThreadForget(pid);
+      sessionIdentityChanged(pid);
+      kabiRevokeSubject(pid);
+      procRefreshNetwork(pid);
+      kabiForgetMemory(pid);
+      return result;
+    }
+    return result < 0L ? kabiStatus(result) : result;
+  }
+  if (op == 12L || (op >= 15L && op <= 17L) || (op >= 32L && op <= 37L) || op == 55L || op == 56L) {
+    if (procIsRestrictedDriver(pid) != 0L) { return 3L; }
+    return kabiFs(pid, op, sq, input, room, buf, used);
+  }
+  if (op == 1L) { need = 40L; }
+  else if (op == 18L) { header = 40L; need = 8L; }
+  else if (op == 19L) { header = 16L; }
+  else if (op == 20L) { header = 24L; }
+  else if (op == 21L || op == 50L || op == 51L) { header = 16L; need = 8L; }
+  else if (op == 25L) { header = 24L; need = 8L; }
+  else if (op == 26L) { header = 8L; need = 8L; }
+  else if (op == 27L) { header = 8L; }
+  else if (op == 38L) { need = 8L; }
+  else if (op == 40L) { header = 8L; }
+  else if (op == 45L) { header = 16L; need = 16L; }
+  else if (op == 46L) { header = 8L; need = 32L; }
+  else if (op == 47L) { header = 40L; }
+  else if (op == 48L) { need = 16L; }
+  else if (op == 49L) { header = 16L; }
+  else if (op == 3L || op == 14L || op == 24L) { header = 8L; need = 8L; }
+  else if (op == 4L || op == 6L || op == 31L) { header = 8L; }
+  else if (op == 5L || op == 7L || op == 8L || op == 11L || op == 22L) { header = 16L; need = 8L; }
+  else if (op == 9L || op == 10L) { header = 24L; need = 8L; }
+  else if (op == 13L || op == 41L) { need = 16L; }
+  else if (op == 29L) { header = 16L; }
+  else if (op != 30L) { return 2L; }
+  if (input < header) { return 1L; }
+  if (op != 5L && op != 8L && op != 10L && op != 31L && input != header) { return 1L; }
+  kabiCopy(sq + 48L, 0L, buf, header, false);
+  long arg = header > 0L ? kabiLoad(buf) : 0L;
+  long second = header >= 16L ? kabiLoad(buf + 8L) : 0L;
+  if (procIsRestrictedDriver(pid) != 0L && op != 1L && op != 4L && op != 22L && op != 24L && op != 41L) {
+    if ((op != 6L && op != 7L && op != 8L) || deviceChannelHandle(arg) == 0L) { return 3L; }
+  }
+  if (op >= 7L && op <= 10L) { return kabiIo(pid, sq, op, buf, input, room, used); }
+  if (op == 40L) {
+    if (arg < 0L || arg > 0x7FFFFFFFFFFFFFF7L) { return 5L; }
+    need = arg + 8L;
+  }
+  if (op == 5L || op == 31L) {
+    long n = input - header;
+    if (n <= 0L || n != kabiLoad(buf + header - 8L)) { return 1L; }
+    if (n > VfsPathMax) { return 22L; }
+  }
+  string cwdText = "";
+  if (op == 30L) {
+    cwdText = procCwdPath(pid, buf);
+    long n = obr::text::span(cwdText);
+    if (n == 0L) { return 10L; }
+    if (n < 0L || n > VfsPathMax) { return 5L; }
+    need = 8L + n;
+  }
+  *used = need;
+  if (room < need) { return 11L; }
+  long table = procFdTable(pid);
+  if (op >= 18L && op <= 20L) { return kabiMemory(core, pid, op, buf); }
+  if (op == 21L || op == 50L || op == 51L || (op >= 25L && op <= 27L) || op == 38L) {
+    if (kabiExpired(sq)) { return 13L; }
+    if (op == 21L) { return kabiSync(core, pid, buf); }
+    if (op == 50L || op == 51L) {
+      if (arg % 8L != 0L) { return 1L; }
+      return kabiWord(core, pid, op, sq, buf);
+    }
+    return kabiThread(core, pid, op, sq, buf);
+  }
+  if (op >= 45L && op <= 49L) {
+    long target = op == 49L ? arg : pid;
+    long group = procPgid(target);
+    long result = kabiTerminal(pid, op, buf);
+    if (result == 0L && (op == 48L || (op == 49L && procPgid(target) != group))) {
+      sessionIdentityChanged(target);
+      kabiRevokeSubject(target);
+    }
+    return result;
+  }
+  if (op == 40L) {
+    if (vfsPermitPid(16L, pid, procCapsEffective(pid), 4L) != 0L) { return 3L; }
+    if (arg == 0L) { return 0L; }
+    long data = kabiAlloc(arg);
+    if (data == 0L) { return 6L; }
+    long status = rngBytes(data, arg);
+    if (status == 0L) { kabiCopy(sq + 64L, 8L, data, arg, true); }
+    memory::repeat(data, 0L, arg);
+    kabiFree(data, arg);
+    return status == 0L ? 0L : 14L;
+  }
+  if (op == 1L) {
+    long tid = procRuntimeTid(pid, core);
+    if (tid <= 0L) { return 9L; }
+    kabiStore(buf, pid); kabiStore(buf + 8L, procPpid(pid)); kabiStore(buf + 16L, tid);
+    kabiStore(buf + 24L, procUid(pid)); kabiStore(buf + 32L, procGid(pid));
+  } else if (op == 3L) {
+    if (arg <= 0L) { return 1L; }
+    long child = procWaitFor(pid, arg);
+    if (child < 0L) { return kabiStatus(child); }
+    if (child == 0L) { return UserBlocked; }
+    parkDropStop(child);
+    kabiStore(buf, procWaitStatus());
+  } else if (op == 4L) {
+    if (arg < 0L || arg > 255L) { return 1L; }
+    return UserExited;
+  } else if (op == 5L) {
+    long bytes = input - header;
+    kabiCopy(sq + 48L, header, buf, bytes, false);
+    if (kabiExpired(sq)) { return 13L; }
+    long handle = kabiOpenAt(pid, -1L, arg, buf, bytes);
+    if (handle < 0L) { return kabiStatus(handle); }
+    kabiStore(buf, handle);
+  } else if (op == 31L) {
+    long path = kabiPath(pid, sq, header, input - header, buf);
+    if (path < 0L) { return kabiStatus(path); }
+    if (kabiExpired(sq)) { return 13L; }
+    return kabiChdir(pid, sq, path - 8L, input - header);
+  } else if (op == 6L || op == 11L || op == 14L) {
+    if (deviceChannelHandle(arg) != 0L) {
+      if (op == 6L) {
+        long closed = deviceChannelClose(pid, arg);
+        if (closed == 0L) { parkDeviceChanged(); }
+        return kabiDeviceStatus(closed);
+      }
+      return op == 11L ? 27L : 3L;
+    }
+    long fd = fdResolveHandle(table, arg);
+    if (fd < 0L) { return kabiStatus(fd); }
+    if (op == 6L) {
+      long closed = fdClose(table, fd);
+      if (closed == 0L) { parkDeviceChanged(); }
+      return kabiStatus(closed);
+    }
+    if (op == 11L) {
+      long node = fdNode(table, fd);
+      if (fdNasOf(table, fd) <= 0L && (node < 0L || vfsKind(node) != 2L)) { return 27L; }
+      if (second < 0L) { return 5L; }
+      long next = fdSeek(table, fd, second, 0L);
+      if (next < 0L) { return kabiStatus(next); }
+      kabiStore(buf, next);
+    } else {
+      long alias = fdDup(table, fd);
+      if (alias < 0L) { return kabiStatus(alias); }
+      long handle = fdHandle(table, alias);
+      if (handle < 0L) { fdClose(table, alias); return kabiStatus(handle); }
+      kabiStore(buf, handle);
+    }
+  } else if (op == 13L) {
+    long reader = 0L; long writer = 0L;
+    long result = fdPipe(table, &reader, &writer);
+    if (result < 0L) { return kabiStatus(result); }
+    long r = fdHandle(table, reader); long w = fdHandle(table, writer);
+    if (r < 0L || w < 0L) { fdClose(table, reader); fdClose(table, writer); return 6L; }
+    kabiStore(buf, r); kabiStore(buf + 8L, w);
+  } else if (op == 22L) {
+    if (arg <= 0L || second <= 0L || second > 3L) { return 1L; }
+    long binding = deviceChannelOpen(pid, arg, second);
+    if (binding < 0L) { return kabiDeviceStatus(binding); }
+    kabiStore(buf, binding);
+  } else if (op == 24L || op == 41L) {
+    long mono = 0L; long wall = 0L;
+    if (clkMonotonic(&mono) != 0L) { return 14L; }
+    if (op == 24L && arg < 0L) { return 5L; }
+    if (op == 24L && mono < arg) { return UserBlocked; }
+    if (op == 41L && clkRealtime(&wall) != 0L) { return 14L; }
+    kabiStore(buf, mono); kabiStore(buf + 8L, wall);
+  } else if (op == 29L) {
+    if (arg <= 0L || second < 1L || second > 4L) { return 1L; }
+    long sig = second == 1L ? 2L : (second == 2L ? 19L : (second == 3L ? 18L : 15L));
+    return kabiStatus(syscallKillAudit(pid, arg, sig));
+  } else if (op == 30L) {
+    if (obr::text::encode(buf + 8L, need - 8L, cwdText) != need - 8L) { return 14L; }
+    kabiStore(buf, need - 8L);
+  }
+  return 0L;
+}
+
+private deRfun kabiSnapshotMax(long op): long {
+  if (op == 113L) { return 64L + 32L * MachineCoreCount; }
+  return op == 114L ? 128L : 152L;
+}
+
+deRfun kabiDispatch(long core, long pid, long sq): long {
+  if (sq <= 0L || sq % 8L != 0L || sq > KabiBusEnd - 96L) { return 4L; }
+  long cq = kabiLoad(sq + 88L);
+  if (cq <= 0L || cq % 8L != 0L || cq > KabiBusEnd - 64L) { return 4L; }
+  if (pid <= 0L || procByCore(core) != pid || procCurrentPid() != pid || procState(pid) != 1L
+      || kabiLoad(sq) != 1L || kabiLoad(sq + 16L) != 1L) { return kabiComplete(sq, 3L, 0L, 0L); }
+  if (kabiLoad(sq + 8L) != 1L) { return kabiComplete(sq, 9L, 0L, 0L); }
+  if (kabiLoad(sq + 24L) == 0L || kabiLoad(sq + 40L) != 0L) { return kabiComplete(sq, 1L, 0L, 0L); }
+  long input = kabiSpan(sq + 48L);
+  long room = kabiSpan(sq + 64L);
+  if (input < 0L || room < 0L) { return kabiComplete(sq, input < 0L ? -input : -room, 0L, 0L); }
+  if (kabiExpired(sq)) { return kabiComplete(sq, 13L, 0L, 0L); }
+  long op = kabiLoad(sq + 32L);
+  fdBeginBinding(procFdTable(pid));
+  long uid = procUid(pid);
+  /* Check on every retry, including watch and operations handled before kabiRun. */
+  if (procSupervised(pid) && !managedPermit(pid, op, sq, input)) {
+    kabiAuditRecord(pid, uid, op, 3L);
+    return kabiComplete(sq, 3L, 0L, 0L);
+  }
+  if (op == 28L) {
+    long status = kabiWatch(pid, sq, input, room);
+    if (status != UserBlocked) { kabiAuditRecord(pid, uid, op, status); }
+    return status;
+  }
+  long size = op == 31L || op == 71L ? VfsPathWorkBytes : (op == 30L || op == 72L ? VfsPathMax + 8L : KabiSmallBuffer);
+  if (op == 5L) { size = input > VfsPathMax + 16L ? 56L : input + 8L; }
+  if ((op >= 90L && op <= 98L) || op == 110L) {
+    if (procIsRestrictedDriver(pid) != 0L) { return kabiComplete(sq, 3L, 0L, 0L); }
+    if (input > 65536L || room > 65536L) { return kabiComplete(sq, 25L, 0L, 0L); }
+    size = 65536L;
+  }
+  boolean credential = op >= 60L && op <= 67L;
+  if (credential) {
+    if (input > KabiCredInput) { return kabiComplete(sq, 1L, 0L, 0L); }
+    size = KabiCredRoom;
+  }
+  if (op == 23L) { size = 142L; }
+  if (op == 100L) { size = 272L; } /* two words plus sixteen (pid, generation) pairs */
+  if (op == 103L) { size = KabiRecordRoom; }
+  if (op >= 104L && op <= 109L) { size = 64L; }
+  if (op == 113L || op == 114L || op == 116L) { size = kabiSnapshotMax(op); }
+  if (op >= 78L && op <= 82L) {
+    if (input > (op < 80L ? 48L : 65536L)) { return kabiComplete(sq, 1L, 0L, 0L); }
+    if (room > 65536L) { room = 65536L; }
+    if (size < room) { size = room; }
+    if (size < input) { size = input; }
+  }
+  if (op == 16L || op == 52L || op == 54L || op == 89L || op == 99L) {
+    size = room > 65536L ? 65536L : room;
+    if (size < 56L) { size = 56L; }
+    if (room > size) { room = size; }
+  }
+  long buf = kabiAlloc(size);
+  if (buf == 0L) { return kabiComplete(sq, 6L, 0L, 0L); }
+  if (credential || op == 82L || op == 103L) { memory::repeat(buf, 0L, size); }
+  long used = 0L;
+  long status = kabiRun(core, pid, sq, input, room, buf, &used);
+  if (status == 0L) { kabiCopy(sq + 64L, 0L, buf, op == 7L || op == 9L || op == 40L ? 8L : used, true); }
+  long code = status == UserExited ? kabiLoad(buf) : 0L;
+  if (credential || op == 82L || (op >= 89L && op <= 116L)) { memory::repeat(buf, 0L, size); }
+  kabiFree(buf, size);
+  if (status != UserBlocked && op != 54L) {
+    kabiAuditRecord(pid, uid, op, status == UserExited || status == UserRescheduled ? 0L : status);
+  }
+  if (status == UserBlocked || status == UserRescheduled) { return status; }
+  if (status == UserExited) {
+    /* Publish while the process still owns the mappings. Never schedule it. */
+    kabiComplete(sq, 0L, 0L, 0L);
+    obr::os::pass(core, 0L);
+    long parent = 0L;
+    dispatchForgetProcess(pid);
+    kabiThreadForget(pid);
+    parkDropStop(pid);
+    kabiPtyIdentityChanged(pid);
+    kabiRevokeSubject(pid);
+    kabiForgetMemory(pid);
+    procExitNotify(pid, code, &parent);
+    procUnbound(core);
+    parkForget(core);
+    return UserExited;
+  }
+  return kabiComplete(sq, status, used, used);
+}

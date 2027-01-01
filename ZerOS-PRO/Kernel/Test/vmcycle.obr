@@ -6,16 +6,27 @@
 import vm;
 import trap;
 
-const long VmPageBytes = 4096L;
+import machine;
 const long VmMapBytes = 8192L;
 const long VmCycles = 100L;
 
 /* 已占用页换算成字节。空闲页用现成的 vmFreePages，不再另记一份计数。 */
 deRfun vmOccupiedBytes(): long {
-  return (vmTotalPages() - vmFreePages()) * VmPageBytes;
+  return (vmTotalPages() - vmFreePages()) * MachineVmPageBytes;
 }
 
 deRfun main(): int {
+  if (trapInit() != 0L || vmFaultProbe() != 0L) { return 5; }
+  if (trapLiveSet(-1L, 3L) != -22L || trapLiveSet(24L, 4L) != -22L) { return 6; }
+  for (long i = 0L; i < 8L; i++) {
+    trapLiveSet(0L, i);
+    if (trapNestEnter() != 0L) { return 7; }
+  }
+  if (trapNestEnter() == 0L || trapNestDepth() != 8L) { return 8; }
+  for (long i = 8L; i > 0L; i--) {
+    if (trapNestLeave() != 0L || trapLiveReg(0L) != i - 1L) { return 9; }
+  }
+  if (trapNestLeave() == 0L || trapNestDepth() != 0L) { return 10; }
   long before = vmOccupiedBytes();
   long round = 0L;
   while (round < VmCycles) {
@@ -34,58 +45,8 @@ deRfun main(): int {
     return 3;
   }
   /* 下降也要落在一页以内。差是 before - after，此时 after 不会更大。 */
-  if (before - after > VmPageBytes) {
+  if (before - after > MachineVmPageBytes) {
     return 4;
   }
   return 0;
-}
-
-/* vm.obr 的缺页和拷贝路径会点到这些名字。
-   本夹具只做映射和卸下，不会走到这里。留下函数体，夹具才能和 vm.obr 编成同一个 ZNB1。
-   这些函数不是水位查询，也不提供缺页行为。 */
-deRfun linkMiss(long a, long b, long c, long d): long {
-  if (a == 0L && b == 0L && c == 0L && d == 0L) {
-    return -1L;
-  }
-  return -1L;
-}
-
-deRfun trapCopyFromId(): long {
-  return linkMiss(0L, 0L, 0L, 0L);
-}
-
-deRfun trapCopyToId(): long {
-  return linkMiss(0L, 0L, 0L, 0L);
-}
-
-deRfun trapExReady(): long {
-  return linkMiss(0L, 0L, 0L, 0L);
-}
-
-deRfun trapExLookup(long which): long {
-  return linkMiss(which, 0L, 0L, 0L);
-}
-
-deRfun trapCopyFault(long which, long address): long {
-  return linkMiss(which, address, 0L, 0L);
-}
-
-deRfun trapNestDepth(): long {
-  return linkMiss(0L, 0L, 0L, 0L);
-}
-
-deRfun trapNestEnter(): long {
-  return linkMiss(0L, 0L, 0L, 0L);
-}
-
-deRfun trapNestLeave(): long {
-  return linkMiss(0L, 0L, 0L, 0L);
-}
-
-deRfun trapLiveReg(long index): long {
-  return linkMiss(index, 0L, 0L, 0L);
-}
-
-deRfun trapLiveSet(long index, long value): long {
-  return linkMiss(index, value, 0L, 0L);
 }

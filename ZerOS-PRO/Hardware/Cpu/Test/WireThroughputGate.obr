@@ -1,0 +1,39 @@
+import obr.sys.os;
+import memory;
+import machine;
+
+deRfun main(): int {
+  obr::os::gate();
+  for (long i = 0L; i < 4L; i++) {
+    long cpu = i + 4L;
+    long origin = 268435456L + i * MachineTaskWindowQuantumBytes;
+    obr::os::bound(cpu, origin, MachineTaskWindowQuantumBytes);
+    if (obr::os::entry(cpu, origin + 4096L, 64L) != 0L) { return 1; }
+    obr::os::schedule(cpu);
+  }
+  /* Capture a sender queued behind the occupied latch. This must not wait
+     for the gate itself to take the first request in order to stop the core. */
+  obr::os::capture(5L, 1L);
+  obr::os::restore(5L, 1L);
+  obr::os::schedule(5L);
+  long note = 0L;
+  long seen = 0L;
+  while (seen < 6000L) {
+    if (obr::os::take(&note) == 0L) { obr::os::dwell(1L); continue; }
+    if (note == 17L) { continue; }
+    long cpu = note / 4294967296L;
+    long sq = obr::os::request(cpu);
+    if (sq == 0L || memory::load64(sq + 32L) != 301L) { return 2; }
+    long input = memory::load64(sq + 48L); long output = memory::load64(sq + 64L);
+    long a = memory::load64(memory::load64(input));
+    long b = memory::load64(memory::load64(input + 16L));
+    memory::store64(a + b, memory::load64(output));
+    memory::store64(a - b, memory::load64(output + 16L));
+    long cq = memory::load64(sq + 88L);
+    memory::move(cq, sq, 32L); memory::store64(16L, cq + 40L);
+    obr::os::pass(cpu, 0L); obr::os::schedule(cpu);
+    seen++;
+    if (seen % 16L == 0L) { obr::os::dwell(1L); }
+  }
+  return 0;
+}

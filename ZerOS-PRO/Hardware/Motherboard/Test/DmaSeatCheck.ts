@@ -32,7 +32,7 @@ import { ZerOS as SeatRoot } from "../Seat/DmaSeat";
 import { ZerOS as GateRoot } from "../../Cpu/Native/DmaGate";
 import { ZerOS as TrngGateRoot } from "../../Cpu/Native/TrngGate";
 import { ZerOS as ClkGateRoot } from "../../Cpu/Native/ClkGate";
-import { ZerOS as NativeRoot } from "../../Cpu/Native/NativeRun";
+import { ZerOS as MissRoot } from "../../Cpu/Native/MmioMiss";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -61,7 +61,7 @@ export namespace ZerOS {
       const dmaOctet = GateRoot.Hardware.Cpu.dmaOctet;
       const splitAroundTrng = TrngGateRoot.Hardware.Cpu.splitAroundTrng;
       const splitAroundClk = ClkGateRoot.Hardware.Cpu.splitAroundClk;
-      const isNativeMiss = NativeRoot.Hardware.Cpu.isNativeMiss;
+      const MmioMiss = MissRoot.Hardware.Cpu.MmioMiss;
       const checkPrefix = "[ZerOS.Hardware.Motherboard.DmaSeatCheck]";
 
       /**
@@ -202,7 +202,7 @@ export namespace ZerOS {
             fail("uncached read returned before the device was asked");
           }
         } catch (error: unknown) {
-          if (!isNativeMiss(error)) {
+          if (!(error instanceof MmioMiss)) {
             throw error;
           }
           missed = true;

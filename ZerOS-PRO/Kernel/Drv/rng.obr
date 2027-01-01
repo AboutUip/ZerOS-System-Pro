@@ -96,7 +96,7 @@ deRfun rngBlock(long outAt): void {
     work[index] = (work[index] + input[index]) & 0xFFFFFFFFL;
     long byteIndex = 0L;
     while (byteIndex < 4L) {
-      memory::storeOctet((work[index] >> (byteIndex * 8L)) & 0xFFL, outAt + (index * 4L + byteIndex) * 8L);
+      memory::storeOctet((work[index] >> (byteIndex * 8L)) & 0xFFL, outAt + (index * 4L + byteIndex));
       byteIndex = byteIndex + 1L;
     }
     index = index + 1L;
@@ -108,27 +108,25 @@ deRfun rngBlock(long outAt): void {
 }
 
 /* DATA 是 MMIO。同一地址要逐次读，不能被合并成一次。int 是 32 位，long 会读成 64 位而被设备拒绝。 */
-deRfun rngLoad(long bit): long {
-  volatile int* cell = (volatile int*)bit;
+deRfun rngLoad(long address): long {
+  volatile int* cell = (volatile int*)address;
   long raw = (long)(*cell);
   return raw & 0xFFFFFFFFL;
 }
 
-deRfun rngStore(long bit, long value): void {
-  volatile int* cell = (volatile int*)bit;
+deRfun rngStore(long address, long value): void {
+  volatile int* cell = (volatile int*)address;
   *cell = (int)value;
 }
 
 deRfun rngAt(long byteOffset): long {
   long base = (long)RngMmio::BarBase;
-  long step = (long)RngMmio::Octet;
-  return rngLoad(base + byteOffset * step);
+  return rngLoad(base + byteOffset);
 }
 
 deRfun rngPut(long byteOffset, long value): void {
   long base = (long)RngMmio::BarBase;
-  long step = (long)RngMmio::Octet;
-  rngStore(base + byteOffset * step, value);
+  rngStore(base + byteOffset, value);
 }
 
 /* ENABLE 还为 1 时 SOFT_RESET 不生效。先关掉，再复位。 */
@@ -197,7 +195,7 @@ deRfun rngBlockHealthy(): long {
   long maxCount = 0L;
   long index = 0L;
   while (index < 64L) {
-    long octet = memory::loadOctet(630020000L + index * 8L);
+    long octet = memory::loadOctet(78752500L + index);
     if (octet == last) {
       run = run + 1L;
     } else {
@@ -210,7 +208,7 @@ deRfun rngBlockHealthy(): long {
     long occurrence = 0L;
     long scan = 0L;
     while (scan < 64L) {
-      if (memory::loadOctet(630020000L + scan * 8L) == octet) {
+      if (memory::loadOctet(78752500L + scan) == octet) {
         occurrence = occurrence + 1L;
       }
       scan = scan + 1L;
@@ -256,7 +254,7 @@ deRfun rngReseed(): long {
   state[1] = 0L;
   state[2] = 1L;
   state[3] = state[3] + 1L;
-  rngBlock(630020000L);
+  rngBlock(78752500L);
   if (rngBlockHealthy() == 0L) {
     state[0] = 0L;
     state[2] = 0L;
@@ -290,17 +288,17 @@ deRfun rngHealth(): long {
 deRfun rngBytes(long address, long count): long {
   array[long] state = rngState();
   long closed = (long)RngResult::Closed;
-  if (state[0] != 1L || count < 0L) {
+  if (state[0] != 1L || count < 0L || (count != 0L && (address <= 0L || address > 0x7FFFFFFFFFFFFFFFL - count))) {
     return closed;
   }
-  if (state[1] + count > 1048576L) {
+  if (count > 1048576L - state[1]) {
     if (rngReseed() != 0L) {
       return closed;
     }
   }
   long produced = 0L;
   while (produced < count) {
-    rngBlock(630020000L);
+    rngBlock(78752500L);
     if (rngBlockHealthy() == 0L) {
       state[2] = 0L;
       state[0] = 0L;
@@ -312,7 +310,7 @@ deRfun rngBytes(long address, long count): long {
     }
     long index = 0L;
     while (index < take) {
-      memory::storeOctet(memory::loadOctet(630020000L + index * 8L), address + (produced + index) * 8L);
+      memory::storeOctet(memory::loadOctet(78752500L + index), address + (produced + index));
       index = index + 1L;
     }
     produced = produced + take;
@@ -327,23 +325,22 @@ deRfun rngBytes(long address, long count): long {
    分发文件只调用这一次。再多一处调用就不会被嵌进中断入口。 */
 export deRfun rngIrqReseed(): long {
   long mmio = (long)RngMmio::BarBase;
-  long octet = (long)RngMmio::Octet;
-  long bit = mmio;
-  volatile int* cell = (volatile int*)bit;
+  long address = mmio;
+  volatile int* cell = (volatile int*)address;
   long ok = (long)RngResult::Ok;
   long closed = (long)RngResult::Closed;
   long zbar = (long)RngMagic::Zbar;
   long zrng = (long)RngMagic::Zrng;
   long major = (long)RngVersion::Major;
   long shift = (long)RngVersion::Shift;
-  bit = mmio + (long)RngReg::ZbarAbi * octet;
-  cell = (volatile int*)bit;
+  address = mmio + (long)RngReg::ZbarAbi;
+  cell = (volatile int*)address;
   long abi = (long)(*cell) & 0xFFFFFFFFL;
-  bit = mmio + (long)RngReg::Version * octet;
-  cell = (volatile int*)bit;
+  address = mmio + (long)RngReg::Version;
+  cell = (volatile int*)address;
   long version = (long)(*cell) & 0xFFFFFFFFL;
-  bit = mmio + (long)RngReg::ZbarMagic * octet;
-  cell = (volatile int*)bit;
+  address = mmio + (long)RngReg::ZbarMagic;
+  cell = (volatile int*)address;
   long identified = ok;
   long magicWord = ((long)(*cell) & 0xFFFFFFFFL) + 0L;
   if (magicWord != zbar) {
@@ -354,14 +351,14 @@ export deRfun rngIrqReseed(): long {
   if (abiMajor != major || versionMajor != major) {
     identified = closed;
   }
-  bit = mmio + (long)RngReg::Magic * octet;
-  cell = (volatile int*)bit;
+  address = mmio + (long)RngReg::Magic;
+  cell = (volatile int*)address;
   long deviceMagic = ((long)(*cell) & 0xFFFFFFFFL) + 0L;
   if (deviceMagic != zrng) {
     identified = closed;
   }
-  bit = mmio + (long)RngReg::Caps * octet;
-  cell = (volatile int*)bit;
+  address = mmio + (long)RngReg::Caps;
+  cell = (volatile int*)address;
   long caps = ((long)(*cell) & 0xFFFFFFFFL) + 0L;
   long required = (long)RngCaps::Required;
   long masked = (caps & required) + 0L;
@@ -375,67 +372,67 @@ export deRfun rngIrqReseed(): long {
   long result = closed;
   long readyBit = 0L;
   long healthBit = 0L;
-  long count = memory::load64((long)RngWitness::Base + (long)RngWitness::Count * 64L);
+  long count = memory::load64((long)RngWitness::Base + (long)RngWitness::Count * 8L);
   if (identified == ok) {
-    bit = mmio + (long)RngReg::Status * octet;
-    cell = (volatile int*)bit;
+    address = mmio + (long)RngReg::Status;
+    cell = (volatile int*)address;
     long status = (long)(*cell) & 0xFFFFFFFFL;
     long bad = ((status & (long)RngStatus::HealthFail) | (status & (long)RngStatus::Error)) + 0L;
     if (bad != 0L) {
-      bit = mmio + (long)RngReg::Control * octet;
-      cell = (volatile int*)bit;
+      address = mmio + (long)RngReg::Control;
+      cell = (volatile int*)address;
       *cell = (int)(long)RngControl::Off;
       *cell = (int)(long)RngControl::SoftReset;
     }
-    bit = mmio + (long)RngReg::Control * octet;
-    cell = (volatile int*)bit;
+    address = mmio + (long)RngReg::Control;
+    cell = (volatile int*)address;
     *cell = (int)(long)RngControl::Enable;
-    bit = mmio + (long)RngReg::Status * octet;
-    cell = (volatile int*)bit;
+    address = mmio + (long)RngReg::Status;
+    cell = (volatile int*)address;
     status = (long)(*cell) & 0xFFFFFFFFL;
     bad = ((status & (long)RngStatus::HealthFail) | (status & (long)RngStatus::Error)) + 0L;
     long readyNow = (status & (long)RngStatus::Ready) + 0L;
     if (readyNow != 0L && bad == 0L) {
-      bit = mmio + (long)RngReg::FifoLevel * octet;
-      cell = (volatile int*)bit;
+      address = mmio + (long)RngReg::FifoLevel;
+      cell = (volatile int*)address;
       long level = (long)(*cell) & 0xFFFFFFFFL;
       if (level >= (long)RngSeed::Words) {
-        long dataBit = mmio + (long)RngReg::Data * octet;
-        cell = (volatile int*)dataBit;
+        long dataAddress = mmio + (long)RngReg::Data;
+        cell = (volatile int*)dataAddress;
         long index = 0L;
         while (index < (long)RngSeed::KeyWords) {
           long word = (long)(*cell) & 0xFFFFFFFFL;
-          memory::store64(word, (long)RngIrqBuf::Key + index * 64L);
-          memory::store64(word, (long)RngWitness::Base + ((long)RngWitness::Seed + index) * 64L);
+          memory::store64(word, (long)RngIrqBuf::Key + index * 8L);
+          memory::store64(word, (long)RngWitness::Base + ((long)RngWitness::Seed + index) * 8L);
           index = index + 1L;
         }
         long nonce0 = (long)(*cell) & 0xFFFFFFFFL;
         long nonce1 = (long)(*cell) & 0xFFFFFFFFL;
         memory::store64(nonce0, (long)RngIrqBuf::Nonce);
-        memory::store64(nonce1, (long)RngIrqBuf::Nonce + 64L);
-        memory::store64(nonce0, (long)RngWitness::Base + ((long)RngWitness::Seed + (long)RngSeed::KeyWords) * 64L);
-        memory::store64(nonce1, (long)RngWitness::Base + ((long)RngWitness::Seed + (long)RngSeed::KeyWords + 1L) * 64L);
+        memory::store64(nonce1, (long)RngIrqBuf::Nonce + 8L);
+        memory::store64(nonce0, (long)RngWitness::Base + ((long)RngWitness::Seed + (long)RngSeed::KeyWords) * 8L);
+        memory::store64(nonce1, (long)RngWitness::Base + ((long)RngWitness::Seed + (long)RngSeed::KeyWords + 1L) * 8L);
         memory::store64(0L, (long)RngIrqBuf::Counter);
-        memory::store64(0L, (long)RngIrqBuf::Counter + 64L);
+        memory::store64(0L, (long)RngIrqBuf::Counter + 8L);
         count = count + 1L;
         long input = (long)RngIrqBuf::Input;
         long work = (long)RngIrqBuf::Work;
         memory::store64(0x61707865L, input);
-        memory::store64(0x3320646eL, input + 64L);
-        memory::store64(0x79622d32L, input + 128L);
-        memory::store64(0x6b206574L, input + 192L);
+        memory::store64(0x3320646eL, input + 8L);
+        memory::store64(0x79622d32L, input + 16L);
+        memory::store64(0x6b206574L, input + 24L);
         index = 0L;
         while (index < (long)RngSeed::KeyWords) {
-          memory::store64(memory::load64((long)RngIrqBuf::Key + index * 64L), input + (4L + index) * 64L);
+          memory::store64(memory::load64((long)RngIrqBuf::Key + index * 8L), input + (4L + index) * 8L);
           index = index + 1L;
         }
-        memory::store64(memory::load64((long)RngIrqBuf::Counter), input + 12L * 64L);
-        memory::store64(memory::load64((long)RngIrqBuf::Counter + 64L), input + 13L * 64L);
-        memory::store64(nonce0, input + 14L * 64L);
-        memory::store64(nonce1, input + 15L * 64L);
+        memory::store64(memory::load64((long)RngIrqBuf::Counter), input + 12L * 8L);
+        memory::store64(memory::load64((long)RngIrqBuf::Counter + 8L), input + 13L * 8L);
+        memory::store64(nonce0, input + 14L * 8L);
+        memory::store64(nonce1, input + 15L * 8L);
         index = 0L;
         while (index < 16L) {
-          memory::store64(memory::load64(input + index * 64L), work + index * 64L);
+          memory::store64(memory::load64(input + index * 8L), work + index * 8L);
           index = index + 1L;
         }
         long round = 0L;
@@ -454,10 +451,10 @@ export deRfun rngIrqReseed(): long {
             if (step == 5L) { a = 1L; b = 6L; c = 11L; d = 12L; }
             if (step == 6L) { a = 2L; b = 7L; c = 8L; d = 13L; }
             if (step == 7L) { a = 3L; b = 4L; c = 9L; d = 14L; }
-            long wa = memory::load64(work + a * 64L);
-            long wb = memory::load64(work + b * 64L);
-            long wc = memory::load64(work + c * 64L);
-            long wd = memory::load64(work + d * 64L);
+            long wa = memory::load64(work + a * 8L);
+            long wb = memory::load64(work + b * 8L);
+            long wc = memory::load64(work + c * 8L);
+            long wd = memory::load64(work + d * 8L);
             wa = (wa + wb) & 0xFFFFFFFFL;
             long left = ((wd ^ wa) << 16L) & 0xFFFFFFFFL;
             long right = ((wd ^ wa) >> 16L) & 0xFFFFFFFFL;
@@ -474,10 +471,10 @@ export deRfun rngIrqReseed(): long {
             left = ((wb ^ wc) << 7L) & 0xFFFFFFFFL;
             right = ((wb ^ wc) >> 25L) & 0xFFFFFFFFL;
             wb = (left | right) & 0xFFFFFFFFL;
-            memory::store64(wa, work + a * 64L);
-            memory::store64(wb, work + b * 64L);
-            memory::store64(wc, work + c * 64L);
-            memory::store64(wd, work + d * 64L);
+            memory::store64(wa, work + a * 8L);
+            memory::store64(wb, work + b * 8L);
+            memory::store64(wc, work + c * 8L);
+            memory::store64(wd, work + d * 8L);
             step = step + 1L;
           }
           round = round + 1L;
@@ -485,10 +482,10 @@ export deRfun rngIrqReseed(): long {
         long blockAt = (long)RngIrqBuf::Block;
         index = 0L;
         while (index < 16L) {
-          long mixed = (memory::load64(work + index * 64L) + memory::load64(input + index * 64L)) & 0xFFFFFFFFL;
+          long mixed = (memory::load64(work + index * 8L) + memory::load64(input + index * 8L)) & 0xFFFFFFFFL;
           long byteIndex = 0L;
           while (byteIndex < 4L) {
-            memory::storeOctet((mixed >> (byteIndex * 8L)) & 0xFFL, blockAt + (index * 4L + byteIndex) * 8L);
+            memory::storeOctet((mixed >> (byteIndex * 8L)) & 0xFFL, blockAt + (index * 4L + byteIndex));
             byteIndex = byteIndex + 1L;
           }
           index = index + 1L;
@@ -496,7 +493,7 @@ export deRfun rngIrqReseed(): long {
         long counter0 = (memory::load64((long)RngIrqBuf::Counter) + 1L) & 0xFFFFFFFFL;
         memory::store64(counter0, (long)RngIrqBuf::Counter);
         if (counter0 == 0L) {
-          memory::store64((memory::load64((long)RngIrqBuf::Counter + 64L) + 1L) & 0xFFFFFFFFL, (long)RngIrqBuf::Counter + 64L);
+          memory::store64((memory::load64((long)RngIrqBuf::Counter + 8L) + 1L) & 0xFFFFFFFFL, (long)RngIrqBuf::Counter + 8L);
         }
         long last = -1L;
         long run = 0L;
@@ -504,7 +501,7 @@ export deRfun rngIrqReseed(): long {
         long healthy = 1L;
         index = 0L;
         while (index < 64L && healthy == 1L) {
-          long piece = memory::loadOctet(blockAt + index * 8L);
+          long piece = memory::loadOctet(blockAt + index);
           if (piece == last) {
             run = run + 1L;
           } else {
@@ -517,7 +514,7 @@ export deRfun rngIrqReseed(): long {
           long occurrence = 0L;
           long scan = 0L;
           while (scan < 64L) {
-            if (memory::loadOctet(blockAt + scan * 8L) == piece) {
+            if (memory::loadOctet(blockAt + scan) == piece) {
               occurrence = occurrence + 1L;
             }
             scan = scan + 1L;
@@ -536,14 +533,14 @@ export deRfun rngIrqReseed(): long {
     }
   }
   long base = (long)RngWitness::Base;
-  memory::store64(result, base + (long)RngWitness::Result * 64L);
-  memory::store64(count, base + (long)RngWitness::Count * 64L);
-  memory::store64(readyBit, base + (long)RngWitness::Ready * 64L);
-  memory::store64(healthBit, base + (long)RngWitness::Health * 64L);
+  memory::store64(result, base + (long)RngWitness::Result * 8L);
+  memory::store64(count, base + (long)RngWitness::Count * 8L);
+  memory::store64(readyBit, base + (long)RngWitness::Ready * 8L);
+  memory::store64(healthBit, base + (long)RngWitness::Health * 8L);
   long mark = 3L;
   if (result == ok) {
     mark = 1L;
   }
-  memory::store64(mark, base + (long)RngWitness::Mark * 64L);
+  memory::store64(mark, base + (long)RngWitness::Mark * 8L);
   return result;
 }

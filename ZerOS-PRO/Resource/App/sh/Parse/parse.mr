@@ -18,6 +18,7 @@ deRfun argFlagAt(long out, long cmdIndex, long argIndex): long;
 deRfun argLiteral(long out, long cmdIndex, long argIndex, long byteIndex): long;
 deRfun parseReset(long out): void;
 deRfun parseLine(long src, long count, long out, long status): long;
+deRfun parseSimple(long src, long count, long out, long status): long;
 deRfun hdCount(long out): long;
 deRfun hdSlot(long out, long index): long;
 deRfun hdCmd(long out, long index): long;
@@ -33,3 +34,6 @@ deRfun hdSetBodyCap(long out, long index, long value): void;
 deRfun hdFd(long out, long index): long;
 deRfun hdSetFd(long out, long index, long value): void;
 deRfun hdLast(long out, long cmd): long;
+
+deRfun listSource(long out, long index, long* bytes): long;
+deRfun listSetSource(long out, long address, long bytes): void;

@@ -1,84 +1,54 @@
 #DYN
-/* 网卡自检。装入 /lib/nic.zdll 和 /lib/obr.sys.print.zdll 后调用内核核心驱动。
-   先探测控制字，再用 loopback 线发一帧原始以太网报文并收回来。
-   不建 TCP/IP。线不是 loopback 时，收发这一段会失败。 */
+/* Raw Ethernet loopback probe. The device manager must grant a loopback link. */
 import nic;
 import memory;
-import obr.sys.print;
-import obr.proc.proc;
+import obr.abi.core;
 
-deRfun put(long base, long index, long value): void {
-  memory::storeOctet(value, base + index * 8L);
+const long FrameBytes = 18L;
+
+deRfun fail(string text): int {
+  obr::abi::writeText(2L, text);
+  return 1;
 }
 
-deRfun sameFrame(long left, long right, long count): long {
-  long index = 0L;
-  while (index < count) {
-    long a = memory::loadOctet(left + index * 8L);
-    long b = memory::loadOctet(right + index * 8L);
-    if (a < 0L) {
-      a = a + 256L;
-    }
-    if (b < 0L) {
-      b = b + 256L;
-    }
-    if (a != b) {
-      return 0L;
-    }
-    index = index + 1L;
+deRfun check(): int {
+  NicChannelInfo info;
+  if (nic::attach("loopback", 1L, 1L, 500L, &info) != 0L || info.kind != 0L) {
+    return fail("nic: requires an authorized loopback link\n");
   }
-  return 1L;
-}
+  if (info.mtu < FrameBytes) return fail("nic self-check failed\n");
+  long mac = info.mac;
 
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
-  obr::proc::exit(home, code);
+  array[long, 3] sendBuffer;
+  array[long, 8] receiveBuffer;
+  long tx = (long)&sendBuffer[0];
+  long rx = (long)&receiveBuffer[0];
+  for (long i = 0L; i < 6L; i++) {
+    memory::storeOctet(255L, tx + i);
+    memory::storeOctet((mac >> ((5L - i) * 8L)) & 255L, tx + 6L + i);
+  }
+  memory::storeOctet(8L, tx + 12L);
+  memory::storeOctet(0L, tx + 13L);
+  string marker = "NIC1";
+  for (int i = 0; i < length(marker); i++) {
+    memory::storeOctet((long)marker[i], tx + 14L + (long)i);
+  }
+  if (nic::send(tx, FrameBytes) != 0L) return fail("nic send failed\n");
+  long got = nic::recvWait(rx, 64L, 500L);
+  if (got != FrameBytes) return fail("nic loopback failed\n");
+  for (long i = 0L; i < FrameBytes; i++) {
+    if (memory::loadOctet(tx + i) != memory::loadOctet(rx + i)) {
+      return fail("nic loopback failed\n");
+    }
+  }
   return 0;
 }
 
 deRfun main(): int {
-  long home = obr::proc::home();
-  long configured = nic::configure(0L, 0L, 0L);
-  if (configured != 0L) {
-    obr::print::text(home, "nic configure failed\n");
-    return finish(home, 1L);
-  }
-  long status = nic::selfCheck();
-  if (status != 0L) {
-    obr::print::text(home, "nic self-check failed\n");
-    return finish(home, 1L);
-  }
-  long tx = home + 131072L;
-  long rx = home + 163840L;
-  /* 目的广播、源 02:00:00:00:00:01、类型 0x0800、载荷 NIC1。 */
-  put(tx, 0L, 255L);
-  put(tx, 1L, 255L);
-  put(tx, 2L, 255L);
-  put(tx, 3L, 255L);
-  put(tx, 4L, 255L);
-  put(tx, 5L, 255L);
-  put(tx, 6L, 2L);
-  put(tx, 7L, 0L);
-  put(tx, 8L, 0L);
-  put(tx, 9L, 0L);
-  put(tx, 10L, 0L);
-  put(tx, 11L, 1L);
-  put(tx, 12L, 8L);
-  put(tx, 13L, 0L);
-  put(tx, 14L, 78L);
-  put(tx, 15L, 73L);
-  put(tx, 16L, 67L);
-  put(tx, 17L, 49L);
-  long sent = nic::send(tx, 18L);
-  if (sent != 0L) {
-    obr::print::text(home, "nic send failed\n");
-    return finish(home, 1L);
-  }
-  long got = nic::recv(rx, 64L);
-  if (got != 18L || sameFrame(tx, rx, 18L) == 0L) {
-    obr::print::text(home, "nic loopback failed\n");
-    return finish(home, 1L);
-  }
-  obr::print::text(home, "nic self-check ok\n");
-  return finish(home, 0L);
+  int result = check();
+  long closed = nic::close();
+  if (result != 0) return result;
+  if (closed != 0L) return fail("nic close failed\n");
+  obr::abi::writeText(1L, "nic self-check ok\n");
+  return 0;
 }

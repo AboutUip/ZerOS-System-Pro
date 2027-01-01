@@ -34,6 +34,8 @@ export namespace ZerOS {
           readonly ProviderVendor: ProviderMetaRoot.Hardware.Motherboard.Slot.ProviderVendor;
           readonly ActiveProtocol: ProviderMetaRoot.Hardware.Motherboard.Slot.ActiveProtocol;
           readonly DeviceProtocol: string;
+          /** Binding for remote Wire.md frames carried over Offer. */
+          readonly RemoteQueue?: { readonly endpoint: bigint; readonly generation: bigint; readonly queues: number };
           Load(): void;
           Boot(): void;
           /**
@@ -62,7 +64,7 @@ export namespace ZerOS {
            * ZXD2 远端 SQ/CQ 的控制队列提交。没有它时，queue 在这块主板上失败。
            * inputs/outputs 是已经去掉本地指针后的向量；返回 CQ 的状态、detail 和结果字节。
            */
-          Queue?(queue: number, op: number, object: number, inputs: readonly Uint8Array[], outputs: readonly number[]): Promise<{
+          Queue?(queue: number, op: number, object: number, inputs: readonly Uint8Array[], outputs: readonly number[], deadline?: bigint): Promise<{
             readonly status: number;
             readonly detail: number;
             readonly result: Uint8Array;

@@ -14,8 +14,8 @@
    粘在一起的短旗标和等号赋值都不认。值是下一项。
    诊断英文 ASCII，描述符 2。-h 与 --help 把用法写到标准输出后退出 0。 */
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.proc.run;
 import obr.env.args;
@@ -27,11 +27,7 @@ import obr.text.cut;
 import obr.fs.item;
 
 deRfun cmdErr(string text): void {
-  long home = obr::proc::home();
-  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (n > 0L) {
-    obr::proc::write(home, 2L, 0L, n);
-  }
+  obr::stderr::write(text);
 }
 
 deRfun cmdDie(string text): int {
@@ -41,9 +37,8 @@ deRfun cmdDie(string text): int {
 }
 
 deRfun cmdHelp(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: apply [-h] [--help] [-a char] [-d] [-n count] [--] utility argument...\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: apply [-h] [--help] [-a char] [-d] [-n count] [--] utility argument...\n");
+  obr::stdout::flush();
   obr::exit::once(0L);
   return 0;
 }
@@ -152,9 +147,8 @@ deRfun runWords(array[string] words, long dry): int {
     return 1;
   }
   if (dry == 1L) {
-    long home = obr::proc::home();
-    obr::print::text(home, obr::words::join(words, " ") + "\n");
-    obr::print::flush(home);
+    obr::stdout::text(obr::words::join(words, " ") + "\n");
+    obr::stdout::flush();
     return 0;
   }
   try {

@@ -172,6 +172,8 @@ export namespace ZerOS {
         /** 只有真正的 HostClock 才约宿主睡眠。虚拟读口停在测试台手里，不能按墙上的钟去等。 */
         const tracksHost = source === readHostNow;
         const onLevel = options?.onLevel;
+        const onLatch = options?.onLatch;
+        let powered = true;
         const requested = options?.coreCount ?? CoreCount;
         if (!Number.isInteger(requested) || requested < 1 || requested > CoreCount) {
           fail(`core count must be an integer from 1 to ${String(CoreCount)}`);
@@ -366,6 +368,7 @@ export namespace ZerOS {
             return;
           }
           const handle = setTimeout((): void => {
+            if (!powered) return;
             wake = null;
             for (let index = 0; index < count; index += 1) {
               const core = cores[index];
@@ -408,19 +411,13 @@ export namespace ZerOS {
          * 锁存按核分开，换核读高半字不会拿错另一核的低半字。
          */
         function readCount(core: CoreTimer, high: boolean): number {
-          if (!high) {
+          if (!high || !core.countLatchReady) {
             const sample = sampleNow();
             core.countLatch = sample;
             core.countLatchReady = true;
-            return low32(sample);
+            onLatch?.(false, high32(sample));
           }
-          if (!core.countLatchReady) {
-            const sample = sampleNow();
-            core.countLatch = sample;
-            core.countLatchReady = true;
-            return high32(sample);
-          }
-          return high32(core.countLatch);
+          return high ? high32(core.countLatch) : low32(core.countLatch);
         }
 
         /** 偏移的补码位型。读寄存器时不再解释符号，客机自己按最高位看正负。 */
@@ -456,19 +453,13 @@ export namespace ZerOS {
          * 锁存不按核分开：实时钟只有一只，换核读高半字仍是同一次采样。
          */
         function readRealtime(high: boolean): number {
-          if (!high) {
+          if (!high || !realtimeLatchReady) {
             const sample = sampleRealtime();
             realtimeLatch = sample;
             realtimeLatchReady = true;
-            return low32(sample);
+            onLatch?.(true, high32(sample));
           }
-          if (!realtimeLatchReady) {
-            const sample = sampleRealtime();
-            realtimeLatch = sample;
-            realtimeLatchReady = true;
-            return high32(sample);
-          }
-          return high32(realtimeLatch);
+          return high ? high32(realtimeLatch) : low32(realtimeLatch);
         }
 
         function applyCommand(core: CoreTimer, word: number): MmioResult {
@@ -569,6 +560,8 @@ export namespace ZerOS {
               return { ok: false, fault: MmioFault.Invalid };
             }
             selected = word;
+            const next = coreAt(selected);
+            onLatch?.(false, next.countLatchReady ? high32(next.countLatch) : null);
             return { ok: true, value: 0 };
           }
           const core = coreAt(selected);
@@ -632,7 +625,16 @@ export namespace ZerOS {
           irqLine(): number {
             return IrqLine;
           },
+          powerOff(): void {
+            if (!powered) return;
+            powered = false;
+            clearWake();
+            wakeDeadline = null;
+            lineHigh = false;
+            onLevel?.(false);
+          },
           read(offset: number, bits: number): MmioResult {
+            if (!powered) return { ok: false, fault: MmioFault.Invalid };
             const rejected = rejectAccess(offset, bits);
             if (rejected !== null) {
               return rejected;
@@ -640,6 +642,7 @@ export namespace ZerOS {
             return { ok: true, value: readWord(offset) >>> 0 };
           },
           write(offset: number, bits: number, value: number): MmioResult {
+            if (!powered) return { ok: false, fault: MmioFault.Invalid };
             if (!Number.isInteger(value) || value < 0 || value > U32Max) {
               fail("MMIO data is not a 32-bit word");
             }

@@ -1,419 +1,27 @@
-/* 共享映像校验器。格式与判据和宿主 ImageContract（ZbinImage/NativeHeader/
-   ProgramBinary）一致：ZNB1 严格导出目录、ZPB1 v1/v2/v3 指令区与链接目录、
-   ZZAP 64 字节头与精确负载长度；截断、尾部填充、种类/版本/权限不符都拒绝。
-   有效映像预算统一读取 MachineImageBudgetOctets，不再写死 32 MiB。 */
 import imagecheck;
 import machine;
 import memory;
-
-const long ImagecheckZapVersion = 1L;
-const long ImagecheckZapHeaderBytes = 64L;
-const long ImagecheckZapFlagExecutable = 1L;
-const long ImagecheckZapReservedAt = 20L;
-const long ImagecheckZapReservedBytes = 12L;
-const long ImagecheckLinkDirectoryMax = 65536L;
 
 deRfun imagecheckBudget(): long {
   return MachineImageBudgetOctets;
 }
 
 deRfun imagecheckOctet(long base, long index): long {
-  return memory::loadOctet(base + index * 8L) & 255L;
+  return memory::loadOctet(base + index) & 255L;
 }
 
 deRfun imagecheck16(long base, long index): long {
-  return memory::load16(base + index * 8L) & 65535L;
-}
-
-deRfun imagecheck32(long base, long index): long {
-  return memory::load32(base + index * 8L) & 4294967295L;
-}
-
-/* ZPB1 指令宽度；与 System/Loader、ProgramBinary 的表保持一致。
-   未知操作码返回 -1，调用方立即拒绝而不猜测指令长度。 */
-deRfun imagecheckWidth(long op): long {
-  if (op >= 56L && op <= 59L) {
-    return 7L;
-  }
-  if (op == 60L) {
-    return 12L;
-  }
-  if (op == 61L || op == 62L) {
-    return 13L;
-  }
-  if (op == 63L || op == 64L) {
-    return 5L;
-  }
-  if (op >= 1L && op <= 3L) {
-    return 2L;
-  }
-  if (op >= 4L && op <= 9L) {
-    return 3L;
-  }
-  if (op >= 10L && op <= 19L) {
-    return 4L;
-  }
-  if (op >= 20L && op <= 48L) {
-    return 5L;
-  }
-  if (op >= 49L && op <= 51L) {
-    return 6L;
-  }
-  if (op == 52L) {
-    return 7L;
-  }
-  if (op == 53L || op == 54L) {
-    return 8L;
-  }
-  if (op == 55L) {
-    return 9L;
-  }
-  if (op == 65L || op == 84L || op == 71L) {
-    return 5L;
-  }
-  if (op == 66L || op == 67L || op == 73L || op == 81L || op == 75L) {
-    return 3L;
-  }
-  if (op == 68L || op == 69L || op == 70L || op == 83L || op == 78L || op == 79L) {
-    return 4L;
-  }
-  if (op == 72L || op == 74L) {
-    return 2L;
-  }
-  if (op == 82L || op == 80L || op == 76L) {
-    return 6L;
-  }
-  if (op == 77L || op == 85L) {
-    return 8L;
-  }
-  if (op == 86L || op == 102L) {
-    return 4L;
-  }
-  if (op == 87L || op == 92L || op == 93L) {
-    return 5L;
-  }
-  if (op == 94L || op == 97L || op == 99L || op == 104L) {
-    return 6L;
-  }
-  if (op == 95L || op == 96L || op == 100L || op == 101L || op == 103L) {
-    return 7L;
-  }
-  if (op == 98L) {
-    return 8L;
-  }
-  return -1L;
-}
-
-deRfun imagecheckCodeEnd(long base, long start, long end, long count): long {
-  long cursor = start;
-  long index = 0L;
-  while (index < count) {
-    if (cursor + 2L > end) {
-      return -1L;
-    }
-    long op = imagecheck16(base, cursor);
-    long width = imagecheckWidth(op);
-    if (width < 1L || cursor + width > end) {
-      return -1L;
-    }
-    cursor = cursor + width;
-    index = index + 1L;
-  }
-  return cursor;
-}
-
-deRfun imagecheckName(long base, long at, long end, long* next): long {
-  if (at < 0L || at >= end) {
-    return ImagecheckFormatError;
-  }
-  long len = memory::loadOctet(base + at * 8L) & 255L;
-  if (len < 1L || len > 64L || at + 1L + len > end) {
-    return ImagecheckFormatError;
-  }
-  long index = 0L;
-  while (index < len) {
-    long ch = memory::loadOctet(base + (at + 1L + index) * 8L) & 255L;
-    if (ch < 33L || ch > 126L) {
-      return ImagecheckFormatError;
-    }
-    index = index + 1L;
-  }
-  *next = at + 1L + len;
-  return 0L;
-}
-
-deRfun imagecheckModuleByte(long ch): long {
-  if (ch >= 65L && ch <= 90L) {
-    return 1L;
-  }
-  if (ch >= 97L && ch <= 122L) {
-    return 1L;
-  }
-  if (ch >= 48L && ch <= 57L) {
-    return 1L;
-  }
-  if (ch == 95L || ch == 46L || ch == 45L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun imagecheckModule(long base, long at, long end, long* next): long {
-  if (at < 0L || at >= end) {
-    return ImagecheckFormatError;
-  }
-  long len = memory::loadOctet(base + at * 8L) & 255L;
-  if (len < 1L || len > 64L || at + 1L + len > end) {
-    return ImagecheckFormatError;
-  }
-  long index = 0L;
-  while (index < len) {
-    long ch = memory::loadOctet(base + (at + 1L + index) * 8L) & 255L;
-    if (imagecheckModuleByte(ch) == 0L) {
-      return ImagecheckFormatError;
-    }
-    index = index + 1L;
-  }
-  *next = at + 1L + len;
-  return 0L;
-}
-
-deRfun imagecheckLink(long base, long cursor, long size, long steps, long role): long {
-  if (cursor + 16L > size) {
-    return ImagecheckFormatError;
-  }
-  /* Read directory fields as 16/32-bit words: the legacy backend wraps
-     shift counts modulo 32, so packed load64 >> 32 would misread imports
-     and relocation field bytes in the legacy kernel. */
-  long kind = memory::load16(base + cursor * 8L) & 65535L;
-  long flags = memory::load16(base + (cursor + 2L) * 8L) & 65535L;
-  if ((kind != 1L && kind != 2L) || flags != 0L) {
-    return ImagecheckFormatError;
-  }
-  if (kind == 2L && role == ImagecheckRoleExec) {
-    return ImagecheckFormatError;
-  }
-  if (kind == 1L && role == ImagecheckRoleLibrary) {
-    return ImagecheckFormatError;
-  }
-  if (kind == 2L && role == ImagecheckRoleDriver) {
-    return ImagecheckFormatError;
-  }
-  long exports = memory::load32(base + (cursor + 4L) * 8L) & 4294967295L;
-  long imports = memory::load32(base + (cursor + 8L) * 8L) & 4294967295L;
-  long relocs = memory::load32(base + (cursor + 12L) * 8L) & 4294967295L;
-  if (exports > ImagecheckLinkDirectoryMax || imports > ImagecheckLinkDirectoryMax
-      || relocs > ImagecheckLinkDirectoryMax) {
-    return ImagecheckFormatError;
-  }
-  cursor = cursor + 16L;
-  long index = 0L;
-  while (index < exports) {
-    long next = 0L;
-    if (imagecheckName(base, cursor, size, &next) != 0L) {
-      return ImagecheckFormatError;
-    }
-    if (next + 4L > size) {
-      return ImagecheckFormatError;
-    }
-    long site = imagecheck32(base, next);
-    if (site >= steps) {
-      return ImagecheckFormatError;
-    }
-    cursor = next + 4L;
-    index = index + 1L;
-  }
-  index = 0L;
-  while (index < imports) {
-    long next = 0L;
-    if (imagecheckName(base, cursor, size, &next) != 0L) {
-      return ImagecheckFormatError;
-    }
-    long afterModule = 0L;
-    if (imagecheckModule(base, next, size, &afterModule) != 0L) {
-      return ImagecheckFormatError;
-    }
-    if (afterModule + 4L > size) {
-      return ImagecheckFormatError;
-    }
-    long site = imagecheck32(base, afterModule);
-    if (site >= steps) {
-      return ImagecheckFormatError;
-    }
-    cursor = afterModule + 4L;
-    index = index + 1L;
-  }
-  /* Fixed-width final table: prove exact extent once before any loads.
-     Both counts are bounded, and fields is little-endian (field, zero pad). */
-  if (size - cursor != relocs * 14L) {
-    return ImagecheckFormatError;
-  }
-  long record = base + cursor * 8L;
-  long end = base + size * 8L;
-  while (record < end) {
-    long site = memory::load32(record) & 4294967295L;
-    long fields = memory::load16(record + 32L) & 65535L;
-    if (site >= steps || fields > 1L) {
-      return ImagecheckFormatError;
-    }
-    long addend = memory::load64(record + 48L);
-    if (fields == 0L) {
-      if (addend <= 0L) {
-        return ImagecheckFormatError;
-      }
-    } else if (addend < 0L || addend >= steps) {
-      return ImagecheckFormatError;
-    }
-    record = record + 112L;
-  }
-  return 0L;
-}
-
-deRfun imagecheckZpB1(long base, long size, long role): long {
-  if (size < 12L) {
-    return ImagecheckFormatError;
-  }
-  if (imagecheckOctet(base, 0L) != 90L || imagecheckOctet(base, 1L) != 80L
-      || imagecheckOctet(base, 2L) != 66L || imagecheckOctet(base, 3L) != 49L) {
-    return ImagecheckFormatError;
-  }
-  long version = imagecheck16(base, 4L);
-  long endian = imagecheck16(base, 6L);
-  if (endian != 1L || version < 1L || version > 3L) {
-    return ImagecheckFormatError;
-  }
-  long count = imagecheck32(base, 8L);
-  if (count < 1L) {
-    return ImagecheckFormatError;
-  }
-  if (version == 3L) {
-    if (size < 16L) {
-      return ImagecheckFormatError;
-    }
-    long span = imagecheck32(base, 12L);
-    if (span < count * 2L || span > size - 16L) {
-      return ImagecheckFormatError;
-    }
-    /* v3 carries the instruction span; CPU/ProgramBinary performs the full
-       per-instruction decode. Guest check validates the exact container,
-       link directory, sites and relocations without re-walking 100k+ instructions. */
-    return imagecheckLink(base, 16L + span, size, count, role);
-  }
-  long codeEnd = imagecheckCodeEnd(base, 12L, size, count);
-  if (codeEnd < 0L) {
-    return ImagecheckFormatError;
-  }
-  if (version == 2L) {
-    return imagecheckLink(base, codeEnd, size, count, role);
-  }
-  if (role == ImagecheckRoleLibrary) {
-    return ImagecheckFormatError;
-  }
-  if (codeEnd != size) {
-    return ImagecheckFormatError;
-  }
-  return 0L;
-}
-
-deRfun imagecheckZnb1(long base, long size, long role): long {
-  if (role == ImagecheckRoleLibrary) {
-    return ImagecheckFormatError;
-  }
-  if (size < 12L) {
-    return ImagecheckFormatError;
-  }
-  if (imagecheckOctet(base, 0L) != 90L || imagecheckOctet(base, 1L) != 78L
-      || imagecheckOctet(base, 2L) != 66L || imagecheckOctet(base, 3L) != 49L) {
-    return ImagecheckFormatError;
-  }
-  if (imagecheck16(base, 4L) != 1L || imagecheck16(base, 6L) != 0L) {
-    return ImagecheckFormatError;
-  }
-  long codeLength = imagecheck32(base, 8L);
-  if (codeLength < 1L || codeLength > size - 12L) {
-    return ImagecheckFormatError;
-  }
-  long cursor = 12L + codeLength;
-  if (cursor == size) {
-    return 0L;
-  }
-  if (cursor + 4L > size) {
-    return ImagecheckFormatError;
-  }
-  long count = imagecheck32(base, cursor);
-  cursor = cursor + 4L;
-  if (count > 65536L) {
-    return ImagecheckFormatError;
-  }
-  long item = 0L;
-  while (item < count) {
-    long next = 0L;
-    if (imagecheckName(base, cursor, size, &next) != 0L) {
-      return ImagecheckFormatError;
-    }
-    if (next + 4L > size) {
-      return ImagecheckFormatError;
-    }
-    long offset = imagecheck32(base, next);
-    if (offset >= codeLength) {
-      return ImagecheckFormatError;
-    }
-    cursor = next + 4L;
-    item = item + 1L;
-  }
-  if (cursor + 8L > size) {
-    return ImagecheckFormatError;
-  }
-  if (imagecheck32(base, cursor) != 0L || imagecheck32(base, cursor + 4L) != 0L) {
-    return ImagecheckFormatError;
-  }
-  cursor = cursor + 8L;
-  if (cursor != size) {
-    return ImagecheckFormatError;
-  }
-  return 0L;
-}
-
-deRfun imagecheckZzap(long base, long size, long role): long {
-  if (role == ImagecheckRoleLibrary) {
-    return ImagecheckFormatError;
-  }
-  if (size < ImagecheckZapHeaderBytes) {
-    return ImagecheckFormatError;
-  }
-  if (imagecheckOctet(base, 0L) != 90L || imagecheckOctet(base, 1L) != 90L
-      || imagecheckOctet(base, 2L) != 65L || imagecheckOctet(base, 3L) != 80L) {
-    return ImagecheckFormatError;
-  }
-  if (imagecheck16(base, 4L) != ImagecheckZapVersion || imagecheck16(base, 6L) != ImagecheckZapHeaderBytes) {
-    return ImagecheckFormatError;
-  }
-  long flags = imagecheck32(base, 8L);
-  if (flags != ImagecheckZapFlagExecutable) {
-    return ImagecheckFormatError;
-  }
-  long index = 0L;
-  while (index < ImagecheckZapReservedBytes) {
-    if (imagecheckOctet(base, ImagecheckZapReservedAt + index) != 0L) {
-      return ImagecheckFormatError;
-    }
-    index = index + 1L;
-  }
-  long payload = imagecheck32(base, 12L);
-  if (payload < 1L || size != ImagecheckZapHeaderBytes + payload) {
-    return ImagecheckFormatError;
-  }
-  return 0L;
+  return memory::load16(base + index) & 65535L;
 }
 
 const long ImagecheckZbinHeaderBytes = 64L;
 const long ImagecheckZbinDirectoryBytes = 48L;
 const long ImagecheckZbinSectionBytes = 48L;
 const long ImagecheckZbinRelocationBytes = 40L;
-const long ImagecheckZbinMaxSections = 7L;
+const long ImagecheckZbinMaxSections = 6L;
 
 deRfun imagecheckU64(long base, long index, long* out): long {
-  long value = memory::load64(base + index * 8L);
+  long value = memory::load64(base + index);
   if (value < 0L) {
     return ImagecheckFormatError;
   }
@@ -434,8 +42,8 @@ deRfun imagecheckPowerTwo(long value): long {
 deRfun imagecheckBytesEqual(long base, long left, long right, long count): long {
   long index = 0L;
   while (index < count) {
-    if ((memory::loadOctet(base + (left + index) * 8L) & 255L)
-        != (memory::loadOctet(base + (right + index) * 8L) & 255L)) {
+    if ((memory::loadOctet(base + (left + index)) & 255L)
+        != (memory::loadOctet(base + (right + index)) & 255L)) {
       return 0L;
     }
     index = index + 1L;
@@ -446,7 +54,7 @@ deRfun imagecheckBytesEqual(long base, long left, long right, long count): long 
 deRfun imagecheckUtf8(long base, long start, long length): long {
   long index = 0L;
   while (index < length) {
-    long lead = memory::loadOctet(base + (start + index) * 8L) & 255L;
+    long lead = memory::loadOctet(base + (start + index)) & 255L;
     if (lead == 0L) {
       return 0L;
     }
@@ -488,14 +96,14 @@ deRfun imagecheckUtf8(long base, long start, long length): long {
       if (index + need >= length) {
         return 0L;
       }
-      long second = memory::loadOctet(base + (start + index + 1L) * 8L) & 255L;
+      long second = memory::loadOctet(base + (start + index + 1L)) & 255L;
       if (second < secondMin || second > secondMax) {
         return 0L;
       }
       code = (code << 6L) | (second & 63L);
       long step = 2L;
       while (step <= need) {
-        long next = memory::loadOctet(base + (start + index + step) * 8L) & 255L;
+        long next = memory::loadOctet(base + (start + index + step)) & 255L;
         if (next < 128L || next > 191L) {
           return 0L;
         }
@@ -511,17 +119,14 @@ deRfun imagecheckUtf8(long base, long start, long length): long {
   return 1L;
 }
 
-/* Validate STR entries and optionally locate the entry starting at findOffset. */
-deRfun imagecheckStrTable(
-  long base, long strAt, long strSize, long findOffset, long* outAt, long* outLength
-): long {
+/* Validate the complete STR table before looking up symbol offsets. */
+deRfun imagecheckStrTable(long base, long strAt, long strSize): long {
   long cursor = 0L;
-  long found = 0L;
   while (cursor < strSize) {
     if (strSize - cursor < 8L) {
       return ImagecheckFormatError;
     }
-    long length = memory::load64(base + (strAt + cursor) * 8L);
+    long length = memory::load64(base + (strAt + cursor));
     if (length <= 0L) {
       return ImagecheckFormatError;
     }
@@ -532,15 +137,7 @@ deRfun imagecheckStrTable(
     if (imagecheckUtf8(base, strAt + dataAt, length) == 0L) {
       return ImagecheckFormatError;
     }
-    if (cursor == findOffset) {
-      found = 1L;
-      *outAt = strAt + dataAt;
-      *outLength = length;
-    }
     cursor = dataAt + length;
-  }
-  if (findOffset >= 0L && found == 0L) {
-    return ImagecheckFormatError;
   }
   return 0L;
 }
@@ -590,7 +187,7 @@ deRfun imagecheckStrSeek(
     if (strSize - cursor < 8L) {
       return 1L;
     }
-    long length = memory::load64(base + (strAt + cursor) * 8L);
+    long length = memory::load64(base + (strAt + cursor));
     if (length <= 0L) {
       return 1L;
     }
@@ -620,17 +217,15 @@ deRfun imagecheckZbinDupExport(
       return 1L;
     }
     if (binding == 1L) {
-      long nameOff = memory::load64(base + rec * 8L);
+      long nameOff = memory::load64(base + rec);
       if (nameOff < 0L) {
         return 1L;
       }
-      long priorAt = 0L;
-      long priorLen = 0L;
-      long priorNext = 0L;
-      if (imagecheckStrSeek(base, strAt, strSize, 0L, nameOff, &priorAt, &priorLen, &priorNext) == 0L) {
-        if (priorLen == nameLen && imagecheckBytesEqual(base, priorAt, nameAt, nameLen) != 0L) {
-          return 1L;
-        }
+      /* Each prior symbol has already passed the STR boundary check. */
+      if (nameOff > strSize - 8L) { return 1L; }
+      long priorLen = memory::load64(base + (strAt + nameOff));
+      if (priorLen == nameLen && imagecheckBytesEqual(base, strAt + nameOff + 8L, nameAt, nameLen) != 0L) {
+        return 1L;
       }
     }
     index = index + 1L;
@@ -638,110 +233,6 @@ deRfun imagecheckZbinDupExport(
   return 0L;
 }
 
-/* Archive MEMBERS: complete kind 4 objects, non-empty unique UTF-8 names without '/',
-   positive object lengths, no nesting, exact section consumption. */
-deRfun imagecheckArchiveDup(long base, long sectionAt, long before, long nameAt, long nameLen): long {
-  long cursor = 0L;
-  while (cursor < before) {
-    long nameLength = 0L;
-    if (imagecheckU64(base, sectionAt + cursor, &nameLength) != 0L || nameLength <= 0L) {
-      return 1L;
-    }
-    long nameStart = cursor + 8L;
-    if (nameLength > before - nameStart) {
-      return 1L;
-    }
-    if (nameLength == nameLen && imagecheckBytesEqual(base, sectionAt + nameStart, nameAt, nameLen) != 0L) {
-      return 1L;
-    }
-    long objectLengthAt = nameStart + nameLength;
-    if (before - objectLengthAt < 8L) {
-      return 1L;
-    }
-    long objectLength = 0L;
-    if (imagecheckU64(base, sectionAt + objectLengthAt, &objectLength) != 0L || objectLength <= 0L) {
-      return 1L;
-    }
-    long next = objectLengthAt + 8L;
-    if (objectLength > before - next) {
-      return 1L;
-    }
-    next = next + objectLength;
-    if (next <= cursor) {
-      return 1L;
-    }
-    cursor = next;
-  }
-  return 0L;
-}
-
-deRfun imagecheckZbinArchive(long base, long sectionAt, long sectionSize): long {
-  if (sectionSize < 1L) {
-    return ImagecheckFormatError;
-  }
-  long cursor = 0L;
-  long members = 0L;
-  while (cursor < sectionSize) {
-    if (sectionSize - cursor < 8L) {
-      return ImagecheckFormatError;
-    }
-    long nameLength = 0L;
-    if (imagecheckU64(base, sectionAt + cursor, &nameLength) != 0L || nameLength <= 0L) {
-      return ImagecheckFormatError;
-    }
-    long nameAt = cursor + 8L;
-    if (nameLength > sectionSize - nameAt) {
-      return ImagecheckFormatError;
-    }
-    if (imagecheckUtf8(base, sectionAt + nameAt, nameLength) == 0L) {
-      return ImagecheckFormatError;
-    }
-    long nameIndex = 0L;
-    while (nameIndex < nameLength) {
-      if (imagecheckOctet(base, sectionAt + nameAt + nameIndex) == 47L) {
-        return ImagecheckFormatError;
-      }
-      nameIndex = nameIndex + 1L;
-    }
-    if (imagecheckArchiveDup(base, sectionAt, cursor, sectionAt + nameAt, nameLength) != 0L) {
-      return ImagecheckFormatError;
-    }
-    long objectLengthAt = nameAt + nameLength;
-    if (sectionSize - objectLengthAt < 8L) {
-      return ImagecheckFormatError;
-    }
-    long objectLength = 0L;
-    if (imagecheckU64(base, sectionAt + objectLengthAt, &objectLength) != 0L || objectLength <= 0L) {
-      return ImagecheckFormatError;
-    }
-    long objectAt = objectLengthAt + 8L;
-    if (objectLength > sectionSize - objectAt) {
-      return ImagecheckFormatError;
-    }
-    long memberBase = base + (sectionAt + objectAt) * 8L;
-    if (imagecheckOctet(memberBase, 0L) != 90L || imagecheckOctet(memberBase, 1L) != 66L
-        || imagecheckOctet(memberBase, 2L) != 73L || imagecheckOctet(memberBase, 3L) != 78L) {
-      return ImagecheckFormatError;
-    }
-    if (imagecheck16(memberBase, 4L) != 1L || imagecheck16(memberBase, 6L) != 4L) {
-      return ImagecheckFormatError;
-    }
-    long nested = imagecheckZbin(memberBase, objectLength, ImagecheckRoleAny);
-    if (nested != 0L) {
-      return nested;
-    }
-    cursor = objectAt + objectLength;
-    members = members + 1L;
-  }
-  if (members < 1L) {
-    return ImagecheckFormatError;
-  }
-  return 0L;
-}
-
-/* Strict ZBIN v1 validation matching host ImageContract/ZbinImage semantics:
-   exact fileBytes, metadata/directory, section ordering/rights/alignment/gap,
-   STR UTF-8, SYM/REL structure and role/kind/stack/entry/effective budget. */
 deRfun imagecheckZbin(long base, long size, long role): long {
   if (size < ImagecheckZbinHeaderBytes) {
     return ImagecheckFormatError;
@@ -750,18 +241,7 @@ deRfun imagecheckZbin(long base, long size, long role): long {
     return ImagecheckFormatError;
   }
   long kind = imagecheck16(base, 6L);
-  if (kind < 1L || kind > 5L) {
-    return ImagecheckFormatError;
-  }
-  if (role == ImagecheckRoleExec && kind != 1L) {
-    return ImagecheckFormatError;
-  }
-  if (role == ImagecheckRoleDriver && kind != 3L) {
-    return ImagecheckFormatError;
-  }
-  if (role == ImagecheckRoleLibrary && kind != 2L) {
-    return ImagecheckFormatError;
-  }
+  if (kind != role) { return ImagecheckFormatError; }
   long fileBytes = 0L;
   long entry = 0L;
   long directory = 0L;
@@ -802,9 +282,6 @@ deRfun imagecheckZbin(long base, long size, long role): long {
   long index = 0L;
   long haveCode = 0L;
   long codeSize = 0L;
-  long haveMembers = 0L;
-  long membersAt = 0L;
-  long membersSize = 0L;
   long haveStr = 0L;
   long strAt = 0L;
   long strSize = 0L;
@@ -831,7 +308,7 @@ deRfun imagecheckZbin(long base, long size, long role): long {
         || imagecheckU64(base, entryAt + 40L, &rights) != 0L) {
       return ImagecheckFormatError;
     }
-    if (type < 1L || type > 7L) {
+    if (type < 1L || type > 6L) {
       return ImagecheckFormatError;
     }
     if (index > 0L && type <= previousType) {
@@ -902,10 +379,6 @@ deRfun imagecheckZbin(long base, long size, long role): long {
       haveRel = 1L;
       relAt = offset;
       relSize = fileSize;
-    } else if (type == 7L) {
-      haveMembers = 1L;
-      membersAt = offset;
-      membersSize = fileSize;
     }
     cursor = offset + fileSize;
     previousType = type;
@@ -920,15 +393,7 @@ deRfun imagecheckZbin(long base, long size, long role): long {
   if (stackBytes > MachineImageBudgetOctets - metadata - totalMemory) {
     return ImagecheckSizeError;
   }
-  if (kind == 5L) {
-    if (haveMembers == 0L || count != 1L || entry != 0L || stackBytes != 0L) {
-      return ImagecheckFormatError;
-    }
-    return imagecheckZbinArchive(base, membersAt, membersSize);
-  }
-  if (haveMembers != 0L || haveCode == 0L) {
-    return ImagecheckFormatError;
-  }
+  if (haveCode == 0L) { return ImagecheckFormatError; }
   if (kind == 1L || kind == 3L) {
     if (stackBytes == 0L || stackBytes % 16L != 0L) {
       return ImagecheckFormatError;
@@ -944,10 +409,8 @@ deRfun imagecheckZbin(long base, long size, long role): long {
       return ImagecheckFormatError;
     }
   }
-  long strDataAt = 0L;
-  long strDataLen = 0L;
   if (haveStr != 0L) {
-    if (imagecheckStrTable(base, strAt, strSize, -1L, &strDataAt, &strDataLen) != 0L) {
+    if (imagecheckStrTable(base, strAt, strSize) != 0L) {
       return ImagecheckFormatError;
     }
   }
@@ -964,15 +427,19 @@ deRfun imagecheckZbin(long base, long size, long role): long {
   long symbolCount = symSize / ImagecheckZbinSectionBytes;
   long exportCount = 0L;
   long strSeek = 0L;
+  /* Module names tend to share a short suffix of STR. Keep a proven record
+     boundary so each import need not rescan the entire symbol-name prefix. */
+  long firstModule = strSize;
+  long lastModule = 0L;
   long symIndex = 0L;
   while (symIndex < symbolCount) {
     long rec = symAt + symIndex * ImagecheckZbinSectionBytes;
-    long nameOff = memory::load64(base + rec * 8L);
-    long sectionRaw = memory::load64(base + (rec + 8L) * 8L);
-    long symbolOffset = memory::load64(base + (rec + 16L) * 8L);
-    long symbolSize = memory::load64(base + (rec + 24L) * 8L);
-    long binding = memory::load64(base + (rec + 32L) * 8L);
-    long moduleRaw = memory::load64(base + (rec + 40L) * 8L);
+    long nameOff = memory::load64(base + rec);
+    long sectionRaw = memory::load64(base + (rec + 8L));
+    long symbolOffset = memory::load64(base + (rec + 16L));
+    long symbolSize = memory::load64(base + (rec + 24L));
+    long binding = memory::load64(base + (rec + 32L));
+    long moduleRaw = memory::load64(base + (rec + 40L));
     if (nameOff < 0L || sectionRaw < 0L || symbolOffset < 0L || symbolSize < 0L
         || binding < 0L || moduleRaw < 0L) {
       return ImagecheckFormatError;
@@ -994,8 +461,8 @@ deRfun imagecheckZbin(long base, long size, long role): long {
         return ImagecheckFormatError;
       }
       long sectionEntry = ImagecheckZbinHeaderBytes + sectionRaw * ImagecheckZbinDirectoryBytes;
-      long targetType = memory::load64(base + sectionEntry * 8L);
-      long targetMemory = memory::load64(base + (sectionEntry + 24L) * 8L);
+      long targetType = memory::load64(base + sectionEntry);
+      long targetMemory = memory::load64(base + (sectionEntry + 24L));
       if (targetType < 0L || targetMemory < 0L) {
         return ImagecheckFormatError;
       }
@@ -1017,22 +484,21 @@ deRfun imagecheckZbin(long base, long size, long role): long {
         exportCount = exportCount + 1L;
       }
     } else {
-      if (sectionRaw != 0L || symbolOffset != 0L || symbolSize != 0L) {
+      if (sectionRaw != 0L || symbolOffset != 0L || symbolSize != 0L || moduleRaw == 0L) {
         return ImagecheckFormatError;
-      }
-      if (moduleRaw == 0L) {
-        if (kind != 4L) {
-          return ImagecheckFormatError;
-        }
-      } else {
+      } else if (moduleRaw != lastModule) {
         long moduleAt = 0L;
         long moduleLen = 0L;
-        if (imagecheckStrTable(base, strAt, strSize, moduleRaw - 1L, &moduleAt, &moduleLen) != 0L) {
+        long moduleNext = 0L;
+        long from = moduleRaw - 1L >= firstModule ? firstModule : 0L;
+        if (imagecheckStrSeek(base, strAt, strSize, from, moduleRaw - 1L, &moduleAt, &moduleLen, &moduleNext) != 0L) {
           return ImagecheckFormatError;
         }
         if (imagecheckModuleName(base, moduleAt, moduleLen) == 0L) {
           return ImagecheckFormatError;
         }
+        if (moduleRaw - 1L < firstModule) { firstModule = moduleRaw - 1L; }
+        lastModule = moduleRaw;
       }
     }
     symIndex = symIndex + 1L;
@@ -1050,10 +516,10 @@ deRfun imagecheckZbin(long base, long size, long role): long {
   long cachedExtent = 0L;
   while (relIndex < relCount) {
     long rec = relAt + relIndex * ImagecheckZbinRelocationBytes;
-    long sectionRaw = memory::load64(base + rec * 8L);
-    long patchOffset = memory::load64(base + (rec + 8L) * 8L);
-    long symbolRaw = memory::load64(base + (rec + 16L) * 8L);
-    long kindRaw = memory::load64(base + (rec + 24L) * 8L);
+    long sectionRaw = memory::load64(base + rec);
+    long patchOffset = memory::load64(base + (rec + 8L));
+    long symbolRaw = memory::load64(base + (rec + 16L));
+    long kindRaw = memory::load64(base + (rec + 24L));
     if (sectionRaw < 0L || patchOffset < 0L || symbolRaw < 0L || kindRaw < 0L) {
       return ImagecheckFormatError;
     }
@@ -1070,15 +536,15 @@ deRfun imagecheckZbin(long base, long size, long role): long {
         return ImagecheckFormatError;
       }
       long sectionEntry = ImagecheckZbinHeaderBytes + sectionRaw * ImagecheckZbinDirectoryBytes;
-      long targetType = memory::load64(base + sectionEntry * 8L);
+      long targetType = memory::load64(base + sectionEntry);
       if (targetType < 0L || (targetType != 1L && targetType != 2L && targetType != 3L)) {
         return ImagecheckFormatError;
       }
       long extent = 0L;
       if (targetType == 3L) {
-        extent = memory::load64(base + (sectionEntry + 24L) * 8L);
+        extent = memory::load64(base + (sectionEntry + 24L));
       } else {
-        extent = memory::load64(base + (sectionEntry + 16L) * 8L);
+        extent = memory::load64(base + (sectionEntry + 16L));
       }
       if (extent < 0L) {
         return ImagecheckFormatError;
@@ -1115,8 +581,18 @@ deRfun imagecheckZbin(long base, long size, long role): long {
   return 0L;
 }
 
-/* 单个入口：返回 0 表示有效；-7 大小/预算越界；-8 格式或权限错误。 */
-deRfun imagecheckValidateAt(long base, long size, long role): long {
+/* Loader roles are exactly the three runnable/linkable ZBIN kinds. */
+deRfun imagecheckValidAt(long base, long size, long role): long {
+  if (base < 0L || base > MachineRamBytes || size > MachineRamBytes - base) {
+    return ImagecheckFormatError;
+  }
+  if (role != ImagecheckRoleExec
+      && role != ImagecheckRoleLibrary && role != ImagecheckRoleDriver) {
+    return ImagecheckFormatError;
+  }
+  if (size < 4L || size > MachineImageBudgetOctets) {
+    return ImagecheckSizeError;
+  }
   long m0 = imagecheckOctet(base, 0L);
   long m1 = imagecheckOctet(base, 1L);
   long m2 = imagecheckOctet(base, 2L);
@@ -1124,49 +600,5 @@ deRfun imagecheckValidateAt(long base, long size, long role): long {
   if (m0 == 90L && m1 == 66L && m2 == 73L && m3 == 78L) {
     return imagecheckZbin(base, size, role);
   }
-  if (m0 == 90L && m1 == 78L && m2 == 66L && m3 == 49L) {
-    return imagecheckZnb1(base, size, role);
-  }
-  if (m0 == 90L && m1 == 80L && m2 == 66L && m3 == 49L) {
-    return imagecheckZpB1(base, size, role);
-  }
-  if (m0 == 90L && m1 == 90L && m2 == 65L && m3 == 80L) {
-    return imagecheckZzap(base, size, role);
-  }
   return ImagecheckFormatError;
-}
-
-deRfun imagecheckValidAt(long base, long size, long role): long {
-  if (base < 0L || base % 8L != 0L) {
-    return ImagecheckFormatError;
-  }
-  if (role != ImagecheckRoleAny && role != ImagecheckRoleExec
-      && role != ImagecheckRoleLibrary && role != ImagecheckRoleDriver) {
-    return ImagecheckFormatError;
-  }
-  if (size < 4L || size > MachineImageBudgetOctets) {
-    return ImagecheckSizeError;
-  }
-  /* 内容寻址装入缓存里的有效映像按 (槽内容, 大小, 角色) 记下校验结论。
-     槽在重装新内容前由 loader 清掉有效位和校验位；命中时同一份字节不再重复解析。 */
-  long dataStart = MachineLoaderCacheOriginBits + MachineLoaderCacheHeaderBits;
-  long span = base - dataStart;
-  if (span >= 0L && span < MachineLoaderCacheSlots * MachineLoaderCacheImageBits
-      && span % MachineLoaderCacheImageBits == 0L) {
-    long slot = span / MachineLoaderCacheImageBits;
-    long meta = MachineLoaderCacheOriginBits + slot * MachineLoaderCacheMetaBits;
-    if (memory::load64(meta) == 1L && memory::load64(meta + 128L) == size) {
-      long bit = 1L << role;
-      long mask = memory::load64(meta + 320L);
-      if ((mask / bit) % 2L == 1L) {
-        return 0L;
-      }
-      long checked = imagecheckValidateAt(base, size, role);
-      if (checked == 0L) {
-        memory::store64(mask | bit, meta + 320L);
-      }
-      return checked;
-    }
-  }
-  return imagecheckValidateAt(base, size, role);
 }

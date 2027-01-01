@@ -9,12 +9,12 @@
    其余 SCCS 子命令本机没有程序，不假装能跑。 */
 #VERSION 2
 #DYN
+import obr.abi.core;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.env.args;
-import obr.sys.print;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
-import binutil;
 
 deRfun take(array[string] args, int index): string {
   try {
@@ -27,26 +27,23 @@ deRfun take(array[string] args, int index): string {
   }
 }
 
-deRfun sayErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: sccs [-r] [-d path] [-p path] [--] command [argument...]\n");
-  obr::print::text(home, "-h, --help  print this help\n");
-  obr::print::text(home, "-d path     directory that holds the command\n");
-  obr::print::text(home, "-p path     prefix for s-files\n");
-  obr::print::text(home, "-r          use the current directory as the s-file prefix\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: sccs [-r] [-d path] [-p path] [--] command [argument...]\n");
+  obr::stdout::text("-h, --help  print this help\n");
+  obr::stdout::text("-d path     directory that holds the command\n");
+  obr::stdout::text("-p path     prefix for s-files\n");
+  obr::stdout::text("-r          use the current directory as the s-file prefix\n");
+  return stop(0L);
 }
 
 deRfun known(string name): long {
@@ -79,31 +76,9 @@ deRfun joinCmd(string prefix, string command): string {
   return prefix + "/" + command;
 }
 
-deRfun pushText(long home, string text): long {
-  long room = obr::text::span(text);
-  if (room < 0L || room > 8192L) {
-    return 1L;
-  }
-  long bits = 8L;
-  if (room > 0L) {
-    bits = room * 8L;
-  }
-  long buf = obr::proc::alloc(home, bits);
-  if (buf == 0L) {
-    return 1L;
-  }
-  long wrote = 0L;
-  if (room > 0L) {
-    wrote = obr::text::encode(buf, room, text);
-    if (wrote < 0L) {
-      return 1L;
-    }
-  }
-  return argsPush(home, buf, wrote);
-}
+
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long ended = 0L;
@@ -115,7 +90,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1L;
     } else if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     } else if (item == "-r") {
       filePrefix = ".";
       index = index + 1;
@@ -123,8 +98,8 @@ deRfun main(array[string] args): int {
       string flag = item;
       index = index + 1;
       if (index >= count) {
-        sayErr(home, "sccs: option requires an argument\n");
-        return stop(home, 1L);
+        sayErr("sccs: option requires an argument\n");
+        return stop(1L);
       }
       string value = take(args, index);
       if (flag == "-p") {
@@ -134,85 +109,34 @@ deRfun main(array[string] args): int {
       }
       index = index + 1;
     } else if (length(item) >= 2 && item[0] == '-') {
-      sayErr(home, "sccs: invalid option\n");
-      return stop(home, 1L);
+      sayErr("sccs: invalid option\n");
+      return stop(1L);
     } else {
       ended = 1L;
     }
   }
   if (index >= count) {
-    sayErr(home, "sccs: missing operand\n");
-    return stop(home, 1L);
+    sayErr("sccs: missing operand\n");
+    return stop(1L);
   }
   string command = take(args, index);
   if (known(command) == 0L) {
-    sayErr(home, "sccs: unknown command\n");
-    return stop(home, 127L);
+    sayErr("sccs: unknown command\n");
+    return stop(127L);
   }
   index = index + 1;
-  long saved = obr::proc::alloc(home, 213248L);
-  if (saved == 0L || saveWindow(home, saved) != 0L) {
-    sayErr(home, "sccs: out of memory\n");
-    return stop(home, 1L);
-  }
-  if (argsBegin(home, saved) != 0L || pushText(home, command) != 0L) {
-    sayErr(home, "sccs: out of memory\n");
-    return stop(home, 1L);
-  }
-  long ok = 0L;
-  while (index < count && ok == 0L) {
+  array[string] child = new array[string](count - index + 1);
+  child[0] = command;
+  int at = 1;
+  while (index < count) {
     string item = take(args, index);
-    if (length(item) >= 2 && item[0] == '-') {
-      ok = pushText(home, item);
-    } else if (hasSlash(item) == 1L) {
-      ok = pushText(home, item);
-    } else {
-      ok = pushText(home, filePrefix + "/s." + item);
-    }
-    index = index + 1;
+    child[at] = (length(item) >= 2 && item[0] == '-') || hasSlash(item) == 1L ? item : filePrefix + "/s." + item;
+    index += 1;
+    at += 1;
   }
-  if (ok != 0L || argsDone(home) != 0L) {
-    sayErr(home, "sccs: out of memory\n");
-    return stop(home, 1L);
-  }
-  string program = joinCmd(cmdPrefix, command);
-  long pathAt = 0L;
-  long pathLen = 0L;
-  long room = obr::text::span(program);
-  if (room < 0L || room > 8192L) {
-    sayErr(home, "sccs: out of memory\n");
-    return stop(home, 1L);
-  }
-  long bits = 8L;
-  if (room > 0L) {
-    bits = room * 8L;
-  }
-  pathAt = obr::proc::alloc(home, bits);
-  if (pathAt == 0L) {
-    sayErr(home, "sccs: out of memory\n");
-    return stop(home, 1L);
-  }
-  pathLen = 0L;
-  if (room > 0L) {
-    pathLen = obr::text::encode(pathAt, room, program);
-    if (pathLen < 0L) {
-      sayErr(home, "sccs: out of memory\n");
-      return stop(home, 1L);
-    }
-  }
-  plant(home, pathAt, pathLen);
-  if (obr::proc::spawn(home, 0L) != 0L) {
-    sayErr(home, "sccs: cannot execute\n");
-    return stop(home, 127L);
-  }
-  long pid = obr::proc::slot(home, 192L);
-  obr::proc::wait(home, pid);
-  long code = obr::proc::slot(home, 192L);
-  if (code < 0L) {
-    code = 0L;
-  }
-  if (code > 255L) {
-    code = code % 256L;
-  }
-  return stop(home, code);
+  long pid = obr::abi::spawn(joinCmd(cmdPrefix, command), child, null, 0L, 1L, 0L);
+  if (pid < 0L) { sayErr("sccs: cannot execute\n"); return stop(127L); }
+  long code = 0L;
+  if (obr::abi::wait(pid, &code) < 0L) { sayErr("sccs: wait failed\n"); return stop(1L); }
+  return stop(code);
 }

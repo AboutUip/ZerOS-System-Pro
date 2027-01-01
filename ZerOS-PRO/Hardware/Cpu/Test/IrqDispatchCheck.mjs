@@ -1,7 +1,7 @@
 /**
  * 同一份链接里，向量 50 进时钟记账，向量 52 进重播种。
  * 用 esbuild 打一份临时脚本，映像用已经编好的 obrc.exe 编译。
- * 跑完删掉脚本和映像。记录留在 dev/Debug/irq-dispatch-20261210/。
+ * 诊断输出写入独立临时目录。
  * 不占用 5173 或 5181。不把驱动阶段记成已经做完。
  */
 
@@ -16,9 +16,10 @@ const esbuild = require("../../../../Toolchain/node_modules/esbuild/lib/main.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
-const outDir = path.join(repo, "dev", "Debug", "irq-dispatch-20261210");
+import os from "node:os";
+const outDir = fs.mkdtempSync(path.join(process.env.ZEROS_TEST_TMP || os.tmpdir(), "IrqDispatchCheck-"));
 const bundlePath = path.join(outDir, "irq-dispatch-check.bundle.mjs");
-const imagePath = path.join(outDir, "dispatch.znb");
+const imagePath = path.join(outDir, "dispatch.zbin");
 const logPath = path.join(outDir, "irq-dispatch-check.log");
 const jsonPath = path.join(outDir, "irq-dispatch-check.json");
 const waitPath = path.join(here, "IrqDispatchWait.obr");
@@ -91,7 +92,7 @@ try {
     throw new Error("[ZerOS.Hardware.Cpu.IrqDispatchCheck] clock record changed");
   }
   const clockHeader = linesOf(clockHeaderPath);
-  if (!clockHeader.includes("Base = 630120000") || !clockHeader.includes("Line = 18") || !clockHeader.includes("Vector = 50") || !clockHeader.includes("clkIrqAccount")) {
+  if (!clockHeader.includes("Base = 78765000") || !clockHeader.includes("Line = 18") || !clockHeader.includes("Vector = 50") || !clockHeader.includes("clkIrqAccount")) {
     throw new Error("[ZerOS.Hardware.Cpu.IrqDispatchCheck] clock witness layout is missing");
   }
   const rng = linesOf(rngPath);
@@ -99,7 +100,7 @@ try {
     throw new Error("[ZerOS.Hardware.Cpu.IrqDispatchCheck] reseed steps changed or still export the entry");
   }
   const rngHeader = linesOf(rngHeaderPath);
-  if (!rngHeader.includes("Base = 630030000") || !rngHeader.includes("Words = 10") || !rngHeader.includes("Vector = 52") || !rngHeader.includes("rngIrqReseed")) {
+  if (!rngHeader.includes("Base = 78753750") || !rngHeader.includes("Words = 10") || !rngHeader.includes("Vector = 52") || !rngHeader.includes("rngIrqReseed")) {
     throw new Error("[ZerOS.Hardware.Cpu.IrqDispatchCheck] reseed witness layout is missing");
   }
   const wait = linesOf(waitPath);
@@ -107,16 +108,13 @@ try {
     throw new Error("[ZerOS.Hardware.Cpu.IrqDispatchCheck] wait program is the interrupt entry");
   }
   execFileSync(
-    path.join(repo, "Compiler", "ObrCompiler", "obrc.exe"),
+    process.env.OBRC || path.join(repo, "Compiler", "ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc"),
     [
       waitPath,
       dispatchPath,
       clockPath,
       rngPath,
-      "-version",
-      "2",
-      "-slot",
-      "0",
+      "--freestanding",
       "-I",
       path.join(repo, "Compiler", "ObrCompiler", "lib"),
       "-I",
@@ -146,8 +144,8 @@ try {
     throw new Error("[ZerOS.Hardware.Cpu.IrqDispatchCheck] reseed is not in rng.obr");
   }
   const image = fs.readFileSync(imagePath);
-  if (image.length < 12 || image.subarray(0, 4).toString("latin1") !== "ZNB1") {
-    throw new Error("[ZerOS.Hardware.Cpu.IrqDispatchCheck] dispatch image is not ZNB1");
+  if (image.length < 12 || image.subarray(0, 4).toString("latin1") !== "ZBIN") {
+    throw new Error("[ZerOS.Hardware.Cpu.IrqDispatchCheck] dispatch image is not ZBIN");
   }
   const loaded = await import(pathToFileURL(bundlePath).href);
   report = await loaded.ZerOS.Hardware.Cpu.runIrqDispatchCheck(image);
@@ -169,7 +167,6 @@ try {
   fs.rmSync(bundlePath, { force: true });
   fs.rmSync(imagePath, { force: true });
   fs.rmSync(`${imagePath}.debug`, { force: true });
-  fs.rmSync(`${imagePath}.zap`, { force: true });
 }
 
 const passed = failed === null && report !== null && report.sameLink === true && report.clockEntered === true && report.reseedEntered === true && report.complete === false && report.driverFinished === false && report.notedLine === 18 && report.notedStatus === 5 && report.notedDeadline === 0 && report.notedCount === 1 && report.statusAfterEntry === 5 && report.deadlineAfterEntry === 0 && report.reseedCount === 1 && report.fifoAfter === 54 && report.seedFromData === true && report.delivered === 2 && report.completed === 2 && report.eoi === 0 && report.lastVector === 52;

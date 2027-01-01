@@ -1,0 +1,51 @@
+/* Count device notifications at the park boundary. Pipe wait queues, storage
+   and the shared arena are the production implementations. */
+import pipe;
+import memory;
+import swaitq;
+import park;
+import arena;
+
+deRfun notifications(long delta): long {
+  static var[long] count = 0L;
+  count += delta;
+  return count;
+}
+deRfun parkDeviceChanged(): void { notifications(1L); }
+
+deRfun main(): int {
+  if (swqSelfTest() != 0L) { return 1; }
+  swqReset();
+  long id = pipeAcquire();
+  if (id <= 0L) { return 2; }
+  pipeRef(id, 0L, 1L); pipeRef(id, 1L, 1L);
+  long q = swqEventQueueFor(SwqEventPipe, id);
+  long cap = PipeInitialOctets;
+  long src = kernelArenaAlloc(cap + 1L);
+  long dst = kernelArenaAlloc(cap);
+  if (q <= 0L || src == 0L || dst == 0L) { return 3; }
+  if (pipeReceive(id, dst, 1L) != -11L || pipeReceive(id, dst, 0L) != 0L || pipeSend(id, src, -1L) != -22L) { return 4; }
+  long seq = swqSeq(q);
+  memory::repeat(src, 97L, cap + 1L);
+  if (pipeSend(id, src, cap - 2L) != cap - 2L || swqWait(q, 21L, seq) != 1L) { return 5; }
+  long count = notifications(0L);
+  if (pipeSend(id, src, 3L) != -11L || pipeReadable(id) != 1L || notifications(0L) != count) { return 6; }
+  if (pipeSend(id, src, cap + 1L) != 2L || pipeEvents(id, true) != 0L) { return 7; }
+  if (swqWait(q, 22L, swqSeq(q)) != 0L || pipeReceive(id, dst, 7L) != 7L) { return 8; }
+  long slot = swqNextWokenSlot(q, -1L);
+  if (slot < 0L || swqSlotTid(slot) != 22L || swqRollbackWokenSlot(slot) != 1L || swqWaiting(q) != 1L) { return 9; }
+  memory::repeat(src, 98L, 7L);
+  if (pipeSend(id, src, 7L) != 7L || swqConsumeWokenSlot(slot) != 1L || swqConsumeWokenSlot(slot) != 0L) { return 10; }
+  if (notifications(0L) != count + 3L || pipeReceive(id, dst, cap) != cap) { return 11; }
+  if (memory::span(dst, cap, 97L, 97L) != cap - 7L || memory::span(dst + (cap - 7L), 7L, 98L, 98L) != 7L) { return 12; }
+  if (swqWait(q, 23L, swqSeq(q)) != 0L) { return 13; }
+  pipeRef(id, 1L, -1L);
+  if (swqWoken(q, 23L) != 1L || pipeReceive(id, dst, 1L) != 0L || pipeEvents(id, false) != 5L) { return 14; }
+  pipeRef(id, 0L, -1L);
+  if (pipeAcquire() != id) { return 15; }
+  pipeRef(id, 1L, 1L);
+  if (pipeSend(id, src, 1L) != -32L || pipeReadable(id) != 0L) { return 16; }
+  pipeRef(id, 1L, -1L);
+  kernelArenaFree(src, cap + 1L); kernelArenaFree(dst, cap);
+  return 0;
+}

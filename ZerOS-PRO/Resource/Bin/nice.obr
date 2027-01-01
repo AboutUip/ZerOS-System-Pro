@@ -12,16 +12,14 @@
    诊断英文 ASCII，描述符 2。退出用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.abi.core;
 import obr.env.args;
 import obr.env.env;
-import obr.fs.fd;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.text.cut;
 import obr.text.num;
-import obr.text.text;
 
 deRfun halt(long code): int {
   obr::exit::once(code);
@@ -29,21 +27,18 @@ deRfun halt(long code): int {
 }
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-  }
+  obr::stderr::write(text);
 }
 
-deRfun say(long home, string text): void {
-  obr::print::text(home, text);
-  obr::print::flush(home);
+deRfun say(string text): void {
+  obr::stdout::text(text);
+  obr::stdout::flush();
 }
 
-deRfun usage(long home): int {
-  say(home, "usage: nice [-n increment] [--] utility [argument...]\n");
-  say(home, "  -h, --help          print this help and exit\n");
-  say(home, "  -n, --adjustment    increment is the next item, from -20 to 19\n");
+deRfun usage(): int {
+  say("usage: nice [-n increment] [--] utility [argument...]\n");
+  say("  -h, --help          print this help and exit\n");
+  say("  -n, --adjustment    increment is the next item, from -20 to 19\n");
   return halt(0L);
 }
 
@@ -58,22 +53,10 @@ deRfun isOpt(string item): long {
   return 0L;
 }
 
-deRfun plant(long home, string path): long {
-  return obr::text::put(obr::proc::path(home), path);
-}
-
-deRfun isFile(long home, string path): long {
-  if (plant(home, path) != 0L) {
-    return 0L;
-  }
-  if (obr::proc::stat(home) != 0L) {
-    return 0L;
-  }
-  long kind = obr::proc::slot(home, 128L);
-  if (kind == 1L || kind == 5L) {
-    return 1L;
-  }
-  return 0L;
+deRfun isFile(string path): long {
+  obr::abi::Meta meta;
+  if (obr::abi::statPath(path, &meta) != 0L) { return 0L; }
+  return meta.kind == 1L ? 1L : 0L;
 }
 
 deRfun hasSlash(string name): long {
@@ -88,9 +71,9 @@ deRfun hasSlash(string name): long {
   return 0L;
 }
 
-deRfun resolve(long home, string name): string {
+deRfun resolve(string name): string {
   if (hasSlash(name) == 1L) {
-    if (isFile(home, name) == 1L) {
+    if (isFile(name) == 1L) {
       return name;
     }
     return "";
@@ -115,7 +98,7 @@ deRfun resolve(long home, string name): string {
           full = dir + "/" + name;
         }
       }
-      if (isFile(home, full) == 1L) {
+      if (isFile(full) == 1L) {
         return full;
       }
       i = i + 1;
@@ -125,46 +108,7 @@ deRfun resolve(long home, string name): string {
   return "";
 }
 
-deRfun publish(long home, array[string] argv): long {
-  int raw = length(argv);
-  long n = raw;
-  if (n < 1L || n > 128L) {
-    return 1L;
-  }
-  long total = 0L;
-  long i = 0L;
-  while (i < n) {
-    long span = obr::text::span(argv[i]);
-    if (span < 0L || total + span > 8192L) {
-      return 1L;
-    }
-    total = total + span;
-    i = i + 1L;
-  }
-  long base = obr::proc::args(home);
-  obr::oct::le64(base, n);
-  obr::oct::le64(base + 128L, total);
-  long filled = 0L;
-  i = 0L;
-  while (i < 128L) {
-    long len = 0L;
-    if (i < n) {
-      len = obr::text::span(argv[i]);
-      if (len > 0L) {
-        if (obr::text::encode(base + 16640L + filled * 8L, len, argv[i]) < 0L) {
-          return 1L;
-        }
-      }
-      filled = filled + len;
-    }
-    obr::oct::le64(base + 256L + i * 64L, len);
-    i = i + 1L;
-  }
-  return 0L;
-}
-
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int raw = length(args);
   long n = raw;
   long index = 1L;
@@ -182,7 +126,7 @@ deRfun main(array[string] args): int {
       index = index + 1L;
       ended = 1L;
     } else if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     } else if (item == "-n" || item == "--adjustment") {
       index = index + 1L;
       if (index >= n) {
@@ -230,7 +174,7 @@ deRfun main(array[string] args): int {
     return halt(1L);
   }
   string name = child[0];
-  string path = resolve(home, name);
+  string path = resolve(name);
   if (path == "") {
     err("nice: " + name + ": No such file or directory\n");
     return halt(127L);
@@ -240,26 +184,15 @@ deRfun main(array[string] args): int {
     return halt(1L);
   }
   err("nice: no scheduling priority interface; running at normal priority\n");
-  if (publish(home, child) != 0L) {
-    err("nice: out of memory\n");
+  long pid = obr::abi::spawn(path, child, null, -1L, -1L, 0L);
+  if (pid < 0L) {
+    err("nice: " + name + ": cannot execute\n");
+    return halt(126L);
+  }
+  long code = 0L;
+  if (obr::abi::wait(pid, &code) < 0L) {
+    err("nice: cannot wait for child\n");
     return halt(1L);
-  }
-  if (plant(home, path) != 0L) {
-    err("nice: " + name + ": cannot execute\n");
-    return halt(126L);
-  }
-  if (obr::proc::spawn(home, 0L) != 0L) {
-    err("nice: " + name + ": cannot execute\n");
-    return halt(126L);
-  }
-  long pid = obr::proc::slot(home, 192L);
-  obr::proc::wait(home, pid);
-  long code = obr::proc::slot(home, 192L);
-  if (code < 0L) {
-    code = 0L;
-  }
-  if (code > 255L) {
-    code = code % 256L;
   }
   return halt(code);
 }

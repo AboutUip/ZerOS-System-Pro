@@ -8,14 +8,14 @@
    不认识的旗标写 uuencode: invalid option，然后 obr::exit::once(1)。
    缺 decode_pathname 写 uuencode: missing operand。多于两个操作数写 too many operands。
    标准输出用 obr.sys.print 的 text 写 begin 行里的文字，编码字节用同一模块的 byte。
-   当前 obrc 读 obr.env.args 的清单时拒绝 ../text/num.obr，所以不 import 该模块。
    库做不到：obr.text.base::b64 长于 192 个标量就得到空串，整文件不能交给它。
    -m 仍按 57 个八位组自己分组。没有 -o，编码只写标准输出。 */
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.base;
 import obr.text.text;
 import obr.fs.item;
@@ -28,45 +28,35 @@ deRfun poke(long addr, long value): void {
   obr::oct::put(addr, 0L, value);
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    obr::oct::put(obr::proc::bytes(home), index, text[index]);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
   return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: uuencode [-m] [-h] [--] [file] decode_pathname\n");
-  obr::print::text(home, "  -m          write begin-base64 output\n");
-  obr::print::text(home, "  -h, --help  print this help and exit\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: uuencode [-m] [-h] [--] [file] decode_pathname\n");
+  obr::stdout::text("  -m          write begin-base64 output\n");
+  obr::stdout::text("  -h, --help  print this help and exit\n");
+  return stop(0L);
 }
 
-deRfun putOut(long home, long value): int {
-  if (obr::print::byte(home, value) != 0L) {
-    writeErr(home, "uuencode: write error\n");
+deRfun putOut(long value): int {
+  if (obr::stdout::byte(value) != 0L) {
+    writeErr("uuencode: write error\n");
     return 1;
   }
   return 0;
 }
 
-deRfun writeText(long home, string text): int {
+deRfun writeText(string text): int {
   int raw = length(text);
   int index = 0;
   while (index < raw) {
-    if (putOut(home, text[index]) != 0) {
+    if (putOut(text[index]) != 0) {
       return 1;
     }
     index = index + 1;
@@ -94,80 +84,80 @@ deRfun b64Char(long value): long {
   return 47L;
 }
 
-deRfun emitUU(long home, long data, long n): int {
-  if (putOut(home, uuEnc(n)) != 0) {
+deRfun emitUU(long data, long n): int {
+  if (putOut(uuEnc(n)) != 0) {
     return 1;
   }
   long index = 0L;
   while (index < n) {
-    long b0 = u8(data + index * 8L);
+    long b0 = u8(data + index);
     long b1 = 0L;
     long b2 = 0L;
     if (index + 1L < n) {
-      b1 = u8(data + (index + 1L) * 8L);
+      b1 = u8(data + (index + 1L));
     }
     if (index + 2L < n) {
-      b2 = u8(data + (index + 2L) * 8L);
+      b2 = u8(data + (index + 2L));
     }
-    if (putOut(home, uuEnc(b0 / 4L)) != 0) {
+    if (putOut(uuEnc(b0 / 4L)) != 0) {
       return 1;
     }
-    if (putOut(home, uuEnc((b0 % 4L) * 16L + b1 / 16L)) != 0) {
+    if (putOut(uuEnc((b0 % 4L) * 16L + b1 / 16L)) != 0) {
       return 1;
     }
-    if (putOut(home, uuEnc((b1 % 16L) * 4L + b2 / 64L)) != 0) {
+    if (putOut(uuEnc((b1 % 16L) * 4L + b2 / 64L)) != 0) {
       return 1;
     }
-    if (putOut(home, uuEnc(b2 % 64L)) != 0) {
+    if (putOut(uuEnc(b2 % 64L)) != 0) {
       return 1;
     }
     index = index + 3L;
   }
-  return putOut(home, 10L);
+  return putOut(10L);
 }
 
-deRfun emitB64(long home, long data, long n): int {
+deRfun emitB64(long data, long n): int {
   long index = 0L;
   while (index < n) {
-    long b0 = u8(data + index * 8L);
+    long b0 = u8(data + index);
     long b1 = 0L;
     long b2 = 0L;
     long have = 1L;
     if (index + 1L < n) {
-      b1 = u8(data + (index + 1L) * 8L);
+      b1 = u8(data + (index + 1L));
       have = 2L;
     }
     if (index + 2L < n) {
-      b2 = u8(data + (index + 2L) * 8L);
+      b2 = u8(data + (index + 2L));
       have = 3L;
     }
     long v0 = b0 / 4L;
     long v1 = (b0 % 4L) * 16L + b1 / 16L;
     long v2 = (b1 % 16L) * 4L + b2 / 64L;
     long v3 = b2 % 64L;
-    if (putOut(home, b64Char(v0)) != 0) {
+    if (putOut(b64Char(v0)) != 0) {
       return 1;
     }
-    if (putOut(home, b64Char(v1)) != 0) {
+    if (putOut(b64Char(v1)) != 0) {
       return 1;
     }
     if (have >= 2L) {
-      if (putOut(home, b64Char(v2)) != 0) {
+      if (putOut(b64Char(v2)) != 0) {
         return 1;
       }
-    } else if (putOut(home, 61L) != 0) {
+    } else if (putOut(61L) != 0) {
       return 1;
     }
     if (have >= 3L) {
-      if (putOut(home, b64Char(v3)) != 0) {
+      if (putOut(b64Char(v3)) != 0) {
         return 1;
       }
-    } else if (putOut(home, 61L) != 0) {
+    } else if (putOut(61L) != 0) {
       return 1;
     }
     index = index + 3L;
   }
-  return 0;
+  return putOut(10L);
 }
 
 deRfun modeText(long mode): string {
@@ -184,7 +174,6 @@ deRfun modeText(long mode): string {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -195,20 +184,20 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1;
     } else if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     } else if (item == "-m") {
       base64 = 1;
       index = index + 1;
     } else if (length(item) >= 1 && item[0] == '-' && item != "-") {
-      writeErr(home, "uuencode: invalid option\n");
-      return stop(home, 1L);
+      writeErr("uuencode: invalid option\n");
+      return stop(1L);
     } else {
       ended = 1;
     }
   }
   if (index >= count) {
-    writeErr(home, "uuencode: missing operand\n");
-    return stop(home, 1L);
+    writeErr("uuencode: missing operand\n");
+    return stop(1L);
   }
   string file = "";
   string name = "";
@@ -220,21 +209,17 @@ deRfun main(array[string] args): int {
     name = args[index + 1];
     hasFile = 1;
   } else {
-    writeErr(home, "uuencode: too many operands\n");
-    return stop(home, 1L);
+    writeErr("uuencode: too many operands\n");
+    return stop(1L);
   }
   long mode = 438L;
   long fd = 0L;
   if (hasFile == 1) {
-    if (obr::text::put(obr::proc::path(home), file) != 0L) {
-      writeErr(home, "uuencode: file name too long\n");
-      return stop(home, 1L);
+    fd = obr::stream::open(file, obr::stream::OpenRead);
+    if (fd < 0L) {
+      writeErr("uuencode: cannot open input\n");
+      return stop(1L);
     }
-    if (obr::proc::open(home, 0L) != 0L) {
-      writeErr(home, "uuencode: cannot open input\n");
-      return stop(home, 1L);
-    }
-    fd = obr::proc::slot(home, 192L);
     try {
       mode = obr::item::mode(file)?;
     } catch (fail err) {
@@ -242,73 +227,40 @@ deRfun main(array[string] args): int {
     }
   }
   if (base64 == 1) {
-    if (writeText(home, "begin-base64 " + modeText(mode) + " ") != 0) {
-      return stop(home, 1L);
+    if (writeText("begin-base64 " + modeText(mode) + " ") != 0) {
+      return stop(1L);
     }
-  } else if (writeText(home, "begin " + modeText(mode) + " ") != 0) {
-    return stop(home, 1L);
+  } else if (writeText("begin " + modeText(mode) + " ") != 0) {
+    return stop(1L);
   }
-  if (writeText(home, name) != 0) {
-    return stop(home, 1L);
+  if (writeText(name) != 0) {
+    return stop(1L);
   }
-  if (putOut(home, 10L) != 0) {
-    return stop(home, 1L);
+  if (putOut(10L) != 0) {
+    return stop(1L);
   }
-  long chunk = obr::proc::alloc(home, 360L * 8L);
-  if (chunk == 0L) {
-    writeErr(home, "uuencode: out of memory\n");
-    return stop(home, 1L);
-  }
-  long reading = 1L;
-  long offset = 0L;
-  while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, obr::proc::ioOctets()) != 0L) {
-      writeErr(home, "uuencode: read error\n");
-      return stop(home, 1L);
+  array[long, 8] payload;
+  long chunk = (long)&payload[0];
+  long width = base64 == 1 ? 57L : 45L;
+  long used = 0L;
+  while (true) {
+    long n = obr::stream::read(fd, chunk + used, width - used);
+    if (n < 0L) { writeErr("uuencode: read error\n"); return stop(1L); }
+    used = used + n;
+    if (used == width || (n == 0L && used > 0L)) {
+      int result = base64 == 1 ? emitB64(chunk, used) : emitUU(chunk, used);
+      if (result != 0) { return stop(1L); }
+      used = 0L;
     }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 0L) {
-      writeErr(home, "uuencode: read error\n");
-      return stop(home, 1L);
-    }
-    if (n == 0L) {
-      reading = 0L;
-    } else {
-      long base = obr::proc::bytes(home);
-      long cursor = 0L;
-      while (cursor < n) {
-        long take = n - cursor;
-        if (base64 == 0 && take > 45L) {
-          take = 45L;
-        }
-        if (base64 == 1 && take > 57L) {
-          take = 57L;
-        }
-        long move = 0L;
-        while (move < take) {
-          poke(chunk + move * 8L, u8(base + (cursor + move) * 8L));
-          move = move + 1L;
-        }
-        int rc = 0;
-        if (base64 == 1) {
-          rc = emitB64(home, chunk, take);
-        } else {
-          rc = emitUU(home, chunk, take);
-        }
-        if (rc != 0) {
-          return stop(home, 1L);
-        }
-        cursor = cursor + take;
-      }
-      offset = offset + n;
-    }
+    if (n == 0L) { break; }
   }
+  if (hasFile == 1 && obr::stream::close(fd) != 0L) { return stop(1L); }
   if (base64 == 1) {
-    if (writeText(home, "====\n") != 0) {
-      return stop(home, 1L);
+    if (writeText("====\n") != 0) {
+      return stop(1L);
     }
-  } else if (writeText(home, "end\n") != 0) {
-    return stop(home, 1L);
+  } else if (writeText("end\n") != 0) {
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

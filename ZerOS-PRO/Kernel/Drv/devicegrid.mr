@@ -1,0 +1,7 @@
+/* Exclusive visible screen. The device router checks the grant before entry. */
+deRfun consoleGridAvailable(): boolean;
+deRfun consoleGridLease(long slot, long pid, boolean acquire): long;
+deRfun deviceGridChanged(long slot): void;
+deRfun deviceGridReady(long fd, long focus): long;
+deRfun deviceGridRead(long fd, long focus, long address, long count): long;
+deRfun deviceGridWrite(long fd, long focus, long address, long count): long;

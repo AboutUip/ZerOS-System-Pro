@@ -1,8 +1,12 @@
 /* per-process fd 表 + 全局 OFD 表。fd 表按进程分配；dup/fork 共享 OFD ref。
    设备/pipe 语义按 ADR-007；数据环在 pipe.obr，设备走 console ring。 */
 import fd;
+import kabi;
+import park;
 import vfs;
+import Share;
 import console;
+import terminals;
 import ptty;
 import proc;
 import rng;
@@ -11,27 +15,50 @@ import memory;
 import board;
 import pipe;
 import swaitq;
-import shellcap;
 import machine;
 import fsmeta;
 import obr.sys.nas;
+import nasfd;
+import obr.text.text;
 
 const long FdInitialSlots = 64L;
 const long FdTableInitialCount = 64L;
 const long OfdInitialSlots = 64L;
 
 class FdSlot {
+  long generation;
   long used;
   long ofd;
   long cloexec;
 }
 
+/* Shared by a tree's file tables. Observations only narrow access; they
+   never replace a permission check or authorize an object by themselves. */
+class FdObservation {
+  string name;
+  long dev;
+  long ino;
+  long generation;
+  FdObservation next;
+}
+
+class FdGuard {
+  long count;
+  FdObservation first;
+}
+
 class FdTable {
+  FdGuard guard;
   long used;
+  boolean published;
+  long bindingPid;
   array[FdSlot] slots;
 }
 
 class OfdSlot {
+  FdGuard readScope;
+  boolean append;
+  long ino;
   long refs;
   long node;
   long offset;
@@ -42,7 +69,12 @@ class OfdSlot {
   long ptyRole;
   /* 客根句柄。0 表示这一份打开不在客根上。 */
   long nas;
-  long nasPathHash;
+  long directoryDev;
+  long directoryIno;
+  long readDev;
+  long readIno;
+  long readDirectory;
+  long readGeneration;
   string nasPath;
 }
 
@@ -268,12 +300,19 @@ deRfun fdNextFree(long mode, long table, long value): long {
   return hints[table];
 }
 
+deRfun fdDeviceSlot(long slot): boolean {
+  return slot >= FdDeviceFirst && slot <= FdDeviceLast;
+}
+
 deRfun fdTakeSlot(long table, long ofd): long {
   array[FdSlot] slots = fdSlotsOf(table);
   if (slots == null) {
     return -23L;
   }
   long cap = (long)length(slots);
+  FdTable files = fdTables()[table];
+  long limit = files.published ? fdWireLimit(files.bindingPid) : MachineFileCount;
+  if (cap > limit) { cap = limit; }
   long start = fdNextFree(0L, table, 0L);
   if (start < 3L) {
     start = 3L;
@@ -285,7 +324,7 @@ deRfun fdTakeSlot(long table, long ofd): long {
       at = new FdSlot();
       slots[index] = at;
     }
-    if (at.used == 0L) {
+    if (at.used == 0L && at.generation < 2147483648L && !fdDeviceSlot(index)) {
       at.used = 1L;
       at.ofd = ofd;
       at.cloexec = 0L;
@@ -302,7 +341,7 @@ deRfun fdTakeSlot(long table, long ofd): long {
       at = new FdSlot();
       slots[index] = at;
     }
-    if (at.used == 0L) {
+    if (at.used == 0L && at.generation < 2147483648L && !fdDeviceSlot(index)) {
       at.used = 1L;
       at.ofd = ofd;
       at.cloexec = 0L;
@@ -312,6 +351,7 @@ deRfun fdTakeSlot(long table, long ofd): long {
     }
     index = index + 1L;
   }
+  if (cap >= limit) { return -24L; }
   long nextCap = cap < FdInitialSlots ? FdInitialSlots : cap * 2L;
   if (nextCap <= cap) {
     return -23L;
@@ -320,6 +360,7 @@ deRfun fdTakeSlot(long table, long ofd): long {
   if (slots == null) {
     return -23L;
   }
+  if (fdDeviceSlot(cap)) { return -24L; }
   FdSlot at = new FdSlot();
   at.used = 1L;
   at.ofd = ofd;
@@ -340,6 +381,7 @@ deRfun fdDropSlot(long table, long fd): void {
   }
   FdSlot at = slots[fd];
   if (at != null) {
+    if (at.used != 0L && at.generation < 2147483648L) { at.generation++; }
     at.used = 0L;
     at.ofd = 0L;
     at.cloexec = 0L;
@@ -375,6 +417,20 @@ deRfun fdTableAlloc(): long {
     cap = nextCap;
   }
   tables[index].used = 1L;
+  tables[index].published = false;
+  tables[index].bindingPid = 0L;
+  tables[index].guard = null;
+  long pid = procCurrentPid();
+  if (pid > 0L && procSupervised(pid)) {
+    long source = procFdTable(pid);
+    if (source > 0L && source < cap) { tables[index].guard = tables[source].guard; }
+  }
+  /* A new binding inherits raw descriptor numbers, including stdio. */
+  if (tables[index].slots != null) {
+    for (long i = 0L; i < (long)length(tables[index].slots); i++) {
+      if (tables[index].slots[i] != null) { tables[index].slots[i].generation = 0L; }
+    }
+  }
   /* 复用前提：fdTableFree 已按旧 high-water 清槽；fdFork 会拒绝 mark != 0 的 child。 */
   fdHighWater(2L, index, 0L);
   fdNextFree(1L, index, 3L);
@@ -393,6 +449,15 @@ deRfun fdTableFree(long table): long {
   array[FdTable] tables = fdTables();
   if (tables[table].used == 0L) {
     return -9L;
+  }
+  /* Fault/reaper exits can bypass dispatchUser. Reclaim the binding before
+     its table or pid can be handed to another address space. */
+  long pid = tables[table].bindingPid;
+  if (pid > 0L) {
+    parkDropStop(pid);
+    kabiRevokeSubject(pid);
+    kabiForgetMemory(pid);
+    tables[table].bindingPid = 0L;
   }
   /* 0/1/2 也可能是 dup2 进来的 pipe/设备，必须一并 ofdPut，
      否则写端 writers 不会归零，读端看不到 EOF。 */
@@ -414,6 +479,7 @@ deRfun fdTableFree(long table): long {
   fdHighWater(2L, table, 0L);
   fdNextFree(1L, table, 3L);
   tables[table].used = 0L;
+  tables[table].guard = null;
   if (table < fdTableCursor(0L, 0L)) {
     fdTableCursor(1L, table);
   }
@@ -444,7 +510,9 @@ deRfun fdFork(long parent, long child): long {
   }
   while (slot < limit) {
     FdSlot from = fromSlots[slot];
-    if (from != null && from.used == 1L) {
+    if (from != null && from.used == 1L && !sessionStreamBound(parent, slot)) {
+      OfdSlot file = ofdSlots()[from.ofd];
+      if (file.readScope != null && file.readScope != tables[parent].guard) { slot++; continue; }
       FdSlot to = toSlots[slot];
       if (to == null) {
         to = new FdSlot();
@@ -458,6 +526,7 @@ deRfun fdFork(long parent, long child): long {
     slot = slot + 1L;
   }
   fdHighWater(1L, child, limit);
+  tables[child].guard = tables[parent].guard;
   return 0L;
 }
 
@@ -487,11 +556,19 @@ deRfun ofdClaim(long index, long node, long flags, long pipeId): long {
   table[index].node = node;
   table[index].offset = 0L;
   table[index].flags = flags;
+  table[index].append = flags == 3L;
+  table[index].ino = node < 0L ? 0L : vfsObject(node);
   table[index].pipeId = pipeId;
   table[index].ptyId = -1L;
   table[index].ptyRole = 0L;
   table[index].nas = 0L;
-  table[index].nasPathHash = 0L;
+  table[index].directoryDev = 0L;
+  table[index].directoryIno = 0L;
+  table[index].readDev = 0L;
+  table[index].readIno = 0L;
+  table[index].readScope = null;
+  table[index].readDirectory = 0L;
+  table[index].readGeneration = 0L;
   table[index].nasPath = "";
   ofdCursor(1L, index + 1L);
   return index;
@@ -546,6 +623,7 @@ deRfun ofdRef(long ofd): long {
 }
 
 deRfun ofdPut(long ofd): long {
+  long status = 0L;
   if (ofd < 0L) {
     return -9L;
   }
@@ -560,14 +638,16 @@ deRfun ofdPut(long ofd): long {
       pttyRelease(table[ofd].ptyId, table[ofd].ptyRole);
     }
     if (table[ofd].nas > 0L) {
-      obr::nas::close(table[ofd].nas);
+      if (obr::nas::close(table[ofd].nas) != 0L) { status = -5L; }
     }
     table[ofd].nas = 0L;
-    table[ofd].nasPathHash = 0L;
+    table[ofd].directoryDev = 0L;
+    table[ofd].directoryIno = 0L;
     table[ofd].nasPath = "";
     table[ofd].node = 0L;
     table[ofd].offset = 0L;
     table[ofd].flags = 0L;
+    table[ofd].readScope = null;
     table[ofd].pipeId = 0L;
     table[ofd].ptyId = -1L;
     table[ofd].ptyRole = 0L;
@@ -575,7 +655,7 @@ deRfun ofdPut(long ofd): long {
       ofdCursor(1L, ofd);
     }
   }
-  return 0L;
+  return status;
 }
 
 deRfun fdNas(long ofd): long {
@@ -604,15 +684,162 @@ deRfun fdNasSet(long ofd, long handle): void {
   table[ofd].nas = handle;
 }
 
-deRfun fdNasSetHash(long ofd, long hash): void {
-  if (ofd < 0L) {
-    return;
+deRfun fdNasDirectory(long table, long fd, long dev, long ino): void {
+  long index = fdOfd(table, fd);
+  if (index < 0L) { return; }
+  OfdSlot file = ofdSlots()[index];
+  file.directoryDev = dev; file.directoryIno = ino;
+}
+
+deRfun fdNasDirectoryId(long table, long fd, long* dev): long {
+  long index = fdOfd(table, fd);
+  if (index < 0L) { return -9L; }
+  OfdSlot file = ofdSlots()[index];
+  *dev = file.directoryDev;
+  return file.directoryIno;
+}
+
+deRfun fdGuardBegin(long table): void {
+  fdTables()[table].guard = new FdGuard();
+}
+
+deRfun fdGuardMatch(long table, string name, long dev, long ino, long generation): boolean {
+  FdGuard guard = fdTables()[table].guard;
+  if (guard == null || length(name) == 0 || dev <= 0L || ino <= 0L || generation <= 0L) { return false; }
+  for (FdObservation item = guard.first; item != null; item = item.next) {
+    boolean same = item.dev == dev && item.ino == ino;
+    if (obr::text::same(item.name, name) == 1L) { return same && item.generation == generation; }
+    if (same) { return false; }
   }
-  array[OfdSlot] table = ofdSlots();
-  if (ofd >= (long)length(table) || table[ofd] == null) {
-    return;
+  if (guard.count >= 256L) { return false; }
+  FdObservation item = new FdObservation();
+  item.name = name; item.dev = dev; item.ino = ino; item.generation = generation;
+  item.next = guard.first; guard.first = item; guard.count++;
+  return true;
+}
+
+/* A directory snapshot owns copies, not new open-file bindings. Respect
+   all pinned and retired observations without exhausting the tree's 256
+   binding slots or allocating a permanent string for every listed name. */
+deRfun fdGuardVisible(long table, long path, long dev, long ino, long generation, long scratch): boolean {
+  FdGuard guard = fdTables()[table].guard;
+  if (guard == null || dev <= 0L || ino <= 0L || generation <= 0L) { return false; }
+  long n = memory::load64(path);
+  for (FdObservation item = guard.first; item != null; item = item.next) {
+    boolean same = item.dev == dev && item.ino == ino;
+    if (obr::text::span(item.name) == n && obr::text::encode(scratch, n, item.name) == n
+        && memory::compare(path + 8L, scratch, n) == 0L) { return same && item.generation == generation; }
+    if (same) { return false; }
   }
-  table[ofd].nasPathHash = hash;
+  return true;
+}
+
+deRfun fdReadOnlyDirectory(long table, long fd): boolean {
+  long at = fdOfd(table, fd);
+  if (at < 0L) { return false; }
+  OfdSlot file = ofdSlots()[at];
+  return file.flags == 0L && !file.append && file.nas == 0L && file.ptyId < 0L && file.pipeId == 0L
+      && (file.directoryIno > 0L || (vfsKind(file.node) == 1L && fdObjectMatches(table, fd, vfsObject(file.node))));
+}
+
+deRfun fdExclusivePair(long owner, long candidate, long id): boolean {
+  array[FdTable] tables = fdTables();
+  boolean master = false; boolean slave = false;
+  for (long table = 0L; table < (long)length(tables); table++) {
+    if (tables[table].used == 0L || table == candidate) { continue; }
+    long limit = fdHighWater(0L, table, 0L);
+    for (long f = 0L; f < limit; f++) {
+      long index = fdOfd(table, f);
+      if (index < 0L) { continue; }
+      OfdSlot file = ofdSlots()[index];
+      if (file.ptyId != id) { continue; }
+      if (table != owner) { return false; }
+      if (file.ptyRole == 1L) { master = true; }
+      if (file.ptyRole == 2L && index == fdOfd(candidate, 0L)
+          && index == fdOfd(candidate, 1L) && index == fdOfd(candidate, 2L)) { slave = true; }
+    }
+  }
+  return master && slave;
+}
+
+/* Commit only after the exclusive pair check. All aliases refer to these
+   same OFDs. Only the tree may propagate its slave into another table. */
+deRfun fdSealPair(long table, long id): void {
+  FdGuard scope = fdTables()[table].guard;
+  array[OfdSlot] files = ofdSlots();
+  for (long i = 0L; i < (long)length(files); i++) {
+    OfdSlot file = files[i];
+    if (file != null && file.refs > 0L && file.ptyId == id) { file.readScope = scope; }
+  }
+}
+
+deRfun fdPinRead(long ofd, long dev, long ino, long directory, long generation): void {
+  OfdSlot file = ofdSlots()[ofd];
+  file.readScope = fdTables()[procFdTable(procCurrentPid())].guard;
+  file.readDev = dev; file.readIno = ino;
+  file.readDirectory = directory; file.readGeneration = generation;
+}
+
+/* Recheck every previously authorized component. The read path only looks
+   up observations; it cannot establish a new binding after a rename. */
+private deRfun fdNamedVersion(FdGuard scope, long path, long expectedKind, long stat): boolean {
+  long n = memory::load64(path); long used = 0L;
+  long saved = memory::load64(path - 8L);
+  memory::store64(-1L, path - 8L);
+  long status = obr::nas::metadataRequest(23L, path - 8L, n + 16L, stat, 360L, &used);
+  memory::store64(saved, path - 8L);
+  if (status != 0L || used < 104L || used > 359L || memory::load64(stat + 96L) != used - 104L
+      || memory::load64(stat + 8L) != expectedKind || memory::load64(stat + 88L) <= 0L) { return false; }
+  for (FdObservation item = scope.first; item != null; item = item.next) {
+    if (item.dev == memory::load64(stat + 72L) && item.ino == memory::load64(stat)) {
+      return item.generation == memory::load64(stat + 88L) && obr::text::same(item.name, vfsCountedText(path)) == 1L;
+    }
+  }
+  return false;
+}
+
+/* A pin belongs to the OFD, including every inherited/duplicated slot.
+   Revalidate both the name and the live NAS handle before fetching bytes.
+   Launch scratch is supervisor-only and never crosses a park point. */
+private deRfun fdReadAuthorized(long table, OfdSlot file): boolean {
+  long pid = procCurrentPid();
+  /* The sealed master cannot be transferred. PTY read/write additionally
+     check the creator's current process generation at the endpoint. */
+  if (!procSupervised(pid)) { return file.readScope == null || (file.ptyRole == 1L && table == procFdTable(pid)); }
+  if (procFdTable(pid) != table || fdTables()[table].guard == null) { return false; }
+  if (file.pipeId != 0L) { return true; }
+  if (file.ptyId >= 0L) { return file.ptyRole == 2L && file.readScope == fdTables()[table].guard && procCtty(pid) == PtyFirstNode + file.ptyId; }
+  if (file.readIno <= 0L || file.nas <= 0L || file.flags != 0L || length(file.nasPath) == 0
+      || file.readScope == null || file.readScope != fdTables()[table].guard) { return false; }
+  long path = VfsScratchPath2Bytes;
+  if (obr::text::put(path, file.nasPath) != 0L) { return false; }
+  long clear = memory::load64(path) + 8L;
+  defer memory::repeat(path, 0L, clear);
+  long stat = VfsScratchPathBytes;
+  defer memory::repeat(stat, 0L, 720L);
+  for (long k = 1L; k < clear - 8L; k++) {
+    if (k != 1L && memory::loadOctet(path + 8L + k) != 47L) { continue; }
+    memory::store64(k, path);
+    if (!fdNamedVersion(file.readScope, path, 2L, stat)) { return false; }
+  }
+  if (memory::load64(stat) != file.readDirectory) { return false; }
+  memory::store64(clear - 8L, path);
+  if (!fdNamedVersion(file.readScope, path, 1L, stat) || memory::load64(stat) != file.readIno
+      || memory::load64(stat + 72L) != file.readDev || memory::load64(stat + 80L) != 1L
+      || memory::load64(stat + 88L) != file.readGeneration) { return false; }
+  long object = stat + 360L;
+  memory::store64(file.nas, object); memory::store64(0L, object + 8L);
+  long used = 0L;
+  long status = obr::nas::metadataRequest(23L, object, 16L, object, 360L, &used);
+  return status == 0L && used == 104L + memory::load64(stat + 96L)
+      && memory::compare(object, stat, 56L) == 0L && memory::compare(object + 72L, stat + 72L, used - 72L) == 0L;
+}
+
+deRfun fdObjectMatches(long table, long fd, long ino): boolean {
+  long index = fdOfd(table, fd);
+  if (index < 0L || ino <= 0L) { return false; }
+  OfdSlot file = ofdSlots()[index];
+  return file.nas == 0L && file.ino == ino;
 }
 
 deRfun fdNasSetCounted(long ofd, long counted): void {
@@ -621,19 +848,44 @@ deRfun fdNasSetCounted(long ofd, long counted): void {
   array[OfdSlot] table = ofdSlots();
   if (ofd < 0L || ofd >= (long)length(table) || table[ofd] == null) { return; }
   table[ofd].nasPath = path;
-  table[ofd].nasPathHash = fsEventPathHash(path);
 }
 
-/* NAS rename 已提交后，源及其后代的打开对象跟随新路径；被覆盖目标的打开对象
-   保留旧路径/hash，写事件不会误记到替换后的新对象。 */
+deRfun fdNasUnlinkPath(string path): void {
+  if (length(path) == 0) { return; }
+  array[OfdSlot] table = ofdSlots();
+  for (long i = 0L; i < (long)length(table); i++) {
+    OfdSlot file = table[i];
+    if (file != null && file.refs > 0L && obr::text::same(file.nasPath, path) == 1L) { file.nasPath = ""; }
+  }
+}
+
+/* Retire the replaced object's event path before moving the source tree. */
 deRfun fdNasRenamePaths(string oldPath, string newPath): void {
   long oldLength = (long)length(oldPath);
-  if (oldLength < 1L || (long)length(newPath) < 1L) { return; }
+  if (oldLength < 1L || (long)length(newPath) < 1L || obr::text::same(oldPath, newPath) == 1L) { return; }
+  /* A moved tree can contain previously unseen protected children. Retire
+     both prefixes for existing jobs without affecting unrelated paths. */
+  array[FdTable] bindings = fdTables();
+  for (long t = 0L; t < (long)length(bindings); t++) {
+    FdGuard scope = bindings[t].guard;
+    if (scope == null) { continue; }
+    for (long j = 0L; j < 2L; j++) {
+      string name = j == 0L ? oldPath : newPath;
+      FdObservation item = scope.first;
+      while (item != null && obr::text::same(item.name, name) == 0L) { item = item.next; }
+      if (item == null && scope.count < 256L) {
+        item = new FdObservation(); item.name = name;
+        item.next = scope.first; scope.first = item; scope.count++;
+      }
+      if (item != null) { item.generation = 0L; }
+    }
+  }
+  fdNasUnlinkPath(newPath);
   array[OfdSlot] table = ofdSlots();
   long index = 0L;
   while (index < (long)length(table)) {
     OfdSlot slot = table[index];
-    if (slot != null && slot.refs > 0L && slot.nas > 0L) {
+    if (slot != null && slot.refs > 0L && (slot.nas > 0L || slot.directoryIno > 0L)) {
       string path = slot.nasPath;
       long pathLength = (long)length(path);
       long match = pathLength == oldLength ? 1L : 0L;
@@ -644,9 +896,9 @@ deRfun fdNasRenamePaths(string oldPath, string newPath): void {
         cursor = cursor + 1L;
       }
       if (match == 1L) {
+        if (slot.readIno > 0L) { slot.nasPath = ""; index++; continue; }
         string suffix = path.sub(oldLength, pathLength - oldLength);
         slot.nasPath = newPath + suffix;
-        slot.nasPathHash = fsEventPathHash(slot.nasPath);
       }
     }
     index = index + 1L;
@@ -676,6 +928,178 @@ deRfun fdOfd(long table, long fd): long {
     return -1L;
   }
   return at.ofd;
+}
+
+/* Reusing a slot must never revive a closed wire handle. */
+/* Spawn may remap stdio several times while constructing a new table. Only
+   the first publication starts generation zero. Never reset on live dup. */
+deRfun fdBeginBinding(long table): void {
+  if (table < 0L || table >= fdTableCapacity()) { return; }
+  FdTable files = fdTables()[table];
+  if (files.used == 0L || files.published) { return; }
+  for (long i = 0L; i < 3L; i++) {
+    if (files.slots[i] != null && files.slots[i].used != 0L) { files.slots[i].generation = 0L; }
+  }
+  files.published = true;
+  files.bindingPid = procCurrentPid();
+}
+
+deRfun fdSetAppend(long table, long fd): void {
+  long index = fdOfd(table, fd);
+  if (index >= 0L) { ofdSlots()[index].append = true; }
+}
+
+deRfun fdWireUsed(long table): long {
+  array[FdSlot] slots = fdSlotsOf(table);
+  if (slots == null) { return 0L; }
+  long count = 0L;
+  for (long i = 0L; i < (long)length(slots); i++) {
+    if (slots[i] != null && slots[i].used != 0L) { count++; }
+  }
+  return count;
+}
+
+deRfun fdWireLimit(long pid): long {
+  long soft = 0L; long hard = 0L;
+  long hasLimit = procLimitRead(pid, 7L, &soft, &hard);
+  if (hasLimit < 0L) { return 0L; }
+  if (hasLimit == 0L) { return MachineFileCount; }
+  if (soft < 0L || hard < 0L) { return 0L; }
+  if (soft > hard) { soft = hard; }
+  return soft < MachineFileCount ? soft : MachineFileCount;
+}
+
+/* Duplicate into a descriptor number, never a wire generation. Allocate
+   and pin before close. A failed final NAS flush leaves the target live. */
+deRfun fdRedirect(long table, long source, long target, long flags): long {
+  long fd = fdResolveHandle(table, source);
+  if (fd < 0L) { return fd; }
+  if (fdDeviceSlot(target)) { return -1L; }
+  if (flags < 0L || flags > 1L || target < 0L) { return -22L; }
+  long ofd = fdOfd(table, fd);
+  OfdSlot file = ofdSlots()[ofd];
+  if (file.pipeId == 0L && file.ptyId < 0L && file.nas == 0L) {
+    if (vfsObject(file.node) != file.ino || file.ino <= 0L) { return -116L; }
+    if (vfsKind(file.node) == 1L) { return -21L; }
+  }
+  if (fd == target) { return flags == 0L ? source : -22L; }
+  if (sessionStreamBound(table, fd)) { return -1L; }
+  if (target >= fdWireLimit(procCurrentPid())) { return -24L; }
+  array[FdSlot] slots = fdSlotsFor(table, target + 1L);
+  if (slots == null) { return -12L; }
+  FdSlot at = slots[target];
+  if (at == null) { at = new FdSlot(); slots[target] = at; }
+  if (at.generation >= 2147483648L - at.used) { return -24L; }
+  long status = ofdRef(ofd);
+  if (status != 0L) { return status; }
+  if (at.used == 1L) {
+    status = fdClose(table, target);
+    if (status != 0L) { ofdPut(ofd); return status; }
+  }
+  at.ofd = ofd;
+  at.cloexec = flags;
+  at.used = 1L;
+  fdHighWater(1L, table, target + 1L);
+  return at.generation * 4294967296L + target;
+}
+
+deRfun fdWatch(long table, long fd, long mask): long {
+  long index = fdOfd(table, fd);
+  if (index < 0L) { return -9L; }
+  OfdSlot file = ofdSlots()[index];
+  if (!fdReadAuthorized(table, file)) { return -13L; }
+  boolean reader = file.flags == 0L || file.flags == 2L;
+  boolean writer = file.flags != 0L;
+  if ((!reader && mask % 2L != 0L) || (!writer && (mask / 2L) % 2L != 0L)) { return -13L; }
+  long events = (reader ? 1L : 0L) + (writer ? 2L : 0L);
+  if (file.pipeId != 0L) { events = pipeEvents(file.pipeId, writer); }
+  else if (file.ptyId >= 0L) {
+    if (file.ptyRole == 2L && mask % 2L == 1L && table != procFdTable(procCurrentPid())) { return -9L; }
+    events = pttyEvents(file.ptyId, file.ptyRole);
+  }
+  else if (file.nas == 0L && file.node == 11L) {
+    if (terminalOf(procCurrentPid()) < 0L) { return -13L; }
+    events = writer ? 2L : 0L;
+    if (consoleInputCount() > 0L || consoleEnded() == 1L) { events++; }
+    if (consoleEnded() == 1L) { events += 4L; }
+  } else if (mask == 4L) { return -95L; }
+  if (events < 0L) { return events; }
+  return events & mask;
+}
+
+deRfun fdHandle(long table, long fd): long {
+  if (fdOfd(table, fd) < 0L) { return -9L; }
+  long gen = fdSlotsOf(table)[fd].generation;
+  if (gen >= 2147483648L || fd >= 4294967296L || fdDeviceSlot(fd)) { return -24L; }
+  return gen * 4294967296L + fd;
+}
+
+deRfun fdResolveHandle(long table, long handle): long {
+  if (handle < 0L) { return -9L; }
+  long fd = handle % 4294967296L;
+  if (fdDeviceSlot(fd)) { return -9L; }
+  array[FdSlot] slots = fdSlotsOf(table);
+  if (slots == null || fd >= (long)length(slots) || slots[fd] == null) { return -9L; }
+  FdSlot slot = slots[fd];
+  long generation = handle / 4294967296L;
+  if (generation < slot.generation) { return -116L; }
+  if (slot.used == 0L || generation != slot.generation) { return -9L; }
+  return fd;
+}
+
+deRfun fdSetFlags(long table, long fd, long flags): long {
+  if (flags != 0L && flags != FdCloexec) { return -22L; }
+  if (fdDeviceSlot(fd)) { return -1L; }
+  if (fdOfd(table, fd) < 0L) { return -9L; }
+  FdSlot slot = fdSlotsOf(table)[fd];
+  long previous = slot.cloexec;
+  slot.cloexec = flags;
+  return previous;
+}
+
+deRfun fdCheckIo(long table, long fd, boolean writing, boolean positioned, long offset, long count): long {
+  long index = fdOfd(table, fd);
+  if (index < 0L) { return -9L; }
+  OfdSlot file = ofdSlots()[index];
+  /* Spawn validates the unpublished child's stdio with count zero. Check
+     the source tree without permitting I/O via the child's table. */
+  long subject = table;
+  if (count == 0L && !positioned && !fdTables()[table].published && procSupervised(procCurrentPid())
+      && file.readScope != null && file.readScope == fdTables()[table].guard) { subject = procFdTable(procCurrentPid()); }
+  if (!fdReadAuthorized(subject, file)) { return -13L; }
+  if (writing ? file.flags == 0L : (file.flags == 1L || file.flags == 3L)) { return -9L; }
+  if (file.ptyId < 0L && file.pipeId == 0L && file.nas == 0L && (file.ino <= 0L || vfsObject(file.node) != file.ino)) { return -116L; }
+  if (file.ptyId < 0L && file.pipeId == 0L && file.nas == 0L && vfsKind(file.node) == 1L) { return -21L; }
+  if (file.ptyId < 0L && file.nas == 0L && file.node == 11L) {
+    long route = terminalOf(procCurrentPid());
+    if (route < 0L || route >= consoleCapacity() || consoleRoute(-1L) != route) { return -13L; }
+  }
+  if (!positioned && !writing && count > 0L && file.ptyId >= 0L && file.ptyRole == 2L) {
+    if (table != procFdTable(procCurrentPid())) { return -9L; }
+    /* Never deliver SIGTTIN during argument validation. The actual read
+       rechecks foreground ownership after output admission and on retry. */
+    long ready = pttyEvents(file.ptyId, 2L);
+    if (ready < 0L) { return ready; }
+  }
+  if (positioned) {
+    if (file.pipeId != 0L || file.ptyId >= 0L || (file.nas <= 0L && vfsKind(file.node) != 2L)) { return -29L; }
+    if (writing && file.append) { return -22L; }
+  } else { offset = file.offset; }
+  if (offset < 0L || count < 0L || offset > 0x7FFFFFFFFFFFFFFFL - count) { return -75L; }
+  return 0L;
+}
+
+/* Object calls are serialized by the supervisor. Restore before any park,
+   including on failure; aliases must never observe a changed cursor. */
+deRfun fdPositioned(long table, long fd, boolean writing, long offset, long address, long count): long {
+  long status = fdCheckIo(table, fd, writing, true, offset, count);
+  if (status != 0L) { return status; }
+  OfdSlot file = ofdSlots()[fdOfd(table, fd)];
+  long saved = file.offset;
+  file.offset = offset;
+  long actual = writing ? fdWriteUser(table, fd, address, count) : fdReadUser(table, fd, address, count);
+  file.offset = saved;
+  return actual;
 }
 
 deRfun fdOpenNode(long table, long node, long flags): long {
@@ -744,7 +1168,7 @@ deRfun fdWaitQueue(long table, long fd, long writing): long {
     /* Managed slave writers wait for space released by a master read. */
     if (writing != 0L) {
       if (tableOfd[ofd].ptyRole == 2L) { return swqEventQueueFor(SwqEventPtyOut, tableOfd[ofd].ptyId); }
-      return 0L;
+      return swqEventQueueFor(SwqEventPtyIn, tableOfd[ofd].ptyId);
     }
     if (tableOfd[ofd].ptyRole == 1L) {
       return swqEventQueueFor(SwqEventPtyOut, tableOfd[ofd].ptyId);
@@ -768,9 +1192,16 @@ deRfun fdClose(long table, long fd): long {
   if (ofd < 0L) {
     return -9L;
   }
-  ofdPut(ofd);
+  /* A failed final NAS flush leaves the open object live for recovery. */
+  OfdSlot file = ofdSlots()[ofd];
+  if (file.refs == 1L && file.nas > 0L) {
+    long result = obr::nas::close(file.nas);
+    if (result != 0L) { return nasOpenError(result); }
+    file.nas = 0L;
+  }
+  long status = ofdPut(ofd);
   fdDropSlot(table, fd);
-  return 0L;
+  return status;
 }
 
 deRfun fdCloseFrom(long table, long first): long {
@@ -790,9 +1221,7 @@ deRfun fdCloseFrom(long table, long first): long {
     FdSlot at = slots[index];
     if (at != null && at.used == 1L) {
       ofdPut(at.ofd);
-      at.used = 0L;
-      at.ofd = 0L;
-      at.cloexec = 0L;
+      fdDropSlot(table, index);
     }
     index = index + 1L;
   }
@@ -804,6 +1233,7 @@ deRfun fdCloseFrom(long table, long first): long {
 }
 
 deRfun fdDup(long table, long fd): long {
+  if (sessionStreamBound(table, fd)) { return -1L; }
   long ofd = fdOfd(table, fd);
   if (ofd < 0L) {
     return -9L;
@@ -820,11 +1250,16 @@ deRfun fdDup(long table, long fd): long {
 /* 把 fromTable 的 fd 接到 toTable 的 target，共享同一个 OFD。
    spawn/pipe 的 stdio 重定向用它，不复制 OFD 状态。 */
 deRfun fdTransfer(long fromTable, long fd, long toTable, long target): long {
+  if (target >= MachineFileCount || fdDeviceSlot(target)) { return -24L; }
+  if (sessionStreamBound(fromTable, fd)) { return -1L; }
   long ofd = fdOfd(fromTable, fd);
   if (ofd < 0L || toTable < 0L || toTable >= fdTableCapacity() || target < 0L) {
     return -9L;
   }
   array[FdTable] tables = fdTables();
+  OfdSlot file = ofdSlots()[ofd];
+  if (fromTable != toTable && file.readScope != null && (file.ptyRole == 1L
+      || file.readScope != tables[fromTable].guard || file.readScope != tables[toTable].guard)) { return -13L; }
   if (tables[toTable].used == 0L) {
     return -9L;
   }
@@ -838,6 +1273,8 @@ deRfun fdTransfer(long fromTable, long fd, long toTable, long target): long {
     slots[target] = at;
   }
   if (at.used == 1L) {
+    if (fromTable == toTable && fd == target) { return target; }
+    if (tables[toTable].published && at.generation < 2147483648L) { at.generation++; }
     ofdPut(at.ofd);
   }
   ofdRef(ofd);
@@ -849,6 +1286,8 @@ deRfun fdTransfer(long fromTable, long fd, long toTable, long target): long {
 }
 
 deRfun fdDup2(long table, long fd, long target): long {
+  if (target >= MachineFileCount || fdDeviceSlot(target)) { return -24L; }
+  if (fd != target && sessionStreamBound(table, fd)) { return -13L; }
   long ofd = fdOfd(table, fd);
   if (ofd < 0L || target < 0L) {
     return -9L;
@@ -866,6 +1305,7 @@ deRfun fdDup2(long table, long fd, long target): long {
     slots[target] = at;
   }
   if (at.used == 1L) {
+    if (fdTables()[table].published && at.generation < 2147483648L) { at.generation++; }
     ofdPut(at.ofd);
   }
   ofdRef(ofd);
@@ -879,6 +1319,8 @@ deRfun fdDup2(long table, long fd, long target): long {
 /* flags 只接受 0 或 FdCloexec，其它位返回与 fdDup/fdDup2 相同的 -9。
    fd 与 target 相同也是 -9，不改槽。target 已占用时先 ofdPut 再装上，与 fdDup2 相同。 */
 deRfun fdDup3(long table, long fd, long target, long flags): long {
+  if (target >= MachineFileCount || fdDeviceSlot(target)) { return -24L; }
+  if (sessionStreamBound(table, fd)) { return -13L; }
   if (flags != 0L && flags != FdCloexec) {
     return -9L;
   }
@@ -899,6 +1341,7 @@ deRfun fdDup3(long table, long fd, long target, long flags): long {
     slots[target] = at;
   }
   if (at.used == 1L) {
+    if (fdTables()[table].published && at.generation < 2147483648L) { at.generation++; }
     ofdPut(at.ofd);
   }
   ofdRef(ofd);
@@ -943,6 +1386,7 @@ deRfun fdSeek(long table, long fd, long offset, long whence): long {
     return -9L;
   }
   array[OfdSlot] tableOfd = ofdSlots();
+  if (!fdReadAuthorized(table, tableOfd[ofd])) { return -13L; }
   if (tableOfd[ofd].pipeId != 0L || tableOfd[ofd].ptyId >= 0L) {
     return -29L;
   }
@@ -994,6 +1438,7 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
     return -22L;
   }
   array[OfdSlot] tableOfd = ofdSlots();
+  if (!fdReadAuthorized(table, tableOfd[ofd])) { return -13L; }
   long openFlags = tableOfd[ofd].flags;
   /* 打开说明的读写权限先于任何对象读写；零长也先验句柄与方向再立即成功。 */
   if (openFlags < 0L || openFlags > 3L || openFlags == 1L || openFlags == 3L) {
@@ -1006,24 +1451,20 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
     if (tableOfd[ofd].ptyRole == 1L) {
       return pttyMasterRead(tableOfd[ofd].ptyId, address, count);
     }
-    /* Background tasks must not drain the next prompt's input. Use the
-       fd table's owner check too: kernel tests can read unrelated tables. */
-    long pid = procCurrentPid();
-    if (pid > 0L && procFdTable(pid) == table && procCtty(pid) == tableOfd[ofd].node
-        && procPgid(pid) != pttyGetFg(tableOfd[ofd].ptyId) && procSupervised(pid)) { return -5L; }
+    if (table != procFdTable(procCurrentPid())) { return -9L; }
     return pttySlaveRead(tableOfd[ofd].ptyId, address, count);
   }
   if (tableOfd[ofd].pipeId != 0L) {
     if (openFlags != 0L) { return -9L; }
-    return pipeReceive(tableOfd[ofd].pipeId, address * 8L, count);
+    return pipeReceive(tableOfd[ofd].pipeId, address, count);
   }
   if (tableOfd[ofd].nas > 0L) {
     long got = 0L;
-    long status = obr::nas::read(tableOfd[ofd].nas, tableOfd[ofd].offset, address * 8L, count, &got);
-    if (status != 0L) {
-      return -5L;
+    long status = obr::nas::read(tableOfd[ofd].nas, tableOfd[ofd].offset, address, count, &got);
+    if (status != 0L && got <= 0L) {
+      return nasOpenError(status);
     }
-    if (got < 0L) {
+    if (got < 0L || got > count) {
       return -5L;
     }
     tableOfd[ofd].offset = tableOfd[ofd].offset + got;
@@ -1033,6 +1474,7 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
   long kind = vfsKind(node);
   if (kind == 7L) {
     long recordSize = node == 287L ? 56L : 48L;
+    if (count < recordSize) { return -22L; }
     long offset = tableOfd[ofd].offset;
     if (offset % recordSize != 0L) {
       return -22L;
@@ -1063,25 +1505,25 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
     if (node == 10L) {
       /* 65536 个 0 用加倍的 move 铺好，读的时候再按块搬走。 */
       static var[long] ready = 0L;
-      long base = 700000000L;
+      long base = 87500000L;
       if (ready == 0L) {
         memory::store64(0L, base);
         long filled = 8L;
         while (filled < 65536L) {
-          memory::move(base + filled * 8L, base, filled);
+          memory::move(base + filled, base, filled);
           filled = filled * 2L;
         }
         ready = 1L;
       }
       long left = count;
-      long at = address * 8L;
+      long at = address;
       while (left > 0L) {
         long piece = left;
         if (piece > 65536L) {
           piece = 65536L;
         }
         memory::move(at, base, piece);
-        at = at + piece * 8L;
+        at = at + piece;
         left = left - piece;
       }
       return count;
@@ -1091,11 +1533,11 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
       long access = consoleCheckReader();
       if (access != 0L) { return access; }
       if (consoleInputCount() == 0L) { return consoleEnded() == 1L ? 0L : -11L; }
-      return consoleReadLine(address * 8L, count);
+      return consoleReadLine(address, count);
     }
     if (node == 15L || node == 16L) {
       /* P4/ZRNG2：ChaCha20 DRBG；random/urandom 共用，健康失败 fail-closed。 */
-      long status = rngBytes(address * 8L, count);
+      long status = rngBytes(address, count);
       return status == 0L ? count : status;
     }
     return -6L;
@@ -1140,6 +1582,7 @@ deRfun fdWriteUser(long table, long fd, long address, long count): long {
     return -22L;
   }
   array[OfdSlot] tableOfd = ofdSlots();
+  if (!fdReadAuthorized(table, tableOfd[ofd])) { return -13L; }
   long openFlags = tableOfd[ofd].flags;
   /* 只读说明不能写；零长也先验句柄与方向再立即成功。 */
   if (openFlags < 0L || openFlags > 3L || openFlags == 0L) {
@@ -1156,23 +1599,23 @@ deRfun fdWriteUser(long table, long fd, long address, long count): long {
   }
   if (tableOfd[ofd].pipeId != 0L) {
     if (openFlags != 1L) { return -9L; }
-    return pipeSend(tableOfd[ofd].pipeId, address * 8L, count);
+    return pipeSend(tableOfd[ofd].pipeId, address, count);
   }
   if (tableOfd[ofd].nas > 0L) {
     long wrote = 0L;
     /* append（flags=3）每次都必须带 offset 0；NAS 服务端按打开模式串行追加，
        带上次累计的 OFD 偏移会被判成参数错误。 */
-    long writeOffset = tableOfd[ofd].flags == 3L ? 0L : tableOfd[ofd].offset;
-    long status = obr::nas::write(tableOfd[ofd].nas, writeOffset, address * 8L, count, &wrote);
+    long writeOffset = tableOfd[ofd].append ? 0L : tableOfd[ofd].offset;
+    long status = obr::nas::write(tableOfd[ofd].nas, writeOffset, address, count, &wrote);
     if (status != 0L && wrote <= 0L) {
-      return -5L;
+      return nasOpenError(status);
     }
-    if (wrote < 0L) {
+    if (wrote < 0L || wrote > count) {
       return -5L;
     }
     tableOfd[ofd].offset = tableOfd[ofd].offset + wrote;
     if (wrote > 0L) {
-      fsEventHash(tableOfd[ofd].nasPathHash, FsEventModify);
+      if (length(tableOfd[ofd].nasPath) > 0) { fsEventString(tableOfd[ofd].nasPath, FsEventModify); }
     }
     return wrote;
   }
@@ -1186,28 +1629,21 @@ deRfun fdWriteUser(long table, long fd, long address, long count): long {
     }
     if (node == 11L) {
       /* 超过一行就成块铺进格子。逐字节进环再逐字节铺，会把监督核占到 Ctrl+C 也进不来。 */
-      if (fd == 2L) {
-        shellCapLane(2L);
-      }
       /* 小块（含提示符与普通行）走增量 consoleFeed，只画改动的行；整屏重画留给大块输出。 */
       if (count > 512L) {
-        long wrote = consoleBurst(address * 8L, count);
-        shellCapLane(1L);
-        return wrote;
+        return consoleBurst(address, count);
       }
-      if (consoleWriteSpan(address * 8L, count) == 1L) {
-        shellCapLane(1L);
+      if (consoleWriteSpan(address, count) == 1L) {
         return count;
       }
       /* consoleWriteSpan 只在扩容失败且尚未追加任何字节时返回 0；不再逐字节
          回退重扫，直接交回 0 个已写字节，和短写语义一致。 */
-      shellCapLane(1L);
       return 0L;
     }
     return -6L;
   }
   long offset = tableOfd[ofd].offset;
-  if (tableOfd[ofd].flags == 3L) {
+  if (tableOfd[ofd].append) {
     offset = vfsSize(node);
   }
   long wrote = vfsWriteUser(node, offset, address, count);
@@ -1239,6 +1675,7 @@ deRfun fdWriteAtUser(long table, long fd, long address, long offset, long count)
 }
 
 deRfun fdGetdents(long table, long fd, long address, long count): long {
+  if (procSupervised(procCurrentPid())) { return -13L; }
   long ofd = fdOfd(table, fd);
   if (ofd < 0L) {
     return -9L;
@@ -1440,10 +1877,10 @@ deRfun fdInit(): long {
   if (randomFd < 0L) {
     return -13L;
   }
-  if (fdReadUser(table, randomFd, 630003000L / 8L, 8L) != 8L) {
+  if (fdReadUser(table, randomFd, 78750375L, 8L) != 8L) {
     return -14L;
   }
-  if (memory::load64(630003000L) == 0L) {
+  if (memory::load64(78750375L) == 0L) {
     return -15L;
   }
   if (fdClose(table, randomFd) != 0L) {
@@ -1456,11 +1893,11 @@ deRfun fdInit(): long {
   if (urandomFd < 0L) {
     return -18L;
   }
-  if (fdReadUser(table, urandomFd, 630004000L / 8L, 64L) != 64L) {
+  if (fdReadUser(table, urandomFd, 78750500L, 64L) != 64L) {
     return -19L;
   }
-  long randFirst = memory::load64(630004000L);
-  long randSecond = memory::load64(630004064L);
+  long randFirst = memory::load64(78750500L);
+  long randSecond = memory::load64(78750508L);
   if (randFirst == 0L && randSecond == 0L) {
     return -20L;
   }

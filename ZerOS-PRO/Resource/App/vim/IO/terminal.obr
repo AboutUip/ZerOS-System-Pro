@@ -1,197 +1,222 @@
-/* 终端后端。格子可用时只交脏行；旧控制台只解释 SGR、换行与换页，
-   所以用换页重绘和软件光标，不向它发送不支持的绝对定位序列。 */
+/* View projection stays local. The PTY peer sees only VT bytes. */
 import editor;
 import terminal;
 import memory;
-import obr.proc.proc;
+import obr.abi.core;
 
-deRfun frameAddress(ref long start): long { return (long)&start; }
-deRfun resizeScreen(Vim* v, int rows, int cols): boolean {
-  if (cols < 12 || rows < 4 || (long)cols * rows > 536870911L) { return false; }
-  if (rows * cols > v.capacity) {
-    v.capacity = rows * cols;
-    v.frame = new array[long](v.capacity * 4);
-    v.screen = frameAddress(v.frame[0]);
-    v.shadow = v.screen + (long)v.capacity * 128L;
-  }
-  v.rows = rows;
-  v.cols = cols;
-  // Obr 的结构体数组赋值会装箱；用固定槽避免滚动时每行每帧重新分配。
-  v.images = new array[RowImage*](rows);
-  long slots = storage((long)rows * sizeof(RowImage));
-  for (int i = 0; i < rows; i++) { v.images[i] = (RowImage*)(slots + i * sizeof(RowImage)); }
+deRfun invalidateScreen(Vim* v): void {
   v.frameNumber++;
-  memory::repeat(v.shadow, 255L, (long)rows * cols * 16L);
+  v.sentY = -1; v.sentX = -1;
+  if (v.shadow != 0L) { memory::repeat(v.shadow, 255L, (long)v.rows * v.cols * 16L); }
+}
+
+deRfun resizeScreen(Vim* v, int rows, int cols): boolean {
+  if (cols < 12 || rows < 4 || cols > 1024 || rows > 512) { return false; }
+  int cells = rows * cols;
+  long screen = v.screen;
+  if (cells > v.capacity) {
+    screen = storage((long)cells * 32L);
+    if (screen == 0L) { return false; }
+  }
+  if (rows > v.imageCapacity) {
+    long stride = sizeof(RowImage) / 8L;
+    long slots = storage((long)rows * stride);
+    if (slots == 0L) {
+      if (screen != v.screen) { memory::free((byte*)screen); }
+      return false;
+    }
+    array[RowImage*] images = new array[RowImage*](rows);
+    for (int i = 0; i < rows; i++) { images[i] = (RowImage*)(slots + i * stride); }
+    memory::free((byte*)v.imageSlots);
+    v.imageSlots = slots;
+    v.images = images;
+    v.imageCapacity = rows;
+  }
+  if (screen != v.screen) {
+    memory::free((byte*)v.screen);
+    v.screen = screen;
+    v.capacity = cells;
+    v.shadow = screen + (long)cells * 16L;
+  }
+  v.rows = rows; v.cols = cols;
+  invalidateScreen(v);
   return true;
 }
+
 deRfun syncScreen(Vim* v): boolean {
-  if (obr::proc::gridInfo(v.home) != 0L) { return false; }
-  int rows = (int)obr::proc::slot(v.home, 192L);
-  int cols = (int)obr::proc::slot(v.home, 128L);
-  if (rows == v.rows && cols == v.cols) { return true; }
-  return resizeScreen(v, rows, cols);
+  long columns = 0L; long rows = 0L; long flags = 0L; long group = 0L;
+  if (obr::abi::terminal(0L, &columns, &rows, &flags, &group) != 0L || group != v.termGroup || columns > 1024L || rows > 512L) { return false; }
+  if (rows == (long)v.rows && columns == (long)v.cols) { return true; }
+  return resizeScreen(v, (int)rows, (int)columns);
 }
+
 deRfun initScreen(Vim* v): void {
-  long status = obr::proc::gridInfo(v.home);
-  if (status == -38L) {
-    if (!resizeScreen(v, 24, 80)) { problem(v, "E342: No screen memory"); }
-    return;
+  if (v.termPid == 0L) {
+    v.termPid = obr::abi::pid();
+    if (v.termPid > 0L) { v.termGroup = obr::abi::getpgid(v.termPid); }
   }
-  if (status != 0L || !syncScreen(v) || obr::proc::gridScroll(v.home, 3L, 0L) != 0L) {
-    v.screen = 0L;
-    problem(v, "E437: Cannot open foreground terminal");
-    return;
+  long cols = 0L; long rows = 0L; long flags = 0L; long group = 0L;
+  long terminal = obr::abi::terminal(0L, &cols, &rows, &flags, &group);
+  if (terminal == 0L && group != v.termGroup) { v.detached = true; }
+  if (v.termGroup <= 0L || terminal != 0L || v.detached || cols < 12L || rows < 4L || cols > 1024L || rows > 512L) {
+    problem(v, "E437: Vim needs a foreground VT terminal (use -es for batch)"); return;
   }
+  if (v.outputBuffer == 0L) { v.outputBuffer = storage(8192L); }
+  if (v.outputBuffer == 0L || !resizeScreen(v, (int)rows, (int)cols)) { problem(v, "E342: No screen memory"); return; }
+  if (obr::abi::setTerminal(0L, cols, rows, 0L, group) != 0L) { problem(v, "E437: Cannot enter raw mode"); return; }
+  v.raw = true;
+  v.termFlags = flags;
+  v.detached = false;
   v.alternateScreen = true;
-  v.grid = true;
-}
-deRfun suspendEditor(Vim* v): void {
-  if (!v.grid || !v.alternateScreen || v.batchMode) { problem(v, "E371: No foreground job"); return; }
-  checkpoint(v, true);
-  if (obr::proc::gridScroll(v.home, 6L, 0L) != 0L) { problem(v, "E371: Cannot suspend this job"); return; }
-  v.alternateScreen = false;
-  while (obr::proc::gridInfo(v.home) == -5L) {
-    if (obr::proc::gridScroll(v.home, 6L, 0L) != 0L) { v.failed = true; return; }
+  v.textInput = -1;
+  string esc = "" + (char)27;
+  if (obr::abi::writeText(1L, esc + "[?1049h" + esc + "[?7l" + esc + "[?2004h" + esc + "[2J") < 0L
+      || !initInput(v) || !notifyInput(v)) {
+    problem(v, "E437: Cannot initialize terminal input or output");
+    leaveScreen(v);
   }
-  initScreen(v);
-  if (!v.alternateScreen) { v.failed = true; return; }
-  v.frameNumber++;
-  memory::repeat(v.shadow, 255L, (long)v.rows * v.cols * 16L);
 }
+
+deRfun suspendEditor(Vim* v): void {
+  if (!v.alternateScreen || v.batchMode) { problem(v, "E371: No foreground terminal to suspend"); return; }
+  checkpoint(v, true);
+  leaveScreen(v);
+  if (v.failed) { return; }
+  v.detached = true;
+  while (true) {
+    long stopped = obr::abi::signal(v.termPid, 2L);
+    long cols = 0L; long rows = 0L; long flags = 0L; long group = 0L;
+    if (obr::abi::terminal(0L, &cols, &rows, &flags, &group) != 0L) { v.failed = true; return; }
+    if (group == v.termGroup) {
+      v.detached = false;
+      initScreen(v);
+      if (!v.alternateScreen) { v.failed = true; }
+      else if (stopped != 0L) { problem(v, "E371: Cannot suspend this job"); }
+      return;
+    }
+    // bg can continue the process without giving it this PTY. Stop again
+    // without changing modes, negotiating, drawing or draining stdin.
+    if (stopped != 0L) { v.failed = true; return; }
+  }
+}
+
 deRfun cell(Vim* v, int row, int col, int cp, int style): void {
   if (row < 0 || row >= v.rows || col < 0 || col >= v.cols) { return; }
-  long at = v.screen + (row * v.cols + col) * 128L;
-  memory::store64(cp, at);
-  memory::store64(style, at + 64L);
+  long pos = v.screen + ((long)row * v.cols + col) * 16L;
+  memory::store64(cp, pos);
+  memory::store64(style, pos + 8L);
 }
-deRfun byteOut(Vim* v, int c): void {
-  memory::storeOctet(c, obr::proc::bytes(v.home) + v.output * 8L);
-  v.output += 1;
+
+private deRfun sendOutput(Vim* v): void {
+  if (!v.failed && v.output > 0 && obr::abi::writeAll(1L, v.outputBuffer, (long)v.output) != (long)v.output) {
+    v.failed = true;
+    problem(v, "E437: VT write failed");
+  }
+  v.output = 0;
 }
-deRfun scalarOut(Vim* v, int cp): void {
+
+private deRfun byteOut(Vim* v, int c): void {
+  if (v.output == 8192) { sendOutput(v); }
+  if (!v.failed) { memory::storeOctet(c, v.outputBuffer + v.output); v.output++; }
+}
+
+private deRfun decimalOut(Vim* v, int n): void {
+  if (n >= 10) { decimalOut(v, n / 10); }
+  byteOut(v, 48 + n % 10);
+}
+
+private deRfun csi(Vim* v): void { byteOut(v, 27); byteOut(v, 91); }
+
+private deRfun cup(Vim* v, int row, int col): void {
+  csi(v); decimalOut(v, row + 1); byteOut(v, 59); decimalOut(v, col + 1); byteOut(v, 72);
+}
+
+private deRfun scalarOut(Vim* v, int cp): void {
+  if (cp < 32 || (cp >= 127 && cp <= 159)) { cp = 32; }
   if (cp < 128) { byteOut(v, cp); return; }
   if (cp < 2048) { byteOut(v, 192 + cp / 64); }
   else {
     if (cp < 65536) { byteOut(v, 224 + cp / 4096); }
-    else {
-      byteOut(v, 240 + cp / 262144);
-      byteOut(v, 128 + cp / 4096 % 64);
-    }
+    else { byteOut(v, 240 + cp / 262144); byteOut(v, 128 + cp / 4096 % 64); }
     byteOut(v, 128 + cp / 64 % 64);
   }
   byteOut(v, 128 + cp % 64);
 }
-deRfun colorOut(Vim* v, int style): void {
-  byteOut(v, 27);
-  byteOut(v, 91);
-  if (style == 0) { byteOut(v, 48); }
-  else {
-    byteOut(v, 51);
-    byteOut(v, 48 + (style >= 8 ? 6 : style - 1));
+
+private deRfun colorOut(Vim* v, int style): void {
+  csi(v); byteOut(v, 48);
+  if (style != 0) {
+    byteOut(v, 59);
+    if (style == 1) { decimalOut(v, 90); }
+    else if (style == 2) { decimalOut(v, 97); byteOut(v, 59); decimalOut(v, 41); }
+    else if (style == 4 || style == 8) { decimalOut(v, 30); byteOut(v, 59); decimalOut(v, style == 4 ? 43 : 47); }
+    else if (style == 9 || style == 10) { decimalOut(v, style == 9 ? 41 : 100); }
+    else { decimalOut(v, 30 + style - 1); }
   }
   byteOut(v, 109);
 }
-deRfun sendOutput(Vim* v): boolean {
-  long left = v.output;
-  v.output = 0;
-  long buf = obr::proc::bytes(v.home);
-  while (left > 0L) {
-    if (obr::proc::write(v.home, 1L, 0L, left) != 0L) { return false; }
-    long n = obr::proc::slot(v.home, 320L);
-    if (n <= 0L || n > left) { return false; }
-    left -= n;
-    if (left > 0L) { memory::move(buf, buf + n * 8L, left); }
+
+deRfun presentScreen(Vim* v): void {
+  boolean changed = false;
+  int style = -1;
+  for (int y = 0; y < v.rows; y++) {
+    long row = v.screen + (long)y * v.cols * 16L;
+    long last = v.shadow + (long)y * v.cols * 16L;
+    if (memory::compare(row, last, (long)v.cols * 16L) == 0L) { continue; }
+    int first = 0; int end = v.cols;
+    while (memory::compare(row + first * 16L, last + first * 16L, 16L) == 0L) { first++; }
+    while (end > first + 1 && memory::compare(row + (end - 1) * 16L, last + (end - 1) * 16L, 16L) == 0L) { end--; }
+    // Never start inside either the old or new wide glyph, or leave its
+    // trailing cell behind when replacing it with a narrow glyph.
+    if (first > 0 && (memory::load64(row + first * 16L) == 0L || memory::load64(last + first * 16L) == 0L)) { first--; }
+    if (end < v.cols && (memory::load64(row + end * 16L) == 0L || memory::load64(last + end * 16L) == 0L)) { end++; }
+    cup(v, y, first);
+    for (int x = first; x < end; x++) {
+      long pos = row + x * 16L;
+      int cp = (int)memory::load64(pos);
+      if (cp == 0) { continue; }
+      int ink = (int)memory::load64(pos + 8L);
+      if (ink != style) { colorOut(v, ink); style = ink; }
+      // At a clipped right edge, do not let a wide glyph wrap to the next row.
+      scalarOut(v, x + 1 == v.cols && cellWidth(cp, x, 8) == 2 ? 32 : cp);
+    }
+    memory::move(last + first * 16L, row + first * 16L, (long)(end - first) * 16L);
+    changed = true;
   }
+  int y = clamp(v.cursorY, 0, v.rows - 1);
+  int x = clamp(v.cursorX, 0, v.cols - 1);
+  if (changed) { colorOut(v, 0); }
+  if (changed || y != v.sentY || x != v.sentX) { cup(v, y, x); }
+  sendOutput(v);
+  v.sentY = y; v.sentX = x;
+}
+
+deRfun notifyInput(Vim* v): boolean {
+  if (!v.alternateScreen) { return true; }
+  int next = v.mode == Insert || v.mode == Replace || v.mode == Prompt ? 1 : 0;
+  if (next == v.textInput) { return true; }
+  string mode = next == 1 ? "text" : "off";
+  if (obr::abi::writeText(1L, (char)27 + "]1337;TextInput=" + mode + (char)7) < 0L) { return false; }
+  v.textInput = next;
   return true;
 }
-deRfun writeStream(Vim* v): void {
-  v.output = 0;
-  byteOut(v, 12);
-  int active = 0;
-  for (int row = 0; row < v.rows; row++) {
-    if (row > 0) { byteOut(v, 10); }
-    long base = v.screen + row * v.cols * 128L;
-    int end = v.cols - 1;
-    while (end >= 0 && memory::load64(base + end * 128L) == 32L && !(row == v.cursorY && end == v.cursorX)) { end--; }
-    for (int col = 0; col <= end; col++) {
-      long at = base + col * 128L;
-      int c = (int)memory::load64(at);
-      if (c == 0) { continue; }
-      int style = (int)memory::load64(at + 64L);
-      if (row == v.cursorY && col == v.cursorX) {
-        style = 2;
-        if (c == 32) { c = 9608; }
-      }
-      if (style != active) { colorOut(v, style); active = style; }
-      scalarOut(v, c);
-    }
-    if (v.output > 240000 && !sendOutput(v)) { return; }
-  }
-  colorOut(v, 0);
-  sendOutput(v);
-}
-deRfun rgb24(long r, long g, long b): long { return r * 65536L + g * 256L + b; }
-deRfun gridAttr(int style, int width): long {
-  // 颜色逐通道组合，避免 PIE 把大整数立即数识别成需要重定位的位地址。
-  long fg = 229L * 65793L;
-  long bg = 0L;
-  if (style == 1) { fg = 145L * 65793L; }
-  if (style == 2) { fg = rgb24(255L,255L,255L); bg = rgb24(133L,0L,0L); }
-  if (style == 3) { fg = rgb24(152L,219L,153L); }
-  if (style == 4) { fg = 0L; bg = rgb24(242L,200L,121L); }
-  if (style == 5) { fg = rgb24(130L,186L,255L); }
-  if (style == 6) { fg = rgb24(221L,170L,255L); }
-  if (style == 7) { fg = rgb24(128L,218L,218L); }
-  if (style == 8) { fg = 0L; bg = 213L * 65793L; }
-  if (style == 9) { bg = rgb24(74L,40L,48L); }
-  if (style == 10) { bg = 38L * 65793L; }
-  long rgb = 65536L * 256L;
-  return fg + bg * rgb + width * rgb * rgb * 256L;
-}
-deRfun presentScreen(Vim* v): void {
-  if (!v.grid) { writeStream(v); return; }
-  static array[long] inks = new array[long](11);
-  if (inks[0] == 0L) {
-    for (int i = 0; i < length(inks); i++) { inks[i] = gridAttr(i, 1); }
-  }
-  for (int y = 0; y < v.rows; y++) {
-    long base = v.screen + y * v.cols * 128L;
-    long previous = v.shadow + y * v.cols * 128L;
-    if (memory::compare(previous, base, v.cols * 16L) == 0L) { continue; }
-    // 状态栏上的行列号往往只改一个数字。用整块比较收缩左右边界，
-    // 保留两端相邻格，覆盖双宽字符的两个单元。
-    int first = 0;
-    int end = v.cols;
-    while (first + 8 <= end && memory::compare(previous + first * 128L, base + first * 128L, 128L) == 0L) { first += 8; }
-    while (end - 8 >= first && memory::compare(previous + (end - 8) * 128L, base + (end - 8) * 128L, 128L) == 0L) { end -= 8; }
-    first = high(0, first - 1); end = low(v.cols, end + 1);
-    memory::move(previous + first * 128L, base + first * 128L, (end - first) * 16L);
-    for (int x = first; x < end; x++) {
-      long offset = x * 128L;
-      int cp = (int)memory::load64(base + offset);
-      int style = (int)memory::load64(base + offset + 64L);
-      long attr = cp > 0 && cp < 128 ? inks[style] : gridAttr(style, cp == 0 ? 0 : cellWidth(cp, x, 8));
-      memory::store64(attr, base + offset + 64L);
-    }
-    long result = obr::proc::gridWrite(v.home, y, first, end - first, base + first * 128L);
-    if (result != 0L || obr::proc::slot(v.home, 384L) != (long)(end - first)) {
-      int oldCols = v.cols;
-      int oldRows = v.rows;
-      if (syncScreen(v) && (oldCols != v.cols || oldRows != v.rows)) { return; }
-      memory::repeat(v.shadow, 255L, (long)v.rows * v.cols * 16L);
-      problem(v, "E437: Terminal row " + number(y) + " write failed (" + number((int)result) + ")");
-      v.failed = true;
-      return;
-    }
-  }
-  if (obr::proc::gridCursor(v.home, 1L, v.cursorY, v.cursorX) != 0L) {
-    v.frameNumber++;
-    memory::repeat(v.shadow, 255L, (long)v.rows * v.cols * 16L);
-  }
-}
+
 deRfun leaveScreen(Vim* v): void {
+  if (!v.alternateScreen && !v.raw) { return; }
+  long cols = 0L; long rows = 0L; long flags = 0L; long group = 0L;
+  if (obr::abi::terminal(0L, &cols, &rows, &flags, &group) != 0L || group != v.termGroup) {
+    v.detached = true; v.alternateScreen = false; v.raw = false; v.failed = true;
+    return;
+  }
   if (v.alternateScreen) {
-    if (obr::proc::gridScroll(v.home, 4L, 0L) != 0L) { v.failed = true; }
+    string esc = "" + (char)27;
+    if (obr::abi::writeText(1L, esc + "]1337;TextInput=off" + (char)7) < 0L) { v.failed = true; }
+    stopInput(v);
+    if (obr::abi::writeText(1L, esc + "[0m" + esc + "[?2004l" + esc + "[?7h" + esc + "[?25h" + esc + "[?1049l") < 0L) { v.failed = true; }
     v.alternateScreen = false;
-  } else if (!v.grid) { emitText(v.home, 1L, "" + (char)12); }
+  }
+  if (v.raw) {
+    if (obr::abi::setTerminal(0L, cols, rows, v.termFlags, group) != 0L) { v.failed = true; }
+    v.raw = false;
+  }
 }

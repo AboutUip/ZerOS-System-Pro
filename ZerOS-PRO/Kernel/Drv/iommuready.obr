@@ -7,15 +7,14 @@ import iommuen;
 import iommuready;
 
 /* STATUS 是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
-   偏移换成位距后加到公布的窗口位址上。使能口没返回 Ok 时不会走到这里。 */
-private deRfun iommureadyBit(long byteOffset): long {
+   偏移直接加到公布的窗口字节地址上。使能口没返回 Ok 时不会走到这里。 */
+private deRfun iommureadyAddress(long byteOffset): long {
   long base = (long)IommuidMmio::BarBase;
-  long step = (long)IommuidMmio::Octet;
-  return base + byteOffset * step;
+  return base + byteOffset;
 }
 
 private deRfun iommureadyLoad(long byteOffset): long {
-  volatile int* cell = (volatile int*)iommureadyBit(byteOffset);
+  volatile int* cell = (volatile int*)iommureadyAddress(byteOffset);
   long raw = (long)(*cell);
   return raw & (long)IommuidWord::Mask;
 }
@@ -23,9 +22,9 @@ private deRfun iommureadyLoad(long byteOffset): long {
 /* (1) 使能口返回 Closed 就关闭。不读 STATUS，调用方看到的字是 0。
    (2) 使能口返回 Rejected，或其它非 Ok，就交回这个结果。不读 STATUS，也不把它当成 Ready。
    (3) 只有 Ok 才读一次 STATUS。Ready 位是 1 才是 Ready，这一位是 0 就是 NotReady。 */
-deRfun iommureadyStatus(long baseBit, long* status): long {
+deRfun iommureadyStatus(long baseAddress, long* status): long {
   long ctrl = 0L;
-  long enabled = iommuenEnable(baseBit, &ctrl);
+  long enabled = iommuenEnable(baseAddress, &ctrl);
   if (enabled == (long)IommuenResult::Closed) {
     *status = 0L;
     return (long)IommureadyResult::Closed;

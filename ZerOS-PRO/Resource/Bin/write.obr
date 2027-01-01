@@ -1,57 +1,26 @@
-/* POSIX.1-2017 write。形式是 write user [terminal]。
-   入口是 deRfun main(array[string] args): int。下标 0 是程序名。
-   参数按 obr.env.args：一项一个参数，不把短旗标粘成一串，不认 --name=value。
-   值是下一项。单独一项 -- 之后都是操作数。第一个不是旗标的词也结束旗标。
-   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
-   不认识的旗标写 write: invalid option，然后 obr::exit::once(1)。
-   本系统只有控制台这一端。选定只向 /dev/con 追加写入。
-   第一个操作数必须是 root，或者是当前 euid 的十进制字符串。
-   第二个操作数若给出，必须是 console 或 /dev/con。
-   然后从描述符 0 读到结尾，把读到的八位组追加写入 /dev/con。不关闭描述符 0。
-   缺用户写 write: missing operand。未知用户写 write: unknown user。
-   终端名不对或多出来的操作数写 write: invalid terminal。
-   打不开 /dev/con 写 write: cannot open terminal。写失败写 write: write error。
-   还缺、库做不到，所以不假装：没有 utmp，不能按用户名找别人的终端。
-   obr.proc.session 的 tty 是节点号，不是路径。obr.term 不在这一组能补的旗标里。
-   所以没有 -n 之类的通知旗标，也没有按登录记录选终端。
-   标准输出只用于用法。正文不走 obr.sys.print，也不用 obr.sys.io。
-   退出只用 obr.proc.exit 的 once。 */
+/* write user [terminal] sends stdin to the caller's own PTY and session user.
+   The terminal operand selects by name; it is never opened as a path. */
 #VERSION 2
 #DYN
-import obr.proc.exit;
-import obr.proc.id;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
+import obr.abi.core;
 import obr.text.num;
-import obr.text.text;
+import userlib;
 
-deRfun writeErr(long home, string text): void {
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int count = total - at;
-    if (count > 512) {
-      count = 512;
-    }
-    string chunk = text.sub(at, count);
-    long wrote = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), chunk);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + count;
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  long home = obr::proc::home();
-  obr::print::flush(home);
-  obr::exit::once(code);
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
   return (int)code;
 }
 
 deRfun usage(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: write [-h] [--help] [--] user [terminal]\n");
+  obr::stdout::text("usage: write [-h] [--help] [--] user [terminal]\n");
   return stop(0L);
 }
 
@@ -66,52 +35,48 @@ deRfun isFlag(string word): long {
   return 1L;
 }
 
-/* 读进字节区再按同一块写出。一次最多 ioOctets 个八位组。描述符 0 不关闭。 */
-deRfun pour(long home, long fd, long outFd): long {
-  long offset = 0L;
-  long outAt = 0L;
-  long reading = 1L;
-  while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, obr::proc::ioOctets()) != 0L) {
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 0L) {
-      return 1L;
-    }
-    if (n == 0L) {
-      reading = 0L;
-    } else {
-      if (n > obr::proc::ioOctets()) {
-        n = obr::proc::ioOctets();
-      }
-      long pending = n;
-      while (pending > 0L) {
-        long chunk = pending;
-        if (chunk > obr::proc::ioOctets()) {
-          chunk = obr::proc::ioOctets();
-        }
-        if (obr::proc::writeFrom(home, outFd, outAt, obr::proc::bytes(home) + (n - pending) * 8L, chunk) != 0L) {
-          return 1L;
-        }
-        long wrote = obr::proc::slot(home, 320L);
-        if (wrote < 1L) {
-          return 1L;
-        }
-        if (wrote > chunk) {
-          wrote = chunk;
-        }
-        offset = offset + wrote;
-        outAt = outAt + wrote;
-        pending = pending - wrote;
-      }
-    }
+private deRfun sessionUser(long sid, long uid): boolean {
+  long total = 0L;
+  array[long, 7] fields;
+  if (obr::abi::accountingRecord(2L, -1L, &total, &fields[0]) != 0L) { return false; }
+  boolean found = false;
+  for (long i = 0L; i < total; i++) {
+    long observed = 0L;
+    if (obr::abi::accountingRecord(2L, i, &observed, &fields[0]) != 0L || observed != total) { return false; }
+    if (fields[3] != sid) { continue; }
+    if (fields[4] != 1L || fields[1] != uid) { return false; }
+    found = true;
   }
-  return 0L;
+  if (found) { return true; }
+
+  /* A provisioned terminal can start a shell directly, without a login record.
+     In that case require the live session leader to have the same real UID. */
+  long count = obr::abi::procCount();
+  for (long i = 0L; i < count; i++) {
+    long pid = 0L; long parent = 0L; long user = -1L;
+    long state = 0L; long core = 0L; long code = 0L;
+    if (obr::abi::procRead(i, &pid, &parent, &user, &state, &core, &code) != 0L) { return false; }
+    if (pid == sid) { return user == uid && (state == 1L || state == 3L); }
+  }
+  return false;
+}
+
+/* 读进字节区再按同一块写出。一次最多 ioOctets 个八位组。描述符 0 不关闭。 */
+deRfun pour(long fd, long outFd): long {
+  long cap = obr::stream::chunkOctets();
+  long buffer = obr::mem::alloc(cap);
+  if (buffer == 0L) { return 1L; }
+  defer obr::mem::free(buffer, cap);
+  while (true) {
+    long got = obr::stream::read(fd, buffer, cap);
+    if (got < 0L) { return 1L; }
+    if (got == 0L) { return 0L; }
+    if (obr::stream::writeAll(outFd, buffer, got) != got) { return 1L; }
+  }
+  return 1L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long options = 1L;
@@ -123,57 +88,57 @@ deRfun main(array[string] args): int {
     } else if (word == "-h" || word == "--help") {
       return usage();
     } else if (isFlag(word) == 1L) {
-      writeErr(home, "write: invalid option\n");
+      writeErr("write: invalid option\n");
       return stop(1L);
     } else {
       options = 0L;
     }
   }
   if (index >= count) {
-    writeErr(home, "write: missing operand\n");
+    writeErr("write: missing operand\n");
     return stop(1L);
   }
   string user = args[index];
   index = index + 1;
-  long okUser = 0L;
-  if (user == "root") {
-    okUser = 1L;
-  } else {
-    try {
-      long parsed = obr::num::parse(user);
-      if (parsed == obr::id::euid()) {
-        okUser = 1L;
-      }
-    } catch (fail missed) {
-      okUser = 0L;
-    }
-  }
-  if (okUser == 0L) {
-    writeErr(home, "write: unknown user\n");
+  string tty = "";
+  if (obr::abi::termPath(&tty) != 0L || length(tty) <= 9 || tty.sub(0, 9) != "/dev/pts/") {
+    writeErr("write: no controlling PTY\n");
     return stop(1L);
   }
-  if (index < count) {
-    if (index + 1 < count) {
-      writeErr(home, "write: invalid terminal\n");
+  if (index + 1 < count || (index < count && args[index] != tty && args[index] != tty.sub(5, length(tty) - 5))) {
+    writeErr("write: invalid terminal\n");
+    return stop(1L);
+  }
+  long uid = -1L; long gid = -1L; long effective = -1L; long effectiveGid = -1L;
+  long sid = obr::abi::getsid(0L);
+  if (sid <= 0L || obr::abi::credentials(&uid, &gid, &effective, &effectiveGid) != 0L
+      || uid < 0L || uid != effective || gid != effectiveGid || !sessionUser(sid, effective)) {
+    writeErr("write: current session is not authorized\n");
+    return stop(1L);
+  }
+  long recipient = -1L; long group = -1L; string home = ""; string shell = "";
+  long lookup = ubLookupName(user, &recipient, &group, &home, &shell);
+  if ((lookup == 0L && recipient != effective)
+      || (lookup != 0L && (lookup != -2L || user != obr::num::text(effective)))) {
+    writeErr("write: unknown user\n");
+    return stop(1L);
+  }
+  long fd = obr::stream::open("/dev/tty", 2L);
+  string opened = "";
+  if (fd < 0L || obr::abi::termPathAt(fd, &opened) != 0L || opened != tty) {
+    if (fd >= 0L) { obr::stream::close(fd); }
+    /* Login can inherit a writable slave without permission to reopen it. */
+    fd = 1L;
+    while (fd <= 2L && (obr::abi::termPathAt(fd, &opened) != 0L || opened != tty)) { fd++; }
+    if (fd == 3L) {
+      writeErr("write: cannot open terminal\n");
       return stop(1L);
     }
-    string term = args[index];
-    if (term != "console" && term != "/dev/con") {
-      writeErr(home, "write: invalid terminal\n");
-      return stop(1L);
-    }
   }
-  if (obr::text::put(obr::proc::path(home), "/dev/con") != 0L) {
-    writeErr(home, "write: cannot open terminal\n");
-    return stop(1L);
-  }
-  if (obr::proc::open(home, 3L) != 0L) {
-    writeErr(home, "write: cannot open terminal\n");
-    return stop(1L);
-  }
-  long conFd = obr::proc::slot(home, 192L);
-  if (pour(home, 0L, conFd) != 0L) {
-    writeErr(home, "write: write error\n");
+  long status = pour(0L, fd);
+  long closed = fd > 2L ? obr::stream::close(fd) : 0L;
+  if (status != 0L || closed != 0L) {
+    writeErr("write: write error\n");
     return stop(1L);
   }
   return stop(0L);

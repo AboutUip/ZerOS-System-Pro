@@ -1,237 +1,138 @@
-/* POSIX.1-2017 who 的选定子集。
-   入口是 deRfun main(array[string] args): int。下标 0 是程序名。
-   参数按 obr.env.args：一项一个参数，不把短旗标粘成 -abdH，不认 --name=value。
-   值是下一项。单独一项 -- 之后都是操作数。第一个不是旗标的词也结束旗标。
-   接受 -H -m -q -s -T -u，以及 -h 和 --help。
-   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
-   不认识的旗标写 who: invalid option，然后 obr::exit::once(1)。
-   无选项或 -m 时写一行：root、console，以及时钟给出的日期 YYYY-MM-DD HH:MM。
-   -T 在 root 后写空格和 +。-u 在行尾写空格和一个点。
-   -s 只写 name、line、time，压掉 -T 和 -u。
-   -q 只写用户名和人数：root，下一行 # users=1；按 POSIX 忽略其它选项。
-   -H 先写表头：NAME [S] LINE TIME [IDLE]。
-   am i 或 am I 是两个独立操作数，等价于 -m。
-   单独一个文件操作数写 who: file operand not supported。其它操作数写 who: invalid operand。
-   还缺、库做不到，所以不假装：-a -b -d -l -p -r -t。
-   obr.proc.session 能读用户号、终端节点号、状态字和开始毫秒，节点号不是路径，
-   状态字没有登录、启动、运行级这些名字。obr.fs、obr.text、obr.env、obr.stat
-   对不上 utmp。所以仍是这一条固定记录，不把会话表印成登录名单。
-   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+/* Show the authorized active login table. See Documents/Who.md. */
 #VERSION 2
 #DYN
+import obr.abi.core;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.status;
 import obr.text.num;
 import obr.text.text;
-import obr.time.clock;
+import userlib;
 
-deRfun writeErr(long home, string text): void {
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int count = total - at;
-    if (count > 512) {
-      count = 512;
-    }
-    string chunk = text.sub(at, count);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + count;
-  }
-}
-
-deRfun stop(long code): int {
-  long home = obr::proc::home();
-  obr::print::flush(home);
+private deRfun stop(long code): int {
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun usage(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: who [-H] [-m] [-q] [-s] [-T] [-u] [-h] [--help] [--] [am i]\n");
+private deRfun error(string text): int {
+  obr::abi::writeText(2L, "who: " + text + "\n");
+  return stop(1L);
+}
+
+private deRfun writeLine(string line): boolean {
+  // Account lookup replies are bounded by userlib's 768-byte packet.
+  array[long, 128] buffer;
+  long address = (long)&buffer[0];
+  long bytes = obr::text::encode(address, 1024L, line);
+  if (bytes <= 0L) { return false; }
+  for (long at = 0L; at < bytes;) {
+    long wrote = obr::abi::write(1L, address + at, bytes - at);
+    if (wrote <= 0L || wrote > bytes - at) { return false; }
+    at += wrote;
+  }
+  return true;
+}
+
+private deRfun usage(): int {
+  if (!writeLine("usage: who [-H] [-m] [-q] [-s] [-T] [-u] [-h] [--help] [--] [am i]\n")) { return error("write error"); }
   return stop(0L);
 }
 
-deRfun isFlag(string word): long {
-  int n = length(word);
-  if (n < 2) {
+private deRfun sessionError(long status): int {
+  if (status == (long)obr::status::Status::Denied) { return error("session table access denied"); }
+  if (status == (long)obr::status::Status::NotImplemented) { return error("active session table unavailable"); }
+  return error("cannot read active sessions");
+}
+
+private deRfun accountName(long uid, string* name): long {
+  long gid = 0L;
+  string home = "";
+  long status = ubLookupUid(uid, name, &gid, &home);
+  if (status == (long)obr::status::Status::Missing) {
+    *name = "uid:" + obr::num::text(uid);
     return 0L;
   }
-  if (word[0] != '-') {
-    return 0L;
+  if (status != 0L) { return status; }
+  string label = *name;
+  if (label == "") { return -5L; }
+  for (char c in label) {
+    int scalar = (int)c;
+    if (scalar <= 32 || (scalar >= 127 && scalar < 160)) { return -5L; }
   }
-  return 1L;
-}
-
-deRfun two(long value): string {
-  string raw = obr::num::text(value);
-  if (length(raw) < 2) {
-    return "0" + raw;
-  }
-  return raw;
-}
-
-deRfun four(long value): string {
-  string raw = obr::num::text(value);
-  while (length(raw) < 4) {
-    raw = "0" + raw;
-  }
-  return raw;
-}
-
-deRfun floorDiv(long n, long d): long {
-  long q = n / d;
-  if (n % d < 0L) {
-    q = q - 1L;
-  }
-  return q;
-}
-
-deRfun civilFromDays(long z, long* y, long* m, long* d): void {
-  z = z + 719468L;
-  long era = z / 146097L;
-  if (z < 0L) {
-    era = (z - 146096L) / 146097L;
-  }
-  long doe = z - era * 146097L;
-  long yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L;
-  long year = yoe + era * 400L;
-  long doy = doe - (365L * yoe + yoe / 4L - yoe / 100L);
-  long mp = (5L * doy + 2L) / 153L;
-  long day = doy - (153L * mp + 2L) / 5L + 1L;
-  long month = mp + 3L;
-  if (mp >= 10L) {
-    month = mp - 9L;
-  }
-  if (month <= 2L) {
-    year = year + 1L;
-  }
-  *y = year;
-  *m = month;
-  *d = day;
-}
-
-deRfun breakMillis(long ms, long* year, long* month, long* day, long* hour, long* minute): void {
-  long days = floorDiv(ms, 86400000L);
-  long tod = ms - days * 86400000L;
-  long seconds = tod / 1000L;
-  *hour = seconds / 3600L;
-  *minute = (seconds % 3600L) / 60L;
-  civilFromDays(days, year, month, day);
+  return 0L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
-  long options = 1L;
-  long flagM = 0L;
-  long flagT = 0L;
-  long flagU = 0L;
-  long flagS = 0L;
-  long flagQ = 0L;
-  long flagH = 0L;
-  while (index < count && options == 1L) {
+  boolean onlyCurrent = false; boolean writable = false; boolean idle = false;
+  boolean basic = false; boolean quick = false; boolean heading = false;
+  while (index < count) {
     string word = args[index];
-    if (word == "--") {
-      index = index + 1;
-      options = 0L;
-    } else if (word == "-h" || word == "--help") {
-      return usage();
-    } else if (word == "-m") {
-      flagM = 1L;
-      index = index + 1;
-    } else if (word == "-T") {
-      flagT = 1L;
-      index = index + 1;
-    } else if (word == "-u") {
-      flagU = 1L;
-      index = index + 1;
-    } else if (word == "-s") {
-      flagS = 1L;
-      index = index + 1;
-    } else if (word == "-q") {
-      flagQ = 1L;
-      index = index + 1;
-    } else if (word == "-H") {
-      flagH = 1L;
-      index = index + 1;
-    } else if (isFlag(word) == 1L) {
-      writeErr(home, "who: invalid option\n");
-      return stop(1L);
+    if (word == "--") { index++; break; }
+    if (word == "-h" || word == "--help") { return usage(); }
+    if (length(word) < 2 || word[0] != '-') { break; }
+    if (word == "-m") { onlyCurrent = true; }
+    else if (word == "-T") { writable = true; }
+    else if (word == "-u") { idle = true; }
+    else if (word == "-s") { basic = true; }
+    else if (word == "-q") { quick = true; }
+    else if (word == "-H") { heading = true; }
+    else { return error("invalid option"); }
+    index++;
+  }
+  int operands = count - index;
+  if (operands == 2 && args[index] == "am" && (args[index + 1] == "i" || args[index + 1] == "I")) {
+    onlyCurrent = true;
+  } else if (operands == 1) { return error("file operand not supported"); }
+  else if (operands > 0) { return error("invalid operand"); }
+  if (basic) { writable = false; idle = false; }
+
+  long total = 0L;
+  array[long, 7] fields;
+  long status = obr::abi::accountingRecord(2L, -1L, &total, &fields[0]);
+  if (status != 0L) { return sessionError(status); }
+
+  long ownSid = 0L;
+  if (total > 0L && onlyCurrent && !quick) {
+    string tty = "";
+    status = obr::abi::termPath(&tty);
+    if (status == (long)obr::status::Status::NoTerminal || status == (long)obr::status::Status::NotTerminal) {
+      total = 0L;
     } else {
-      options = 0L;
+      if (status != 0L || tty == "") { return error("cannot identify controlling terminal"); }
+      ownSid = obr::abi::getsid(0L);
+      if (ownSid <= 0L) { return error("cannot identify current session"); }
     }
   }
-  if (index < count) {
-    int operands = count - index;
-    if (operands == 2 && args[index] == "am" && (args[index + 1] == "i" || args[index + 1] == "I")) {
-      flagM = 1L;
-      index = index + 2;
-    } else if (operands == 1) {
-      writeErr(home, "who: file operand not supported\n");
-      return stop(1L);
-    } else {
-      writeErr(home, "who: invalid operand\n");
-      return stop(1L);
+
+  list[string] lines = new list[string]();
+  for (long i = 0L; i < total; i++) {
+    long observed = 0L;
+    status = obr::abi::accountingRecord(2L, i, &observed, &fields[0]);
+    if (status == (long)obr::status::Status::Missing || status == (long)obr::status::Status::Stale) {
+      return error("active session table changed; retry");
+    }
+    if (status != 0L) { return sessionError(status); }
+    if (observed != total) { return error("active session table changed; retry"); }
+    long uid = fields[1]; long tty = fields[2]; long sid = fields[3]; long start = fields[5];
+    if (fields[0] <= 0L || uid < 0L || tty < 0L || sid <= 0L || fields[4] != 1L || start < -1L || fields[6] != 0L) {
+      return error("invalid active session record");
+    }
+    if (ownSid > 0L && sid != ownSid) { continue; }
+    string name = "";
+    if (accountName(uid, &name) != 0L) { return error("cannot resolve account for uid " + obr::num::text(uid)); }
+    if (quick) { lines.push(name + "\n"); }
+    else {
+      string time = start < 0L ? "?" : "mono:" + obr::num::text(start) + "ms";
+      lines.push(name + (writable ? " ?" : "") + " tty-node:" + obr::num::text(tty)
+        + " " + time + (idle ? " ?\n" : "\n"));
     }
   }
-  if (index < count) {
-    writeErr(home, "who: invalid operand\n");
-    return stop(1L);
+  if (!quick && heading) {
+    string header = "NAME" + (writable ? " S" : "") + " LINE TIME" + (idle ? " IDLE\n" : "\n");
+    if (!writeLine(header)) { return error("write error"); }
   }
-  if (flagQ == 1L) {
-    obr::print::text(home, "root\n# users=1\n");
-    return stop(0L);
-  }
-  if (flagS == 1L) {
-    flagT = 0L;
-    flagU = 0L;
-  }
-  long ms = obr::clock::now();
-  long year = 0L;
-  long month = 0L;
-  long day = 0L;
-  long hour = 0L;
-  long minute = 0L;
-  breakMillis(ms, &year, &month, &day, &hour, &minute);
-  string line = "";
-  if (flagH == 1L) {
-    line = "NAME";
-    if (flagT == 1L) {
-      line = line + " S";
-    }
-    line = line + " LINE TIME";
-    if (flagU == 1L) {
-      line = line + " IDLE";
-    }
-    line = line + "\n";
-  }
-  line = line + "root";
-  if (flagT == 1L) {
-    line = line + " +";
-  }
-  line = line + " console ";
-  line = line + four(year);
-  line = line + "-";
-  line = line + two(month);
-  line = line + "-";
-  line = line + two(day);
-  line = line + " ";
-  line = line + two(hour);
-  line = line + ":";
-  line = line + two(minute);
-  if (flagU == 1L) {
-    line = line + " .";
-  }
-  line = line + "\n";
-  if (obr::print::text(home, line) != 0L) {
-    writeErr(home, "who: write error\n");
-    return stop(1L);
-  }
+  for (string line in lines) { if (!writeLine(line)) { return error("write error"); } }
+  if (quick && !writeLine("# users=" + obr::num::text((long)length(lines)) + "\n")) { return error("write error"); }
   return stop(0L);
 }

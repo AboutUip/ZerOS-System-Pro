@@ -17,10 +17,11 @@
    二进制 terminfo 库读不了，只认这份按行的文本。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.proc.proc;
-import obr.proc.exit;
 import obr.env.args;
 import obr.env.env;
 import obr.fs.file;
@@ -28,22 +29,12 @@ import obr.text.cut;
 import obr.text.num;
 import obr.text.text;
 
-deRfun err(long home, string text): void {
-  int count = length(text);
-  int index = 0;
-  long base = obr::proc::bytes(home);
-  while (index < count) {
-    obr::oct::put(base, (long)index, (long)text[index]);
-    index = index + 1;
-  }
-  if (count > 0) {
-    obr::proc::write(home, 2L, 0L, (long)count);
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun halt(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun halt(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
   return (int)code;
 }
 
@@ -223,31 +214,31 @@ deRfun loadTerm(string name, long* found): string {
 }
 
 /* 写出一项能力。0 成功，1 没有这项能力，2 条目或值坏了。 */
-deRfun showCap(long home, string body, string cap): long {
+deRfun showCap(string body, string cap): long {
   if (cap == "name") {
     string line = firstLine(body);
     string text = pieceAt(line, 0L);
     if (length(text) < 1) {
-      err(home, "tput: unknown capability: ");
-      err(home, cap);
-      err(home, "\n");
+      err("tput: unknown capability: ");
+      err(cap);
+      err("\n");
       return 1L;
     }
-    obr::print::text(home, text);
-    obr::print::text(home, "\n");
+    obr::stdout::text(text);
+    obr::stdout::text("\n");
     return 0L;
   }
   if (cap == "longname") {
     string line = firstLine(body);
     string text = pieceAt(line, 1L);
     if (length(text) < 1) {
-      err(home, "tput: unknown capability: ");
-      err(home, cap);
-      err(home, "\n");
+      err("tput: unknown capability: ");
+      err(cap);
+      err("\n");
       return 1L;
     }
-    obr::print::text(home, text);
-    obr::print::text(home, "\n");
+    obr::stdout::text(text);
+    obr::stdout::text("\n");
     return 0L;
   }
   string probe = cap;
@@ -271,69 +262,61 @@ deRfun showCap(long home, string body, string cap): long {
     value = findCap(body, "reset", &kind, &num);
   }
   if (kind < 0L) {
-    err(home, "tput: unknown capability: ");
-    err(home, cap);
-    err(home, "\n");
+    err("tput: unknown capability: ");
+    err(cap);
+    err("\n");
     return 1L;
   }
   if (special != 0L && kind != 2L) {
-    err(home, "tput: unknown capability: ");
-    err(home, cap);
-    err(home, "\n");
+    err("tput: unknown capability: ");
+    err(cap);
+    err("\n");
     return 1L;
   }
   if (kind == 0L) {
     return 0L;
   }
   if (kind == 1L) {
-    obr::print::text(home, obr::num::text(num));
-    obr::print::text(home, "\n");
+    obr::stdout::text(obr::num::text(num));
+    obr::stdout::text("\n");
     return 0L;
   }
   long bad = 0L;
   string made = decodeCap(value, &bad);
   if (bad != 0L) {
-    err(home, "tput: bad capability value\n");
+    err("tput: bad capability value\n");
     return 2L;
   }
-  obr::print::text(home, made);
+  obr::stdout::text(made);
   return 0L;
 }
 
-deRfun readStdin(long home): string {
-  string all = "";
-  long offset = 0L;
-  while (offset < 8192L) {
-    long ask = 8192L - offset;
-    if (ask > obr::proc::ioOctets()) {
-      ask = obr::proc::ioOctets();
+deRfun readStdin(): string {
+  long cap = 8192L;
+  long buffer = obr::mem::alloc(cap);
+  if (buffer == 0L) { return ""; }
+  defer obr::mem::free(buffer, cap);
+  long used = 0L;
+  while (true) {
+    if (used == cap) {
+      long extra = 0L;
+      if (obr::stream::read(0L, (long)&extra, 1L) != 0L) { return ""; }
+      break;
     }
-    if (obr::proc::read(home, 0L, offset, ask) != 0L) {
-      return "";
-    }
-    long count = obr::proc::slot(home, 320L);
-    if (count < 0L) {
-      return "";
-    }
-    if (count == 0L) {
-      return all;
-    }
-    if (count > ask) {
-      count = ask;
-    }
-    long ok = 0L;
-    string part = obr::text::decode(obr::proc::bytes(home), count, &ok);
-    if (ok == 0L) {
-      return "";
-    }
-    all = all + part;
-    offset = offset + count;
+    long room = cap - used;
+    if (room > obr::stream::chunkOctets()) { room = obr::stream::chunkOctets(); }
+    long got = obr::stream::read(0L, buffer + used, room);
+    if (got < 0L) { return ""; }
+    if (got == 0L) { break; }
+    used = used + got;
   }
-  return all;
+  long valid = 0L;
+  string value = obr::text::decode(buffer, used, &valid);
+  if (valid != 1L) { return ""; }
+  return value;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long ended = 0L;
@@ -346,38 +329,38 @@ deRfun main(array[string] args): int {
     try {
       item = obr::args::at(args, (long)index)?;
     } catch (fail missed) {
-      err(home, "tput: invalid option\n");
-      return halt(home, 1L);
+      err("tput: invalid option\n");
+      return halt(1L);
     }
     if (item == "--") {
       ended = 1L;
     } else if (length(item) >= 2 && item[0] == '-') {
       if (item == "-h" || item == "--help") {
-        obr::print::text(home, usage());
-        return halt(home, 0L);
+        obr::stdout::text(usage());
+        return halt(0L);
       }
       if (item == "-S") {
         fromStdin = 1L;
       } else if (item == "-T" || item == "--term") {
         index = index + 1;
         if (index >= count) {
-          err(home, "tput: invalid terminal name\n");
-          return halt(home, 2L);
+          err("tput: invalid terminal name\n");
+          return halt(2L);
         }
         try {
           term = obr::args::at(args, (long)index)?;
         } catch (fail missed) {
-          err(home, "tput: invalid terminal name\n");
-          return halt(home, 2L);
+          err("tput: invalid terminal name\n");
+          return halt(2L);
         }
         int termCount = length(term);
         if (termCount < 1 || termCount > 256) {
-          err(home, "tput: invalid terminal name\n");
-          return halt(home, 2L);
+          err("tput: invalid terminal name\n");
+          return halt(2L);
         }
       } else {
-        err(home, "tput: invalid option\n");
-        return halt(home, 1L);
+        err("tput: invalid option\n");
+        return halt(1L);
       }
     } else {
       ended = 1L;
@@ -390,23 +373,23 @@ deRfun main(array[string] args): int {
     try {
       cap = obr::args::at(args, (long)index)?;
     } catch (fail missed) {
-      err(home, "tput: missing operand\n");
-      return halt(home, 2L);
+      err("tput: missing operand\n");
+      return halt(2L);
     }
     haveCap = 1L;
     index = index + 1;
   }
   if (index < count) {
-    err(home, "tput: too many operands\n");
-    return halt(home, 2L);
+    err("tput: too many operands\n");
+    return halt(2L);
   }
   if (fromStdin == 0L && haveCap == 0L) {
-    err(home, "tput: missing operand\n");
-    return halt(home, 2L);
+    err("tput: missing operand\n");
+    return halt(2L);
   }
   if (fromStdin == 1L && haveCap == 1L) {
-    err(home, "tput: too many operands\n");
-    return halt(home, 2L);
+    err("tput: too many operands\n");
+    return halt(2L);
   }
   if (length(term) < 1) {
     try {
@@ -421,13 +404,13 @@ deRfun main(array[string] args): int {
   long found = 0L;
   string body = loadTerm(term, &found);
   if (found == 0L) {
-    err(home, "tput: unknown terminal: ");
-    err(home, term);
-    err(home, "\n");
-    return halt(home, 2L);
+    err("tput: unknown terminal: ");
+    err(term);
+    err("\n");
+    return halt(2L);
   }
   if (fromStdin == 1L) {
-    string all = readStdin(home);
+    string all = readStdin();
     try {
       array[string] lines = obr::cut::parts(all, "\n")?;
       int lineCount = length(lines);
@@ -435,19 +418,19 @@ deRfun main(array[string] args): int {
       while (line < lineCount) {
         string one = lines[line];
         if (length(one) > 0) {
-          long status = showCap(home, body, one);
+          long status = showCap(body, one);
           if (status != 0L) {
-            return halt(home, status);
+            return halt(status);
           }
         }
         line = line + 1;
       }
     } catch (fail missed) {
-      err(home, "tput: missing operand\n");
-      return halt(home, 2L);
+      err("tput: missing operand\n");
+      return halt(2L);
     }
-    return halt(home, 0L);
+    return halt(0L);
   }
-  long status = showCap(home, body, cap);
-  return halt(home, status);
+  long status = showCap(body, cap);
+  return halt(status);
 }

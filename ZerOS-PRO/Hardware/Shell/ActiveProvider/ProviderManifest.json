@@ -1,5 +1,0 @@
-{
-  "Schema": "ZVHP2-ActiveProvider-Manifest",
-  "EntryModule": "Provider.ts",
-  "ExportName": "ActiveShellProvider"
-}

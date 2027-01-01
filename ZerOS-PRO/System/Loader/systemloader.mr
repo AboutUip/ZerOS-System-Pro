@@ -1,0 +1,2 @@
+/* The target must already own the destination window; bytes are in the kernel image stage. */
+deRfun systemInstallStaged(long core, long home, long bytes): long;

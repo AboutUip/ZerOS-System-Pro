@@ -14,11 +14,11 @@ struct Mm {
   long asid;
   long users;
   long count;
-  long brk;
+  long brk;       /* Frozen Mm layout only; no break allocator or physical reservation. */
   long startCode;
   long endCode;
   long startStack;
-  long startBrk;
+  long startBrk;  /* Retained for the same structure-offset contract. */
   long argStart;
   long envStart;
   long rss;
@@ -35,7 +35,6 @@ deRfun vmAllocRun(long count): long;
 deRfun vmFreeRun(long start, long count): long;
 deRfun vmMap(long length): long;
 deRfun vmUnmap(long address, long length): long;
-deRfun vmBrk(long requested): long;
 /* 用户页不在位：1。已映射或本次能解析：0。不访问该页。 */
 deRfun handleMmFault(long address): long;
 deRfun handle_mm_fault(long address): long;

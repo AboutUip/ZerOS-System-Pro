@@ -193,10 +193,18 @@ export namespace ZerOS {
 
       function sessionTimeoutFor(text: string): number {
         const lower = text.trim().toLowerCase();
-        if (lower === "radio" || lower === "radio:scan") {
+        if (lower === "radio" || lower === "radio:scan" || lower === "radio:data") {
           return Math.max(ServiceTimeoutMs, RadioTimeoutMs);
         }
         return ServiceTimeoutMs;
+      }
+
+      export function createChannelSession(text: string, rxQueues: bigint, txQueues: bigint): SessionRoot.Hardware.Nic.NicWireSession {
+        generation += 1n;
+        return new SessionRoot.Hardware.Nic.NicWireSession(sessionUrlFor(text), {
+          endpoint: 1n, generation, frameBytes: ZNC2FrameBytes,
+          batchBytes: ZNC2BatchBytes, packets: ZNC2Packets, rxQueues, txQueues,
+        }, { timeoutMs: sessionTimeoutFor(text) });
       }
 
       async function ensureSession(): Promise<SessionRoot.Hardware.Nic.NicWireSession> {
@@ -207,16 +215,7 @@ export namespace ZerOS {
         if (session !== null) {
           closeSession();
         }
-        generation += 1n;
-        const next = new SessionRoot.Hardware.Nic.NicWireSession(url, {
-          endpoint: 1n,
-          generation,
-          frameBytes: ZNC2FrameBytes,
-          batchBytes: ZNC2BatchBytes,
-          packets: ZNC2Packets,
-          rxQueues: ZNC2Queues,
-          txQueues: ZNC2Queues,
-        }, { timeoutMs: sessionTimeoutFor(wireText) });
+        const next = createChannelSession(wireText, ZNC2Queues, ZNC2Queues);
         try {
           await next.open();
         } catch (error: unknown) {

@@ -2,16 +2,24 @@
    路径比较在 Path.obr，权限判断在 Perm.obr，填完后的自检在 Init.obr。
    扫描上界只升不降，删除留空洞。本文件持有 NodeEnt，其它文件不直接碰表。 */
 import vfs;
+import proc;
 import console;
 import machine;
 import Share;
 import memory;
 import security;
 import fsmeta;
+import clk;
+import obr.text.text;
 
 const long VfsInitialSlots = 320L;
+const long VfsInstalledEnd = 306L;
+const long VfsBinDirectory = 1L;
+const long VfsAppDirectory = 294L;
 
 class NodeEnt {
+  long objectId;
+  long modified;
   long kind;
   long size;
   long mode;
@@ -117,8 +125,7 @@ deRfun vfsSystem(long node): long {
   return table[node].system;
 }
 
-/* 查找上界，开区间。mode 0 读，1 只抬高，2 赋值。
-   静态表填完后收到 289；动态节点只把上界抬过自己。删除留空洞，不把上界降回去。 */
+/* The initial index rebuild must include every installed policy node. */
 deRfun vfsScanEnd(long mode, long value): long {
   static var[long] end = 0L;
   if (value < 0L) {
@@ -129,7 +136,7 @@ deRfun vfsScanEnd(long mode, long value): long {
       end = value;
     }
   } else if (mode == 2L) {
-    end = value;
+    end = value < VfsInstalledEnd ? VfsInstalledEnd : value;
   }
   return end;
 }
@@ -185,7 +192,7 @@ deRfun vfsData(long node): string {
 }
 
 /* 可写文件的全局数据池；静态 initramfs 节点仍用 string data。
-   池从 634000000 位起，向后留 4 MiB；635000000 原来的 /dev/zero 已移到 700000000。 */
+   池从字节地址 79250000 起，向后留 4 MiB；/dev/zero 暂存区位于 87500000。 */
 deRfun vfsPoolCapOctets(): long {
   return 4194304L;
 }
@@ -204,8 +211,8 @@ deRfun vfsPoolNext(long mode, long value): long {
 }
 
 /* 可写文件的八位组正文。下标是池内偏移，相邻八位组隔 8 位。池数组不再逐个搬。 */
-deRfun vfsBodyBits(long offset): long {
-  return 634000000L + offset * 8L;
+deRfun vfsBodyBytes(long offset): long {
+  return 79250000L + offset;
 }
 
 /* 从数据池划一段连续八位组；返回池内偏移。64 位对齐，空间不足回 -28。 */
@@ -246,7 +253,7 @@ deRfun vfsPackName(long node): void {
   } else {
     table[node].baseName = "";
   }
-  table[node].nameOctets = count;
+  table[node].nameOctets = obr::text::span(table[node].baseName);
 }
 
 deRfun vfsNameCount(long node): long {
@@ -266,11 +273,7 @@ deRfun vfsCopyName(long node, long dest): long {
   long count = vfsNameCount(node);
   if (count > 0L) {
     string baseName = table[node].baseName;
-    long index = 0L;
-    while (index < count) {
-      memory::storeOctet((long)baseName[index], dest + index * 8L);
-      index = index + 1L;
-    }
+    if (obr::text::encode(dest, count, baseName) != count) { return -22L; }
   }
   return count;
 }
@@ -371,9 +374,6 @@ deRfun vfsParents(): void {
   vfsRemember(275L, 8L);
   vfsRemember(276L, 5L);
   vfsRemember(277L, 5L);
-  vfsRemember(278L, 1L);
-  vfsRemember(279L, 1L);
-  vfsRemember(280L, 1L);
   vfsRemember(281L, 5L);
   vfsRemember(282L, 5L);
   vfsRemember(283L, 1L);
@@ -385,8 +385,41 @@ deRfun vfsParents(): void {
   vfsRemember(289L, 0L);
   vfsRemember(290L, 289L);
   vfsRemember(291L, 289L);
-  vfsRemember(292L, 1L);
   vfsRemember(293L, 5L);
+  vfsRemember(VfsAppDirectory, 0L);
+}
+
+/* Install metadata, not a substitute executable. Only loader-verified NAS
+   objects can use these capabilities. Names are directory entries; runtime
+   admission consumes the resolved node, never a basename or argv. */
+deRfun vfsInstallProgram(array[NodeEnt] table, long index, long parent, string name, long bit): void {
+  NodeEnt node = table[index];
+  node.kind = 2L;
+  node.system = 1L;
+  node.parentNode = parent;
+  node.path = table[parent].path + "/" + name;
+  node.mode = 365L;
+  node.ownerUid = 0L;
+  node.ownerGid = 0L;
+  node.fileCaps = 1L << bit;
+}
+
+deRfun vfsInstallPrograms(array[NodeEnt] table): void {
+  vfsInstallProgram(table, 278L, VfsBinDirectory, "login", CapAuth);
+  vfsInstallProgram(table, 279L, VfsBinDirectory, "su", CapAuth);
+  vfsInstallProgram(table, 280L, VfsBinDirectory, "passwd", CapFsEtc);
+  vfsInstallProgram(table, 292L, VfsBinDirectory, "sudo", CapAuth);
+  vfsInstallProgram(table, 295L, VfsBinDirectory, "ping", CapDevNic);
+  vfsInstallProgram(table, 296L, VfsBinDirectory, "arp", CapDevNic);
+  vfsInstallProgram(table, 297L, VfsBinDirectory, "ip", CapDevNic);
+  vfsInstallProgram(table, 298L, VfsBinDirectory, "wget", CapDevNic);
+  vfsInstallProgram(table, 299L, VfsBinDirectory, "nc", CapDevNic);
+  vfsInstallProgram(table, 300L, VfsBinDirectory, "curl", CapDevNic);
+  vfsInstallProgram(table, 301L, VfsAppDirectory, "pi", CapDevNic);
+  vfsInstallProgram(table, 302L, VfsAppDirectory, "nic", CapDevNic);
+  vfsInstallProgram(table, 303L, VfsAppDirectory, "netecho", CapDevNic);
+  vfsInstallProgram(table, 304L, VfsAppDirectory, "gpucompute", CapDevGpu);
+  vfsInstallProgram(table, 305L, VfsAppDirectory, "gpudraw", CapDevGpu);
 }
 
 deRfun vfsWire(): void {
@@ -404,6 +437,7 @@ deRfun vfsWire(): void {
     index = index + 1L;
   }
   vfsParents();
+  vfsInstallPrograms(table);
   index = 0L;
   while (index < vfsCapacity()) {
     if (table[index].kind != 0L && table[index].kind != 5L) {
@@ -453,7 +487,7 @@ deRfun vfsReadUser(long node, long offset, long address, long count): long {
       got = remaining;
     }
     if (got > 0L) {
-      memory::move(address * 8L, vfsBodyBits(table[node].poolOffset + offset), got);
+      memory::move(address, vfsBodyBytes(table[node].poolOffset + offset), got);
     }
     return got;
   }
@@ -466,7 +500,7 @@ deRfun vfsReadUser(long node, long offset, long address, long count): long {
       got = bulkRemaining;
     }
     if (got > 0L) {
-      long moved = memory::move(address * 8L, vfsBodyBits(table[node].bulkOffset + offset), got);
+      long moved = memory::move(address, vfsBodyBytes(table[node].bulkOffset + offset), got);
       if (moved != got) {
         return moved < 0L ? moved : -5L;
       }
@@ -491,11 +525,11 @@ deRfun vfsReadUser(long node, long offset, long address, long count): long {
     if (word >= 2147483648L) {
       word = word - 4294967296L;
     }
-    memory::store32(word, address * 8L + index * 8L);
+    memory::store32(word, address + index);
     index = index + 4L;
   }
   while (index < got) {
-    memory::storeOctet(((long)data[offset + index]) & 255L, address * 8L + index * 8L);
+    memory::storeOctet(((long)data[offset + index]) & 255L, address + index);
     index = index + 1L;
   }
   return got;
@@ -534,11 +568,11 @@ deRfun vfsMakeWritable(long node): long {
     if (word >= 2147483648L) {
       word = word - 4294967296L;
     }
-    memory::store32(word, vfsBodyBits(offset + index));
+    memory::store32(word, vfsBodyBytes(offset + index));
     index = index + 4L;
   }
   while (index < size) {
-    memory::storeOctet(((long)data[index]) & 255L, vfsBodyBits(offset + index));
+    memory::storeOctet(((long)data[index]) & 255L, vfsBodyBytes(offset + index));
     index = index + 1L;
   }
   table[node].writable = 1L;
@@ -577,10 +611,57 @@ deRfun vfsEnsureCapacity(long node, long need): long {
   }
   vfsPoolNext(1L, offset + cap);
   if (table[node].capacity > 0L) {
-    memory::move(vfsBodyBits(offset), vfsBodyBits(table[node].poolOffset), table[node].capacity);
+    memory::move(vfsBodyBytes(offset), vfsBodyBytes(table[node].poolOffset), table[node].capacity);
   }
   table[node].poolOffset = offset;
   table[node].capacity = cap;
+  return 0L;
+}
+
+deRfun vfsObject(long node): long {
+  static var[long] next = 0x4000000000000000L;
+  if (node < 0L || node >= vfsCapacity() || vfsKind(node) == 0L) { return -9L; }
+  NodeEnt item = vfsSlots()[node];
+  if (item.objectId == 0L) {
+    if (next == 0x7FFFFFFFFFFFFFFFL) { return -75L; }
+    item.objectId = next;
+    next++;
+  }
+  return item.objectId;
+}
+
+deRfun vfsModified(long node): long { return vfsSlots()[node].modified; }
+deRfun vfsTouch(NodeEnt item): void {
+  long now = 0L;
+  if (clkRealtime(&now) == 0L) { item.modified = now; }
+}
+
+/* Caller has checked ownership, capabilities and path policy. */
+deRfun vfsSetMetadata(long node, long mode, long uid, long gid, long modified): long {
+  if (node < 0L || node >= vfsCapacity() || mode < 0L || mode > 4095L || uid < 0L || gid < 0L) { return -22L; }
+  NodeEnt item = vfsSlots()[node];
+  if (item.kind != 1L && item.kind != 2L) { return -22L; }
+  item.mode = mode;
+  item.ownerUid = uid;
+  item.ownerGid = gid;
+  item.modified = modified;
+  fsEventString(item.path, 4L);
+  return 0L;
+}
+
+deRfun vfsResize(long node, long size): long {
+  if (node < 0L || node >= vfsCapacity() || vfsKind(node) != 2L || size < 0L) { return -22L; }
+  if (size > vfsPoolCapOctets()) { return -28L; }
+  NodeEnt item = vfsSlots()[node];
+  if (size == item.size) { return 0L; }
+  long result = vfsMakeWritable(node);
+  if (result != 0L) { return result; }
+  result = vfsEnsureCapacity(node, size);
+  if (result != 0L) { return result; }
+  if (size > item.size) { memory::repeat(vfsBodyBytes(item.poolOffset + item.size), 0L, size - item.size); }
+  item.size = size;
+  vfsTouch(item);
+  fsEventString(item.path, 3L);
   return 0L;
 }
 
@@ -603,7 +684,11 @@ deRfun vfsWriteUser(long node, long offset, long address, long count): long {
     return -28L;
   }
   if (count > 0L) {
-    memory::move(vfsBodyBits(table[node].poolOffset + offset), address * 8L, count);
+    if (offset > table[node].size) {
+      memory::repeat(vfsBodyBytes(table[node].poolOffset + table[node].size), 0L, offset - table[node].size);
+    }
+    memory::move(vfsBodyBytes(table[node].poolOffset + offset), address, count);
+    vfsTouch(table[node]);
   }
   if (offset + count > table[node].size) {
     table[node].size = offset + count;
@@ -624,6 +709,7 @@ deRfun vfsTruncate(long node): long {
     }
   }
   table[node].size = 0L;
+  vfsTouch(table[node]);
   fsEventString(table[node].path, 3L);
   return 0L;
 }
@@ -659,11 +745,11 @@ deRfun vfsCreateNode(long cwd, long address, long kind, long mode, long uid, lon
   array[NodeEnt] table = vfsSlots();
   long parent = cwd;
   long start = 0L;
-  if (memory::loadOctet(address * 8L) == 47L) {
+  if (memory::loadOctet(address) == 47L) {
     long index = 0L;
     long lastSlash = 0L;
     while (index < VfsPathMax) {
-      long ch = memory::loadOctet(address * 8L + index * 8L);
+      long ch = memory::loadOctet(address + index);
       if (ch == 0L) {
         break;
       }
@@ -672,7 +758,7 @@ deRfun vfsCreateNode(long cwd, long address, long kind, long mode, long uid, lon
       }
       index = index + 1L;
     }
-    if (index >= VfsPathMax) {
+    if (memory::loadOctet(address + index) != 0L) {
       return -36L;
     }
     start = lastSlash + 1L;
@@ -691,7 +777,7 @@ deRfun vfsCreateNode(long cwd, long address, long kind, long mode, long uid, lon
   }
   long nameLen = 0L;
   while (1) {
-    long ch = memory::loadOctet(address * 8L + (start + nameLen) * 8L);
+    long ch = memory::loadOctet(address + start + nameLen);
     if (ch == 0L) {
       break;
     }
@@ -706,6 +792,9 @@ deRfun vfsCreateNode(long cwd, long address, long kind, long mode, long uid, lon
   if (nameLen < 1L) {
     return -22L;
   }
+  long parentBytes = obr::text::span(table[parent].path);
+  long separator = parentBytes > 1L ? 1L : 0L;
+  if (nameLen > VfsPathMax - parentBytes - separator) { return -36L; }
   if (vfsPermit(parent, uid, gid, caps, 2L) != 0L) {
     return -13L;
   }
@@ -733,7 +822,7 @@ deRfun vfsCreateNode(long cwd, long address, long kind, long mode, long uid, lon
     }
     vfsPoolNext(1L, offset + 4096L);
   }
-  string path = vfsMakePath(parent, address * 8L + start * 8L, nameLen);
+  string path = vfsMakePath(parent, address + start, nameLen);
   if ((long)length(path) == 0L) {
     return -12L;
   }
@@ -753,6 +842,9 @@ deRfun vfsCreateNode(long cwd, long address, long kind, long mode, long uid, lon
     parentContext = securityPathContext(table[parent].path);
   }
   table[node].kind = kind;
+  table[node].objectId = 0L;
+  table[node].modified = 0L;
+  vfsTouch(table[node]);
   table[node].size = 0L;
   table[node].data = "";
   table[node].baseName = "";
@@ -820,6 +912,42 @@ deRfun vfsUnlinkUser(long cwd, long address, long uid, long caps): long {
       && uid != table[parent].ownerUid && uid != table[node].ownerUid) {
     return -1L;
   }
+  return vfsRetireNode(node);
+}
+
+/* No external calls between object verification and unlink. vfsCreateNode
+   assigns a fresh object id on slot reuse, so an old OFD remains stale. */
+deRfun vfsRemoveChecked(long pid, long counted, long flags, long expected, long modified): long {
+  long node = vfsLookupUser(counted + 8L);
+  if (node < 0L) { return -2L; }
+  if (node == 0L) { return -16L; }
+  long kind = vfsKind(node);
+  if (vfsSystem(node) != 0L || (kind != 1L && kind != 2L)) { return -1L; }
+  long uid = procEuid(pid); long caps = procCapsEffective(pid);
+  long parent = vfsParentNode(node);
+  long allowed = vfsRenameSearch(parent, uid, caps, pid);
+  if (allowed != 0L) { return allowed; }
+  allowed = vfsRenamePermit(parent, uid, caps, pid, 3L);
+  if (allowed != 0L) { return allowed; }
+  allowed = vfsRenameSticky(parent, node, uid, caps);
+  if (allowed != 0L) { return allowed; }
+  if (vfsProtect(node) != 0L && procCap(pid, SecurityCap) != 1L) { return -1L; }
+  if (securityPermitText(vfsContext(node), uid, procEgid(pid), caps, 2L) != 0L) { return -1L; }
+  if (kind == 1L && (long)(flags & 3L) != 2L) { return -21L; }
+  if (kind == 2L && (long)(flags & 3L) != 1L) { return -20L; }
+  if ((long)(flags & 4L) != 0L) {
+    long object = vfsObject(node);
+    if (object < 0L) { return object; }
+    if (object != expected) { return -116L; }
+  }
+  if ((long)(flags & 8L) != 0L && vfsModified(node) != modified) { return -116L; }
+  if (kind == 1L && vfsChildAt(node, 0L) >= 0L) { return -39L; }
+  if (kind == 1L && node == procCwd(pid)) { return -16L; }
+  return vfsRetireNode(node);
+}
+
+private deRfun vfsRetireNode(long node): long {
+  array[NodeEnt] table = vfsSlots();
   string removedPath = table[node].path;
   vfsDetachChild(node);
   vfsIndexRemove(node);
@@ -889,8 +1017,8 @@ deRfun vfsRenameCounted(long oldCounted, long newCounted, long uid, long caps, l
   long node = vfsLookup(oldPath);
   if (node < 0L) { return -2L; }
   array[NodeEnt] table = vfsSlots();
-  long oldNeedDir = memory::load64(oldCounted - 64L);
-  long newNeedDir = memory::load64(newCounted - 64L);
+  long oldNeedDir = memory::load64(oldCounted - 8L);
+  long newNeedDir = memory::load64(newCounted - 8L);
   if (oldNeedDir == 1L && table[node].kind != 1L) { return -20L; }
   if (newNeedDir == 1L && table[node].kind != 1L) { return -20L; }
   if (oldPath == newPath) { return 0L; }
@@ -952,7 +1080,7 @@ deRfun vfsRenameCounted(long oldCounted, long newCounted, long uid, long caps, l
     if (table[index].kind != 0L && vfsRenameUnder(from, oldPath) == 1L) {
       string suffix = from.sub((long)length(oldPath), (long)length(from) - (long)length(oldPath));
       string moved = newPath + suffix;
-      if ((long)length(moved) > VfsPathMax) { return -36L; }
+      if (obr::text::span(moved) > VfsPathMax) { return -36L; }
       long cut = (long)length(moved);
       while (cut > 0L && (long)moved[cut - 1L] != 47L) { cut = cut - 1L; }
       nodes[used] = index;
@@ -982,7 +1110,7 @@ deRfun vfsRenameCounted(long oldCounted, long newCounted, long uid, long caps, l
     long current = nodes[at];
     table[current].path = paths[at];
     table[current].baseName = names[at];
-    table[current].nameOctets = (long)length(names[at]);
+    table[current].nameOctets = obr::text::span(names[at]);
     at = at + 1L;
   }
   vfsAttachChild(newParent, node);
@@ -994,13 +1122,13 @@ deRfun vfsRenameCounted(long oldCounted, long newCounted, long uid, long caps, l
 }
 
 deRfun vfsRenameUser(long cwd, long oldAddress, long newAddress, long uid, long caps): long {
-  const long oldBits = 644300032L;
-  const long newBits = 644365760L;
-  long normalized = vfsNormalizeUser(cwd, oldAddress, oldBits);
+  const long oldBytes = 80537504L;
+  const long newBytes = 80545720L;
+  long normalized = vfsNormalizeUser(cwd, oldAddress, oldBytes);
   if (normalized < 0L) { return normalized; }
-  normalized = vfsNormalizeUser(cwd, newAddress, newBits);
+  normalized = vfsNormalizeUser(cwd, newAddress, newBytes);
   if (normalized < 0L) { return normalized; }
-  return vfsRenameCounted(oldBits, newBits, uid, caps, 0L);
+  return vfsRenameCounted(oldBytes, newBytes, uid, caps, 0L);
 }
 
 /* 别的文件看不见 NodeEnt。这些入口只搬字段，判断仍留在调用方。 */
@@ -1116,7 +1244,7 @@ deRfun vfsNlink(long node): long {
 deRfun vfsContextInit(): void {
   array[NodeEnt] table = vfsSlots();
   long index = 0L;
-  while (index < 294L) {
+  while (index < VfsInstalledEnd) {
     if (table[index].kind != 0L) {
       string path = table[index].path;
       string ctx = securityPathContext(path);
@@ -1138,16 +1266,17 @@ deRfun vfsContextInit(): void {
 deRfun vfsPackStatic(): void {
   array[NodeEnt] table = vfsSlots();
   long index = 0L;
-  while (index < 294L) {
+  while (index < VfsInstalledEnd) {
     if (table[index].kind == 2L && table[index].writable == 0L) {
       string data = table[index].data;
       long size = (long)length(data);
+      table[index].size = size;
       if (size > 0L) {
         long offset = vfsPoolClaim(size);
         if (offset >= 0L) {
           long at = 0L;
           while (at < size) {
-            memory::storeOctet(((long)data[at]) & 255L, vfsBodyBits(offset + at));
+            memory::storeOctet(((long)data[at]) & 255L, vfsBodyBytes(offset + at));
             at = at + 1L;
           }
           table[index].bulkOffset = offset;
@@ -1176,12 +1305,12 @@ deRfun vfsInitFill(): long {
   table[2].data = "echo\n";
   table[2].mode = 493L;
   table[3].kind = 2L;
-  table[3].size = 5L;
+  table[3].size = 4L;
   table[3].path = "/bin/cat";
   table[3].data = "cat\n";
   table[3].mode = 493L;
   table[4].kind = 2L;
-  table[4].size = 4L;
+  table[4].size = 3L;
   table[4].path = "/bin/ls";
   table[4].data = "ls\n";
   table[4].mode = 493L;
@@ -1295,7 +1424,7 @@ deRfun vfsInitFill(): long {
   while (shadowIndex < (long)length(shadowInit)) {
     long octet = (long)shadowInit[shadowIndex];
     shadowPool[8192L + shadowIndex] = octet;
-    memory::storeOctet(octet, vfsBodyBits(8192L + shadowIndex));
+    memory::storeOctet(octet, vfsBodyBytes(8192L + shadowIndex));
     shadowIndex = shadowIndex + 1L;
   }
   string groupText = "root:x:0:root\nguest:x:1000:guest\n";
@@ -1305,25 +1434,6 @@ deRfun vfsInitFill(): long {
   table[277].data = groupText;
   table[277].mode = 420L;
   table[277].protect = 2L;
-  /* 三个文件 cap 二进制：CAP_AUTH(40) | CAP_FS_ETC(35)。 */
-  table[278].kind = 2L;
-  table[278].size = 6L;
-  table[278].path = "/bin/login";
-  table[278].data = "login\n";
-  table[278].mode = 365L;
-  table[278].fileCaps = 1L << 40L;
-  table[279].kind = 2L;
-  table[279].size = 3L;
-  table[279].path = "/bin/su";
-  table[279].data = "su\n";
-  table[279].mode = 365L;
-  table[279].fileCaps = 1L << 40L;
-  table[280].kind = 2L;
-  table[280].size = 7L;
-  table[280].path = "/bin/passwd";
-  table[280].data = "passwd\n";
-  table[280].mode = 365L;
-  table[280].fileCaps = 1L << 35L;
   /* 认证测试记录：user/password、PBKDF2 i=1；不是可登录生产账户。 */
   table[281].kind = 2L;
   table[281].path = "/etc/shadow.test";
@@ -1339,7 +1449,7 @@ deRfun vfsInitFill(): long {
   while (authIndex < (long)length(authTest)) {
     long octet = (long)authTest[authIndex];
     shadowPool[12288L + authIndex] = octet;
-    memory::storeOctet(octet, vfsBodyBits(12288L + authIndex));
+    memory::storeOctet(octet, vfsBodyBytes(12288L + authIndex));
     authIndex = authIndex + 1L;
   }
   table[282].kind = 2L;
@@ -1387,13 +1497,9 @@ deRfun vfsInitFill(): long {
   table[291].mode = 448L;
   table[291].ownerUid = 1000L;
   table[291].ownerGid = 1000L;
-  /* /bin/sudo 只带 CAP_SETUID。没有这一位时，用户号 1000 的 setuid(0) 仍失败。 */
-  table[292].kind = 2L;
-  table[292].size = 5L;
-  table[292].path = "/bin/sudo";
-  table[292].data = "sudo\n";
-  table[292].mode = 365L;
-  table[292].fileCaps = 1L << 40L;
+  table[VfsAppDirectory].kind = 1L;
+  table[VfsAppDirectory].path = "/app";
+  table[VfsAppDirectory].mode = 493L;
   string sudoersText = "# ZerOS sudoers: <user> ALL=(root) <command>\nroot ALL=(root) ALL\nguest ALL=(root) /bin/id\n";
   table[293].kind = 2L;
   table[293].size = (long)length(sudoersText);
@@ -1406,16 +1512,16 @@ deRfun vfsInitFill(): long {
   return 0L;
 }
 
-deRfun vfsCapName(long bit, long value): void {
-  memory::storeOctet(118L, bit);
-  long at = bit + 8L;
+deRfun vfsCapName(long address, long value): void {
+  memory::storeOctet(118L, address);
+  long at = address + 1L;
   long div = 1L;
   while (value / div >= 10L) {
     div = div * 10L;
   }
   while (div > 0L) {
     memory::storeOctet(48L + (value / div) % 10L, at);
-    at = at + 8L;
+    at = at + 1L;
     div = div / 10L;
   }
   memory::storeOctet(0L, at);
@@ -1424,8 +1530,8 @@ deRfun vfsCapName(long bit, long value): void {
 deRfun vfsCapCleanup(long count): long {
   long index = 0L;
   while (index < count) {
-    vfsCapName(630060000L, index);
-    if (vfsUnlinkUser(13L, 630060000L / 8L, 0L, 0L) != 0L) {
+    vfsCapName(78757500L, index);
+    if (vfsUnlinkUser(13L, 78757500L, 0L, 0L) != 0L) {
       return -1L;
     }
     index = index + 1L;
@@ -1442,8 +1548,8 @@ deRfun vfsCapacityCheck(): long {
   long last = -1L;
   long made = 0L;
   while (made < 350L) {
-    vfsCapName(630060000L, made);
-    long node = vfsMkdirUser(13L, 630060000L / 8L, 493L, 0L, 0L, 0L);
+    vfsCapName(78757500L, made);
+    long node = vfsMkdirUser(13L, 78757500L, 493L, 0L, 0L, 0L);
     if (node < 0L) {
       vfsCapCleanup(made);
       return -2L;
@@ -1454,7 +1560,7 @@ deRfun vfsCapacityCheck(): long {
     last = node;
     made = made + 1L;
   }
-  if (first < 0L || first >= 300L) {
+  if (first != VfsInstalledEnd) {
     vfsCapCleanup(made);
     return -3L;
   }
@@ -1466,21 +1572,21 @@ deRfun vfsCapacityCheck(): long {
     vfsCapCleanup(made);
     return -5L;
   }
-  vfsCapName(630060000L, 0L);
-  if (vfsResolveUser(13L, 630060000L / 8L) != first) {
+  vfsCapName(78757500L, 0L);
+  if (vfsResolveUser(13L, 78757500L) != first) {
     vfsCapCleanup(made);
     return -6L;
   }
-  vfsCapName(630060000L, 349L);
-  if (vfsResolveUser(13L, 630060000L / 8L) != last) {
+  vfsCapName(78757500L, 349L);
+  if (vfsResolveUser(13L, 78757500L) != last) {
     vfsCapCleanup(made);
     return -7L;
   }
   if (vfsCapCleanup(350L) != 0L) {
     return -8L;
   }
-  vfsCapName(630060000L, 0L);
-  if (vfsResolveUser(13L, 630060000L / 8L) != -2L) {
+  vfsCapName(78757500L, 0L);
+  if (vfsResolveUser(13L, 78757500L) != -2L) {
     return -9L;
   }
   return 0L;

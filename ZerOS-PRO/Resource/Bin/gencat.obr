@@ -9,7 +9,6 @@
    然后每条是四个八位组 set、四个八位组 id、四个八位组长度、正文。
    每条数值按无符号 32 位、高字节在前写入文件。
    缺 catfile 或缺源文件写 gencat: missing operand，退出 1。
-   大于等于 1048576 的立即数会被 -pie 当成数据地址重定位，位数用 65536 乘出来。
    打不开写 gencat: 路径: No such file or directory，退出 1。
    POSIX 这条命令没有别的旗标。还不能做，也不假装做完：
    消息本地化、-lang、NLSPATH。obr.text 能切行，obr.fs.file 能读写文本，
@@ -17,12 +16,13 @@
    诊断英文 ASCII。退出用 obr::exit::once。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.env.args;
-import obr.proc.exit;
-import obr.proc.proc;
 import obr.sys.atomic;
 import obr.sys.oct;
-import obr.sys.print;
 import obr.text.text;
 
 deRfun argAt(array[string] args, long index): string {
@@ -44,31 +44,17 @@ deRfun isOpt(string item): int {
   return 1;
 }
 
-deRfun err(long home, string text): void {
-  int n = length(text);
-  int at = 0;
-  while (at < n) {
-    int take = n - at;
-    if (take > 256) {
-      take = 256;
-    }
-    string part = text.sub(at, take);
-    long room = obr::text::span(part);
-    if (room > 0L && obr::text::encode(obr::proc::bytes(home), room, part) == room) {
-      obr::proc::write(home, 2L, 0L, room);
-    }
-    at = at + take;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
+  return (int)code;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: gencat [-h] [--help] [--] catfile msgfile...\n");
+deRfun usage(): void {
+  obr::stdout::text("usage: gencat [-h] [--help] [--] catfile msgfile...\n");
 }
 
 deRfun word(long addr): long {
@@ -83,21 +69,9 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun plant(long home, string path): int {
-  if (length(path) < 1) {
-    return 1;
-  }
-  if (obr::text::span(path) < 0L || obr::text::span(path) > 8192L) {
-    return 1;
-  }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1;
-  }
-  return 0;
-}
 
-deRfun miss(long home, string path): void {
-  err(home, "gencat: " + path + ": No such file or directory\n");
+deRfun miss(string path): void {
+  err("gencat: " + path + ": No such file or directory\n");
 }
 
 deRfun msgMax(): long {
@@ -108,14 +82,14 @@ deRfun bodyMax(): long {
   return 16384L;
 }
 
-deRfun holdBits(): long {
-  return 65536L * 16L;
+deRfun holdBytes(): long {
+  return 131072L;
 }
 
 deRfun isDel(long delBase, long delCount, long set): long {
   long index = 0L;
   while (index < delCount) {
-    if (word(delBase + index * 64L) == set) {
+    if (word(delBase + index * 8L) == set) {
       return 1L;
     }
     index = index + 1L;
@@ -130,23 +104,11 @@ deRfun put32(long buf, long at, long value): void {
   obr::oct::put(buf, at + 3L, value % 256L);
 }
 
-deRfun writeFile(long home, long fd, long buf, long total): long {
-  long done = 0L;
-  while (done < total) {
-    long chunk = total - done;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(buf + done * 8L, obr::proc::bytes(home), chunk);
-    if (obr::proc::write(home, fd, 0L, chunk) != 0L) {
-      return 1L;
-    }
-    done = done + chunk;
-  }
-  return 0L;
+deRfun writeFile(long fd, long buf, long total): long {
+  return obr::stream::writeAll(fd, 0L, buf, total) == total ? 0L : 1L;
 }
 
-deRfun readAll(long home, long fd, long buf, long limit, long* got): long {
+deRfun readAll(long fd, long buf, long limit, long* got): long {
   long total = 0L;
   long offset = 0L;
   while (total < limit) {
@@ -154,19 +116,25 @@ deRfun readAll(long home, long fd, long buf, long limit, long* got): long {
     if (room > 4096L) {
       room = 4096L;
     }
-    if (obr::proc::read(home, fd, offset, room) != 0L) {
+    long n = fd == 0L ? obr::stream::read(fd, buf + total, room)
+        : obr::stream::readInto(fd, offset, buf + total, room);
+    if (n < 0L) {
       return 1L;
     }
-    long n = obr::proc::slot(home, 320L);
     if (n < 1L) {
       break;
     }
     if (n > room) {
       n = room;
     }
-    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, n);
     total = total + n;
     offset = offset + n;
+  }
+  if (total == limit) {
+    long extra = 0L;
+    long n = fd == 0L ? obr::stream::read(fd, (long)&extra, 1L)
+        : obr::stream::readInto(fd, offset, (long)&extra, 1L);
+    if (n != 0L) { return 1L; }
   }
   *got = total;
   return 0L;
@@ -174,7 +142,7 @@ deRfun readAll(long home, long fd, long buf, long limit, long* got): long {
 
 deRfun skipSpace(long data, long len, long pos): long {
   while (pos < len) {
-    long bit = u8(data + pos * 8L);
+    long bit = u8(data + pos);
     if (bit != 32L && bit != 9L) {
       return pos;
     }
@@ -187,13 +155,13 @@ deRfun parseNum(long data, long len, long pos, long* out): long {
   if (pos >= len) {
     return -1L;
   }
-  long bit = u8(data + pos * 8L);
+  long bit = u8(data + pos);
   if (bit < 48L || bit > 57L) {
     return -1L;
   }
   long num = 0L;
   while (pos < len) {
-    bit = u8(data + pos * 8L);
+    bit = u8(data + pos);
     if (bit < 48L || bit > 57L) {
       break;
     }
@@ -212,7 +180,7 @@ deRfun sameWord(long data, long pos, long len, string word): long {
   }
   long index = 0L;
   while (index < wlen) {
-    if (u8(data + (pos + index) * 8L) != (long)word[index]) {
+    if (u8(data + (pos + index)) != (long)word[index]) {
       return 0L;
     }
     index = index + 1L;
@@ -227,7 +195,7 @@ deRfun addDel(long delBase, long* delCount, long set): void {
   if (*delCount >= 32L) {
     return;
   }
-  putWord(delBase + *delCount * 64L, set);
+  putWord(delBase + *delCount * 8L, set);
   *delCount = *delCount + 1L;
 }
 
@@ -241,14 +209,14 @@ deRfun addMsg(long* msgCount, long table, long pool, long* poolUsed, long set, l
   if (*poolUsed + textLen > bodyMax()) {
     return 1L;
   }
-  long row = table + *msgCount * 512L;
+  long row = table + *msgCount * 64L;
   putWord(row, set);
-  putWord(row + 64L, id);
-  putWord(row + 128L, *poolUsed);
-  putWord(row + 192L, textLen);
+  putWord(row + 8L, id);
+  putWord(row + 16L, *poolUsed);
+  putWord(row + 24L, textLen);
   long step = 0L;
   while (step < textLen) {
-    obr::oct::put(pool, *poolUsed + step, u8(textAt + step * 8L));
+    obr::oct::put(pool, *poolUsed + step, u8(textAt + step));
     step = step + 1L;
   }
   *poolUsed = *poolUsed + textLen;
@@ -263,7 +231,7 @@ deRfun parseSource(long data, long len, long table, long pool, long delBase, lon
   long pos = 0L;
   while (pos < len) {
     long lineStart = pos;
-    while (pos < len && u8(data + pos * 8L) != 10L) {
+    while (pos < len && u8(data + pos) != 10L) {
       pos = pos + 1L;
     }
     long lineEnd = pos;
@@ -274,7 +242,7 @@ deRfun parseSource(long data, long len, long table, long pool, long delBase, lon
     if (lineLen == 0L) {
       continue;
     }
-    long bit0 = u8(data + lineStart * 8L);
+    long bit0 = u8(data + lineStart);
     if (bit0 == 36L) {
       if (sameWord(data, lineStart + 1L, lineEnd, "set") == 1L) {
         long p = skipSpace(data, lineEnd, lineStart + 4L);
@@ -291,7 +259,7 @@ deRfun parseSource(long data, long len, long table, long pool, long delBase, lon
       } else if (sameWord(data, lineStart + 1L, lineEnd, "quote") == 1L) {
         long p = skipSpace(data, lineEnd, lineStart + 6L);
         if (p < lineEnd) {
-          quote = u8(data + p * 8L);
+          quote = u8(data + p);
         }
       }
       continue;
@@ -306,34 +274,34 @@ deRfun parseSource(long data, long len, long table, long pool, long delBase, lon
     }
     long p = skipSpace(data, lineEnd, after);
     if (p >= lineEnd) {
-      if (addMsg(msgCount, table, pool, poolUsed, curSet, msgId, data + lineStart * 8L, 0L) != 0L) {
+      if (addMsg(msgCount, table, pool, poolUsed, curSet, msgId, data + lineStart, 0L) != 0L) {
         return 1L;
       }
       continue;
     }
     long textAt = p;
     long textLen = lineEnd - p;
-    if (u8(data + p * 8L) == quote) {
+    if (u8(data + p) == quote) {
       textAt = p + 1L;
       textLen = 0L;
       long scan = p + 1L;
       while (scan < lineEnd) {
-        if (u8(data + scan * 8L) == quote) {
+        if (u8(data + scan) == quote) {
           textLen = scan - textAt;
           break;
         }
         scan = scan + 1L;
       }
     }
-    if (addMsg(msgCount, table, pool, poolUsed, curSet, msgId, data + textAt * 8L, textLen) != 0L) {
+    if (addMsg(msgCount, table, pool, poolUsed, curSet, msgId, data + textAt, textLen) != 0L) {
       return 1L;
     }
   }
   return 0L;
 }
 
-deRfun emitCat(long home, long fd, long table, long pool, long msgCount): long {
-  long buf = obr::proc::alloc(home, 524288L);
+deRfun emitCat(long fd, long table, long pool, long msgCount): long {
+  long buf = obr::mem::alloc(65536L);
   if (buf == 0L) {
     return 1L;
   }
@@ -350,11 +318,11 @@ deRfun emitCat(long home, long fd, long table, long pool, long msgCount): long {
   at = at + 1L;
   long index = 0L;
   while (index < msgCount) {
-    long row = table + index * 512L;
+    long row = table + index * 64L;
     long set = word(row);
-    long id = word(row + 64L);
-    long off = word(row + 128L);
-    long tlen = word(row + 192L);
+    long id = word(row + 8L);
+    long off = word(row + 16L);
+    long tlen = word(row + 24L);
     put32(buf, at, set);
     at = at + 4L;
     put32(buf, at, id);
@@ -363,44 +331,39 @@ deRfun emitCat(long home, long fd, long table, long pool, long msgCount): long {
     at = at + 4L;
     long step = 0L;
     while (step < tlen) {
-      obr::oct::put(buf, at, u8(pool + (off + step) * 8L));
+      obr::oct::put(buf, at, u8(pool + (off + step)));
       at = at + 1L;
       step = step + 1L;
     }
     index = index + 1L;
   }
-  long bad = writeFile(home, fd, buf, at);
-  obr::proc::free(home, buf, 524288L);
+  long bad = writeFile(fd, buf, at);
+  obr::mem::free(buf, 524288L);
   return bad;
 }
 
-deRfun ingest(long home, string path, long table, long pool, long delBase, long* msgCount, long* poolUsed): long {
-  if (plant(home, path) != 0) {
-    miss(home, path);
+deRfun ingest(string path, long table, long pool, long delBase, long* msgCount, long* poolUsed): long {
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
+    miss(path);
     return 1L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    miss(home, path);
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long data = obr::proc::alloc(home, holdBits());
+  long data = obr::mem::alloc(holdBytes());
   if (data == 0L) {
     return 1L;
   }
   long got = 0L;
-  if (readAll(home, fd, data, bodyMax(), &got) != 0L) {
-    obr::proc::free(home, data, holdBits());
+  if (readAll(fd, data, bodyMax(), &got) != 0L) {
+    obr::mem::free(data, holdBytes());
     return 1L;
   }
-  obr::proc::close(home, fd);
+  obr::stream::close(fd);
   long bad = parseSource(data, got, table, pool, delBase, msgCount, poolUsed);
-  obr::proc::free(home, data, holdBits());
+  obr::mem::free(data, holdBytes());
   return bad;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -418,11 +381,11 @@ deRfun main(array[string] args): int {
       break;
     }
     if (item == "-h" || item == "--help") {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     }
-    err(home, "gencat: invalid option\n");
-    return stop(home, 1L);
+    err("gencat: invalid option\n");
+    return stop(1L);
   }
   while (index < count) {
     string item = argAt(args, index);
@@ -435,43 +398,36 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (gotCat == 0 || length(sources) < 1) {
-    err(home, "gencat: missing operand\n");
-    return stop(home, 1L);
+    err("gencat: missing operand\n");
+    return stop(1L);
   }
-  long hold = obr::proc::alloc(home, holdBits());
+  long hold = obr::mem::alloc(holdBytes());
   if (hold == 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
   long table = hold;
-  long pool = hold + 131072L;
-  long delBase = hold + 262144L;
+  long pool = hold + 16384L;
+  long delBase = hold + 32768L;
   long msgCount = 0L;
   long poolUsed = 0L;
   int at = 0;
   int n = length(sources);
   while (at < n) {
-    if (ingest(home, sources[at], table, pool, delBase, &msgCount, &poolUsed) != 0L) {
-      obr::proc::free(home, hold, holdBits());
-      return stop(home, 1L);
+    if (ingest(sources[at], table, pool, delBase, &msgCount, &poolUsed) != 0L) {
+      obr::mem::free(hold, holdBytes());
+      return stop(1L);
     }
     at = at + 1;
   }
-  if (plant(home, cat) != 0) {
-    miss(home, cat);
-    obr::proc::free(home, hold, holdBits());
-    return stop(home, 1L);
+  long outFd = obr::stream::open(cat, obr::stream::OpenWrite);
+  if (outFd < 0L) {
+    miss(cat);
+    obr::mem::free(hold, holdBytes());
+    return stop(1L);
   }
-  if (obr::proc::open(home, 1L) != 0L) {
-    miss(home, cat);
-    obr::proc::free(home, hold, holdBits());
-    return stop(home, 1L);
-  }
-  long outFd = obr::proc::slot(home, 192L);
-  if (emitCat(home, outFd, table, pool, msgCount) != 0L) {
-    obr::proc::free(home, hold, holdBits());
-    return stop(home, 1L);
-  }
-  obr::proc::close(home, outFd);
-  obr::proc::free(home, hold, holdBits());
-  return stop(home, 0L);
+  long status = emitCat(outFd, table, pool, msgCount);
+  long closed = obr::stream::close(outFd);
+  obr::mem::free(hold, holdBytes());
+  if (status != 0L || closed != 0L) { err("gencat: write error\n"); return stop(1L); }
+  return stop(0L);
 }

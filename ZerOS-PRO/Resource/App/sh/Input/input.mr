@@ -1,0 +1,6 @@
+/* PTY input state is owned by the interactive shell. */
+deRfun shEditRead(long streams, long state, long work, long env, long gathering): long;
+deRfun shEditStart(long work): boolean;
+deRfun shEditStop(long work): void;
+deRfun shPagerStart(long work): boolean;
+deRfun shPagerKey(long work): long;

@@ -8,14 +8,12 @@
    不认识的旗标写 tty: invalid option，退出 1。
    终端判断和路径都只查询 fd 0，不使用控制终端路径兜底。
    --version 也没有：现有库没有命令版本字符串。
-   obr.env.args 的清单写了 ../text/num.obr，obrc 报「清单路径不能包含 ..」，
-   所以这里不 import 它。取词仍按它的规则。 */
+*/
 #VERSION 2
 #DYN
-import obr.fs.fd;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.term.termio;
 
 deRfun stop(long code): int {
@@ -24,42 +22,34 @@ deRfun stop(long code): int {
 }
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail missed) {
-    long code = missed.code;
-    if (code == 0L) {
-      return;
-    }
-  }
+  obr::stderr::write(text);
 }
 
 deRfun help(): int {
-  long home = obr::proc::home();
-  if (obr::print::text(home, "usage: tty [-s] [--silent] [--quiet] [-h] [--help] [--]\n") != 0L) {
+  if (obr::stdout::text("usage: tty [-s] [--silent] [--quiet] [-h] [--help] [--]\n") != 0L) {
     err("tty: write error\n");
     return stop(1L);
   }
-  if (obr::print::flush(home) != 0L) {
+  if (obr::stdout::flush() != 0L) {
     err("tty: write error\n");
     return stop(1L);
   }
   return stop(0L);
 }
 
-deRfun say(long home, string text): long {
-  if (obr::print::text(home, text) != 0L) {
+deRfun say(string text): long {
+  if (obr::stdout::text(text) != 0L) {
     err("tty: write error\n");
     return 1L;
   }
-  if (obr::print::flush(home) != 0L) {
+  if (obr::stdout::flush() != 0L) {
     err("tty: write error\n");
     return 1L;
   }
   return 0L;
 }
 
-deRfun report(long home, long silent): long {
+deRfun report(long silent): long {
   string name = "";
   long ok = 0L;
   try {
@@ -77,10 +67,10 @@ deRfun report(long home, long silent): long {
   }
   if (silent == 0L) {
     if (ok == 1L) {
-      if (say(home, name + "\n") != 0L) {
+      if (say(name + "\n") != 0L) {
         return 1L;
       }
-    } else if (say(home, "not a tty\n") != 0L) {
+    } else if (say("not a tty\n") != 0L) {
       return 1L;
     }
   }
@@ -118,5 +108,5 @@ deRfun main(array[string] args): int {
     err("tty: too many operands\n");
     return stop(2L);
   }
-  return stop(report(obr::proc::home(), silent));
+  return stop(report(silent));
 }

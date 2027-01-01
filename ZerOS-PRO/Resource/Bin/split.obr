@@ -20,13 +20,14 @@
    库做不到、因此没有的旗标：-n 和 --number（要先知道总长度，标准输入没有；
    这里按段往下写，不把全文收进内存再切）；-C 和 --line-bytes；
    --filter（不另开管道去跑命令）；-e 不单列，因为没有字节就不建文件；
-   --verbose；--version。等号形式是 invalid option。    当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。
+   --verbose；--version。等号形式是 invalid option。
 */
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.proc.proc;
-import obr.proc.exit;
 import obr.text.text;
 import obr.text.num;
 
@@ -34,65 +35,43 @@ deRfun usage(): string {
   return "usage: split [-h|--help] [-a|--suffix-length N] [-b|--bytes SIZE] [-l|--lines N] [-d|--numeric-suffixes] [-x|--hex-suffixes] [--additional-suffix SUF] [--] [FILE [PREFIX]]\n";
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  long base = obr::proc::bytes(home);
-  while (index < count) {
-    char ch = text[(int)index];
-    long bit = ch;
-    obr::oct::put(base + index * 8L, 0L, bit);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun writeErrSpan(long home, long addr, long count): void {
+deRfun writeErrSpan(long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    long index = 0L;
-    while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, obr::oct::get(addr + (offset + index) * 8L));
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
+    if (chunk > obr::stream::chunkOctets()) { chunk = obr::stream::chunkOctets(); }
+    long wrote = obr::stream::write(2L, addr + offset, chunk);
+    if (wrote <= 0L || wrote > chunk) { return; }
+    offset = offset + wrote;
   }
 }
 
-deRfun writeUtf8(long home, string text): void {
+deRfun writeUtf8(string text): void {
   long bytes = obr::text::span(text);
   if (bytes < 1L) {
     return;
   }
-  long block = obr::proc::alloc(home, (bytes + 8L) * 8L);
+  long block = obr::mem::alloc((bytes + 8L));
   if (block == 0L) {
     return;
   }
   if (obr::text::encode(block, bytes, text) != bytes) {
     return;
   }
-  writeErrSpan(home, block, bytes);
+  writeErrSpan(block, bytes);
 }
 
 deRfun stop(long code): int {
-  obr::exit::once(code);
-  if (code == 0L) {
-    return 0;
-  }
-  return 1;
+  return (int)code;
 }
 
-deRfun help(long home): int {
-  obr::print::text(home, usage());
-  obr::print::flush(home);
+deRfun help(): int {
+  obr::stdout::text(usage());
+  obr::stdout::flush();
   return stop(0L);
 }
 
@@ -228,7 +207,7 @@ deRfun initSuffix(long buf, long len, long kind): void {
   long index = 0L;
   long glyph = startGlyph(kind);
   while (index < len) {
-    obr::oct::put(buf + index * 8L, 0L, glyph);
+    obr::oct::put(buf + index, 0L, glyph);
     index = index + 1L;
   }
 }
@@ -237,8 +216,8 @@ deRfun bumpSuffix(long buf, long len, long kind): long {
   long pos = len - 1L;
   while (pos >= 0L) {
     long carry = 0L;
-    long next = bumpGlyph(kind, u8(buf + pos * 8L), &carry);
-    obr::oct::put(buf + pos * 8L, 0L, next);
+    long next = bumpGlyph(kind, u8(buf + pos), &carry);
+    obr::oct::put(buf + pos, 0L, next);
     if (carry == 0L) {
       return 0L;
     }
@@ -251,27 +230,27 @@ deRfun suffixText(long buf, long len): string {
   string out = "";
   long index = 0L;
   while (index < len) {
-    char ch = (char)u8(buf + index * 8L);
+    char ch = (char)u8(buf + index);
     out = out + ch;
     index = index + 1L;
   }
   return out;
 }
 
-deRfun openOut(long home, Split* run, long buf): long {
+deRfun openOut(Split* run, long buf): long {
   string name = run.prefix + suffixText(buf, run.suffixLen) + run.extra;
   long span = obr::text::span(name);
-  if (span < 0L || span > 8192L || obr::text::put(obr::proc::path(home), name) != 0L) {
-    writeErr(home, "split: output name too long\n");
+  if (span < 0L || span > 8192L) {
+    writeErr("split: output name too long\n");
     return 1L;
   }
-  if (obr::proc::open(home, 1L) != 0L) {
-    writeErr(home, "split: ");
-    writeUtf8(home, name);
-    writeErr(home, ": No such file or directory\n");
+  run.outFd = obr::stream::open(name, obr::stream::OpenWrite);
+  if (run.outFd < 0L) {
+    writeErr("split: ");
+    writeUtf8(name);
+    writeErr(": No such file or directory\n");
     return 1L;
   }
-  run.outFd = obr::proc::slot(home, 192L);
   run.outOff = 0L;
   if (run.mode == 1L) {
     run.linesLeft = run.chunk;
@@ -281,37 +260,38 @@ deRfun openOut(long home, Split* run, long buf): long {
   return 0L;
 }
 
-deRfun closeOut(long home, Split* run): void {
+deRfun closeOut(Split* run): long {
   if (run.outFd >= 0L) {
-    obr::proc::close(home, run.outFd);
+    long closed = obr::stream::close(run.outFd);
     run.outFd = -1L;
+    if (closed != 0L) { writeErr("split: close error\n"); return 1L; }
   }
+  return 0L;
 }
 
-deRfun rotate(long home, Split* run, long buf): long {
-  closeOut(home, run);
+deRfun rotate(Split* run, long buf): long {
+  if (closeOut(run) != 0L) { return 1L; }
   if (bumpSuffix(buf, run.suffixLen, run.suffixKind) != 0L) {
-    writeErr(home, "split: suffix exhausted\n");
+    writeErr("split: suffix exhausted\n");
     return 1L;
   }
-  return openOut(home, run, buf);
+  return openOut(run, buf);
 }
 
-deRfun writeChunk(long home, Split* run, long addr, long count): long {
+deRfun writeChunk(Split* run, long addr, long count): long {
   long done = 0L;
   while (done < count) {
     long piece = count - done;
-    if (piece > obr::proc::ioOctets()) {
-      piece = obr::proc::ioOctets();
+    if (piece > obr::stream::chunkOctets()) {
+      piece = obr::stream::chunkOctets();
     }
-    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), piece);
-    if (obr::proc::write(home, run.outFd, run.outOff, piece) != 0L) {
-      writeErr(home, "split: write error\n");
+    long wrote = obr::stream::writeAll(run.outFd, run.outOff, addr + done, piece);
+    if (wrote != piece) {
+      writeErr("split: write error\n");
       return 1L;
     }
-    long wrote = obr::proc::slot(home, 320L);
     if (wrote < 1L) {
-      writeErr(home, "split: write error\n");
+      writeErr("split: write error\n");
       return 1L;
     }
     if (wrote > piece) {
@@ -323,18 +303,18 @@ deRfun writeChunk(long home, Split* run, long addr, long count): long {
   return 0L;
 }
 
-deRfun emitBytes(long home, Split* run, long buf, long addr, long count): long {
+deRfun emitBytes(Split* run, long buf, long addr, long count): long {
   long offset = 0L;
   while (offset < count) {
     if (run.outFd < 0L) {
-      if (openOut(home, run, buf) != 0L) {
+      if (openOut(run, buf) != 0L) {
         return 1L;
       }
     }
     if (run.mode == 2L) {
       long room = run.bytesLeft;
       if (room < 1L) {
-        if (rotate(home, run, buf) != 0L) {
+        if (rotate(run, buf) != 0L) {
           return 1L;
         }
         room = run.bytesLeft;
@@ -343,7 +323,7 @@ deRfun emitBytes(long home, Split* run, long buf, long addr, long count): long {
       if (take > room) {
         take = room;
       }
-      if (writeChunk(home, run, addr + offset * 8L, take) != 0L) {
+      if (writeChunk(run, addr + offset, take) != 0L) {
         return 1L;
       }
       run.bytesLeft = run.bytesLeft - take;
@@ -351,13 +331,13 @@ deRfun emitBytes(long home, Split* run, long buf, long addr, long count): long {
     } else {
       long index = offset;
       while (index < count) {
-        long bit = u8(addr + index * 8L);
+        long bit = u8(addr + index);
         if (run.linesLeft < 1L) {
-          if (rotate(home, run, buf) != 0L) {
+          if (rotate(run, buf) != 0L) {
             return 1L;
           }
         }
-        if (writeChunk(home, run, addr + index * 8L, 1L) != 0L) {
+        if (writeChunk(run, addr + index, 1L) != 0L) {
           return 1L;
         }
         if (bit == 10L) {
@@ -371,31 +351,27 @@ deRfun emitBytes(long home, Split* run, long buf, long addr, long count): long {
   return 0L;
 }
 
-deRfun runInput(long home, Split* run, long buf): long {
-  long hold = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
+deRfun runInput(Split* run, long buf): long {
+  long hold = obr::mem::alloc(obr::stream::chunkOctets());
   if (hold == 0L) {
-    writeErr(home, "split: out of memory\n");
+    writeErr("split: out of memory\n");
     return 1L;
   }
   run.readOff = 0L;
   while (1L == 1L) {
-    if (obr::proc::read(home, run.inFd, run.readOff, obr::proc::ioOctets()) != 0L) {
-      writeErr(home, "split: read error\n");
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
+    long n = run.inFd == 0L ? obr::stream::read(run.inFd, hold, obr::stream::chunkOctets())
+        : obr::stream::readInto(run.inFd, run.readOff, hold, obr::stream::chunkOctets());
     if (n < 0L) {
-      writeErr(home, "split: read error\n");
+      writeErr("split: read error\n");
       return 1L;
     }
     if (n == 0L) {
       return 0L;
     }
-    if (n > obr::proc::ioOctets()) {
-      n = obr::proc::ioOctets();
+    if (n > obr::stream::chunkOctets()) {
+      n = obr::stream::chunkOctets();
     }
-    obr::oct::copy(obr::proc::bytes(home), hold, n);
-    if (emitBytes(home, run, buf, hold, n) != 0L) {
+    if (emitBytes(run, buf, hold, n) != 0L) {
       return 1L;
     }
     run.readOff = run.readOff + n;
@@ -412,7 +388,6 @@ deRfun takeWord(array[string] args, int index, string* out): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   Split run;
   run.mode = 1L;
   run.chunk = 1000L;
@@ -433,7 +408,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       opt = 0L;
     } else if (word == "-h" || word == "--help") {
-      return help(home);
+      return help();
     } else if (word == "-d" || word == "--numeric-suffixes") {
       run.suffixKind = 1L;
       index = index + 1;
@@ -444,12 +419,12 @@ deRfun main(array[string] args): int {
       index = index + 1;
       string val = "";
       if (index >= count || takeWord(args, index, &val) == 0L) {
-        writeErr(home, "split: invalid suffix length\n");
+        writeErr("split: invalid suffix length\n");
         return stop(1L);
       }
       long value = 0L;
       if (parsePositive(val, &value) == 0L || value < 2L || value > 97L) {
-        writeErr(home, "split: invalid suffix length\n");
+        writeErr("split: invalid suffix length\n");
         return stop(1L);
       }
       run.suffixLen = value;
@@ -458,12 +433,12 @@ deRfun main(array[string] args): int {
       index = index + 1;
       string val = "";
       if (index >= count || takeWord(args, index, &val) == 0L) {
-        writeErr(home, "split: invalid number\n");
+        writeErr("split: invalid number\n");
         return stop(1L);
       }
       long value = 0L;
       if (parseSize(val, &value) == 0L) {
-        writeErr(home, "split: invalid number\n");
+        writeErr("split: invalid number\n");
         return stop(1L);
       }
       run.mode = 2L;
@@ -473,12 +448,12 @@ deRfun main(array[string] args): int {
       index = index + 1;
       string val = "";
       if (index >= count || takeWord(args, index, &val) == 0L) {
-        writeErr(home, "split: invalid number\n");
+        writeErr("split: invalid number\n");
         return stop(1L);
       }
       long value = 0L;
       if (parsePositive(val, &value) == 0L) {
-        writeErr(home, "split: invalid number\n");
+        writeErr("split: invalid number\n");
         return stop(1L);
       }
       run.mode = 1L;
@@ -488,7 +463,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       string val = "";
       if (index >= count || takeWord(args, index, &val) == 0L) {
-        writeErr(home, "split: missing operand\n");
+        writeErr("split: missing operand\n");
         return stop(1L);
       }
       run.extra = val;
@@ -504,7 +479,7 @@ deRfun main(array[string] args): int {
         }
       }
       if (dashed == 1L) {
-        writeErr(home, "split: invalid option\n");
+        writeErr("split: invalid option\n");
         return stop(1L);
       }
       opt = 0L;
@@ -514,9 +489,9 @@ deRfun main(array[string] args): int {
     index = count;
   }
   int nops = count - index;
-  long buf = obr::proc::alloc(home, 128L * 8L);
+  long buf = obr::mem::alloc(128L);
   if (buf == 0L) {
-    writeErr(home, "split: out of memory\n");
+    writeErr("split: out of memory\n");
     return stop(1L);
   }
   string file = "";
@@ -534,21 +509,21 @@ deRfun main(array[string] args): int {
     if (file == "-") {
       run.inFd = 0L;
     } else {
-      if (obr::text::put(obr::proc::path(home), file) != 0L || obr::proc::open(home, 0L) != 0L) {
-        writeErr(home, "split: ");
-        writeUtf8(home, file);
-        writeErr(home, ": No such file or directory\n");
+      run.inFd = obr::stream::open(file, obr::stream::OpenRead);
+      if (run.inFd < 0L) {
+        writeErr("split: ");
+        writeUtf8(file);
+        writeErr(": No such file or directory\n");
         return stop(1L);
       }
-      run.inFd = obr::proc::slot(home, 192L);
     }
   } else {
     run.inFd = 0L;
   }
-  long status = runInput(home, &run, buf);
-  closeOut(home, &run);
+  long status = runInput(&run, buf);
+  if (closeOut(&run) != 0L) { status = 1L; }
   if (run.inFd != 0L) {
-    obr::proc::close(home, run.inFd);
+    obr::stream::close(run.inFd);
   }
   if (status != 0L) {
     return stop(1L);

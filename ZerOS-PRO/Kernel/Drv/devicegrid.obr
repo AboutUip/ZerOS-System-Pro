@@ -1,0 +1,168 @@
+/* The supervisor serializes focus, mode changes and display batches. All
+   offsets in the caller's immutable kernel snapshot are byte offsets. */
+import devicegrid;
+import console;
+import congrid;
+import termface;
+import termtheme;
+import park;
+import memory;
+
+class DeviceGrid {
+  long fd;
+  long slot;
+  long focus;
+  long epoch;
+  long seen;
+  long cols;
+  long rows;
+  long width;
+  long height;
+}
+
+private deRfun dgState(): DeviceGrid {
+  static DeviceGrid grid = new DeviceGrid();
+  return grid;
+}
+
+deRfun deviceGridChanged(long slot): void {
+  DeviceGrid grid = dgState();
+  if (grid.fd != 0L && grid.slot == slot) {
+    grid.seen = 0L;
+    grid.epoch++;
+    parkDeviceChanged();
+  }
+}
+
+private deRfun dgRefresh(long fd, long focus): DeviceGrid {
+  termSync();
+  consoleEnsure();
+  DeviceGrid grid = dgState();
+  long slot = consoleRoute(-1L);
+  long cols = consoleScreenCols();
+  long rows = consoleScreenRows();
+  long width = termCellWidth();
+  long height = termRowHeight();
+  if (!consoleOnScreen() || !consoleGridAvailable() || cols <= 0L || rows <= 0L || width <= 0L || height <= 0L) {
+    if (grid.fd == fd && grid.slot == slot && grid.focus == focus && grid.seen == grid.epoch) {
+      grid.seen = 0L;
+      grid.epoch++;
+    }
+    return null;
+  }
+  if (grid.fd != fd || grid.slot != slot || grid.focus != focus || grid.cols != cols || grid.rows != rows
+      || grid.width != width || grid.height != height) {
+    grid.epoch++;
+    grid.fd = fd;
+    grid.slot = slot;
+    grid.focus = focus;
+    grid.cols = cols;
+    grid.rows = rows;
+    grid.width = width;
+    grid.height = height;
+  }
+  return grid;
+}
+
+deRfun deviceGridReady(long fd, long focus): long {
+  DeviceGrid grid = dgRefresh(fd, focus);
+  if (grid == null) { return 0L; } // The bus has already checked the display lease.
+  return grid.seen == grid.epoch ? 2L : 3L;
+}
+
+deRfun deviceGridRead(long fd, long focus, long address, long count): long {
+  if (count < 48L) { return -22L; }
+  DeviceGrid grid = dgRefresh(fd, focus);
+  if (grid == null) { return -11L; }
+  memory::store64(grid.cols, address);
+  memory::store64(grid.rows, (address + 8L));
+  memory::store64(grid.width, (address + 16L));
+  memory::store64(grid.height, (address + 24L));
+  memory::store64(grid.epoch, (address + 32L));
+  memory::store64(grid.focus, (address + 40L));
+  grid.seen = grid.epoch;
+  return 48L;
+}
+
+private deRfun dgLoad(long address): long { return memory::load64(address); }
+
+/* Each span contains whole glyphs. The continuation of a double cell must
+   immediately follow its lead within that same row. Never clamp a bad span. */
+private deRfun dgValidate(DeviceGrid grid, long address, long count): long {
+  long show = dgLoad(address + 8L);
+  long y = dgLoad(address + 16L);
+  long x = dgLoad(address + 24L);
+  long spans = dgLoad(address + 32L);
+  if (show < 0L || show > 1L || y < 0L || y >= grid.rows || x < 0L || x >= grid.cols
+      || spans < 0L || spans > (count - 48L) / 40L || dgLoad(address + 40L) != 0L) { return -22L; }
+  long pos = 48L;
+  while (spans > 0L) {
+    if (count - pos < 24L) { return -22L; }
+    long row = dgLoad(address + pos);
+    long col = dgLoad(address + pos + 8L);
+    long size = dgLoad(address + pos + 16L);
+    pos += 24L;
+    if (row < 0L || row >= grid.rows || col < 0L || col >= grid.cols || size <= 0L
+        || size > grid.cols - col || size > (count - pos) / 16L) { return -22L; }
+    boolean continuation = false;
+    while (size > 0L) {
+      long scalar = dgLoad(address + pos);
+      long attr = dgLoad(address + pos + 8L);
+      long width = conGridCellWidth(scalar, attr, continuation);
+      if (width < 0L) { return width; }
+      continuation = width == 2L;
+      pos += 16L;
+      size--;
+    }
+    if (continuation) { return -22L; }
+    spans--;
+  }
+  return pos == count ? 0L : -22L;
+}
+
+private deRfun dgBlank(long cells, long attrs, long col): void {
+  memory::store32(32L, cells + col * 4L);
+  memory::store64(0L, attrs + col * 8L);
+}
+
+deRfun deviceGridWrite(long fd, long focus, long address, long count): long {
+  if (count < 48L || count > 65536L || count % 8L != 0L) { return -22L; }
+  DeviceGrid grid = dgRefresh(fd, focus);
+  if (grid == null || grid.seen != grid.epoch || dgLoad(address) != grid.epoch) { return -116L; }
+  long status = dgValidate(grid, address, count);
+  if (status < 0L) { return status; }
+  /* No further fallible operations. Paint into the backbuffer and present
+     once, with the cursor, after all spans have committed. */
+  long pos = 48L;
+  while (pos < count) {
+    long row = dgLoad(address + pos);
+    long col = dgLoad(address + pos + 8L);
+    long end = col + dgLoad(address + pos + 16L);
+    pos += 24L;
+    long cells = consoleCells(row);
+    long attrs = consoleAttrs(row);
+    long len = consoleRowLen(row);
+    long left = col;
+    long right = end;
+    /* Erase the other half of an old wide glyph if this span replaces only
+       one half. Never inspect uninitialized cells beyond the row length. */
+    if (col > 0L && col < len && memory::load32(cells + col * 4L) == 0L) {
+      left--;
+      dgBlank(cells, attrs, left);
+    }
+    if (end < len && memory::load32(cells + end * 4L) == 0L) {
+      dgBlank(cells, attrs, end);
+      right++;
+    }
+    while (len < col) { dgBlank(cells, attrs, len); len++; }
+    while (col < end) {
+      memory::store32(dgLoad(address + pos), cells + col * 4L);
+      memory::store64(dgLoad(address + pos + 8L) | TermDirect, attrs + col * 8L);
+      pos += 16L;
+      col++;
+    }
+    consoleGridPaint(row, left, right);
+  }
+  consoleGridPosition(dgLoad(address + 16L), dgLoad(address + 24L), dgLoad(address + 8L) == 1L);
+  return count;
+}

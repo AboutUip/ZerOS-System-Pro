@@ -31,11 +31,13 @@
    标准输出只用于用法。退出只用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
+import obr.abi.core;
+import obr.sys.stdout;
+import obr.mem.heap;
+import obr.fs.stream;
 import binutil;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.sys.oct;
-import obr.sys.print;
 import obr.text.text;
 
 deRfun word(long addr): long {
@@ -50,15 +52,15 @@ deRfun octetSet(long value, long addr): void {
   obr::oct::put(addr, 0L, value);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: yacc [-d] [-l] [-t] [-v] [-b prefix] [-p sym_prefix] [-o outfile] [-h] [--help] [--] [file]\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: yacc [-d] [-l] [-t] [-v] [-b prefix] [-p sym_prefix] [-o outfile] [-h] [--help] [--] [file]\n");
+  return stop(0L);
 }
 
 /* op 1 记下 -o 的路径。op 2 读地址，op 3 读长度。地址 0 表示仍用前缀.tab.c。 */
@@ -77,7 +79,7 @@ deRfun outPath(long op, long addr, long len): long {
 }
 
 deRfun lay(long addr, string text): long {
-  return obr::text::encode(addr, obr::proc::ioOctets(), text);
+  return obr::text::encode(addr, obr::stream::chunkOctets(), text);
 }
 
 deRfun isNameChar(long o): long {
@@ -96,27 +98,19 @@ deRfun isNameChar(long o): long {
   return 0L;
 }
 
-/* 状态块 st：
-   +0 记号数 +64 非终结符数 +128 产生式数 +192 起始符号（索引）+256 错误
-   记号表 1024 起：64 × 512（名长 64 + 名 320 + 空 128）
-   非终结符表 33792 起：64 × 512（同布局）
-   产生式表 66560 起：256 × 1024（头 64、长 64、体 960：符号 48 个 × 20 位…用 48 字，
-   值<0 表示记号 -(i+1)，≥0 表示非终结符）
-   每产生式动作/选择：选择表 327680 起 256 × 128（产生式号 64 + 下一选择 64）
-   非终结符的选择链头 393216 起 64 × 64
-   FIRST/FOLLOW：458752 起 64 字 FIRST（位=记号 0..63 的低 64 位不好分）——
-   改用：FIRST[nt] 存记号位集（记号≤64 → 单字位集）；NULLABLE[nt] 在 524288 起 64 字；
-   FOLLOW[nt] 在 524416 起 64 字。 */
+/* 状态块以字节寻址：记号表 +128，非终结符表 +4224，两表各项 64 B；
+   产生式表 +8320，每项 128 B。产生式的符号项为负时编码为 -(记号索引 + 1)，
+   非负时表示非终结符索引。FIRST/FOLLOW 使用记号位集。 */
 deRfun tokAt(long st, long i): long {
-  return st + 1024L + i * 512L;
+  return st + 128L + i * 64L;
 }
 
 deRfun ntlAt(long st, long i): long {
-  return st + 33792L + i * 512L;
+  return st + 4224L + i * 64L;
 }
 
 deRfun prodAt(long st, long i): long {
-  return st + 66560L + i * 1024L;
+  return st + 8320L + i * 128L;
 }
 
 deRfun bitGet(long word, long bit): long {
@@ -156,7 +150,7 @@ deRfun findToken(long st, long at, long len): long {
       long same = 1L;
       long c = 0L;
       while (c < len) {
-        if (byteAt(e + 128L + c * 8L) != byteAt(at + c * 8L)) {
+        if (byteAt(e + 16L + c) != byteAt(at + c)) {
           same = 0L;
         }
         c = c + 1L;
@@ -177,18 +171,18 @@ deRfun addToken(long st, long at, long len): long {
   }
   long n = word(st);
   if (n >= 64L) {
-    wordSet(1L, st + 256L);
+    wordSet(1L, st + 32L);
     return -1L;
   }
   long e = tokAt(st, n);
   wordSet(len, e);
-  obr::oct::copy(at, e + 128L, len);
+  obr::oct::copy(at, e + 16L, len);
   wordSet(n + 1L, st);
   return n;
 }
 
 deRfun findNtl(long st, long at, long len): long {
-  long n = word(st + 64L);
+  long n = word(st + 8L);
   long i = 0L;
   while (i < n) {
     long e = ntlAt(st, i);
@@ -196,7 +190,7 @@ deRfun findNtl(long st, long at, long len): long {
       long same = 1L;
       long c = 0L;
       while (c < len) {
-        if (byteAt(e + 128L + c * 8L) != byteAt(at + c * 8L)) {
+        if (byteAt(e + 16L + c) != byteAt(at + c)) {
           same = 0L;
         }
         c = c + 1L;
@@ -215,15 +209,15 @@ deRfun addNtl(long st, long at, long len): long {
   if (found >= 0L) {
     return found;
   }
-  long n = word(st + 64L);
+  long n = word(st + 8L);
   if (n >= 64L) {
-    wordSet(1L, st + 256L);
+    wordSet(1L, st + 32L);
     return -1L;
   }
   long e = ntlAt(st, n);
   wordSet(len, e);
-  obr::oct::copy(at, e + 128L, len);
-  wordSet(n + 1L, st + 64L);
+  obr::oct::copy(at, e + 16L, len);
+  wordSet(n + 1L, st + 8L);
   return n;
 }
 
@@ -239,35 +233,34 @@ deRfun isFlag(string word): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 786432L);
-  long src = obr::proc::alloc(home, 524288L);
+  long st = obr::mem::alloc(98304L);
+  long src = obr::mem::alloc(8192L);
   if (st == 0L || src == 0L) {
-    writeErr(home, "yacc: out of memory\n");
-    return stop(home, 1L);
+    writeErr("yacc: out of memory\n");
+    return stop(1L);
   }
   wordSet(0L, st);
-  wordSet(0L, st + 64L);
-  wordSet(0L, st + 128L);
-  wordSet(-1L, st + 192L);
-  wordSet(0L, st + 256L);
-  return yaccRun(home, st, src, args);
+  wordSet(0L, st + 8L);
+  wordSet(0L, st + 16L);
+  wordSet(-1L, st + 24L);
+  wordSet(0L, st + 32L);
+  return yaccRun(st, src, args);
 }
 
 
-deRfun yaccRun(long home, long st, long src, array[string] args): int {
+deRfun yaccRun(long st, long src, array[string] args): int {
   int count = length(args);
   int index = 1;
   long options = 1L;
   long wantD = 0L;
   long wantV = 0L;
-  long prefix = obr::proc::alloc(home, obr::proc::ioOctets());
-  long symPrefix = obr::proc::alloc(home, obr::proc::ioOctets());
-  long fileBuf = obr::proc::alloc(home, 65536L);
-  long outBuf = obr::proc::alloc(home, 65536L);
+  long prefix = obr::mem::alloc(obr::stream::chunkOctets());
+  long symPrefix = obr::mem::alloc(obr::stream::chunkOctets());
+  long fileBuf = obr::mem::alloc(8192L);
+  long outBuf = obr::mem::alloc(8192L);
   if (prefix == 0L || symPrefix == 0L || fileBuf == 0L || outBuf == 0L) {
-    writeErr(home, "yacc: out of memory\n");
-    return stop(home, 1L);
+    writeErr("yacc: out of memory\n");
+    return stop(1L);
   }
   long prefixLen = putText(prefix, 0L, "y");
   long symLen = putText(symPrefix, 0L, "yy");
@@ -280,7 +273,7 @@ deRfun yaccRun(long home, long st, long src, array[string] args): int {
       options = 0L;
       index = index + 1;
     } else if (options == 1L && (word == "-h" || word == "--help")) {
-      return usage(home);
+      return usage();
     } else if (options == 1L && (word == "-d" || word == "-l" || word == "-t" || word == "-v")) {
       if (word == "-d") {
         wantD = 1L;
@@ -293,45 +286,45 @@ deRfun yaccRun(long home, long st, long src, array[string] args): int {
       string flag = word;
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "yacc: option requires an argument\n");
-        return stop(home, 1L);
+        writeErr("yacc: option requires an argument\n");
+        return stop(1L);
       }
       string value = args[index];
       if (flag == "-b") {
         prefixLen = obr::text::encode(prefix, 512L, value);
         if (prefixLen < 0L) {
-          writeErr(home, "yacc: prefix too long\n");
-          return stop(home, 1L);
+          writeErr("yacc: prefix too long\n");
+          return stop(1L);
         }
       } else if (flag == "-p") {
         symLen = obr::text::encode(symPrefix, 512L, value);
         if (symLen < 0L) {
-          writeErr(home, "yacc: prefix too long\n");
-          return stop(home, 1L);
+          writeErr("yacc: prefix too long\n");
+          return stop(1L);
         }
       } else {
         long n = obr::text::encode(outBuf, 8192L, value);
         if (n < 0L) {
-          writeErr(home, "yacc: prefix too long\n");
-          return stop(home, 1L);
+          writeErr("yacc: prefix too long\n");
+          return stop(1L);
         }
         outPath(1L, outBuf, n);
       }
       index = index + 1;
     } else if (options == 1L && isFlag(word) == 1L) {
-      writeErr(home, "yacc: invalid option\n");
-      return stop(home, 1L);
+      writeErr("yacc: invalid option\n");
+      return stop(1L);
     } else {
       if (operands > 0L) {
-        writeErr(home, "yacc: too many operands\n");
-        return stop(home, 1L);
+        writeErr("yacc: too many operands\n");
+        return stop(1L);
       }
       operands = operands + 1L;
       options = 0L;
       fileLen = obr::text::encode(fileBuf, 8192L, word);
       if (fileLen < 0L) {
-        writeErr(home, "yacc: prefix too long\n");
-        return stop(home, 1L);
+        writeErr("yacc: prefix too long\n");
+        return stop(1L);
       }
       fileAt = fileBuf;
       index = index + 1;
@@ -339,83 +332,47 @@ deRfun yaccRun(long home, long st, long src, array[string] args): int {
   }
   /* 读入。 */
   long srcLen = 0L;
+  long fd = 0L;
   if (operands > 0L) {
-    plant(home, fileAt, fileLen);
-    if (obr::proc::open(home, 0L) != 0L) {
-      writeErr(home, "yacc: ");
-      writeSpan(home, 2L, 0L, fileAt, fileLen);
-      writeErr(home, ": No such file or directory\n");
-      return stop(home, 1L);
-    }
-    long fd = obr::proc::slot(home, 192L);
-    while (srcLen < 65536L) {
-      long ask = 65536L - srcLen;
-      if (ask > obr::proc::ioOctets()) {
-        ask = obr::proc::ioOctets();
-      }
-      if (obr::proc::read(home, fd, srcLen, ask) != 0L) {
-        break;
-      }
-      long got = obr::proc::slot(home, 320L);
-      if (got <= 0L) {
-        break;
-      }
-      if (got > ask) {
-        got = ask;
-      }
-      obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
-      srcLen = srcLen + got;
-      if (got < ask) {
-        break;
-      }
-    }
-    obr::proc::close(home, fd);
-  } else {
-    while (srcLen < 65536L) {
-      long ask = 65536L - srcLen;
-      if (ask > obr::proc::ioOctets()) {
-        ask = obr::proc::ioOctets();
-      }
-      if (obr::proc::read(home, 0L, srcLen, ask) != 0L) {
-        break;
-      }
-      long got = obr::proc::slot(home, 320L);
-      if (got <= 0L) {
-        break;
-      }
-      if (got > ask) {
-        got = ask;
-      }
-      obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
-      srcLen = srcLen + got;
-      if (got < ask) {
-        break;
-      }
-    }
+    fd = obr::abi::openBytes(fileAt, fileLen, obr::stream::OpenRead);
+    if (fd < 0L) { writeErr("yacc: cannot open input\n"); return stop(1L); }
   }
+  while (srcLen < 65536L) {
+    long got = fd == 0L ? obr::stream::read(fd, src + srcLen, 65536L - srcLen)
+      : obr::stream::readInto(fd, srcLen, src + srcLen, 65536L - srcLen);
+    if (got < 0L) { srcLen = -1L; break; }
+    if (got == 0L) { break; }
+    srcLen += got;
+  }
+  long extra = 0L;
+  if (srcLen == 65536L && (fd == 0L ? obr::stream::read(fd, (long)&extra, 1L)
+      : obr::stream::readInto(fd, srcLen, (long)&extra, 1L)) != 0L) { srcLen = -1L; }
+  if (fd != 0L && obr::stream::close(fd) != 0L) { srcLen = -1L; }
+  if (srcLen < 0L) { writeErr("yacc: read error or input too large\n"); return stop(1L); }
+
   /* $end 记号占 0 号。 */
   addToken(st, 0L, 0L);
   wordSet(0L, tokAt(st, 0));
   wordSet(4L, tokAt(st, 0));
-  putText(tokAt(st, 0) + 128L, 0L, "$end");
+  putText(tokAt(st, 0) + 16L, 0L, "$end");
   /* 分节。 */
   long sec1 = -1L;
   long sec2 = srcLen;
   long pos = 0L;
   while (pos < srcLen) {
     long s = pos;
-    while (pos < srcLen && byteAt(src + pos * 8L) != 10L) {
+    while (pos < srcLen && byteAt(src + pos) != 10L) {
       pos = pos + 1L;
     }
-    if (pos - s == 2L && byteAt(src + s * 8L) == 37L && byteAt(src + (s + 1L) * 8L) == 37L) {
+    if (pos - s == 2L && byteAt(src + s) == 37L && byteAt(src + (s + 1L)) == 37L) {
       if (sec1 < 0L) {
         sec1 = s;
         pos = pos + 1L;
         s = pos;
-        while (pos < srcLen && byteAt(src + pos * 8L) != 10L) {
+        while (pos < srcLen && byteAt(src + pos) != 10L) {
           pos = pos + 1L;
         }
-        if (!(pos - s == 2L && byteAt(src + s * 8L) == 37L && byteAt(src + (s + 1L) * 8L) == 37L)) {
+        if (!(pos - s == 2L && byteAt(src + s) == 37L && byteAt(src + (s + 1L)) == 37L)) {
           sec2 = s;
         } else {
           sec2 = s;
@@ -426,21 +383,21 @@ deRfun yaccRun(long home, long st, long src, array[string] args): int {
     pos = pos + 1L;
   }
   if (sec1 < 0L) {
-    writeErr(home, "yacc: grammar is empty\n");
-    return stop(home, 1L);
+    writeErr("yacc: grammar is empty\n");
+    return stop(1L);
   }
-  return yaccRules(home, st, src, sec1, sec2, srcLen, prefix, prefixLen, symPrefix, symLen, wantD, wantV);
+  return yaccRules(st, src, sec1, sec2, srcLen, prefix, prefixLen, symPrefix, symLen, wantD, wantV);
 }
 
 
-deRfun yaccRules(long home, long st, long src, long sec1, long sec2, long srcLen, long prefix, long prefixLen, long symPrefix, long symLen, long wantD, long wantV): int {
-  long hdr = obr::proc::alloc(home, 65536L);
+deRfun yaccRules(long st, long src, long sec1, long sec2, long srcLen, long prefix, long prefixLen, long symPrefix, long symLen, long wantD, long wantV): int {
+  long hdr = obr::mem::alloc(8192L);
   long hdrLen = 0L;
   /* 声明段。 */
   long p = 0L;
   while (p < sec1) {
     long s = p;
-    while (p < sec1 && byteAt(src + p * 8L) != 10L) {
+    while (p < sec1 && byteAt(src + p) != 10L) {
       p = p + 1L;
     }
     long len = p - s;
@@ -448,46 +405,46 @@ deRfun yaccRules(long home, long st, long src, long sec1, long sec2, long srcLen
     if (len < 1L) {
       continue;
     }
-    if (byteAt(src + s * 8L) == 37L) {
-      if (len >= 6L && spanSame(src + s * 8L, 5L, "%token") == 1L) {
+    if (byteAt(src + s) == 37L) {
+      if (len >= 6L && spanSame(src + s, 5L, "%token") == 1L) {
         long q = s + 6L;
         while (q < s + len) {
-          while (q < s + len && (byteAt(src + q * 8L) == 32L || byteAt(src + q * 8L) == 9L)) {
+          while (q < s + len && (byteAt(src + q) == 32L || byteAt(src + q) == 9L)) {
             q = q + 1L;
           }
           long ns = q;
-          while (q < s + len && isNameChar(byteAt(src + q * 8L)) == 1L) {
+          while (q < s + len && isNameChar(byteAt(src + q)) == 1L) {
             q = q + 1L;
           }
           if (q > ns) {
-            addToken(st, src + ns * 8L, q - ns);
+            addToken(st, src + ns, q - ns);
           }
         }
-      } else if (len >= 6L && spanSame(src + s * 8L, 6L, "%start") == 1L) {
+      } else if (len >= 6L && spanSame(src + s, 6L, "%start") == 1L) {
         long q = s + 6L;
-        while (q < s + len && (byteAt(src + q * 8L) == 32L || byteAt(src + q * 8L) == 9L)) {
+        while (q < s + len && (byteAt(src + q) == 32L || byteAt(src + q) == 9L)) {
           q = q + 1L;
         }
         long ns = q;
-        while (q < s + len && isNameChar(byteAt(src + q * 8L)) == 1L) {
+        while (q < s + len && isNameChar(byteAt(src + q)) == 1L) {
           q = q + 1L;
         }
         if (q > ns) {
-          long id = addNtl(st, src + ns * 8L, q - ns);
-          wordSet(id, st + 192L);
+          long id = addNtl(st, src + ns, q - ns);
+          wordSet(id, st + 24L);
         }
-      } else if (len >= 2L && byteAt(src + (s + 1L) * 8L) == 123L) {
+      } else if (len >= 2L && byteAt(src + (s + 1L)) == 123L) {
         while (p < sec1) {
           long s2 = p;
-          while (p < sec1 && byteAt(src + p * 8L) != 10L) {
+          while (p < sec1 && byteAt(src + p) != 10L) {
             p = p + 1L;
           }
-          if (p - s2 == 2L && byteAt(src + s2 * 8L) == 37L && byteAt(src + (s2 + 1L) * 8L) == 125L) {
+          if (p - s2 == 2L && byteAt(src + s2) == 37L && byteAt(src + (s2 + 1L)) == 125L) {
             p = p + 1L;
             break;
           }
           if (hdrLen + (p - s2) + 2L < 8000L) {
-            obr::oct::copy(src + s2 * 8L, hdr + hdrLen * 8L, p - s2 + 1L);
+            obr::oct::copy(src + s2, hdr + hdrLen, p - s2 + 1L);
             hdrLen = hdrLen + (p - s2) + 1L;
           }
           p = p + 1L;
@@ -500,52 +457,52 @@ deRfun yaccRules(long home, long st, long src, long sec1, long sec2, long srcLen
   long q2 = sec2 + 3L;
   long curNtl = -1L;
   while (q2 < srcLen) {
-    while (q2 < srcLen && (byteAt(src + q2 * 8L) == 10L || byteAt(src + q2 * 8L) == 32L || byteAt(src + q2 * 8L) == 9L)) {
+    while (q2 < srcLen && (byteAt(src + q2) == 10L || byteAt(src + q2) == 32L || byteAt(src + q2) == 9L)) {
       q2 = q2 + 1L;
     }
     if (q2 >= srcLen) {
       break;
     }
-    if (byteAt(src + q2 * 8L) == 37L) {
+    if (byteAt(src + q2) == 37L) {
       break;
     }
     long ns = q2;
-    while (q2 < srcLen && isNameChar(byteAt(src + q2 * 8L)) == 1L) {
+    while (q2 < srcLen && isNameChar(byteAt(src + q2)) == 1L) {
       q2 = q2 + 1L;
     }
     if (q2 == ns) {
-      writeErr(home, "yacc: bad rule\n");
-      return stop(home, 1L);
+      writeErr("yacc: bad rule\n");
+      return stop(1L);
     }
-    curNtl = addNtl(st, src + ns * 8L, q2 - ns);
-    while (q2 < srcLen && (byteAt(src + q2 * 8L) == 32L || byteAt(src + q2 * 8L) == 9L)) {
+    curNtl = addNtl(st, src + ns, q2 - ns);
+    while (q2 < srcLen && (byteAt(src + q2) == 32L || byteAt(src + q2) == 9L)) {
       q2 = q2 + 1L;
     }
-    if (q2 >= srcLen || byteAt(src + q2 * 8L) != 58L) {
-      writeErr(home, "yacc: missing colon\n");
-      return stop(home, 1L);
+    if (q2 >= srcLen || byteAt(src + q2) != 58L) {
+      writeErr("yacc: missing colon\n");
+      return stop(1L);
     }
     q2 = q2 + 1L;
     /* 选择循环。 */
     while (1L == 1L) {
-      long nprod = word(st + 128L);
+      long nprod = word(st + 16L);
       if (nprod >= 256L) {
-        writeErr(home, "yacc: out of memory\n");
-        return stop(home, 1L);
+        writeErr("yacc: out of memory\n");
+        return stop(1L);
       }
       long pr = prodAt(st, nprod);
       wordSet(curNtl, pr);
-      wordSet(0L, pr + 64L);
+      wordSet(0L, pr + 8L);
       long last = -1L;
       while (1L == 1L) {
-        while (q2 < srcLen && (byteAt(src + q2 * 8L) == 32L || byteAt(src + q2 * 8L) == 9L || byteAt(src + q2 * 8L) == 10L)) {
+        while (q2 < srcLen && (byteAt(src + q2) == 32L || byteAt(src + q2) == 9L || byteAt(src + q2) == 10L)) {
           q2 = q2 + 1L;
         }
         if (q2 >= srcLen) {
-          writeErr(home, "yacc: bad rule\n");
-          return stop(home, 1L);
+          writeErr("yacc: bad rule\n");
+          return stop(1L);
         }
-        long c = byteAt(src + q2 * 8L);
+        long c = byteAt(src + q2);
         if (c == 59L) {
           q2 = q2 + 1L;
           break;
@@ -559,7 +516,7 @@ deRfun yaccRules(long home, long st, long src, long sec1, long sec2, long srcLen
           long as = q2 + 1L;
           long d = 1L;
           while (q2 < srcLen && d > 0L) {
-            long c2 = byteAt(src + q2 * 8L);
+            long c2 = byteAt(src + q2);
             if (c2 == 123L) {
               d = d + 1L;
             } else if (c2 == 125L) {
@@ -567,8 +524,8 @@ deRfun yaccRules(long home, long st, long src, long sec1, long sec2, long srcLen
             }
             q2 = q2 + 1L;
           }
-          wordSet(as, pr + 128L);
-          wordSet(q2 - 1L - as, pr + 192L);
+          wordSet(as, pr + 16L);
+          wordSet(q2 - 1L - as, pr + 24L);
           continue;
         }
         /* 符号。 */
@@ -576,71 +533,71 @@ deRfun yaccRules(long home, long st, long src, long sec1, long sec2, long srcLen
         if (c == 39L || c == 34L) {
           long quote = c;
           long ss = q2 + 1L;
-          while (q2 < srcLen && byteAt(src + q2 * 8L) != quote) {
+          while (q2 < srcLen && byteAt(src + q2) != quote) {
             q2 = q2 + 1L;
           }
-          long id = addToken(st, src + ss * 8L, q2 - ss);
+          long id = addToken(st, src + ss, q2 - ss);
           sy = 0L - id - 1L;
           q2 = q2 + 1L;
         } else {
           long ss = q2;
-          while (q2 < srcLen && isNameChar(byteAt(src + q2 * 8L)) == 1L) {
+          while (q2 < srcLen && isNameChar(byteAt(src + q2)) == 1L) {
             q2 = q2 + 1L;
           }
           if (q2 == ss) {
-            writeErr(home, "yacc: bad symbol\n");
-            return stop(home, 1L);
+            writeErr("yacc: bad symbol\n");
+            return stop(1L);
           }
-          if (findNtl(st, src + ss * 8L, q2 - ss) >= 0L) {
-            sy = findNtl(st, src + ss * 8L, q2 - ss);
+          if (findNtl(st, src + ss, q2 - ss) >= 0L) {
+            sy = findNtl(st, src + ss, q2 - ss);
           } else {
-            long id = addToken(st, src + ss * 8L, q2 - ss);
+            long id = addToken(st, src + ss, q2 - ss);
             sy = 0L - id - 1L;
           }
         }
-        long body = word(pr + 64L);
+        long body = word(pr + 8L);
         if (body >= 48L) {
-          writeErr(home, "yacc: out of memory\n");
-          return stop(home, 1L);
+          writeErr("yacc: out of memory\n");
+          return stop(1L);
         }
-        wordSet(sy, pr + 256L + body * 64L);
-        wordSet(body + 1L, pr + 64L);
+        wordSet(sy, pr + 32L + body * 8L);
+        wordSet(body + 1L, pr + 8L);
         last = sy;
       }
       /* 直接左递归检查。 */
-      if (word(pr + 64L) > 0L && word(pr + 256L) == curNtl) {
-        writeErr(home, "yacc: left recursion is not supported on this platform\n");
-        return stop(home, 1L);
+      if (word(pr + 8L) > 0L && word(pr + 32L) == curNtl) {
+        writeErr("yacc: left recursion is not supported on this platform\n");
+        return stop(1L);
       }
-      wordSet(nprod + 1L, st + 128L);
+      wordSet(nprod + 1L, st + 16L);
       /* 下一选择？ */
-      while (q2 < srcLen && (byteAt(src + q2 * 8L) == 32L || byteAt(src + q2 * 8L) == 9L || byteAt(src + q2 * 8L) == 10L)) {
+      while (q2 < srcLen && (byteAt(src + q2) == 32L || byteAt(src + q2) == 9L || byteAt(src + q2) == 10L)) {
         q2 = q2 + 1L;
       }
-      if (q2 < srcLen && byteAt(src + q2 * 8L) == 124L) {
+      if (q2 < srcLen && byteAt(src + q2) == 124L) {
         q2 = q2 + 1L;
         continue;
       }
       break;
     }
-    while (q2 < srcLen && (byteAt(src + q2 * 8L) == 32L || byteAt(src + q2 * 8L) == 9L || byteAt(src + q2 * 8L) == 10L)) {
+    while (q2 < srcLen && (byteAt(src + q2) == 32L || byteAt(src + q2) == 9L || byteAt(src + q2) == 10L)) {
       q2 = q2 + 1L;
     }
-    if (q2 < srcLen && byteAt(src + q2 * 8L) == 59L) {
+    if (q2 < srcLen && byteAt(src + q2) == 59L) {
       q2 = q2 + 1L;
     }
   }
-  if (word(st + 256L) != 0L) {
-    writeErr(home, "yacc: too many symbols\n");
-    return stop(home, 1L);
+  if (word(st + 32L) != 0L) {
+    writeErr("yacc: too many symbols\n");
+    return stop(1L);
   }
-  return yaccSolve(home, st, src, sec2, srcLen, hdr, hdrLen, prefix, prefixLen, symPrefix, symLen, wantD, wantV);
+  return yaccSolve(st, src, sec2, srcLen, hdr, hdrLen, prefix, prefixLen, symPrefix, symLen, wantD, wantV);
 }
 
 
-deRfun yaccSolve(long home, long st, long src, long sec2, long srcLen, long hdr, long hdrLen, long prefix, long prefixLen, long symPrefix, long symLen, long wantD, long wantV): int {
-  long ntCount = word(st + 64L);
-  long prodCount = word(st + 128L);
+deRfun yaccSolve(long st, long src, long sec2, long srcLen, long hdr, long hdrLen, long prefix, long prefixLen, long symPrefix, long symLen, long wantD, long wantV): int {
+  long ntCount = word(st + 8L);
+  long prodCount = word(st + 16L);
   long tokCount = word(st);
   /* FIRST[nt]（记号位集）、NULLABLE[nt]、FOLLOW[nt]：位 = 记号号。 */
   long iter = 0L;
@@ -651,28 +608,28 @@ deRfun yaccSolve(long home, long st, long src, long sec2, long srcLen, long hdr,
     long pr = 0L;
     while (pr < prodCount) {
       long head = word(prodAt(st, pr));
-      long body = word(prodAt(st, pr) + 64L);
+      long body = word(prodAt(st, pr) + 8L);
       long i = 0L;
       long allNull = 1L;
       while (i < body) {
-        long sy = word(prodAt(st, pr) + 256L + i * 64L);
+        long sy = word(prodAt(st, pr) + 32L + i * 8L);
         if (sy >= 0L) {
-          long f = word(st + 589824L + sy * 64L);
-          long merged = word(st + 589824L + head * 64L) + f - (word(st + 589824L + head * 64L) & f);
-          if (merged != word(st + 589824L + head * 64L)) {
-            wordSet(merged, st + 589824L + head * 64L);
+          long f = word(st + 73728L + sy * 8L);
+          long merged = word(st + 73728L + head * 8L) + f - (word(st + 73728L + head * 8L) & f);
+          if (merged != word(st + 73728L + head * 8L)) {
+            wordSet(merged, st + 73728L + head * 8L);
             changed = 1L;
           }
-          if (bitGet(word(st + 655360L + sy * 64L), 0L) == 0L) {
+          if (bitGet(word(st + 81920L + sy * 8L), 0L) == 0L) {
             allNull = 0L;
             i = body;
           }
         } else {
           long t = 0L - sy - 1L;
-          long cur = word(st + 589824L + head * 64L);
+          long cur = word(st + 73728L + head * 8L);
           if (bitGet(cur, t) == 0L) {
             bitSet(&cur, t, 1L);
-            wordSet(cur, st + 589824L + head * 64L);
+            wordSet(cur, st + 73728L + head * 8L);
             changed = 1L;
           }
           allNull = 0L;
@@ -681,8 +638,8 @@ deRfun yaccSolve(long home, long st, long src, long sec2, long srcLen, long hdr,
         i = i + 1L;
       }
       if (allNull == 1L && body == 0L) {
-        if (bitGet(word(st + 655360L + head * 64L), 0L) == 0L) {
-          wordSet(1L, st + 655360L + head * 64L);
+        if (bitGet(word(st + 81920L + head * 8L), 0L) == 0L) {
+          wordSet(1L, st + 81920L + head * 8L);
           changed = 1L;
         }
       }
@@ -690,11 +647,11 @@ deRfun yaccSolve(long home, long st, long src, long sec2, long srcLen, long hdr,
     }
   }
   /* FOLLOW 不动点。 */
-  if (word(st + 192L) >= 0L) {
-    long s0 = word(st + 192L);
-    long cur = word(st + 720896L + s0 * 64L);
+  if (word(st + 24L) >= 0L) {
+    long s0 = word(st + 24L);
+    long cur = word(st + 90112L + s0 * 8L);
     bitSet(&cur, 0L, 1L);
-    wordSet(cur, st + 720896L + s0 * 64L);
+    wordSet(cur, st + 90112L + s0 * 8L);
   }
   changed = 1L;
   iter = 0L;
@@ -704,19 +661,19 @@ deRfun yaccSolve(long home, long st, long src, long sec2, long srcLen, long hdr,
     long pr = 0L;
     while (pr < prodCount) {
       long head = word(prodAt(st, pr));
-      long body = word(prodAt(st, pr) + 64L);
+      long body = word(prodAt(st, pr) + 8L);
       long i = 0L;
       while (i < body) {
-        long sy = word(prodAt(st, pr) + 256L + i * 64L);
+        long sy = word(prodAt(st, pr) + 32L + i * 8L);
         if (sy >= 0L) {
           long fs = 0L;
           long j = i + 1L;
           long stop = 0L;
           while (j < body && stop == 0L) {
-            long sy2 = word(prodAt(st, pr) + 256L + j * 64L);
+            long sy2 = word(prodAt(st, pr) + 32L + j * 8L);
             if (sy2 >= 0L) {
-              fs = fs + word(st + 589824L + sy2 * 64L) - (fs & word(st + 589824L + sy2 * 64L));
-              if (bitGet(word(st + 655360L + sy2 * 64L), 0L) == 0L) {
+              fs = fs + word(st + 73728L + sy2 * 8L) - (fs & word(st + 73728L + sy2 * 8L));
+              if (bitGet(word(st + 81920L + sy2 * 8L), 0L) == 0L) {
                 stop = 1L;
               }
             } else {
@@ -728,12 +685,12 @@ deRfun yaccSolve(long home, long st, long src, long sec2, long srcLen, long hdr,
             j = j + 1L;
           }
           if (stop == 0L) {
-            fs = fs + word(st + 720896L + head * 64L) - (fs & word(st + 720896L + head * 64L));
+            fs = fs + word(st + 90112L + head * 8L) - (fs & word(st + 90112L + head * 8L));
           }
-          long cur = word(st + 720896L + sy * 64L);
+          long cur = word(st + 90112L + sy * 8L);
           long merged = cur + fs - (cur & fs);
           if (merged != cur) {
-            wordSet(merged, st + 720896L + sy * 64L);
+            wordSet(merged, st + 90112L + sy * 8L);
             changed = 1L;
           }
         }
@@ -742,19 +699,19 @@ deRfun yaccSolve(long home, long st, long src, long sec2, long srcLen, long hdr,
       pr = pr + 1L;
     }
   }
-  return yaccGen(home, st, src, sec2, srcLen, hdr, hdrLen, prefix, prefixLen, symPrefix, symLen, wantD, wantV);
+  return yaccGen(st, src, sec2, srcLen, hdr, hdrLen, prefix, prefixLen, symPrefix, symLen, wantD, wantV);
 }
 
 deRfun altFirst(long st, long pr, long* outBits, long* nullableAlt): long {
-  long body = word(prodAt(st, pr) + 64L);
+  long body = word(prodAt(st, pr) + 8L);
   long bits = 0L;
   long allNull = 1L;
   long i = 0L;
   while (i < body) {
-    long sy = word(prodAt(st, pr) + 256L + i * 64L);
+    long sy = word(prodAt(st, pr) + 32L + i * 8L);
     if (sy >= 0L) {
-      bits = bits + word(st + 589824L + sy * 64L) - (bits & word(st + 589824L + sy * 64L));
-      if (bitGet(word(st + 655360L + sy * 64L), 0L) == 0L) {
+      bits = bits + word(st + 73728L + sy * 8L) - (bits & word(st + 73728L + sy * 8L));
+      if (bitGet(word(st + 81920L + sy * 8L), 0L) == 0L) {
         allNull = 0L;
         i = body;
       }
@@ -772,76 +729,74 @@ deRfun altFirst(long st, long pr, long* outBits, long* nullableAlt): long {
   return 0L;
 }
 
-deRfun emitAction(long home, long fd, long src, long at, long len, long symLen): void {
+deRfun emitAction(long fd, long src, long at, long len, long symLen): void {
   long i = 0L;
   while (i < len) {
-    long c = byteAt(src + (at + i) * 8L);
+    long c = byteAt(src + (at + i));
     if (c == 36L && i + 1L < len) {
-      long c2 = byteAt(src + (at + i + 1L) * 8L);
+      long c2 = byteAt(src + (at + i + 1L));
       if (c2 == 36L) {
-        writeStr(home, fd, "yyval");
+        writeStr(fd, "yyval");
         i = i + 2L;
         continue;
       }
       if (c2 >= 48L && c2 <= 57L) {
         long v = 0L;
         long j = i + 1L;
-        while (j < len && byteAt(src + (at + j) * 8L) >= 48L && byteAt(src + (at + j) * 8L) <= 57L) {
-          v = v * 10L + byteAt(src + (at + j) * 8L) - 48L;
+        while (j < len && byteAt(src + (at + j)) >= 48L && byteAt(src + (at + j)) <= 57L) {
+          v = v * 10L + byteAt(src + (at + j)) - 48L;
           j = j + 1L;
         }
-        writeStr(home, fd, "yysv[base + ");
-        writeNum(home, fd, v - 1L);
-        writeStr(home, fd, "]");
+        writeStr(fd, "yysv[base + ");
+        writeNum(fd, v - 1L);
+        writeStr(fd, "]");
         i = j;
         continue;
       }
     }
-    octetSet(c, obr::proc::bytes(home));
-    obr::proc::write(home, fd, 0L, 1L);
+    obr::abi::writeAll(fd, (long)&c, 1L);
     i = i + 1L;
   }
 }
 
 
-deRfun yaccGen(long home, long st, long src, long sec2, long srcLen, long hdr, long hdrLen, long prefix, long prefixLen, long symPrefix, long symLen, long wantD, long wantV): int {
+deRfun yaccGen(long st, long src, long sec2, long srcLen, long hdr, long hdrLen, long prefix, long prefixLen, long symPrefix, long symLen, long wantD, long wantV): int {
   /* 输出文件名：<prefix>.tab.c 等。 */
-  long name = obr::proc::alloc(home, obr::proc::ioOctets());
-  long out = 1L;
+  long name = obr::mem::alloc(obr::stream::chunkOctets());
+  long out = -1L;
   long outAt = outPath(2L, 0L, 0L);
   long outLen = outPath(3L, 0L, 0L);
   if (outAt != 0L) {
-    plant(home, outAt, outLen);
+    out = obr::abi::openBytes(outAt, outLen, obr::stream::OpenWrite);
   } else {
     obr::oct::copy(prefix, name, prefixLen);
     putText(name, prefixLen, ".tab.c");
-    plant(home, name, prefixLen + 5L);
+    out = obr::abi::openBytes(name, prefixLen + 6L, obr::stream::OpenWrite);
   }
-  if (obr::proc::open(home, 1L) != 0L) {
-    writeErr(home, "yacc: cannot open output\n");
-    return stop(home, 1L);
+  if (out < 0L) {
+    writeErr("yacc: cannot open output\n");
+    return stop(1L);
   }
-  out = obr::proc::slot(home, 192L);
-  long ntCount = word(st + 64L);
-  long prodCount = word(st + 128L);
-  writeStr(home, out, "/* generated by yacc (ZerOS minimal subset) */\n");
-  writeStr(home, out, "#include <stdio.h>\n");
-  writeStr(home, out, "static long yysv[512];\nstatic int yysp = 0;\nstatic long yyval = 0;\nstatic int yytok = -1;\nstatic long yylval = 0;\n");
-  writeStr(home, out, "extern int yylex(void);\nstatic void yycache(void) { if (yytok < 0) { yytok = yylex(); } }\n");
-  writeSpan(home, out, 0L, hdr, hdrLen);
+  long ntCount = word(st + 8L);
+  long prodCount = word(st + 16L);
+  writeStr(out, "/* generated by yacc (ZerOS minimal subset) */\n");
+  writeStr(out, "#include <stdio.h>\n");
+  writeStr(out, "static long yysv[512];\nstatic int yysp = 0;\nstatic long yyval = 0;\nstatic int yytok = -1;\nstatic long yylval = 0;\n");
+  writeStr(out, "extern int yylex(void);\nstatic void yycache(void) { if (yytok < 0) { yytok = yylex(); } }\n");
+  obr::abi::writeAll(out, hdr, hdrLen);
   /* 前置声明。 */
   long n = 0L;
   while (n < ntCount) {
-    writeStr(home, out, "static int parse_");
-    writeNum(home, out, n);
-    writeStr(home, out, "(void);\n");
+    writeStr(out, "static int parse_");
+    writeNum(out, n);
+    writeStr(out, "(void);\n");
     n = n + 1L;
   }
   n = 0L;
   while (n < ntCount) {
-    writeStr(home, out, "static int parse_");
-    writeNum(home, out, n);
-    writeStr(home, out, "(void) {\n  int base = yysp;\n  yycache();\n  switch (yytok) {\n");
+    writeStr(out, "static int parse_");
+    writeNum(out, n);
+    writeStr(out, "(void) {\n  int base = yysp;\n  yycache();\n  switch (yytok) {\n");
     long pr = 0L;
     while (pr < prodCount) {
       if (word(prodAt(st, pr)) == n) {
@@ -849,135 +804,133 @@ deRfun yaccGen(long home, long st, long src, long sec2, long srcLen, long hdr, l
         long nullableAlt = 0L;
         altFirst(st, pr, &bits, &nullableAlt);
         if (nullableAlt == 1L) {
-          bits = bits + word(st + 720896L + n * 64L) - (bits & word(st + 720896L + n * 64L));
+          bits = bits + word(st + 90112L + n * 8L) - (bits & word(st + 90112L + n * 8L));
         }
         long t = 0L;
         long tokCount = word(st);
         while (t < tokCount) {
           if (bitGet(bits, t) == 1L) {
-            writeStr(home, out, "  case ");
-            writeNum(home, out, t);
-            writeStr(home, out, ": ");
+            writeStr(out, "  case ");
+            writeNum(out, t);
+            writeStr(out, ": ");
           }
           t = t + 1L;
         }
-        writeStr(home, out, "\n");
+        writeStr(out, "\n");
         /* 体。 */
-        long body = word(prodAt(st, pr) + 64L);
+        long body = word(prodAt(st, pr) + 8L);
         long i = 0L;
         while (i < body) {
-          long sy = word(prodAt(st, pr) + 256L + i * 64L);
+          long sy = word(prodAt(st, pr) + 32L + i * 8L);
           if (sy >= 0L) {
-            writeStr(home, out, "    if (parse_");
-            writeNum(home, out, sy);
-            writeStr(home, out, "()) return 1;\n");
+            writeStr(out, "    if (parse_");
+            writeNum(out, sy);
+            writeStr(out, "()) return 1;\n");
           } else {
             long tid = 0L - sy - 1L;
-            writeStr(home, out, "    yycache();\n    if (yytok != ");
-            writeNum(home, out, tid);
-            writeStr(home, out, ") { fprintf(stderr, \"yacc: syntax error\\n\"); return 1; }\n");
-            writeStr(home, out, "    yysv[yysp] = yylval; yysp += 1; yytok = -1;\n");
+            writeStr(out, "    yycache();\n    if (yytok != ");
+            writeNum(out, tid);
+            writeStr(out, ") { fprintf(stderr, \"yacc: syntax error\\n\"); return 1; }\n");
+            writeStr(out, "    yysv[yysp] = yylval; yysp += 1; yytok = -1;\n");
           }
           i = i + 1L;
         }
-        writeStr(home, out, "    yyval = (base < yysp) ? yysv[base] : 0;\n");
-        if (word(prodAt(st, pr) + 192L) > 0L) {
-          writeStr(home, out, "    ");
-          emitAction(home, out, src, word(prodAt(st, pr) + 128L), word(prodAt(st, pr) + 192L), symLen);
-          writeStr(home, out, "\n");
+        writeStr(out, "    yyval = (base < yysp) ? yysv[base] : 0;\n");
+        if (word(prodAt(st, pr) + 24L) > 0L) {
+          writeStr(out, "    ");
+          emitAction(out, src, word(prodAt(st, pr) + 16L), word(prodAt(st, pr) + 24L), symLen);
+          writeStr(out, "\n");
         }
-        writeStr(home, out, "    yysv[base] = yyval; yysp = base + 1; return 0;\n");
+        writeStr(out, "    yysv[base] = yyval; yysp = base + 1; return 0;\n");
       }
       pr = pr + 1L;
     }
-    writeStr(home, out, "  default:\n    fprintf(stderr, \"yacc: syntax error\\n\");\n    return 1;\n  }\n}\n");
+    writeStr(out, "  default:\n    fprintf(stderr, \"yacc: syntax error\\n\");\n    return 1;\n  }\n}\n");
     n = n + 1L;
   }
   /* yyparse 入口（-p 前缀）。 */
-  writeSpan(home, out, 0L, symPrefix, symLen);
-  writeStr(home, out, "parse(void) {\n  yysp = 0;\n  yytok = -1;\n  if (parse_");
-  long startNt = word(st + 192L);
+  obr::abi::writeAll(out, symPrefix, symLen);
+  writeStr(out, "parse(void) {\n  yysp = 0;\n  yytok = -1;\n  if (parse_");
+  long startNt = word(st + 24L);
   if (startNt < 0L) {
     startNt = 0L;
   }
-  writeNum(home, out, startNt);
-  writeStr(home, out, "()) return 1;\n  yycache();\n  if (yytok != 0) { fprintf(stderr, \"yacc: syntax error\\n\"); return 1; }\n  return 0;\n}\n");
+  writeNum(out, startNt);
+  writeStr(out, "()) return 1;\n  yycache();\n  if (yytok != 0) { fprintf(stderr, \"yacc: syntax error\\n\"); return 1; }\n  return 0;\n}\n");
   /* 尾段与默认 yylex/main。 */
   long epStart = sec2 + 3L;
   long hasLex = 0L;
   long hasMain = 0L;
   long scan = epStart;
   while (scan + 4L < srcLen) {
-    if (byteAt(src + scan * 8L) == 121L && byteAt(src + (scan + 1L) * 8L) == 121L && byteAt(src + (scan + 2L) * 8L) == 108L && byteAt(src + (scan + 3L) * 8L) == 101L) {
+    if (byteAt(src + scan) == 121L && byteAt(src + (scan + 1L)) == 121L && byteAt(src + (scan + 2L)) == 108L && byteAt(src + (scan + 3L)) == 101L) {
       hasLex = 1L;
     }
-    if (byteAt(src + scan * 8L) == 109L && byteAt(src + (scan + 1L) * 8L) == 97L && byteAt(src + (scan + 2L) * 8L) == 105L && byteAt(src + (scan + 3L) * 8L) == 110L) {
+    if (byteAt(src + scan) == 109L && byteAt(src + (scan + 1L)) == 97L && byteAt(src + (scan + 2L)) == 105L && byteAt(src + (scan + 3L)) == 110L) {
       hasMain = 1L;
     }
     scan = scan + 1L;
   }
   if (epStart < srcLen) {
-    writeSpan(home, out, 0L, src + epStart * 8L, srcLen - epStart);
-    writeStr(home, out, "\n");
+    obr::abi::writeAll(out, src + epStart, srcLen - epStart);
+    writeStr(out, "\n");
   }
   if (hasLex == 0L) {
-    writeStr(home, out, "int yylex(void) { return 0; }\n");
+    writeStr(out, "int yylex(void) { return 0; }\n");
   }
   if (hasMain == 0L) {
-    writeStr(home, out, "int main(void) { return ");
-    writeSpan(home, out, 0L, symPrefix, symLen);
-    writeStr(home, out, "parse(); }\n");
+    writeStr(out, "int main(void) { return ");
+    obr::abi::writeAll(out, symPrefix, symLen);
+    writeStr(out, "parse(); }\n");
   }
-  obr::proc::close(home, out);
+  obr::stream::close(out);
   /* -d 头文件。 */
   if (wantD == 1L) {
     obr::oct::copy(prefix, name, prefixLen);
     putText(name, prefixLen, ".tab.h");
-    plant(home, name, prefixLen + 5L);
-    if (obr::proc::open(home, 1L) == 0L) {
-      long h = obr::proc::slot(home, 192L);
+    long h = obr::abi::openBytes(name, prefixLen + 6L, obr::stream::OpenWrite);
+    if (h >= 0L) {
       long t = 0L;
       while (t < word(st)) {
-        writeStr(home, h, "#define ");
-        writeSpan(home, h, 0L, tokAt(st, t) + 128L, word(tokAt(st, t)));
-        writeStr(home, h, " ");
-        writeNum(home, h, t);
-        writeStr(home, h, "\n");
+        writeStr(h, "#define ");
+        obr::abi::writeAll(h, tokAt(st, t) + 16L, word(tokAt(st, t)));
+        writeStr(h, " ");
+        writeNum(h, t);
+        writeStr(h, "\n");
         t = t + 1L;
       }
-      obr::proc::close(home, h);
+      obr::stream::close(h);
     }
   }
   /* -v 报告。 */
   if (wantV == 1L) {
     obr::oct::copy(prefix, name, prefixLen);
     putText(name, prefixLen, ".output");
-    plant(home, name, prefixLen + 7L);
-    if (obr::proc::open(home, 1L) == 0L) {
-      long v = obr::proc::slot(home, 192L);
+    long v = obr::abi::openBytes(name, prefixLen + 7L, obr::stream::OpenWrite);
+    if (v >= 0L) {
       long pr = 0L;
       while (pr < prodCount) {
-        writeStr(home, v, "nt");
-        writeNum(home, v, word(prodAt(st, pr)));
-        writeStr(home, v, " :");
+        writeStr(v, "nt");
+        writeNum(v, word(prodAt(st, pr)));
+        writeStr(v, " :");
         long i = 0L;
-        while (i < word(prodAt(st, pr) + 64L)) {
-          long sy = word(prodAt(st, pr) + 256L + i * 64L);
-          writeStr(home, v, " ");
+        while (i < word(prodAt(st, pr) + 8L)) {
+          long sy = word(prodAt(st, pr) + 32L + i * 8L);
+          writeStr(v, " ");
           if (sy >= 0L) {
-            writeStr(home, v, "nt");
-            writeNum(home, v, sy);
+            writeStr(v, "nt");
+            writeNum(v, sy);
           } else {
-            writeStr(home, v, "t");
-            writeNum(home, v, 0L - sy - 1L);
+            writeStr(v, "t");
+            writeNum(v, 0L - sy - 1L);
           }
           i = i + 1L;
         }
-        writeStr(home, v, "\n");
+        writeStr(v, "\n");
         pr = pr + 1L;
       }
-      obr::proc::close(home, v);
+      obr::stream::close(v);
     }
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

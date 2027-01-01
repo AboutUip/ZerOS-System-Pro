@@ -1,0 +1,725 @@
+#VERSION 2
+import imefiles;
+import imeio;
+import imecatalog;
+import imeindex;
+import imedict;
+import obr.abi.core;
+import obr.text.text;
+import memory;
+import obr.zcp3;
+
+struct ImeSourceStamp { string path; long object; long size; long modified; }
+
+deRfun stampEqual(ImeSourceStamp stamp, obr::abi::Meta* meta): boolean {
+    return meta.kind == 1L && stamp.object == meta.object && stamp.size == meta.size && stamp.modified == meta.modified;
+}
+
+deRfun verifyStamp(ImeSourceStamp stamp): long {
+    obr::abi::Meta meta;
+    long status = obr::abi::statPath(stamp.path, &meta);
+    if (status == -2L || (status == 0L && !stampEqual(stamp, &meta))) {
+        return imeError("index source changed or disappeared: " + stamp.path + "; run ime index rebuild", -116L);
+    }
+    if (status != 0L) return imeError("cannot verify index source freshness: " + stamp.path, status);
+    return 0L;
+}
+
+deRfun imeProgressMode(ImeRun* run): void {
+    array[long, 4] out;
+    array[long, 2] iv;
+    array[long, 2] ov;
+    long fd = 2L;
+    iv[0] = (long)&fd; iv[1] = 8L;
+    ov[0] = (long)&out[0]; ov[1] = 32L;
+    long used = 0L; long detail = 0L;
+    long status = obr::abi::request(46L, (long)&iv[0], 1L, (long)&ov[0], 1L, 0L, &used, &detail);
+    run.interactive = 0L;
+    run.progressWidth = 0L;
+    if (status == 0L && used == 32L && out[0] >= 60L && out[1] > 0L) run.interactive = out[0];
+}
+
+/* The CLI string heap lasts for the whole import. Format ASCII directly in
+   32 stack words, reserving the last byte for a terminating newline. */
+struct ImeProgressLine { long base; long used; }
+
+deRfun progressByte(ImeProgressLine* line, long ch): void {
+    if (line.used >= 255L) return;
+    memory::storeOctet(ch, line.base + line.used);
+    line.used += 1L;
+}
+
+deRfun progressText(ImeProgressLine* line, string literal): void {
+    int i = 0;
+    while (i < length(literal)) {
+        progressByte(line, (long)literal[i]);
+        i = i + 1;
+    }
+}
+
+deRfun progressNumber(ImeProgressLine* line, long value): void {
+    long place = 1L;
+    while (value / place >= 10L) place = place * 10L;
+    while (place > 0L) {
+        progressByte(line, 48L + value / place % 10L);
+        place = place / 10L;
+    }
+}
+
+deRfun progressWrite(ImeProgressLine* line, boolean newline): void {
+    if (newline) {
+        memory::storeOctet(10L, line.base + line.used);
+        line.used += 1L;
+    }
+    obr::abi::writeAll(2L, line.base, line.used);
+}
+
+deRfun progressStart(ImeProgressLine* line, ImeRun* run, string label, long done, long total): void {
+    line.used = 0L;
+    if (run.interactive != 0L) progressByte(line, 13L);
+    progressText(line, label);
+    if (total > 0L) {
+        long fill = done * 20L / total;
+        long i = 0L;
+        while (i < 20L) {
+            progressByte(line, i < fill ? 61L : 45L);
+            i += 1L;
+        }
+    } else {
+        long step = run.lastProgress % 4L;
+        if (step == 0L) progressByte(line, 124L);
+        else if (step == 1L) progressByte(line, 47L);
+        else if (step == 2L) progressByte(line, 45L);
+        else progressByte(line, 92L);
+    }
+    progressText(line, "] ");
+}
+
+deRfun progressFinish(ImeProgressLine* line, ImeRun* run, boolean end): void {
+    // A carriage return can only repaint a single physical row.
+    if (run.interactive == 0L || line.used - 1L >= run.interactive) end = true;
+    while (line.used < run.progressWidth && line.used < 255L) progressByte(line, 32L);
+    run.progressWidth = end ? 0L : line.used;
+    progressWrite(line, end);
+}
+
+deRfun imeActivationProgress(ImeRun* run, long steps, boolean end): void {
+    if (end && run.progressWidth == 0L && run.lastProgress == steps) return;
+    array[long, 32] buffer;
+    ImeProgressLine line;
+    line.base = (long)&buffer[0]; line.used = 0L;
+    if (run.interactive != 0L) progressByte(&line, 13L);
+    progressText(&line, "ime: activating, steps=");
+    progressNumber(&line, steps);
+    progressFinish(&line, run, end);
+    run.lastProgress = steps;
+}
+
+deRfun parserProgress(ImeRun* run, ImeDict* dict, boolean end): void {
+    if (!end && dict.bytes / 65536L == run.lastProgress) return;
+    run.lastProgress = dict.bytes / 65536L;
+    array[long, 32] buffer;
+    ImeProgressLine line;
+    line.base = (long)&buffer[0];
+    progressStart(&line, run, "ime: parse/validate [", 0L, 0L);
+    progressText(&line, "bytes="); progressNumber(&line, dict.bytes);
+    progressText(&line, " lines="); progressNumber(&line, dict.lines);
+    progressText(&line, " checked="); progressNumber(&line, dict.rowsChecked);
+    progressText(&line, " accepted="); progressNumber(&line, dict.rowsAccepted);
+    progressText(&line, " files="); progressNumber(&line, dict.sourcesDone);
+    progressByte(&line, 47L); progressNumber(&line, dict.sourceCount);
+    progressFinish(&line, run, end);
+}
+
+deRfun buildProgress(ImeRun* run, long done, long total, boolean end): void {
+    array[long, 32] buffer;
+    ImeProgressLine line;
+    line.base = (long)&buffer[0];
+    progressStart(&line, run, "ime: build [", done, total);
+    progressNumber(&line, done);
+    if (total > 0L) {
+        progressByte(&line, 47L);
+        progressNumber(&line, total);
+    }
+    progressText(&line, " units   ");
+    progressFinish(&line, run, end);
+}
+
+deRfun sourcePath(ImeRecord record, ImeDict* dict, long source): string {
+    if (source == 0L) return record.source;
+    long len = 0L; long ok = 0L;
+    long addr = imeDictName(dict, source, &len);
+    if (len == 0L) return "";
+    string name = obr::text::decode(addr, len, &ok);
+    return imeJoin(imeParent(record.source), name + ".dict.yaml");
+}
+
+deRfun parseError(ImeRecord record, ImeDict* dict, long status): long {
+    string reason = "invalid dictionary";
+    switch (status) {
+        case -11L: reason = "line or import arena limit exceeded; check line length and row-limit/payload-mib"; break;
+        case -12L: reason = "invalid dictionary header; expected supported YAML between --- and ..."; break;
+        case -13L: reason = "invalid UTF-8 or control byte"; break;
+        case -14L: reason = "invalid, unknown or extra column; expected text/code/weight"; break;
+        case -15L: reason = "empty text field"; break;
+        case -16L: reason = "invalid table name or header name differs from the requested table (use --table for root)"; break;
+        case -17L: reason = "unsupported code; use lowercase letters and single syllable separators"; break;
+        case -18L: reason = "invalid weight; use unsigned integer points or percentage"; break;
+        case -19L: reason = "missing code; provide an explicit pinyin code"; break;
+        case -20L: reason = "cyclic import_tables"; break;
+        case -21L: reason = "missing import_tables source"; break;
+        case -22L: reason = "preset vocabulary is unsupported; provide explicit rows"; break;
+    }
+    string source = record.source;
+    if (dict.diagSource >= 0L) source = sourcePath(record, dict, dict.diagSource);
+    if (dict.diagOther >= 0L) reason = reason + " -> " + sourcePath(record, dict, dict.diagOther);
+    imeSay(2L, "ime: " + source + ":" + imeNum(dict.diagLine) + ":" + imeNum(dict.diagColumn) + ": " + reason);
+    return status;
+}
+
+deRfun finishFailedProgress(ImeRun* run, ImeDict* dict): void {
+    if (run.interactive != 0L) parserProgress(run, dict, true);
+}
+
+deRfun parseSources(ImeRun* run, ImeDict* dict, ImeIndex* idx, ImeRecord record, array[ImeSourceStamp] stamps): long {
+    long len = obr::text::encode(run.scratch, 64L, record.table);
+    long more = imeDictStart(dict, run.scratch, len);
+    if (more < 0L) return parseError(record, dict, more);
+    run.lastProgress = -1L;
+    parserProgress(run, dict, false);
+    more = 1L;
+    while (more == 1L) {
+        string path = sourcePath(record, dict, dict.active);
+        if (!imePathOk(path)) {
+            finishFailedProgress(run, dict);
+            return imeError("import_tables path is too long or invalid " + path, -22L);
+        }
+        long fd = obr::abi::open(path, 1L);
+        if (fd < 0L) {
+            finishFailedProgress(run, dict);
+            if (fd == -2L) return parseError(record, dict, imeDictMissing(dict));
+            return imeError("open source " + path, fd);
+        }
+        ImeSourceStamp stamp;
+        obr::abi::Meta metadata;
+        if (stamps != null) {
+            long stat = obr::abi::statHandle(fd, &metadata);
+            if (stat != 0L || metadata.kind != 1L) {
+                obr::abi::close(fd);
+                finishFailedProgress(run, dict);
+                return imeError("stat source for freshness tracking " + path, stat != 0L ? stat : -22L);
+            }
+            stamp.path = path; stamp.object = metadata.object; stamp.size = metadata.size; stamp.modified = metadata.modified;
+        }
+        long result = 0L;
+        long bytes = 0L;
+        long got = obr::abi::read(fd, run.scratch, ImeIoChunk);
+        while (got > 0L) {
+            bytes = bytes + got;
+            result = imeDictFeed(dict, idx, run.scratch, got);
+            if (result < 0L) break;
+            parserProgress(run, dict, false);
+            got = obr::abi::read(fd, run.scratch, ImeIoChunk);
+        }
+        long stat = 0L;
+        if (stamps != null && result >= 0L && got == 0L) {
+            stat = obr::abi::statHandle(fd, &metadata);
+            if (stat == 0L && (!stampEqual(stamp, &metadata) || bytes != stamp.size)) stat = -116L;
+            if (stat == 0L) stamps[dict.sourcesDone] = stamp;
+        }
+        long closed = obr::abi::close(fd);
+        if (stat != 0L) {
+            finishFailedProgress(run, dict);
+            return imeError("source changed during import or metadata is unavailable: " + path, stat);
+        }
+        if (result < 0L || got < 0L || closed < 0L) {
+            finishFailedProgress(run, dict);
+            if (result < 0L) return parseError(record, dict, result);
+            if (got < 0L) return imeError("read source " + path, got);
+            return imeError("close source " + path, closed);
+        }
+        more = imeDictFinishSource(dict, idx);
+        if (more < 0L) {
+            finishFailedProgress(run, dict);
+            return parseError(record, dict, more);
+        }
+    }
+    parserProgress(run, dict, true);
+    return 0L;
+}
+
+deRfun arenaFor(long capacity): long {
+    if (capacity <= 0L) return 0L;
+    if (capacity <= 786432L) {
+        long arena = (long)memory::alloc(capacity);
+        if (arena != 0L) return arena;
+    }
+    return obr::abi::alloc(capacity);
+}
+
+deRfun imeReleaseArena(ImeArena* storage): long {
+    if (storage.base == 0L) return 0L;
+    long status = 0L;
+    if (storage.mapped == 1L) status = obr::abi::free(storage.base, storage.capacity);
+    else if (storage.mapped == 0L) status = memory::free((byte*)storage.base);
+    if (status == 0L) { storage.base = 0L; storage.capacity = 0L; }
+    return status;
+}
+
+deRfun growArena(ImeArena* storage, long size, long heapLimit): long {
+    long status = imeReleaseArena(storage);
+    if (status != 0L) return status;
+    if (size <= heapLimit) storage.base = (long)memory::alloc(size);
+    storage.mapped = 0L;
+    if (storage.base == 0L) {
+        storage.base = obr::abi::alloc(size);
+        storage.mapped = 1L;
+    }
+    if (storage.base == 0L) return -12L;
+    storage.capacity = size;
+    return 0L;
+}
+
+deRfun imeLoadClose(ImeLoad* load): long {
+    long fd = load.fd;
+    load.fd = -1L;
+    if (fd < 0L) return 0L;
+    return obr::abi::close(fd);
+}
+
+/* Hash only the private staging image. A maximum IME1 file (4M rows,
+   128 MiB payload, two trees) fits in 135 chunks. Scratch layout:
+   [0,32) root digest, [32,64) manifest header, then ordered SHA-256s. */
+const long ImeDigestChunk = 2097152L;
+const long ImeValidator = 1L;
+
+deRfun indexDigest(long address, long bytes, long dest): boolean {
+    array[long, 2] data;
+    array[long, 2] iv;
+    array[long, 2] ov;
+    data[0] = address; data[1] = bytes;
+    iv[0] = (long)&data[0]; iv[1] = 16L;
+    ov[0] = dest; ov[1] = 32L;
+    long used = 0L; long detail = 0L;
+    long status = obr::abi::request(115L, (long)&iv[0], 1L, (long)&ov[0], 1L, 0L, &used, &detail);
+    return status == 0L && used == 32L;
+}
+
+/* Only the kernel can bind this cache to the installed executable and its
+   libraries. Ordinary per-user records cannot authorize verification reuse. */
+deRfun validatorRecord(long scope, long value, long size): long {
+    array[long, 5] head;
+    array[long, 4] iv;
+    array[long, 4] ov;
+    long count = -1L;
+    head[0] = size == 0L ? 4L : 5L;
+    head[1] = 16L;
+    head[2] = memory::load64(scope); head[3] = memory::load64(scope + 8L);
+    head[4] = size;
+    iv[0] = (long)&head[0]; iv[1] = 40L;
+    iv[2] = value; iv[3] = size;
+    ov[0] = (long)&count; ov[1] = 8L;
+    ov[2] = value; ov[3] = 528L;
+    long used = 0L; long detail = 0L;
+    long status = obr::abi::request(103L, (long)&iv[0], size == 0L ? 1L : 2L,
+        (long)&ov[0], size == 0L ? 2L : 1L, 0L, &used, &detail);
+    memory::repeat((long)&head[0], 0L, 40L);
+    if (status != 0L) return obr::abi::requestStatus(status);
+    if (count < 0L || count > 528L || used != count + 8L || (size != 0L && count != 0L)) return -67L;
+    return count;
+}
+
+/* The record is a fixed header plus up to sixteen most recently validated
+   roots. Never delete records, repair a foreign format or retry a write. */
+deRfun indexMemo(long digest, boolean save): boolean {
+    array[long, 2] scope;
+    scope[0] = 0x31564D492E534F5AL; scope[1] = 1L;
+    array[long, 66] record;
+    long base = (long)&record[0];
+    long size = validatorRecord((long)&scope[0], base, 0L);
+    boolean found = false;
+    if (size == -2L && save) {
+        record[0] = scope[0]; record[1] = scope[1]; size = 16L;
+    } else if (size < 48L || size > 528L || size % 32L != 16L || record[0] != scope[0] || record[1] != ImeValidator) {
+        memory::repeat(base, 0L, 528L);
+        return false;
+    }
+    long at = 16L;
+    while (at < size) {
+        if (memory::compare(base + at, digest, 32L) == 0L) { found = true; break; }
+        at += 32L;
+    }
+    if (!found && save) {
+        if (size == 528L) size = 496L;
+        if (size > 16L) memory::moveBytes(base + 48L, base + 16L, size - 16L);
+        memory::moveBytes(base + 16L, digest, 32L);
+        found = validatorRecord((long)&scope[0], base, size + 32L) == 0L;
+    }
+    memory::repeat(base, 0L, 528L);
+    return found;
+}
+
+deRfun digestSlice(ImeLoad* load, long scratch, ImeIndex* idx): long {
+    long offset = load.hashed;
+    long block = offset / ImeDigestChunk;
+    if (offset < idx.size) {
+        long count = idx.size - offset;
+        if (count > ImeDigestChunk) count = ImeDigestChunk;
+        if (block >= 135L || !indexDigest(idx.base + offset, count, scratch + 64L + block * 32L)) load.hashed = -1L;
+        else load.hashed += count;
+        return 0L;
+    }
+    load.hashed = -1L;
+    long chunks = (idx.size + ImeDigestChunk - 1L) / ImeDigestChunk;
+    memory::store64(0x31544F4F52314D49L, scratch + 32L); // IM1ROOT1
+    memory::store64(ImeValidator, scratch + 40L);
+    memory::store64(idx.size, scratch + 48L);
+    memory::store64(ImeDigestChunk, scratch + 56L);
+    if (!indexDigest(scratch + 32L, 32L + chunks * 32L, scratch)) return 0L;
+    load.remember = 1L;
+    if (load.strict == 0L && indexMemo(scratch, false)) {
+        memory::repeat(scratch, 0L, 8192L);
+        idx.ready = 1L;
+        return 1L;
+    }
+    return 0L;
+}
+
+/* Owns the fd; replacement storage belongs to the caller even on failure. */
+deRfun imeLoadOpen(ImeLoad* load, long fd, long scratch, ImeIndex* idx, ImeArena* storage, long heapLimit): long {
+    load.fd = fd;
+    load.compared = 0L;
+    idx.ready = 0L;
+    long got = imeReadExact(fd, scratch, 32L);
+    long status = 0L;
+    if (got < 0L) status = got;
+    else if (got != 32L || memory::load32(scratch) != 0x31454D49L || memory::load32(scratch + 4L) != 1L) status = -74L;
+    long expected = 0L;
+    if (status == 0L) {
+        expected = imeIndexBytes(memory::load32(scratch + 12L), memory::load32(scratch + 16L));
+        if (expected < 0L || expected != memory::load32(scratch + 8L)) status = -74L;
+    }
+    if (status == 0L && expected > storage.capacity && heapLimit > 0L) {
+        status = growArena(storage, expected, heapLimit);
+    }
+    load.expected = expected;
+    load.strict = 0L; load.remember = 0L;
+    load.hashed = expected >= 1048576L ? 0L : -1L;
+    load.readSize = expected >= 1048576L ? 262144L : ImeIoChunk;
+    if (status == 0L && (expected > storage.capacity || imeLoadStart(idx, &load.work, storage.base, storage.capacity) != 0L
+        || imeLoadFeed(idx, &load.work, scratch, 32L) != 32L)) status = -74L;
+    if (status != 0L) imeLoadClose(load);
+    return status;
+}
+
+/* A step performs bounded I/O or bounded verification, never both. A caller
+   cancelling between steps owns the open descriptor until imeLoadClose. */
+deRfun loadSlice(ImeLoad* load, long scratch, ImeIndex* idx, ImeIndex* active): long {
+    ImeIndexWork* work = &load.work;
+    if (load.fd >= 0L) {
+        long calls = 0L;
+        long maxCalls = load.readSize > ImeIoChunk ? 1L : 4L;
+        while (work.received < load.expected && calls < maxCalls) {
+            long count = load.expected - work.received;
+            if (count > load.readSize) count = load.readSize;
+            long got = obr::abi::read(load.fd, idx.base + work.received, count);
+            if ((got == -22L || got == -7L || got == -75L) && count > ImeIoChunk) {
+                load.readSize = ImeIoChunk;
+                return 0L;
+            }
+            if (got <= 0L) return got < 0L ? got : -74L;
+            work.received += got;
+            calls += 1L;
+        }
+        if (work.received < load.expected) return 0L;
+        long eof = obr::abi::read(load.fd, scratch, 1L);
+        long closed = imeLoadClose(load);
+        if (eof < 0L) return eof;
+        if (closed != 0L) return closed;
+        if (eof != 0L || imeLoadFinish(idx, work) != 0L) return -74L;
+        return 0L;
+    }
+    // Only a complete byte-for-byte match permits reuse of validation.
+    if (load.compared >= 0L && (long)active != 0L && active.ready == 1L && idx.base != active.base && idx.size == active.size) {
+        long offset = load.compared;
+        long count = idx.size - offset;
+        if (count > 262144L) count = 262144L;
+        if (memory::compare(idx.base + offset, active.base + offset, count) == 0L) {
+            load.compared += count;
+            if (load.compared < idx.size) return 0L;
+            idx.ready = 1L;
+            return 1L;
+        }
+    }
+    load.compared = -1L;
+    if (load.hashed >= 0L) return digestSlice(load, scratch, idx);
+    long budget = 1024L;
+    if (work.stage == 11L) {
+        budget = (idx.size - work.cursor) / 4L;
+        if (budget > 32768L) budget = 32768L;
+    } else if (work.stage == 13L) budget = 4096L;
+    long result = imeLoadStep(idx, work, budget);
+    if (result == 1L && load.remember == 1L) {
+        indexMemo(scratch, true);
+        memory::repeat(scratch, 0L, 8192L);
+    }
+    return result < 0L ? -74L : result;
+}
+
+/* One service ticket may cover several complete slices. Keep small loads
+   interruptible, cap work even with a coarse clock, and yield at phase
+   boundaries before the cost per slice changes. The 500 ms frame deadline
+   also has to cover the terminal relay and scheduling on both sides. */
+deRfun imeLoadAdvance(ImeLoad* load, long scratch, ImeIndex* idx, ImeIndex* active): long {
+    long cap = load.expected / 1048576L;
+    if (cap < 2L) return loadSlice(load, scratch, idx, active);
+    if (cap > 64L) cap = 64L;
+    ImeIndexWork* work = &load.work;
+    long stage = work.stage;
+    long hashing = load.hashed;
+    long wall = 0L;
+    long start = imeClock(&wall);
+    long previous = start;
+    long longest = 0L;
+    while (cap > 0L) {
+        long result = loadSlice(load, scratch, idx, active);
+        cap = cap - 1L;
+        if (result != 0L || cap == 0L || work.stage != stage || start < 0L) return result;
+        if (hashing >= 0L && load.hashed < 0L) return 0L;
+        long now = imeClock(&wall);
+        if (now < previous) return 0L;
+        if (now - previous > longest) longest = now - previous;
+        if (now - start >= 60000000L - longest) return 0L;
+        previous = now;
+    }
+    return 0L;
+}
+
+deRfun readIndexMode(long fd, long scratch, ImeIndex* idx, ImeArena* storage, long heapLimit, ImeIndex* active, boolean strict): long {
+    ImeLoad load;
+    long status = imeLoadOpen(&load, fd, scratch, idx, storage, heapLimit);
+    if (strict) load.strict = 1L;
+    while (status == 0L) status = loadSlice(&load, scratch, idx, active);
+    imeLoadClose(&load);
+    return status == 1L ? 0L : status;
+}
+
+deRfun imeReadIndex(long fd, long scratch, ImeIndex* idx, ImeArena* storage, long heapLimit, ImeIndex* active): long {
+    return readIndexMode(fd, scratch, idx, storage, heapLimit, active, false);
+}
+
+deRfun imeOpenIndex(ImeRun* run, ImeIndex* idx, string path, long arena, long capacity): long {
+    idx.ready = 0L;
+    long fd = obr::abi::open(path, 1L);
+    if (fd < 0L) return imeError("open index " + path + "; run ime index rebuild if needed", fd);
+    ImeArena storage;
+    storage.base = arena; storage.capacity = capacity; storage.mapped = -1L;
+    long status = readIndexMode(fd, run.scratch, idx, &storage, arena == 0L ? 786432L : 0L, (ImeIndex*)0L, arena != 0L);
+    if (status == -12L) return imeError("allocate index arena (large indexes require ZKABI2 map, op 18)", status);
+    if (status != 0L) return imeError("invalid or unreadable index " + path + "; run ime index rebuild", status);
+    return 0L;
+}
+
+deRfun imeVerifyRecord(ImeRun* run, ImeRecord record, boolean show): long {
+    return imeVerifyRecord(run, record, show, show);
+}
+
+deRfun imeVerifyRecord(ImeRun* run, ImeRecord record, boolean show, boolean strict): long {
+    string path = imeIndexFile(record);
+    long fd = obr::abi::open(path, 1L);
+    if (fd < 0L) return imeError("open index " + path + "; run ime index rebuild if needed", fd);
+    ImeIndex index;
+    ImeArena storage;
+    storage.base = 0L; storage.capacity = 0L; storage.mapped = 0L;
+    long status = readIndexMode(fd, run.scratch, &index, &storage, 786432L, (ImeIndex*)0L, strict);
+    long released = imeReleaseArena(&storage);
+    if (status != 0L) return imeError("invalid or unreadable index " + path + "; run ime index rebuild", status);
+    if (released != 0L) return imeError("release index verification arena", released);
+    if (status == 0L && show) imeSay(1L, record.alias + " index valid rows=" + imeNum(index.rows) + " bytes=" + imeNum(index.size));
+    return status;
+}
+
+deRfun reserveGeneration(ImeRecord* record): long {
+    long wall = 0L;
+    long mono = imeClock(&wall);
+    if (mono < 0L) return imeError("read clock for index generation", mono);
+    long pid = 0L; long parent = 0L; long tid = 0L; long uid = 0L; long gid = 0L;
+    long status = obr::abi::identity(&pid, &parent, &tid, &uid, &gid);
+    if (status != 0L) return imeError("read identity for index generation", status);
+    string stem = imeNum(pid) + "-" + imeNum(mono);
+    long attempt = 0L;
+    while (attempt < 32L) {
+        record.generation = stem + "-" + imeNum(attempt);
+        if (!imePathOk(imeIndexFile(*record))) return imeError("index directory path too long", -22L);
+        status = imeMkdir(imeIndexDir(*record));
+        if (status != -17L) break;
+        attempt = attempt + 1L;
+    }
+    if (status != 0L) return imeError("reserve exclusive index generation in " + record.directory, status);
+    return 0L;
+}
+
+deRfun imePurge(ImeRecord record): long {
+    string filename = imeIndexFile(record);
+    long status = imeRemove(filename);
+    if (status == 0L || status == -2L) status = imeRemove(imeJoin(imeIndexDir(record), "sources"));
+    if (status == 0L || status == -2L) status = imeRemove(imeIndexDir(record));
+    if (status == -2L) status = 0L;
+    if (status != 0L) return imeError("remove derived index " + filename, status);
+    return 0L;
+}
+
+deRfun writeSources(ImeRun* run, string dir, array[ImeSourceStamp] sources, long count): long {
+    string path = imeJoin(dir, "sources");
+    long fd = obr::abi::open(path, 14L);
+    if (fd < 0L) return fd;
+    long buffer = run.scratch;
+    memory::store64(0x31534d49L, buffer); /* IMS1 */
+    memory::store64(count, buffer + 8L);
+    long status = obr::abi::writeAll(fd, buffer, 16L);
+    long i = 0L;
+    while (status >= 0L && i < count) {
+        ImeSourceStamp stamp = sources[i];
+        long size = obr::text::encode(buffer + 32L, ImePathLimit, stamp.path);
+        if (size <= 0L) { status = -22L; break; }
+        memory::store64(stamp.object, buffer);
+        memory::store64(stamp.size, buffer + 8L);
+        memory::store64(stamp.modified, buffer + 16L);
+        memory::store64(size, buffer + 24L);
+        status = obr::abi::writeAll(fd, buffer, 32L + size);
+        i = i + 1L;
+    }
+    if (status >= 0L) status = obr::abi::flush(fd);
+    long closed = obr::abi::close(fd);
+    if (status == 0L) status = closed;
+    return status;
+}
+
+deRfun imeVerifySources(ImeRun* run, ImeRecord record): long {
+    long fd = obr::abi::open(imeJoin(imeIndexDir(record), "sources"), 1L);
+    if (fd < 0L) return imeError("no readable source inventory; freshness unknown; run ime index rebuild", fd);
+    long buffer = run.scratch;
+    long got = imeReadExact(fd, buffer, 16L);
+    long count = 0L;
+    if (got == 16L && memory::load64(buffer) == 0x31534d49L) count = memory::load64(buffer + 8L);
+    long status = 0L;
+    if (count < 1L || count > 256L) status = -74L;
+    long i = 0L;
+    while (status == 0L && i < count) {
+        got = imeReadExact(fd, buffer, 32L);
+        if (got != 32L) { status = got < 0L ? got : -74L; break; }
+        ImeSourceStamp stamp;
+        stamp.object = memory::load64(buffer);
+        stamp.size = memory::load64(buffer + 8L);
+        stamp.modified = memory::load64(buffer + 16L);
+        long size = memory::load64(buffer + 24L);
+        if (size <= 0L || size > ImePathLimit || stamp.size < 0L) { status = -74L; break; }
+        got = imeReadExact(fd, buffer, size);
+        if (got != size || imeUtf8(buffer, size) >= 0L) { status = got < 0L ? got : -74L; break; }
+        stamp.path = imeField(buffer, 0L, size);
+        if (!imePathOk(stamp.path) || (i == 0L && stamp.path != record.source)) { status = -74L; break; }
+        status = verifyStamp(stamp);
+        i = i + 1L;
+    }
+    if (status == 0L && obr::abi::read(fd, buffer, 1L) != 0L) status = -74L;
+    long closed = obr::abi::close(fd);
+    if (status == 0L) status = closed;
+    if (status == -74L) return imeError("invalid source inventory; run ime index rebuild", status);
+    if (status == 0L) imeSay(1L, record.alias + " sources unchanged files=" + imeNum(count));
+    return status;
+}
+
+deRfun writeGeneration(ImeRun* run, ImeRecord* record, ImeIndex* idx, array[ImeSourceStamp] sources, long sourceCount): long {
+    long status = reserveGeneration(record);
+    if (status != 0L) return status;
+    string dir = imeIndexDir(*record);
+    string tmp = imeJoin(dir, "data.tmp");
+    long fd = obr::abi::open(tmp, 14L);
+    if (fd < 0L) {
+        if (fd != -67L) imeRemove(dir);
+        return imeError("open exclusive index staging file " + tmp, fd);
+    }
+    long offset = 0L;
+    while (offset < idx.size) {
+        long got = imeIndexPull(idx, offset, run.scratch, ImeIoChunk);
+        if (got <= 0L) { status = -74L; break; }
+        long wrote = obr::abi::writeAll(fd, run.scratch, got);
+        if (wrote < 0L) { status = wrote; break; }
+        offset = offset + wrote;
+    }
+    if (status == 0L) status = obr::abi::flush(fd);
+    long closed = obr::abi::close(fd);
+    if (status == 0L) status = closed;
+    if (status == 0L) {
+        long arena = idx.base;
+        long capacity = idx.capacity;
+        status = imeOpenIndex(run, idx, tmp, arena, capacity);
+    }
+    if (status == 0L) status = obr::abi::renameChecked(tmp, imeIndexFile(*record), 5L, 0L, 0L);
+    if (status == 0L) status = writeSources(run, dir, sources, sourceCount);
+    long source = 0L;
+    while (status == 0L && source < sourceCount) {
+        status = verifyStamp(sources[source]);
+        source = source + 1L;
+    }
+    if (status == 0L) status = imeSyncDir(dir);
+    if (status == 0L) status = imeSyncDir(record.directory);
+    if (status != 0L) {
+        if (status != -67L) {
+            imeRemove(tmp);
+            imePurge(*record);
+        }
+        return imeError("flush, validate or atomically publish index (ZKABI2 ops 12/98/37)", status);
+    }
+    return 0L;
+}
+
+deRfun imeImport(ImeRun* run, ImeRecord* record, long rows, long payloadMiB, boolean check): long {
+    ImeDict dict;
+    ImeIndex idx;
+    ImeIndexWork work;
+    long cap = imeIndexBytes(rows, payloadMiB * 1048576L);
+    long arena = arenaFor(cap);
+    if (arena == 0L) return imeError("allocate import arena; adjust row-limit/payload-mib (large arenas require ZKABI2 map, op 18)", -12L);
+    if (imeIndexStart(&idx, arena, cap, rows) != 0L) return imeError("invalid import arena", -22L);
+    dict.lineCap = 16384L; dict.sourceCap = 256L; dict.edgeCap = 4096L;
+    dict.line = (long)memory::alloc(dict.lineCap);
+    dict.sources = (long)memory::alloc(imeDictSourceBytes(dict.sourceCap));
+    dict.edges = (long)memory::alloc(imeDictEdgeBytes(dict.edgeCap));
+    if (dict.line == 0L || dict.sources == 0L || dict.edges == 0L) return imeError("allocate parser state", -12L);
+    array[ImeSourceStamp] sources = null;
+    if (!check) sources = new array[ImeSourceStamp](256);
+    long status = parseSources(run, &dict, &idx, *record, sources);
+    if (status != 0L) return status;
+    if (check) {
+        imeSay(1L, record.alias + " sources valid rows=" + imeNum(idx.rows) + " files=" + imeNum(dict.sourcesDone));
+        return 0L;
+    }
+    status = imeDictBuildStart(&dict, &idx, &work);
+    if (status != 0L) return imeError("start index build", status);
+    long last = -1L;
+    long previousTotal = -1L;
+    long checks = 2L - idx.uniform;
+    while (true) {
+        long total = work.total;
+        long cell = work.done * 20L / total;
+        if (work.orderChecks < checks) {
+            total = 0L;
+            cell = work.done / 4096L;
+        }
+        boolean finished = idx.ready == 1L && work.done == work.total;
+        if (finished || cell != last || work.total != previousTotal) {
+            if (total == 0L) run.lastProgress = cell;
+            buildProgress(run, work.done, total, finished);
+            last = cell;
+            previousTotal = work.total;
+        }
+        if (finished) break;
+        status = imeBuildStep(&idx, &work, 4096L);
+        if (status < 0L) {
+            if (run.progressWidth > 0L) buildProgress(run, work.done, total, true);
+            return imeError("build index", status);
+        }
+    }
+    return writeGeneration(run, record, &idx, sources, dict.sourcesDone);
+}

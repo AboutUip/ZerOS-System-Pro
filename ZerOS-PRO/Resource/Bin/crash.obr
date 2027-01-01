@@ -1,37 +1,31 @@
-/* crash。让当前这颗核真的执行一条它没有权限执行的指令。
-   不是打印一句 crashed：gate 会由宿主按「客核心不能取得监督权」当场失败，
-   失败记录走现有的指令失败路径，错误码 22（privileged instruction）。
-   宿主只把「用户核 + guest + gate + Code 22」这一条升级成整机停机帧。
-   不带 -h 或 --help 时才崩。-h 与 --help 只把用法写到标准输出，退出 0。
-   不做：不选核、不读寄存器、不自己造失败记录，也不直接画错误帧。 */
+/* 负例：在用户态尝试执行监督指令 platform 的 gate 操作。处理器应在
+   转交平台调用之前报告 DENIED。-h 与 --help 只输出用法，退出 0。 */
 #VERSION 2
 #DYN
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.sys.os;
-import obr.sys.print;
+import obr.sys.stdout;
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun help(long home): int {
-  obr::print::text(home, "usage: crash [-h|--help]\n");
-  obr::print::text(home, "  with no option, execute a privileged instruction on this core\n");
-  obr::print::text(home, "  -h, --help  write this help to standard output and exit 0\n");
-  return stop(home, 0L);
+deRfun help(): int {
+  obr::stdout::text("usage: crash [-h|--help]\n");
+  obr::stdout::text("  with no option, execute a privileged instruction on this core\n");
+  obr::stdout::text("  -h, --help  write this help to standard output and exit 0\n");
+  return stop(0L);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   while (index < count) {
     string item = args[index];
     if (item == "-h" || item == "--help") {
-      return help(home);
+      return help();
     }
     index = index + 1;
   }

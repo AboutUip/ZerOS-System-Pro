@@ -7,8 +7,8 @@
    -f 可以重复，按顺序用换行接成一份程序。-f 已经给过程序时，后面的词是文件。
    没有 -f 时，第一个操作数是程序，其余是文件。没有文件就读标准输入。
    单独一个 - 读标准输入。打不开的数据文件跳过，不写诊断。
-   -h 与 --help 把用法写到标准输出，然后 obr::exit::once(0)。
-   不认识的旗标写 awk: invalid option，然后 obr::exit::once(1)。
+   -h 与 --help 把用法写到标准输出后退出 0。
+   不认识的旗标写 awk: invalid option 后退出 1。
    没有程序，或 -f 打不开，写 awk: missing program。
    -F 的分隔是空串，写 awk: invalid field separator。
 
@@ -21,48 +21,39 @@
    还缺、库做不到，所以不假装：
    正则、printf、getline、用户函数、数组下标、管道、赋值参数、-v。
    空的 FS 不会按一个标量切开。缺省分隔不是空白正则。
-   system 不能真正启动进程。读失败或不是 UTF-8 时这一路到此结束，不另写诊断。 */
+   system 不能真正启动进程。数据按行处理；读失败或遇到非法 UTF-8 时停止当前输入。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.sys.oct;
+import obr.mem.heap;
 import obr.fs.file;
-import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.text.cut;
-import obr.text.find;
-import obr.text.num;
+import obr.abi.core;
 import obr.text.text;
 
 struct Awk {
-  long home;
   string prog;
   string fs;
-  string line;
+  long record;
+  long bytes;
+  long scalars;
+  long lastRecord;
+  long lastCapacity;
+  long outputStatus;
   long nr;
   string beginBody;
   string endBody;
 }
 
-deRfun writeErr(long home, string text): void {
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int count = total - at;
-    if (count > 512) {
-      count = 512;
-    }
-    string chunk = text.sub(at, count);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + count;
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { code = 1L; }
+  obr::abi::exit(code);
   return (int)code;
 }
 
@@ -147,62 +138,61 @@ deRfun takeBrace(string text, int* pos, int* bodyStart, int* bodyLen): long {
   return 1L;
 }
 
-deRfun linesOf(string text): array[string] {
-  if (length(text) == 0) {
-    return new array[string](0);
-  }
-  try {
-    array[string] parts = obr::cut::parts(text, "\n");
-    int count = length(parts);
-    int total = length(text);
-    if (total > 0 && text[total - 1] == '\n' && count > 0) {
-      count = count - 1;
-    }
-    array[string] rows = new array[string](count);
-    int index = 0;
-    while (index < count) {
-      rows[index] = parts[index];
-      index = index + 1;
-    }
-    return rows;
-  } catch (fail bad) {
-    if (bad.code == bad.code) {
-      return new array[string](0);
-    }
-    return new array[string](0);
-  }
+deRfun show(Awk* a, long address, long size): void {
+  if (a.outputStatus != 0L) { return; }
+  a.outputStatus = obr::stdout::out(address, size);
+  if (a.outputStatus == 0L) { a.outputStatus = obr::stdout::byte(10L); }
 }
 
-deRfun showNum(long home, long value): void {
-  obr::print::text(home, obr::num::text(value) + "\n");
+deRfun showNum(Awk* a, long value): void {
+  array[long, 3] digits;
+  long end = (long)&digits[0] + 24L;
+  long start = end;
+  while (true) {
+    start = start - 1L;
+    obr::oct::put(start, 0L, 48L + value % 10L);
+    value = value / 10L;
+    if (value == 0L) { break; }
+  }
+  show(a, start, end - start);
+}
+
+/* 返回匹配结束处的字节偏移，-1 表示不匹配。 */
+deRfun matchAt(Awk* a, long at, string text, int start, int end): long {
+  for (int i = start; i < end; i = i + 1) {
+    if (at >= a.bytes) { return -1L; }
+    long scalar = 0L;
+    at = obr::text::next(a.record, a.bytes, at, &scalar);
+    if (at < 0L || scalar != (long)text[i]) { return -1L; }
+  }
+  return at;
 }
 
 /* n 小于 1 打整行。正数打这一栏，没有这一栏就打空行。 */
 deRfun showField(Awk* a, long n): void {
-  string out = "";
   if (n < 1L) {
-    out = a.line;
-  } else {
-    try {
-      array[string] parts = obr::cut::parts(a.line, a.fs);
-      int count = length(parts);
-      int slot = (int)n;
-      slot = slot - 1;
-      if (slot >= 0 && slot < count) {
-        out = parts[slot];
-      }
-    } catch (fail bad) {
-      if (bad.code == bad.code) {
-        out = "";
-      }
+    show(a, a.record, a.bytes);
+    return;
+  }
+  long start = 0L;
+  long at = 0L;
+  while (at < a.bytes) {
+    long end = matchAt(a, at, a.fs, 0, length(a.fs));
+    if (end >= 0L) {
+      if (n == 1L) { show(a, a.record + start, at - start); return; }
+      n = n - 1L;
+      start = end;
+      at = end;
+    } else {
+      long scalar = 0L;
+      at = obr::text::next(a.record, a.bytes, at, &scalar);
     }
   }
-  obr::print::text(a.home, out + "\n");
+  if (n == 1L) { show(a, a.record + start, at - start); }
+  else { show(a, 0L, 0L); }
 }
 
-deRfun runRule(Awk* a, string body): void {
-  int count = length(body);
-  int pos = 0;
+deRfun runRule(Awk* a, string body, int pos, int count): void {
   while (pos < count) {
     if (starts(body, pos, "print") == 1L) {
       pos = pos + 5;
@@ -211,71 +201,55 @@ deRfun runRule(Awk* a, string body): void {
       }
       if (pos < count && body[pos] == '$') {
         pos = pos + 1;
-        int start = pos;
+        long field = 0L;
         while (pos < count) {
           int digit = body[pos];
           if (digit < 48 || digit > 57) {
             break;
           }
+          if (field <= 922337203685477579L) { field = field * 10L + digit - 48L; }
+          else { field = 9223372036854775807L; }
           pos = pos + 1;
         }
-        int digits = pos - start;
-        if (digits < 1) {
-          showField(a, 0L);
-        } else {
-          try {
-            long n = obr::num::parse(body.sub(start, digits));
-            showField(a, n);
-          } catch (fail bad) {
-            if (bad.code == bad.code) {
-              showField(a, 0L);
-            }
-          }
-        }
+        showField(a, field);
         continue;
       }
       if (starts(body, pos, "length") == 1L) {
         pos = pos + 6;
-        showNum(a.home, (long)length(a.line));
+        showNum(a, a.scalars);
         continue;
       }
       if (starts(body, pos, "NR") == 1L) {
         pos = pos + 2;
-        showNum(a.home, a.nr);
+        showNum(a, a.nr);
         continue;
       }
       showField(a, 0L);
       continue;
     }
     if (starts(body, pos, "system") == 1L) {
-      writeErr(a.home, "awk: system not supported\n");
+      writeErr("awk: system not supported\n");
       pos = pos + 6;
       continue;
     }
     if (starts(body, pos, "length") == 1L) {
       pos = pos + 6;
-      showNum(a.home, (long)length(a.line));
+      showNum(a, a.scalars);
       continue;
     }
     pos = pos + 1;
   }
 }
 
-deRfun matched(Awk* a, string pat): long {
-  if (length(pat) < 1) {
-    return 1L;
+deRfun matched(Awk* a, int start, int end): boolean {
+  if (start == end) { return true; }
+  long at = 0L;
+  while (at < a.bytes) {
+    if (matchAt(a, at, a.prog, start, end) >= 0L) { return true; }
+    long scalar = 0L;
+    at = obr::text::next(a.record, a.bytes, at, &scalar);
   }
-  try {
-    long at = obr::find::at(a.line, pat);
-    if (at >= 0L) {
-      return 1L;
-    }
-  } catch (fail miss) {
-    if (miss.code == miss.code) {
-      return 0L;
-    }
-  }
-  return 0L;
+  return false;
 }
 
 /* execute 为 0 时只收下 BEGIN 和 END。为 1 时按当前行跑其余规则。 */
@@ -309,7 +283,7 @@ deRfun walk(Awk* a, long execute): void {
       int start = 0;
       int len = 0;
       if (takeBrace(a.prog, &pos, &start, &len) == 1L && execute == 1L) {
-        runRule(a, a.prog.sub(start, len));
+        runRule(a, a.prog, start, start + len);
       }
       continue;
     }
@@ -322,17 +296,13 @@ deRfun walk(Awk* a, long execute): void {
       if (cursor >= count) {
         return;
       }
-      string pat = "";
-      if (cursor > start) {
-        pat = a.prog.sub(start, cursor - start);
-      }
       pos = skipWs(a.prog, cursor + 1);
       if (pos < count && a.prog[pos] == '{') {
         int bodyAt = 0;
         int bodyLen = 0;
         if (takeBrace(a.prog, &pos, &bodyAt, &bodyLen) == 1L && execute == 1L) {
-          if (matched(a, pat) == 1L) {
-            runRule(a, a.prog.sub(bodyAt, bodyLen));
+          if (matched(a, start, cursor)) {
+            runRule(a, a.prog, bodyAt, bodyAt + bodyLen);
           }
         }
       }
@@ -342,57 +312,77 @@ deRfun walk(Awk* a, long execute): void {
   }
 }
 
-deRfun processText(Awk* a, string text): void {
-  array[string] rows = linesOf(text);
-  int count = length(rows);
-  int index = 0;
-  while (index < count) {
-    a.line = rows[index];
-    a.nr = a.nr + 1L;
-    walk(a, 1L);
-    index = index + 1;
+deRfun processRecord(Awk* a, long address, long size): long {
+  long cursor = 0L;
+  long scalars = 0L;
+  while (cursor < size) {
+    long scalar = 0L;
+    cursor = obr::text::next(address, size, cursor, &scalar);
+    if (cursor < 0L) { return 1L; }
+    scalars = scalars + 1L;
   }
+  if (length(a.endBody) > 0) {
+    if (size > a.lastCapacity) {
+      long next = obr::mem::alloc(size);
+      if (next == 0L) { return 1L; }
+      if (a.lastCapacity > 0L) { obr::mem::free(a.lastRecord, a.lastCapacity); }
+      a.lastRecord = next;
+      a.lastCapacity = size;
+    }
+    obr::oct::copy(address, a.lastRecord, size);
+  }
+  a.record = address;
+  a.bytes = size;
+  a.scalars = scalars;
+  a.nr = a.nr + 1L;
+  walk(a, 1L);
+  return a.outputStatus;
 }
 
-deRfun readAll(long home, long fd, long* bad): string {
-  *bad = 0L;
-  string all = "";
-  long offset = 0L;
-  long more = 1L;
-  while (more == 1L) {
-    if (obr::proc::read(home, fd, offset, 262144L) != 0L) {
-      *bad = 1L;
-      return "";
+deRfun processInput(Awk* a, long fd): void {
+  long block = obr::stream::chunkOctets();
+  long cap = block;
+  long buffer = obr::mem::alloc(cap);
+  if (buffer == 0L) { return; }
+  long used = 0L;
+  while (true) {
+    if (used == cap) {
+      if (cap >= 2147483647L / 2L) { break; }
+      long next = cap * 2L;
+      long grown = obr::mem::alloc(next);
+      if (grown == 0L) { break; }
+      obr::oct::copy(buffer, grown, used);
+      obr::mem::free(buffer, cap);
+      buffer = grown;
+      cap = next;
     }
-    long count = obr::proc::slot(home, 320L);
-    if (count < 0L) {
-      *bad = 1L;
-      return "";
+    long room = cap - used;
+    if (room > block) { room = block; }
+    long got = obr::stream::read(fd, buffer + used, room);
+    if (got <= 0L) {
+      if (got == 0L && used > 0L) { processRecord(a, buffer, used); }
+      break;
     }
-    if (count == 0L) {
-      more = 0L;
-    } else {
-      if (count > 262144L) {
-        count = 262144L;
+    long cursor = used;
+    used = used + got;
+    long start = 0L;
+    while (cursor < used) {
+      if (obr::oct::get(buffer + cursor) == 10L) {
+        if (processRecord(a, buffer + start, cursor - start) != 0L) {
+          obr::mem::free(buffer, cap);
+          return;
+        }
+        start = cursor + 1L;
       }
-      long ok = 0L;
-      string chunk = obr::text::decode(obr::proc::bytes(home), count, &ok);
-      if (ok != 1L) {
-        *bad = 1L;
-        return "";
-      }
-      all = all + chunk;
-      offset = offset + count;
-      if (count < 262144L) {
-        more = 0L;
-      }
+      cursor = cursor + 1L;
     }
+    used = used - start;
+    if (start > 0L && used > 0L) { obr::oct::copy(buffer + start, buffer, used); }
   }
-  return all;
+  obr::mem::free(buffer, cap);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int total = length(args);
   long index = 1L;
   long opt = 1L;
@@ -405,15 +395,13 @@ deRfun main(array[string] args): int {
     if (opt == 1L && item == "--") {
       opt = 0L;
     } else if (opt == 1L && (item == "-h" || item == "--help")) {
-      obr::print::text(home, "usage: awk [-F sep] [-f progfile] [-h] [--help] [--] [program] [file...]\n");
-      obr::print::flush(home);
-      obr::exit::once(0L);
-      return 0;
+      obr::stdout::text("usage: awk [-F sep] [-f progfile] [-h] [--help] [--] [program] [file...]\n");
+      return stop(0L);
     } else if (opt == 1L && item == "-f") {
       index = index + 1L;
       if (index >= (long)total) {
-        writeErr(home, "awk: missing program\n");
-        return stop(home, 1L);
+        writeErr("awk: missing program\n");
+        return stop(1L);
       }
       string path = argOf(args, index);
       try {
@@ -425,25 +413,25 @@ deRfun main(array[string] args): int {
         haveProg = 1L;
       } catch (fail err) {
         if (err.code == err.code) {
-          writeErr(home, "awk: missing program\n");
-          return stop(home, 1L);
+          writeErr("awk: missing program\n");
+          return stop(1L);
         }
       }
     } else if (opt == 1L && item == "-F") {
       index = index + 1L;
       if (index >= (long)total) {
-        writeErr(home, "awk: option requires an argument\n");
-        return stop(home, 1L);
+        writeErr("awk: option requires an argument\n");
+        return stop(1L);
       }
       string sep = argOf(args, index);
       if (length(sep) < 1) {
-        writeErr(home, "awk: invalid field separator\n");
-        return stop(home, 1L);
+        writeErr("awk: invalid field separator\n");
+        return stop(1L);
       }
       fs = sep;
     } else if (opt == 1L && isFlag(item) == 1L) {
-      writeErr(home, "awk: invalid option\n");
-      return stop(home, 1L);
+      writeErr("awk: invalid option\n");
+      return stop(1L);
     } else if (haveProg == 0L) {
       prog = item;
       haveProg = 1L;
@@ -455,52 +443,47 @@ deRfun main(array[string] args): int {
     index = index + 1L;
   }
   if (haveProg == 0L || length(prog) < 1) {
-    writeErr(home, "awk: missing program\n");
-    return stop(home, 1L);
+    writeErr("awk: missing program\n");
+    return stop(1L);
   }
   Awk state;
-  state.home = home;
   state.prog = prog;
   state.fs = fs;
-  state.line = "";
+  state.record = 0L;
+  state.bytes = 0L;
+  state.scalars = 0L;
+  state.lastRecord = 0L;
+  state.lastCapacity = 0L;
+  state.outputStatus = 0L;
   state.nr = 0L;
   state.beginBody = "";
   state.endBody = "";
   walk(&state, 0L);
   if (length(state.beginBody) > 0) {
-    runRule(&state, state.beginBody);
+    runRule(&state, state.beginBody, 0, length(state.beginBody));
   }
   int count = length(files);
   if (count < 1) {
-    long bad = 0L;
-    string text = readAll(home, 0L, &bad);
-    if (bad == 0L) {
-      processText(&state, text);
-    }
+    processInput(&state, obr::stream::StandardIn);
   }
   int cursor = 0;
   while (cursor < count) {
     string path = files[cursor];
     if (path == "-") {
-      long bad = 0L;
-      string text = readAll(home, 0L, &bad);
-      if (bad == 0L) {
-        processText(&state, text);
-      }
+      processInput(&state, obr::stream::StandardIn);
     } else {
-      try {
-        string text = obr::file::read(path);
-        processText(&state, text);
-      } catch (fail err) {
-        if (err.code == err.code) {
-          path = path;
-        }
+      long fd = obr::stream::open(path, obr::stream::OpenRead);
+      if (fd >= 0L) {
+        processInput(&state, fd);
+        obr::stream::close(fd);
       }
     }
     cursor = cursor + 1;
   }
   if (length(state.endBody) > 0) {
-    runRule(&state, state.endBody);
+    state.record = state.lastRecord;
+    runRule(&state, state.endBody, 0, length(state.endBody));
   }
-  return stop(home, 0L);
+  if (state.lastCapacity > 0L) { obr::mem::free(state.lastRecord, state.lastCapacity); }
+  return stop(state.outputStatus == 0L ? 0L : 1L);
 }

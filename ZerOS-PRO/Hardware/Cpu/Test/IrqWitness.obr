@@ -1,0 +1,12 @@
+import memory;
+import obr.sys.os;
+
+export deRfun zirqTrapEntry(long frame, long meta): void {
+  memory::store64(1L, 67109376L);
+  obr::os::trapReturn(frame);
+}
+
+deRfun main(): int {
+  if (memory::load64(67109376L) != 1L) { memory::store64(2L, 67109376L); }
+  return 0;
+}

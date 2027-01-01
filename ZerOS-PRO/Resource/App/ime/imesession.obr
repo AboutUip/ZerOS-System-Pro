@@ -1,0 +1,212 @@
+#VERSION 2
+#DYN
+import imesession;
+import imeio;
+import imeserve;
+import obr.abi.core;
+import obr.ime;
+import memory;
+
+deRfun openPair(ImePipePair* pair): long {
+    pair.readEnd = -1L; pair.writeEnd = -1L;
+    long readEnd = -1L; long writeEnd = -1L;
+    long status = obr::abi::pipePair(&readEnd, &writeEnd);
+    if (status == 0L) { pair.readEnd = readEnd; pair.writeEnd = writeEnd; }
+    return status;
+}
+
+deRfun closePair(ImePipePair* pair): void {
+    if (pair.readEnd >= 0L) obr::abi::close(pair.readEnd);
+    if (pair.writeEnd >= 0L) obr::abi::close(pair.writeEnd);
+}
+
+deRfun deadlineAfter(long interval): long {
+    long wall = 0L;
+    long now = imeClock(&wall);
+    if (now < 0L) return now;
+    if (now > 9223372036854775807L - interval) return -75L;
+    return now + interval;
+}
+
+deRfun sessionCredentials(long* uid, long* gid): long {
+    long effectiveUid = 0L; long effectiveGid = 0L;
+    long status = obr::abi::credentials(uid, gid, &effectiveUid, &effectiveGid);
+    if (status != 0L) return status;
+    if (*uid < 0L || *gid < 0L || *uid != effectiveUid || *gid != effectiveGid) return -13L;
+    return 0L;
+}
+
+private deRfun reapLauncherChild(long child, long* code): long {
+    long limit = deadlineAfter(1000000000L);
+    if (limit < 0L) return limit;
+    array[long, 2] iv;
+    array[long, 2] ov;
+    iv[0] = (long)&child; iv[1] = 8L;
+    ov[0] = (long)code; ov[1] = 8L;
+    long used = 0L; long detail = 0L;
+    long status = obr::abi::requestStatus(obr::abi::request(3L, (long)&iv[0], 1L, (long)&ov[0], 1L, limit, &used, &detail));
+    return status != 0L ? status : (used == 8L && *code >= 0L && *code <= 255L ? child : -67L);
+}
+
+/* Op 86 is the authentication/foreground gate. The child waits on fd 3
+   before accessing the user's catalogue, even when started as real root. */
+deRfun imeSessionGate(long expectedUid, long expectedGid): long {
+    long uid = 0L; long gid = 0L;
+    long session = 0L; long group = 0L;
+    long status = sessionCredentials(&uid, &gid);
+    if (status == 0L && (uid != expectedUid || gid != expectedGid)) status = -13L;
+    if (status == 0L) status = obr::abi::sessionCreate(&session, &group);
+    long limit = deadlineAfter(5000000000L);
+    if (status == 0L && limit < 0L) status = limit;
+    long byteWord = 0L;
+    if (status == 0L) {
+        memory::storeOctet(82L, (long)&byteWord);
+        long sent = obr::abi::writeUntil(4L, (long)&byteWord, 1L, limit);
+        if (sent != 1L) status = sent < 0L ? sent : -67L;
+    }
+    long closedReady = obr::abi::close(4L);
+    if (status == 0L) status = closedReady;
+    if (status == 0L) {
+        long got = obr::abi::readUntil(3L, (long)&byteWord, 1L, limit);
+        if (got != 1L || memory::loadOctet((long)&byteWord) != 71L) status = got < 0L ? got : -13L;
+    }
+    long closed = obr::abi::close(3L);
+    if (status == 0L) status = closed;
+    return status;
+}
+
+deRfun sessionSpawn(string directory, long uid, long gid, ImePipePair* tx, ImePipePair* rx, ImePipePair* gate, ImePipePair* ready): long {
+    array[string] argv = new array[string](7);
+    argv[0] = "/bin/ime"; argv[1] = "--state-dir"; argv[2] = directory;
+    argv[3] = "serve"; argv[4] = "--offered"; argv[5] = imeNum(uid); argv[6] = imeNum(gid);
+    array[string] env = new array[string](0);
+    array[long] handles = new array[long](8);
+    handles[0] = tx.readEnd; handles[1] = 0L;
+    handles[2] = rx.writeEnd; handles[3] = 1L;
+    handles[4] = gate.readEnd; handles[5] = 3L;
+    handles[6] = ready.writeEnd; handles[7] = 4L;
+    return obr::abi::spawnWithHandles("/bin/ime", argv, env, handles);
+}
+
+deRfun imeLaunchSession(string directory, boolean quiet): long {
+    long uid = 0L; long gid = 0L;
+    long status = sessionCredentials(&uid, &gid);
+    if (status != 0L) {
+        if (!quiet) imeError("start requires matching real/effective credentials", status);
+        return status;
+    }
+    long columns = 0L; long rows = 0L; long flags = 0L; long foreground = 0L;
+    status = obr::abi::terminal(0L, &columns, &rows, &flags, &foreground);
+    if (status != 0L) {
+        if (!quiet) imeError("start requires stdin on the logged-in PTY slave", status);
+        return status;
+    }
+    ImePipePair tx; ImePipePair rx; ImePipePair gate; ImePipePair ready;
+    rx.readEnd = -1L; rx.writeEnd = -1L; gate.readEnd = -1L; gate.writeEnd = -1L;
+    ready.readEnd = -1L; ready.writeEnd = -1L;
+    status = openPair(&tx);
+    if (status == 0L) status = openPair(&rx);
+    if (status == 0L) status = openPair(&gate);
+    if (status == 0L) status = openPair(&ready);
+    long child = 0L;
+    boolean terminate = false;
+    if (status == 0L) {
+        child = sessionSpawn(directory, uid, gid, &tx, &rx, &gate, &ready);
+        if (child <= 0L) status = child < 0L ? child : -67L;
+    }
+    if (child > 0L) {
+        obr::abi::close(tx.readEnd); tx.readEnd = -1L;
+        obr::abi::close(rx.writeEnd); rx.writeEnd = -1L;
+        obr::abi::close(gate.readEnd); gate.readEnd = -1L;
+        obr::abi::close(ready.writeEnd); ready.writeEnd = -1L;
+        long until = deadlineAfter(5000000000L);
+        if (until < 0L) status = until;
+        long byteWord = 0L;
+        if (status == 0L) {
+            long got = obr::abi::readUntil(ready.readEnd, (long)&byteWord, 1L, until);
+            if (got != 1L || memory::loadOctet((long)&byteWord) != 82L) status = got < 0L ? got : -32L;
+        }
+        if (status != 0L) {
+            terminate = status == -110L || status == -67L;
+            if (!quiet) imeError("service failed to detach or acknowledge startup", status);
+        } else {
+            status = obr::ime::offerStreams(0L, obr::ime::ClientChannel, tx.writeEnd, rx.readEnd);
+            // Asynchronous login startup shares the shell's group. A short
+            // foreground loan may reject this offer even though the login
+            // remains valid. Retry only explicit denial, before the existing
+            // startup deadline, keeping the resident's data gate closed.
+            while (quiet && status == -1L) {
+                long wall = 0L;
+                long now = imeClock(&wall);
+                if (now < 0L || until - now < 20000000L) break;
+                if (obr::abi::sleepNanos(0L, 20000000L) != 0L) break;
+                now = imeClock(&wall);
+                if (now < 0L || now >= until) break;
+                status = obr::ime::offerStreams(0L, obr::ime::ClientChannel, tx.writeEnd, rx.readEnd);
+            }
+            if (status != 0L) {
+                if (!quiet) imeError("offer to authenticated foreground PTY (ZKABI2 op 86)", status);
+            } else {
+                memory::storeOctet(71L, (long)&byteWord);
+                long sent = obr::abi::writeUntil(gate.writeEnd, (long)&byteWord, 1L, until);
+                if (sent != 1L) {
+                    status = sent < 0L ? sent : -67L;
+                    terminate = status == -67L;
+                    if (!quiet) imeError("offer accepted but service could not be released; terminal must discard the dead offer", status);
+                }
+            }
+        }
+    } else if (status != 0L && !quiet) imeError("create service pipes or spawn /bin/ime", status);
+    closePair(&gate);
+    closePair(&ready);
+    closePair(&tx);
+    closePair(&rx);
+    if (status != 0L && child > 0L) {
+        /* Closing the gate denies authorization, including an unknown offer completion. */
+        long exitCode = 0L;
+        long terminated = 0L;
+        if (terminate) terminated = obr::abi::signal(child, 4L);
+        long reaped = 0L;
+        if (terminated == 0L || terminated == -2L) reaped = reapLauncherChild(child, &exitCode);
+        else {
+            long state = 0L;
+            reaped = obr::abi::waitChild(child, 1L, &state, &exitCode);
+            if (reaped == 0L && !quiet) imeError("could not confirm teardown of IME child " + imeNum(child), terminated);
+        }
+        if (reaped < 0L && !quiet) imeError("reap failed IME child " + imeNum(child), reaped);
+        else if (reaped > 0L && !quiet) imeSay(2L, "ime: startup child exited with status " + imeNum(exitCode));
+    }
+    if (status == 0L && !quiet) imeSay(1L, "service=offered pid=" + imeNum(child) + "; terminal must take streams before it is active");
+    return status;
+}
+
+/* One foreground grant per operation. Activation may exchange multiple
+   separately bounded ZIM1 frames on that same management pair. */
+deRfun imeSessionControl(long op, long* flags, string* alias, boolean quiet): long {
+    long status = obr::ime::authorize();
+    if (status != 0L) return status;
+    long columns = 0L; long rows = 0L; long mode = 0L; long foreground = 0L;
+    status = obr::abi::terminal(0L, &columns, &rows, &mode, &foreground);
+    if (status != 0L) return status;
+    ImePipePair tx; ImePipePair rx;
+    rx.readEnd = -1L; rx.writeEnd = -1L;
+    status = openPair(&tx);
+    if (status == 0L) status = openPair(&rx);
+    if (status == 0L) {
+        status = obr::ime::offerStreams(0L, obr::ime::ControlChannel, rx.writeEnd, tx.readEnd);
+        if (status != 0L) {
+            if (!quiet) imeError("terminal did not accept management streams (ZKABI2 op 86)", status);
+            if (status == -2L) status = -107L; /* Only a validated terminal reply may say not running. */
+        }
+    }
+    if (status == 0L) {
+        obr::abi::close(rx.writeEnd); rx.writeEnd = -1L;
+        obr::abi::close(tx.readEnd); tx.readEnd = -1L;
+        status = imeManage(op, tx.writeEnd, rx.readEnd, flags, alias, quiet);
+        // Only an empty channel-2 reply can attest that this session is loading.
+        if (status == -115L && (*flags != 0L || *alias != "")) status = -74L;
+    }
+    closePair(&tx);
+    closePair(&rx);
+    return status;
+}

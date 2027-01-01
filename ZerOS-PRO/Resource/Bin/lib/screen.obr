@@ -1,12 +1,14 @@
 #DYN
 import memory;
-import obr.proc.proc;
+import obr.abi.core;
+import obr.text.num;
+import obr.text.text;
+import obr.text.escape;
+import obr.sys.stdout;
 import screen;
 
-deRfun screen::info(long home, long* cols, long* rows): void {
-  obr::proc::gridInfo(home);
-  *cols = obr::proc::slot(home, 128L);
-  *rows = obr::proc::slot(home, 192L);
+deRfun screen::info(long* cols, long* rows): void {
+  if (obr::abi::termSize(1L, rows, cols) != 0L) { *cols = 0L; *rows = 0L; }
 }
 
 deRfun screen::attr(long fg, long bg, long flags, long width): long {
@@ -50,8 +52,8 @@ deRfun screen::mutedAttr(): long {
 }
 
 deRfun screen::cell(long buf, long index, long scalar, long attr): void {
-  memory::store64(scalar, buf + index * 128L);
-  memory::store64(attr, buf + index * 128L + 64L);
+  memory::store64(scalar, buf + index * 16L);
+  memory::store64(attr, buf + index * 16L + 8L);
 }
 
 deRfun screen::blank(long buf, long count, long attr): void {
@@ -77,38 +79,7 @@ deRfun screen::text(long buf, long at, long max, string text, long attr): long {
 
 /* 解一个 UTF-8，成功返回下一个字节下标，*scalar 是码点；坏字节返回 -1。 */
 deRfun screen::nextScalar(long addr, long count, long index, long* scalar): long {
-  if (index < 0L || index >= count) {
-    return -1L;
-  }
-  long b0 = memory::loadOctet(addr + index * 8L) & 255L;
-  if (b0 < 128L) {
-    *scalar = b0;
-    return index + 1L;
-  }
-  if (b0 >= 194L && b0 <= 223L && index + 1L < count) {
-    long b1 = memory::loadOctet(addr + (index + 1L) * 8L) & 255L;
-    if (b1 >= 128L && b1 <= 191L) {
-      *scalar = (b0 & 31L) * 64L + (b1 & 63L);
-      return index + 2L;
-    }
-  } else if (b0 >= 224L && b0 <= 239L && index + 2L < count) {
-    long b1 = memory::loadOctet(addr + (index + 1L) * 8L) & 255L;
-    long b2 = memory::loadOctet(addr + (index + 2L) * 8L) & 255L;
-    if (b1 >= 128L && b1 <= 191L && b2 >= 128L && b2 <= 191L) {
-      *scalar = (b0 & 15L) * 4096L + (b1 & 63L) * 64L + (b2 & 63L);
-      return index + 3L;
-    }
-  } else if (b0 >= 240L && b0 <= 244L && index + 3L < count) {
-    long b1 = memory::loadOctet(addr + (index + 1L) * 8L) & 255L;
-    long b2 = memory::loadOctet(addr + (index + 2L) * 8L) & 255L;
-    long b3 = memory::loadOctet(addr + (index + 3L) * 8L) & 255L;
-    if (b1 >= 128L && b1 <= 191L && b2 >= 128L && b2 <= 191L && b3 >= 128L && b3 <= 191L) {
-      *scalar = (b0 & 7L) * 262144L + (b1 & 63L) * 4096L + (b2 & 63L) * 64L + (b3 & 63L);
-      return index + 4L;
-    }
-  }
-  *scalar = 63L;
-  return -1L;
+  return obr::text::next(addr, count, index, scalar);
 }
 
 deRfun screen::span(long buf, long at, long max, long addr, long count, long attr): long {
@@ -179,19 +150,85 @@ deRfun screen::num(long buf, long at, long max, long value, long width, long att
   return end;
 }
 
-deRfun screen::write(long home, long row, long col, long count, long buf): long {
-  return obr::proc::gridWrite(home, row, col, count, buf);
+private deRfun screenDecimal(long dst, long value): long {
+  long div = 1L;
+  while (value / div >= 10L) { div *= 10L; }
+  long used = 0L;
+  while (div > 0L) {
+    memory::storeOctet(48L + value / div % 10L, dst + used);
+    used++;
+    div /= 10L;
+  }
+  return used;
 }
 
-deRfun screen::clear(long home): void {
-  obr::proc::gridScroll(home, 2L, 0L);
-  obr::proc::gridCursor(home, 1L, 0L, 0L);
+private deRfun screenRgb(long dst, long rgb): long {
+  long used = screenDecimal(dst, rgb / 65536L);
+  memory::storeOctet(59L, dst + used);
+  used++;
+  used += screenDecimal(dst + used, rgb / 256L % 256L);
+  memory::storeOctet(59L, dst + used);
+  used++;
+  return used + screenDecimal(dst + used, rgb % 256L);
 }
 
-deRfun screen::cursor(long home, long row, long col): void {
-  obr::proc::gridCursor(home, 1L, row, col);
+deRfun screen::write(long row, long col, long count, long buf): long {
+  if (row < 0L || row == 9223372036854775807L || col < 0L || col == 9223372036854775807L ||
+      count < 0L || count > 4096L || (count > 0L && buf <= 0L)) { return 1L; }
+  // Leave 64 bytes for an RGB pair, one UTF-8 scalar and the final reset.
+  array[byte, 512] bytes;
+  long dst = (long)&bytes[0];
+  bytes[0] = (byte)27; bytes[1] = (byte)91;
+  long used = 2L + screenDecimal(dst + 2L, row + 1L);
+  bytes[used] = (byte)59; used++;
+  used += screenDecimal(dst + used, col + 1L);
+  bytes[used] = (byte)72; used++;
+  long index = 0L;
+  long attr = -1L;
+  while (index < count) {
+    long cell = buf + index * 16L;
+    long scalar = memory::load64(cell);
+    long style = memory::load64(cell + 8L) & 72057594037927935L;
+    if (scalar != 0L) {
+      if (used > 448L) {
+        long status = obr::stdout::out(dst, used);
+        if (status != 0L) { return status; }
+        used = 0L;
+      }
+      if (style != attr) {
+        bytes[used] = (byte)27; used++;
+        used += obr::text::encode(dst + used, 512L - used, "[38;2;");
+        used += screenRgb(dst + used, style & 16777215L);
+        used += obr::text::encode(dst + used, 512L - used, ";48;2;");
+        used += screenRgb(dst + used, (style >> 24L) & 16777215L);
+        bytes[used] = (byte)109; used++;
+        attr = style;
+      }
+      if (scalar < 32L || scalar == 127L || (scalar >= 128L && scalar <= 159L) || scalar > 1114111L || (scalar >= 55296L && scalar <= 57343L)) { scalar = 63L; }
+      if (scalar < 128L) { bytes[used] = (byte)scalar; used++; }
+      else { used += obr::escape::encode(dst + used, scalar); }
+    }
+    index += 1L;
+  }
+  bytes[used] = (byte)27; used++;
+  used += obr::text::encode(dst + used, 512L - used, "[0m");
+  return obr::stdout::out(dst, used);
 }
 
-deRfun screen::scroll(long home, long op, long count): long {
-  return obr::proc::gridScroll(home, op, count);
+deRfun screen::clear(): void {
+  obr::stdout::text(("" + (char)27) + "[2J" + (char)27 + "[H");
+}
+
+deRfun screen::cursor(long row, long col): void {
+  obr::stdout::text(("" + (char)27) + "[" + obr::num::text(row + 1L) + ";" + obr::num::text(col + 1L) + "H");
+}
+
+deRfun screen::scroll(long op, long count): long {
+  string esc = "" + (char)27;
+  if (op == 2L) { screen::clear(); return 0L; }
+  if (op == 3L) { return obr::stdout::text(esc + "[?1049h" + esc + "[?25l"); }
+  if (op == 4L) { return obr::stdout::text(esc + "[?1049l" + esc + "[?25h"); }
+  if (op < 0L || op > 1L || count < 0L) { return 1L; }
+  if (count == 0L) { return 0L; }
+  return obr::stdout::text(esc + "[" + obr::num::text(count) + (op == 0L ? "S" : "T"));
 }

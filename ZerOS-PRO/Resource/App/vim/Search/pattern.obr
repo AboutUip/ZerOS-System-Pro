@@ -274,12 +274,14 @@ deRfun globalCmd(Vim* v, int a, int b, string args, boolean inverse): void {
   }
   Document* d = v.doc;
   int offset = 0;
-  for (int y in chosen) {
+  for (int i = 0; i < length(chosen); i++) {
+    int y = chosen[i];
     if (y + offset < 0 || y + offset > last(v)) { continue; }
     locate(v, y + offset, 0);
     int before = last(v);
     execute(v, cmd);
     if (v.quit || v.error || v.mode == Confirm || v.doc != d) { break; }
-    offset += last(v) - before;
+    int after = last(v);
+    offset = offset + after - before;
   }
 }

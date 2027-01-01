@@ -1,0 +1,25 @@
+import imecatalog;
+import imeindex;
+struct ImeRun {
+    long scratch; long interactive;
+    long lastProgress; long progressWidth;
+}
+struct ImeArena { long base; long capacity; long mapped; }
+/* Loading needs 8192 bytes of caller-owned scratch until close. */
+struct ImeLoad {
+    ImeIndexWork work; long fd; long expected; long compared;
+    long readSize; long hashed; long strict; long remember;
+}
+deRfun imeLoadOpen(ImeLoad* load, long fd, long scratch, ImeIndex* idx, ImeArena* storage, long heapLimit): long;
+deRfun imeLoadAdvance(ImeLoad* load, long scratch, ImeIndex* idx, ImeIndex* active): long;
+deRfun imeLoadClose(ImeLoad* load): long;
+deRfun imeReadIndex(long fd, long scratch, ImeIndex* idx, ImeArena* storage, long heapLimit, ImeIndex* active): long;
+deRfun imeReleaseArena(ImeArena* storage): long;
+deRfun imeProgressMode(ImeRun* run): void;
+deRfun imeActivationProgress(ImeRun* run, long steps, boolean end): void;
+deRfun imeImport(ImeRun* run, ImeRecord* record, long rows, long payloadMiB, boolean check): long;
+deRfun imeOpenIndex(ImeRun* run, ImeIndex* idx, string path, long arena, long capacity): long;
+deRfun imeVerifyRecord(ImeRun* run, ImeRecord record, boolean show): long;
+deRfun imeVerifyRecord(ImeRun* run, ImeRecord record, boolean show, boolean strict): long;
+deRfun imeVerifySources(ImeRun* run, ImeRecord record): long;
+deRfun imePurge(ImeRecord record): long;

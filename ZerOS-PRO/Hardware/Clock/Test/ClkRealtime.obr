@@ -4,12 +4,12 @@
 import clk;
 import memory;
 
-/* 位地址。和自检读回的四个字是同一处，不放在设备窗口里。 */
+/* 字节地址。和自检读回的四个字是同一处，不放在设备窗口里。 */
 enum ClkWitness: long {
-  MonoZero = 630080000L,
-  RealZero = 630080064L,
-  MonoShift = 630080128L,
-  RealShift = 630080192L
+  MonoZero = 78760000L,
+  RealZero = 78760008L,
+  MonoShift = 78760016L,
+  RealShift = 78760024L
 }
 
 /* 一小时的纳秒。比这一小段客程序里时钟自己往前走的量大，宿主才能把偏移和走时分开。
@@ -61,8 +61,8 @@ deRfun halvesMatch(): int {
 
 /* 一次写下 32 位。偏移的两个半字各写一次，不按字节空等。 */
 deRfun putHalf(long byteOffset, long value): void {
-  long bit = (long)ClkMmio::BarBase + byteOffset * (long)ClkMmio::Octet;
-  volatile int* cell = (volatile int*)bit;
+  long address = (long)ClkMmio::BarBase + byteOffset;
+  volatile int* cell = (volatile int*)address;
   *cell = (int)value;
 }
 

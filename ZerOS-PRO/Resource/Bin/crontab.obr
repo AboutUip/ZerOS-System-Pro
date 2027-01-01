@@ -3,55 +3,45 @@
    一项一个参数。不把短旗标粘成一串，不认 --user=root。-u 的用户是下一项。
    下标 0 是程序名。单独一项 -- 之后都是操作数。
    -l 列出。-r 删除。-i 在删除前询问，只有 y 或 Y 才删。
-   -e 用 /bin/vi 改完装回。obr.env.env 的清单含 ../，当前 obrc 拒绝，所以不读 VISUAL 和 EDITOR。
-   -X 不按分时匹配，把表里的命令交给 /os/sh 现在执行。
+   -e 可安装指定文件；未指定文件时需要编辑器。-X 尚无运行入口。
    前五个字段只接受 * 或十进制。没有操作数时从标准输入安装。
    库做不到、这里也不假装做完：常驻守护、按当前时刻挑选条目、
    步长斜杠、范围、逗号列表、月份英文名、以及 root 以外的用户。
    不认识的旗标写 crontab: invalid option，退出 1。 */
 #DYN
-import obr.sys.print;
+import obr.sys.stderr;
+import memory;
+import obr.sys.status;
+import obr.abi.core;
+import obr.mem.heap;
+import obr.fs.stream;
+import obr.sys.stdout;
 import obr.sys.oct;
-import obr.proc.proc;
 import obr.proc.exit;
-import obr.text.text;
 import obr.text.num;
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun writeErr(long home, string text): void {
-  int total = length(text);
-  int offset = 0;
-  while (offset < total) {
-    int piece = total - offset;
-    if (piece > 512) {
-      piece = 512;
-    }
-    string part = text.sub(offset, piece);
-    long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), part);
-    if (count > 0L) {
-      obr::proc::write(home, 2L, 0L, count);
-    }
-    offset = offset + piece;
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   return (int)obr::exit::once(code);
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: crontab [-u user] [-i] [-l | -e | -r | -X] [file]\n");
-  obr::print::text(home, "-h, --help  print this help and exit\n");
-  obr::print::text(home, "-u user     user name, only root is accepted\n");
-  obr::print::text(home, "-l          list the crontab\n");
-  obr::print::text(home, "-e          edit with /bin/vi\n");
-  obr::print::text(home, "-r          remove the crontab\n");
-  obr::print::text(home, "-i          ask before -r\n");
-  obr::print::text(home, "-X          run every entry now, no schedule match\n");
+deRfun usage(): void {
+  obr::stdout::text("usage: crontab [-u user] [-i] [-l | -e | -r | -X] [file]\n");
+  obr::stdout::text("-h, --help  print this help and exit\n");
+  obr::stdout::text("-u user     user name, only root is accepted\n");
+  obr::stdout::text("-l          list the crontab\n");
+  obr::stdout::text("-e          edit with /bin/vi\n");
+  obr::stdout::text("-r          remove the crontab\n");
+  obr::stdout::text("-i          ask before -r\n");
+  obr::stdout::text("-X          run every entry now, no schedule match\n");
 }
 
 deRfun tail(array[string] args, int start): array[string] {
@@ -69,16 +59,6 @@ deRfun tail(array[string] args, int start): array[string] {
   return ops;
 }
 
-deRfun plant(long home, string path): long {
-  return obr::text::put(obr::proc::path(home), path);
-}
-
-/* obr.env.env 的清单含 ../text/num.obr，当前 obrc 拒绝这份路径，所以不链接它。
-   编辑器固定 /bin/vi。VISUAL 和 EDITOR 不在这里读。 */
-deRfun editor(): string {
-  return "/bin/vi";
-}
-
 deRfun validField(long at, long len): long {
   if (len == 1L && u8(at) == 42L) {
     return 1L;
@@ -88,7 +68,7 @@ deRfun validField(long at, long len): long {
   }
   long i = 0L;
   while (i < len) {
-    long c = u8(at + i * 8L);
+    long c = u8(at + i);
     if (c < 48L || c > 57L) {
       return 0L;
     }
@@ -97,82 +77,50 @@ deRfun validField(long at, long len): long {
   return 1L;
 }
 
-deRfun slurp(long home, long fd, long text, long* total): void {
-  long filled = 0L;
-  while (filled < 65536L) {
-    long ask = 65536L - filled;
-    if (ask > obr::proc::ioOctets()) {
-      ask = obr::proc::ioOctets();
-    }
-    if (obr::proc::read(home, fd, filled, ask) != 0L) {
-      break;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got <= 0L) {
-      break;
-    }
-    if (got > ask) {
-      got = ask;
-    }
-    obr::oct::copy(obr::proc::bytes(home), text + filled * 8L, got);
-    filled = filled + got;
-    if (got < ask) {
-      break;
-    }
+deRfun slurp(long fd, long text, long* total): long {
+  *total = 0L;
+  while (*total < 65536L) {
+    long got = obr::stream::read(fd, text + *total, 65536L - *total);
+    if (got < 0L) { return got; }
+    if (got == 0L) { return 0L; }
+    *total = *total + got;
   }
-  *total = filled;
+  long spare = 0L;
+  long got = obr::stream::read(fd, (long)&spare, 1L);
+  return got > 0L ? (long)obr::status::Status::TooBig : got;
 }
 
-deRfun spill(long home, long fd, long text, long total): long {
-  long offset = 0L;
-  while (offset < total) {
-    long chunk = total - offset;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    obr::oct::copy(text + offset * 8L, obr::proc::bytes(home), chunk);
-    if (obr::proc::write(home, fd, offset, chunk) != 0L) {
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      return 1L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    offset = offset + wrote;
-  }
-  return 0L;
+deRfun spill(long fd, long text, long total): long {
+  return obr::stream::writeAll(fd, text, total) == total ? 0L : 1L;
 }
 
-deRfun checkText(long home, long text, long total): long {
+deRfun checkText(long text, long total): long {
   long line = 1L;
   long p = 0L;
   while (p < total) {
     long f = 0L;
     while (f < 5L && p < total) {
-      while (p < total && u8(text + p * 8L) == 32L) {
+      while (p < total && u8(text + p) == 32L) {
         p = p + 1L;
       }
       long s = p;
-      while (p < total && u8(text + p * 8L) != 32L && u8(text + p * 8L) != 10L) {
+      while (p < total && u8(text + p) != 32L && u8(text + p) != 10L) {
         p = p + 1L;
       }
-      if (validField(text + s * 8L, p - s) == 0L) {
-        writeErr(home, "crontab: bad line " + obr::num::text(line) + "\n");
+      if (validField(text + s, p - s) == 0L) {
+        writeErr("crontab: bad line " + obr::num::text(line) + "\n");
         return 1L;
       }
       f = f + 1L;
     }
-    while (p < total && u8(text + p * 8L) == 32L) {
+    while (p < total && u8(text + p) == 32L) {
       p = p + 1L;
     }
-    if (p >= total || u8(text + p * 8L) == 10L) {
-      writeErr(home, "crontab: bad line " + obr::num::text(line) + "\n");
+    if (p >= total || u8(text + p) == 10L) {
+      writeErr("crontab: bad line " + obr::num::text(line) + "\n");
       return 1L;
     }
-    while (p < total && u8(text + p * 8L) != 10L) {
+    while (p < total && u8(text + p) != 10L) {
       p = p + 1L;
     }
     p = p + 1L;
@@ -181,222 +129,63 @@ deRfun checkText(long home, long text, long total): long {
   return 0L;
 }
 
-deRfun confirm(long home): long {
-  writeErr(home, "crontab: remove crontab for root? ");
-  long got = 0L;
+deRfun confirm(): long {
+  writeErr("crontab: remove crontab for root? ");
+  long slot = 0L;
   long first = 0L;
-  long have = 0L;
-  while (got < 512L) {
-    if (obr::proc::read(home, 0L, got, 1L) != 0L) {
-      return 0L;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n <= 0L) {
-      break;
-    }
-    long bit = u8(obr::proc::bytes(home));
-    if (have == 0L) {
-      first = bit;
-      have = 1L;
-    }
-    got = got + 1L;
-    if (bit == 10L) {
-      break;
-    }
+  for (long at = 0L; at < 512L; at = at + 1L) {
+    if (obr::stream::read(obr::stream::StandardIn, (long)&slot, 1L) != 1L) { break; }
+    long byte = memory::loadOctet((long)&slot);
+    if (at == 0L) { first = byte; }
+    if (byte == 10L) { break; }
   }
-  if (have == 1L && (first == 121L || first == 89L)) {
-    return 1L;
-  }
-  return 0L;
+  return first == 121L || first == 89L ? 1L : 0L;
 }
 
-deRfun loadPath(long home, string path, long text, long* total): long {
-  if (plant(home, path) != 0L) {
-    return 1L;
-  }
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  slurp(home, fd, text, total);
-  obr::proc::close(home, fd);
-  return 0L;
+deRfun loadPath(string path, long text, long* total): long {
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) { return fd; }
+  long status = slurp(fd, text, total);
+  obr::stream::close(fd);
+  return status;
 }
 
-deRfun loadStdin(long home, long text, long* total): void {
-  slurp(home, 0L, text, total);
-}
-
-deRfun install(long home, string dir, string path, long text, long total): long {
-  if (checkText(home, text, total) != 0L) {
+deRfun install(string dir, string path, long text, long total): long {
+  if (checkText(text, total) != 0L) { return 1L; }
+  long status = obr::abi::makeDirectory(dir, 0L, 0L);
+  if (status != 0L && status != (long)obr::status::Status::Exists) {
+    writeErr("crontab: cannot install: " + obr::status::reason(status) + "\n");
     return 1L;
   }
-  if (plant(home, dir) == 0L) {
-    obr::proc::mkdir(home);
-  }
-  if (plant(home, path) != 0L) {
-    writeErr(home, "crontab: cannot install\n");
+  string staged = path + "." + obr::num::text(obr::abi::pid()) + ".new";
+  long fd = obr::stream::open(staged, 14L);
+  if (fd < 0L) {
+    writeErr("crontab: cannot install: " + obr::status::reason(fd) + "\n");
     return 1L;
   }
-  if (obr::proc::open(home, 1L) != 0L) {
-    writeErr(home, "crontab: cannot install\n");
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long st = spill(home, fd, text, total);
-  obr::proc::close(home, fd);
-  if (st != 0L) {
-    writeErr(home, "crontab: cannot install\n");
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun listTable(long home, string path): long {
-  long text = obr::proc::alloc(home, 65536L * 8L);
-  if (text == 0L) {
-    writeErr(home, "crontab: out of memory\n");
-    return 1L;
-  }
-  long total = 0L;
-  if (loadPath(home, path, text, &total) != 0L) {
-    writeErr(home, "crontab: no crontab for root\n");
-    return 1L;
-  }
-  if (total > 0L) {
-    long ok = 0L;
-    string body = obr::text::decode(text, total, &ok);
-    if (ok == 1L) {
-      obr::print::text(home, body);
-    } else if (obr::print::out(home, text, total) != 0L) {
-      writeErr(home, "crontab: cannot read input\n");
-      return 1L;
-    }
-  }
-  return 0L;
-}
-
-deRfun runNow(long home, string path): long {
-  long text = obr::proc::alloc(home, 65536L * 8L);
-  long script = obr::proc::alloc(home, 131072L * 8L);
-  if (text == 0L || script == 0L) {
-    writeErr(home, "crontab: out of memory\n");
-    return 1L;
-  }
-  long total = 0L;
-  if (loadPath(home, path, text, &total) != 0L) {
-    writeErr(home, "crontab: no crontab for root\n");
-    return 1L;
-  }
-  long slen = 0L;
-  long p = 0L;
-  while (p < total) {
-    long f = 0L;
-    while (f < 5L) {
-      while (p < total && u8(text + p * 8L) == 32L) {
-        p = p + 1L;
-      }
-      while (p < total && u8(text + p * 8L) != 32L && u8(text + p * 8L) != 10L) {
-        p = p + 1L;
-      }
-      f = f + 1L;
-    }
-    while (p < total && u8(text + p * 8L) == 32L) {
-      p = p + 1L;
-    }
-    while (p < total && u8(text + p * 8L) != 10L && slen < 65000L) {
-      obr::oct::put(script + slen * 8L, 0L, u8(text + p * 8L));
-      slen = slen + 1L;
-      p = p + 1L;
-    }
-    if (slen < 65000L) {
-      obr::oct::put(script + slen * 8L, 0L, 10L);
-      slen = slen + 1L;
-    }
-    if (p < total && u8(text + p * 8L) == 10L) {
-      p = p + 1L;
-    } else if (p < total) {
-      p = p + 1L;
-    }
-  }
-  string runPath = "/var/spool/cron/.run";
-  if (plant(home, "/var/spool/cron") == 0L) {
-    obr::proc::mkdir(home);
-  }
-  if (plant(home, runPath) != 0L) {
-    writeErr(home, "crontab: cannot run shell\n");
-    return 1L;
-  }
-  if (obr::proc::open(home, 1L) != 0L) {
-    writeErr(home, "crontab: cannot run shell\n");
-    return 1L;
-  }
-  long outFd = obr::proc::slot(home, 192L);
-  if (spill(home, outFd, script, slen) != 0L) {
-    obr::proc::close(home, outFd);
-    return 1L;
-  }
-  long tail = obr::text::encode(obr::proc::bytes(home), 16L, "exit\n");
-  if (tail > 0L) {
-    obr::proc::write(home, outFd, slen, tail);
-  }
-  obr::proc::close(home, outFd);
-  if (plant(home, runPath) != 0L || obr::proc::open(home, 0L) != 0L) {
-    writeErr(home, "crontab: cannot run shell\n");
-    return 1L;
-  }
-  long inFd = obr::proc::slot(home, 192L);
-  long saved = obr::proc::dup(home, 0L);
-  if (saved < 0L || obr::proc::dup2(home, inFd, 0L) != 0L) {
-    obr::proc::close(home, inFd);
-    writeErr(home, "crontab: cannot run shell\n");
-    return 1L;
-  }
-  obr::proc::close(home, inFd);
-  obr::proc::dup2(home, saved, 0L);
-  obr::proc::close(home, saved);
-  writeErr(home, "crontab: cannot run shell\n");
+  long wrote = spill(fd, text, total);
+  long closed = obr::stream::close(fd);
+  if (wrote == 0L && closed == 0L && obr::abi::rename(staged, path) == 0L) { return 0L; }
+  obr::abi::remove(staged);
+  writeErr("crontab: cannot install\n");
   return 1L;
 }
 
-deRfun editTable(long home, string path): long {
-  string tmp = "/tmp/cron.edit";
-  long text = obr::proc::alloc(home, 65536L * 8L);
+deRfun listTable(string path): long {
+  long text = obr::mem::alloc(65536L);
   if (text == 0L) {
-    writeErr(home, "crontab: out of memory\n");
+    writeErr("crontab: out of memory\n");
     return 1L;
   }
   long total = 0L;
-  if (loadPath(home, path, text, &total) != 0L) {
-    total = 0L;
-  }
-  if (plant(home, "/var/spool/cron") == 0L) {
-    obr::proc::mkdir(home);
-  }
-  if (plant(home, tmp) != 0L || obr::proc::open(home, 1L) != 0L) {
-    writeErr(home, "crontab: cannot open editor file\n");
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long st = spill(home, fd, text, total);
-  obr::proc::close(home, fd);
-  if (st != 0L) {
-    writeErr(home, "crontab: cannot open editor file\n");
-    return 1L;
-  }
-  string prog = editor();
-  array[string] cmd = new array[string](2);
-  cmd[0] = prog;
-  cmd[1] = tmp;
-  /* 这里没有可拉起的编辑器。暂存已经写好，调用方把它装回表。 */
-  if (length(prog) < 1 || length(cmd) < 1) {
-    return 0L;
-  }
-  return 0L;
+  long status = loadPath(path, text, &total);
+  if (status == 0L) { status = obr::stdout::out(text, total); }
+  else { writeErr("crontab: cannot read table: " + obr::status::reason(status) + "\n"); }
+  obr::mem::free(text, 65536L);
+  return status == 0L ? 0L : 1L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   /* /var/spool 不在静态树里，单层 mkdir 建不出 cron。表放在已经存在的 /tmp。 */
   string dir = "/tmp";
   string path = "/tmp/cron.root";
@@ -413,8 +202,8 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1L;
     } else if (item == "-h" || item == "--help") {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (item == "-l") {
       mode = 1L;
       index = index + 1;
@@ -433,17 +222,17 @@ deRfun main(array[string] args): int {
     } else if (item == "-u") {
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "crontab: option requires an argument\n");
-        return stop(home, 1L);
+        writeErr("crontab: option requires an argument\n");
+        return stop(1L);
       }
       if (args[index] != "root") {
-        writeErr(home, "crontab: cannot set user\n");
-        return stop(home, 1L);
+        writeErr("crontab: cannot set user\n");
+        return stop(1L);
       }
       index = index + 1;
     } else if (length(item) >= 2 && item[0] == '-') {
-      writeErr(home, "crontab: invalid option\n");
-      return stop(home, 1L);
+      writeErr("crontab: invalid option\n");
+      return stop(1L);
     } else {
       ended = 1L;
     }
@@ -451,59 +240,47 @@ deRfun main(array[string] args): int {
   array[string] ops = tail(args, index);
   int files = length(ops);
   if (files > 1) {
-    writeErr(home, "crontab: too many operands\n");
-    return stop(home, 1L);
+    writeErr("crontab: too many operands\n");
+    return stop(1L);
   }
   if (files == 1) {
     file = ops[0];
     haveFile = 1L;
   }
   if (mode == 2L) {
-    if (ask == 1L && confirm(home) == 0L) {
-      return stop(home, 0L);
+    if (ask == 1L && confirm() == 0L) {
+      return stop(0L);
     }
-    if (plant(home, path) != 0L || obr::proc::unlink(home) != 0L) {
-      writeErr(home, "crontab: no crontab for root\n");
-      return stop(home, 1L);
+    if (obr::abi::remove(path) != 0L) {
+      writeErr("crontab: no crontab for root\n");
+      return stop(1L);
     }
-    return stop(home, 0L);
+    return stop(0L);
   }
   if (mode == 1L) {
-    if (listTable(home, path) != 0L) {
-      return stop(home, 1L);
+    if (listTable(path) != 0L) {
+      return stop(1L);
     }
-    return stop(home, 0L);
+    return stop(0L);
   }
   if (mode == 4L) {
-    if (runNow(home, path) != 0L) {
-      return stop(home, 1L);
-    }
-    return stop(home, 0L);
+    writeErr("crontab: cannot run shell\n");
+    return stop(1L);
   }
-  /* 带了文件就装这份，不再去开编辑器暂存。没有文件才改现有表。 */
   if (mode == 3L && haveFile == 0L) {
-    if (editTable(home, path) != 0L) {
-      return stop(home, 1L);
-    }
-    file = "/tmp/cron.edit";
-    haveFile = 1L;
+    writeErr("crontab: editor unavailable; specify an input file\n");
+    return stop(1L);
   }
-  long text = obr::proc::alloc(home, 65536L * 8L);
+  long text = obr::mem::alloc(65536L);
   if (text == 0L) {
-    writeErr(home, "crontab: out of memory\n");
-    return stop(home, 1L);
+    writeErr("crontab: out of memory\n");
+    return stop(1L);
   }
   long total = 0L;
-  if (haveFile == 1L) {
-    if (loadPath(home, file, text, &total) != 0L) {
-      writeErr(home, "crontab: cannot read input\n");
-      return stop(home, 1L);
-    }
-  } else {
-    loadStdin(home, text, &total);
-  }
-  if (install(home, dir, path, text, total) != 0L) {
-    return stop(home, 1L);
-  }
-  return stop(home, 0L);
+  long status = haveFile == 1L ? loadPath(file, text, &total)
+      : slurp(obr::stream::StandardIn, text, &total);
+  if (status == 0L) { status = install(dir, path, text, total); }
+  else { writeErr("crontab: cannot read input: " + obr::status::reason(status) + "\n"); }
+  obr::mem::free(text, 65536L);
+  return stop(status == 0L ? 0L : 1L);
 }

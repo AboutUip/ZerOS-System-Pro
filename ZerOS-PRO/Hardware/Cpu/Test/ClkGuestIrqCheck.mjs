@@ -1,7 +1,7 @@
 /**
  * 时钟线 18 为高时，客程序的现有中断入口进去一次。
  * 用 esbuild 打一份临时脚本，客程序用已经编好的 obrc.exe 编译。
- * 跑完删掉脚本和映像。记录留在 dev/Debug/clk-guest-irq-20261210/。
+ * 诊断输出写入独立临时目录。
  * 不占用 5173 或 5181。不把驱动阶段记成已经做完。
  */
 
@@ -16,12 +16,13 @@ const esbuild = require("../../../../Toolchain/node_modules/esbuild/lib/main.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
-const outDir = path.join(repo, "dev", "Debug", "clk-guest-irq-20261210");
+import os from "node:os";
+const outDir = fs.mkdtempSync(path.join(process.env.ZEROS_TEST_TMP || os.tmpdir(), "ClkGuestIrqCheck-"));
 const bundlePath = path.join(outDir, "clk-guest-irq-check.bundle.mjs");
-const imagePath = path.join(outDir, "guest.znb");
+const imagePath = path.join(outDir, "guest.zbin");
 const logPath = path.join(outDir, "clk-guest-irq-check.log");
 const jsonPath = path.join(outDir, "clk-guest-irq-check.json");
-const guestPath = path.join(outDir, "guest.obr");
+const guestPath = path.join(here, "IrqWitness.obr");
 
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -75,11 +76,10 @@ try {
     throw new Error("[ZerOS.Hardware.Cpu.ClkGuestIrqCheck] guest handler touches the clock");
   }
   execFileSync(
-    path.join(repo, "Compiler", "ObrCompiler", "obrc.exe"),
+    process.env.OBRC || path.join(repo, "Compiler", "ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc"),
     [
       guestPath,
-      "-slot",
-      "0",
+      "--freestanding",
       "-I",
       path.join(repo, "Compiler", "ObrCompiler", "lib"),
       "-I",
@@ -92,8 +92,8 @@ try {
     { stdio: "pipe" },
   );
   const image = fs.readFileSync(imagePath);
-  if (image.length < 12 || image.subarray(0, 4).toString("latin1") !== "ZNB1") {
-    throw new Error("[ZerOS.Hardware.Cpu.ClkGuestIrqCheck] guest image is not ZNB1");
+  if (image.length < 12 || image.subarray(0, 4).toString("latin1") !== "ZBIN") {
+    throw new Error("[ZerOS.Hardware.Cpu.ClkGuestIrqCheck] guest image is not ZBIN");
   }
   const loaded = await import(pathToFileURL(bundlePath).href);
   report = await loaded.ZerOS.Hardware.Cpu.runClkGuestIrqCheck(image);

@@ -1,3 +1,4 @@
-/* 打开文件的分页文本。+128 返回本页字节数，+320 返回下一页游标（0 结束）；
-   +192 输入游标，+256 输入本页容量。 */
-deRfun opensFill(long home, long caller): long;
+/* ZKABI2 openFiles. Wire status; buf and room are bytes. On SMALL, *used
+   is the required page size for CQ.detail, never a partial output. */
+deRfun opensPage(long caller, long cursor, long room, long buf, long* used): long;
+deRfun opensForget(long caller): void;

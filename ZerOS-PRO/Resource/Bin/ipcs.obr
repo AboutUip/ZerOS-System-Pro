@@ -12,39 +12,27 @@
 #DYN
 import obr.env.args;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.sys.oct;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  int index = 0;
-  long dest = obr::proc::bytes(home);
-  while (index < raw) {
-    long at = index;
-    obr::oct::put(dest, at, text[index]);
-    index = index + 1;
-  }
-  if (raw > 0) {
-    long count = raw;
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: ipcs [-q] [-m] [-s]\n");
-  obr::print::text(home, "       ipcs -h\n");
-  obr::print::text(home, "       ipcs --help\n");
-  obr::print::text(home, "-q  message queues\n");
-  obr::print::text(home, "-m  shared memory\n");
-  obr::print::text(home, "-s  semaphores\n");
-  obr::print::text(home, "-h, --help  write this help to standard output and exit\n");
+deRfun usage(): void {
+  obr::stdout::text("usage: ipcs [-q] [-m] [-s]\n");
+  obr::stdout::text("       ipcs -h\n");
+  obr::stdout::text("       ipcs --help\n");
+  obr::stdout::text("-q  message queues\n");
+  obr::stdout::text("-m  shared memory\n");
+  obr::stdout::text("-s  semaphores\n");
+  obr::stdout::text("-h, --help  write this help to standard output and exit\n");
 }
 
 deRfun argAt(array[string] args, long index): string {
@@ -58,15 +46,14 @@ deRfun argAt(array[string] args, long index): string {
   }
 }
 
-deRfun section(long home, string title): void {
-  obr::print::text(home, "\n");
-  obr::print::text(home, title);
-  obr::print::text(home, "\n");
-  obr::print::text(home, "key        id      owner\n");
+deRfun section(string title): void {
+  obr::stdout::text("\n");
+  obr::stdout::text(title);
+  obr::stdout::text("\n");
+  obr::stdout::text("key        id      owner\n");
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int raw = length(args);
   long count = raw;
   long index = 1L;
@@ -84,8 +71,8 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (ended == 0L && item == "-q") {
       q = 1L;
     } else if (ended == 0L && item == "-m") {
@@ -93,11 +80,11 @@ deRfun main(array[string] args): int {
     } else if (ended == 0L && item == "-s") {
       s = 1L;
     } else if (ended == 0L && lead == 45L && n > 1) {
-      writeErr(home, "ipcs: invalid option\n");
-      return stop(home, 1L);
+      writeErr("ipcs: invalid option\n");
+      return stop(1L);
     } else {
-      writeErr(home, "ipcs: too many operands\n");
-      return stop(home, 1L);
+      writeErr("ipcs: too many operands\n");
+      return stop(1L);
     }
     index = index + 1L;
   }
@@ -107,13 +94,13 @@ deRfun main(array[string] args): int {
     s = 1L;
   }
   if (q == 1L) {
-    section(home, "Message Queues");
+    section("Message Queues");
   }
   if (m == 1L) {
-    section(home, "Shared Memory");
+    section("Shared Memory");
   }
   if (s == 1L) {
-    section(home, "Semaphores");
+    section("Semaphores");
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

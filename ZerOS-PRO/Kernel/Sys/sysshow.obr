@@ -3,7 +3,7 @@
    缺省表头是 SEQ PID KIND NAME ARG0 ARG1 RESULT。
    NAME 只给源码里真实写过 auditAppend 的种类起英文小写单词。
    没有对应种类的，NAME 仍写同一串十进制数字。
-   调用前窗口 +128 为 1 时不写 NAME，表头回到纯数字。填完后 +128 是字节个数。
+   调用前窗口 +16 为 1 时不写 NAME，表头回到纯数字。填完后 +16 是字节个数。
    不做：不逐条进系统调用，也不为没有写过的号码另起名字。 */
 import sysshow;
 import audit;
@@ -13,7 +13,7 @@ deRfun showPut(long base, long* used, long cap, long value): void {
   if (*used < 0L || *used >= cap) {
     return;
   }
-  memory::storeOctet(value & 255L, base + *used * 8L);
+  memory::storeOctet(value & 255L, base + *used);
   *used = *used + 1L;
 }
 
@@ -112,11 +112,11 @@ deRfun showName(long base, long* used, long cap, long kind): void {
 
 deRfun showRow(long base, long* used, long cap, long scratch, long raw): void {
   long seq = memory::load64(scratch);
-  long pid = memory::load64(scratch + 64L);
-  long kind = memory::load64(scratch + 128L);
-  long arg0 = memory::load64(scratch + 192L);
-  long arg1 = memory::load64(scratch + 256L);
-  long result = memory::load64(scratch + 320L);
+  long pid = memory::load64(scratch + 8L);
+  long kind = memory::load64(scratch + 16L);
+  long arg0 = memory::load64(scratch + 24L);
+  long arg1 = memory::load64(scratch + 32L);
+  long result = memory::load64(scratch + 40L);
   showDec(base, used, cap, seq);
   showPut(base, used, cap, 32L);
   showDec(base, used, cap, pid);
@@ -137,11 +137,11 @@ deRfun showRow(long base, long* used, long cap, long scratch, long raw): void {
 
 deRfun sysshowFill(long home): long {
   long raw = 0L;
-  if (memory::load64(home + 128L) == 1L) {
+  if (memory::load64(home + 16L) == 1L) {
     raw = 1L;
   }
-  long base = home + 131072L;
-  long scratch = base + 32768L;
+  long base = home + 16384L;
+  long scratch = base + 4096L;
   long cap = 4096L;
   long used = 0L;
   showText(base, &used, cap, "AUDIT OVERWRITTEN ");
@@ -160,11 +160,11 @@ deRfun sysshowFill(long home): long {
   long index = total - take;
   /* 未知种类会把号码再写一列。按七个带符号长整数留出一整行，写不下一整行就停。 */
   while (index < total && used + 152L < cap) {
-    if (auditRead(index, scratch / 8L) == 0L) {
+    if (auditRead(index, scratch) == 0L) {
       showRow(base, &used, cap, scratch, raw);
     }
     index = index + 1L;
   }
-  memory::store64(used, home + 128L);
+  memory::store64(used, home + 16L);
   return 0L;
 }

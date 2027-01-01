@@ -1,8 +1,7 @@
 /* 行编辑引擎 editlib 的接口。实现见 editlib.obr（从 ed.obr 抽出，ed 本身不动）。
    struct Ed 是编辑器状态；tool 字段 0 = ex、1 = vi，选诊断前缀。
-   行数据是隔 8 位八位组块（alloc 来的地址），行长八位组数在 len。 */
+   行数据是连续字节块（alloc 来的地址），行长八位组数在 len。 */
 struct Ed {
-  long home;
   array[long] lens;
   array[long] datas;
   long count;
@@ -16,7 +15,7 @@ struct Ed {
   long fname;
 }
 /* 建立编辑器状态：装数组、清字段。返回 0 失败（容量超限）。 */
-deRfun initEditor(Ed* ed, long home, long tool): long;
+deRfun initEditor(Ed* ed, long tool): long;
 /* 诊断：写前缀加消息到描述符 2，并置 hadErr。 */
 deRfun edErr(Ed* ed, string msg): void;
 /* 行最长八位组数（8192）。 */
@@ -48,4 +47,4 @@ deRfun readBody(Ed* ed, long after): long;
 deRfun runCmd(Ed* ed, long cmd, long len): long;
 /* 在 ./tags 里找 tag（ctags 格式：tag 制表 file 制表 line）。命中 1：
    文件名八位组写进 out，*fileLen 是长度，*line 是行号。 */
-deRfun findTag(long home, long tagAt, long tagLen, long out, long* fileLen, long* line): long;
+deRfun findTag(long tagAt, long tagLen, long out, long* fileLen, long* line): long;

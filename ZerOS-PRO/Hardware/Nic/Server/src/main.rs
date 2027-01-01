@@ -621,7 +621,8 @@ fn main() {
         }
     };
     println!("NIC legacy ws://{0}{1}", options.addr, PATH);
-    println!("ZNC2 NIC ws://{0}{1}", options.addr, znc2::PATH_ZNC2);
+    let bound = listener.local_addr().expect("bound NIC listener address");
+    println!("ZNC2 NIC ws://{bound}{}", znc2::PATH_ZNC2);
     println!("wire {0}", options.wire);
     if let Some(active) = shape {
         println!(

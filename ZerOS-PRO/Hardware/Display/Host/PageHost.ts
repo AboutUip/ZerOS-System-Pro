@@ -10,7 +10,7 @@ import { ZerOS as SealRoot } from "./DomSeal";
 import { ZerOS as DisplaySelfCheckRoot } from "../Test/DisplaySelfCheck";
 import { ZerOS as AcceptGpuFrameRoot } from "./AcceptGpuFrame";
 import { ZerOS as PublishKeyboardRoot } from "./PublishKeyboard";
-import { ZerOS as ShellSessionRoot } from "../../Shell/Host/ShellSession";
+import { ZerOS as ClipboardRoot } from "../../Clipboard/Host/ClipboardPage";
 import { ZerOS as PublishPointerRoot } from "./PublishPointer";
 import { ZerOS as MotherboardRoot } from "../../Motherboard/Bootstrap/Motherboard";
 import { ZerOS as NasRuntimeRoot } from "../../Nas/Bootstrap/NasRuntime";
@@ -78,9 +78,8 @@ export namespace ZerOS {
         }
         DisplayRoot.Hardware.Display.Display.Attach(canvas);
         const display = DisplayRoot.Hardware.Display.Display;
-        /* 5952 表示装入完成，6336 才是最后一帧固件画面已经交付。
-           在终端第一笔之前归还画布，不能等到壳报告 prompt 才归还：
-           黑色终端和加载帧角上的颜色相同，依赖颜色会丢掉第一幅终端帧。 */
+        /* 装入完成早于固件末帧交付。按设备确认归还画布，避免在黑底
+           上用颜色判断交接时机而丢掉第一幅终端帧。 */
         let handedOff = false;
         BootTraceRoot.Hardware.Debug.onBootMark((name): void => {
           if (handedOff) {
@@ -90,15 +89,17 @@ export namespace ZerOS {
             display.BeginLoading();
             return;
           }
-          if (name === "flag-ack" || name === "pen-ack" || name === "prompt") {
+          if (name === "flag-ack" || name === "pen-ack") {
             handedOff = true;
             display.EndLoading();
           }
         });
         MotherboardRoot.Hardware.Motherboard.Motherboard.PublishPanel(display.Width, display.Height, display.Hertz);
-        /* 键盘先接上，封印才不会先于 insertText 监听把 beforeinput 丢掉。 */
-        PublishKeyboardRoot.Hardware.Display.publishKeyboard();
-        ShellSessionRoot.Hardware.Shell.startShellSession();
+        PublishKeyboardRoot.Hardware.Display.publishKeyboard(canvas);
+        ClipboardRoot.Hardware.Clipboard.openClipboardPage(
+          (port, focus): void => { MotherboardRoot.Hardware.Motherboard.Motherboard.AttachClipboardDevice(port, focus); },
+          canvas,
+        );
         SealRoot.Hardware.Display.sealHostPage(canvas);
         PublishPointerRoot.Hardware.Display.publishPointer();
         const runDisplaySelfCheck = DisplaySelfCheckRoot.Hardware.Display.runDisplaySelfCheck;
@@ -183,7 +184,6 @@ export namespace ZerOS {
           exchange: (index: number, direction: number, word: bigint): Promise<bigint> => page.Exchange(index, direction, word),
           kernelRead: (address: number, length: number): Promise<Uint8Array> => page.ReadKernel(address, length),
           irqTest: (command: unknown): Promise<unknown> => page.IrqTest(command),
-          run: (lines: readonly string[]): Promise<string> => page.DebugRun(lines),
           report: (): string => TraceReportRoot.Hardware.Diagnostics.reportTrace(),
           dump: (): readonly TraceEntry[] => TracePageRoot.Hardware.Diagnostics.readTrace(),
           clear: (): void => {
@@ -223,8 +223,9 @@ export namespace ZerOS {
             }
             void loadTraceMaps();
           } else {
-            /* 调试关闭时仍保留一张只记提示符计数和退出码的页；shell 桥靠它判断命令完成。 */
-            page.Trace(TracePageRoot.Hardware.Diagnostics.openTracePage(true));
+            /* 先通知主板摘除共享页，再释放本页的诊断视图。 */
+            page.Trace(null);
+            TracePageRoot.Hardware.Diagnostics.closeTracePage();
             (globalThis as DebugMapWindow).__zerosDebugMaps = new Map();
             page.PerfProbe(null);
             PerfProbeRoot.Hardware.Diagnostics.closePerfProbePage();

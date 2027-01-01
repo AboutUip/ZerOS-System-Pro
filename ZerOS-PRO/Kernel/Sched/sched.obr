@@ -322,12 +322,9 @@ deRfun schedTakeReady(long cpu, long nowMs): long {
 }
 
 deRfun schedSchedule(long cpu): long {
-  /* (1) 时间用调度里已有的 schedClock，不另做一只毫秒钟。
-        监督核主循环 dwell(1) 之后 schedTimerTick 把这只钟加 1，
-        ClockGettime 把同一只钟当成毫秒：秒 = 钟 / 1000，余数再乘 1000000 得到纳秒。
-        所以 1 拍 = 1 毫秒，nowMs 就是 schedClock()，不再乘系数。
-        周期号是 nowMs / 1000，与 RtPeriodMs 相同。
-        记账槽与抢占计数相同，下标是 tid % 16。 */
+  /* (1) 保留现有调度记账：schedClock 计数的是已处理的调度拍。
+        tickless 下它不是经过的毫秒数；单调时间由 clkMonotonic 提供。
+        以下实时策略仍使用现有调度拍及 RtPeriodMs 划分周期。 */
   long nowMs = schedClock();
   long running = 0L;
   if (cpu >= 0L && cpu < MachineCoreCount) {

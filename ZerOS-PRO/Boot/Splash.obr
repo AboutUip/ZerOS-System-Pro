@@ -1,5 +1,5 @@
 /* 加载画面。四块方标和一段拖影。
-   不管 Starting 的字，不管设置页。6080 和 6144 的含义记在 Bios.obr。 */
+   不管 Starting 的字，不管设置页。760 和 768 的含义记在 Bios.obr。 */
 import firmware;
 import obr.draw.ui;
 
@@ -81,14 +81,14 @@ deRfun panes(long left, long top, long alpha): void {
 }
 
 /* 黑底。方标在上，实心拖影在下，整组居中。
-   6144 是过渡拍，0 到 20：方标先淡入并上移，拖影晚几拍再淡入。
-   6080 是拖影头部，0 到 23。客核心不发显卡。
+   768 是过渡拍，0 到 20：方标先淡入并上移，拖影晚几拍再淡入。
+   760 是拖影头部，0 到 23。客核心不发显卡。
    这两格和上次交上去的值一样时直接返回，不再 clear、不再重画、不再 present。
-   5952 不参与判断：还没写成 1 时，拍号变了仍然画；已经是 1 且这两格没变，同样不交空帧。
+   744 不参与判断：还没写成 1 时，拍号变了仍然画；已经是 1 且这两格没变，同样不交空帧。
    宽高仍读已发布的帧边，不写死分辨率。 */
 deRfun loading(): void {
-  volatile long* phase = (volatile long*)6080;
-  volatile long* intro = (volatile long*)6144;
+  volatile long* phase = (volatile long*)760;
+  volatile long* intro = (volatile long*)768;
   static long painted = 0L;
   static long keptHead = 0L;
   static long keptRise = 0L;

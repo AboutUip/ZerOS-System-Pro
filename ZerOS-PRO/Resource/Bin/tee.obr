@@ -13,28 +13,20 @@
    没有按管道区分写失败的 --output-error。信号 2 是本命令当作中断去忽略的号。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
-import obr.stat.type;
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.abi.core;
+import obr.mem.heap;
 import obr.proc.signal;
-import obr.sys.print;
 import obr.text.text;
 
 deRfun stop(long code): int {
-  obr::exit::once(code);
   return (int)code;
 }
 
 deRfun sayErr(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-    long unused = ignored.code;
-    if (unused == unused) {
-      return;
-    }
-  }
+  obr::stderr::write(text);
 }
 
 deRfun tail(array[string] args, int start): array[string] {
@@ -53,71 +45,25 @@ deRfun tail(array[string] args, int start): array[string] {
 }
 
 deRfun help(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: tee [-a] [-i] [-h] [--help] [--] [file...]\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: tee [-a] [-i] [-h] [--help] [--] [file...]\n");
+  obr::stdout::flush();
   return stop(0L);
 }
 
-deRfun isDir(string path): long {
-  try {
-    long word = obr::type::of(path);
-    if (word / 4096L == 4L) {
-      return 1L;
-    }
-    return 0L;
-  } catch (fail bad) {
-    long unused = bad.code;
-    if (unused == unused) {
-      return 0L;
-    }
-    return 0L;
-  }
-}
-
-deRfun openOut(long home, string path, long append, long* fd): long {
-  if (isDir(path) == 1L) {
+deRfun openOut(string path, long append, long* fd): long {
+  long flags = append == 1L ? obr::stream::OpenAppend : obr::stream::OpenWrite;
+  long opened = obr::stream::open(path, flags);
+  if (opened < 0L) {
     return 1L;
   }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1L;
-  }
-  long flags = 1L;
-  if (append == 1L) {
-    flags = 3L;
-  }
-  if (obr::proc::open(home, flags) != 0L) {
-    return 1L;
-  }
-  *fd = obr::proc::slot(home, 192L);
+  *fd = opened;
   return 0L;
 }
 
 /* writeFrom 直接从调用方字节缓冲写到 fd，短写续传；返回 0 成功，1 写失败。 */
-deRfun writeFdFrom(long home, long fd, long buf, long count, long* off): long {
-  long done = 0L;
-  long cap = obr::proc::ioOctets();
-  while (done < count) {
-    long chunk = count - done;
-    if (chunk > cap) {
-      chunk = cap;
-    }
-    long status = obr::proc::writeFrom(home, fd, *off, buf + done * 8L, chunk);
-    if (status != 0L) {
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L || wrote > chunk) {
-      return 1L;
-    }
-    *off = *off + wrote;
-    done = done + wrote;
-  }
-  return 0L;
-}
+
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -157,70 +103,60 @@ deRfun main(array[string] args): int {
   }
   array[string] ops = tail(args, index);
   array[long] opened = new array[long](length(ops));
-  array[long] fileOff = new array[long](length(ops));
   int used = 0;
   long failed = 0L;
+  long cap = obr::stream::chunkOctets();
+  long buf = obr::mem::alloc(cap);
+  if (buf == 0L) {
+    sayErr("tee: out of memory\n");
+    return stop(1L);
+  }
+  defer obr::mem::free(buf, cap);
   for (string path in ops) {
     if (path == "-") {
       continue;
     }
     long fd = 0L;
-    if (openOut(home, path, append, &fd) != 0L) {
+    if (openOut(path, append, &fd) != 0L) {
       sayErr("tee: " + path + ": cannot open\n");
       failed = 1L;
     } else {
       opened[used] = fd;
-      fileOff[used] = 0L;
       used = used + 1;
     }
   }
-  long cap = obr::proc::ioOctets();
-  long buf = obr::proc::alloc(home, cap * 8L);
-  if (buf == 0L) {
-    sayErr("tee: out of memory\n");
-    return stop(1L);
-  }
-  long inOff = 0L;
-  long outOff = 0L;
   while (1 == 1) {
-    long status = obr::proc::readInto(home, 0L, inOff, buf, cap);
-    if (status != 0L) {
-      obr::proc::free(home, buf, cap * 8L);
-      sayErr("tee: read error\n");
-      return stop(1L);
-    }
-    long n = obr::proc::slot(home, 320L);
+    long n = obr::stream::read(0L, buf, cap);
     if (n < 0L) {
-      obr::proc::free(home, buf, cap * 8L);
       sayErr("tee: read error\n");
-      return stop(1L);
+      failed = 1L;
+      break;
     }
     if (n == 0L) {
       break;
     }
-    if (n > cap) {
-      n = cap;
-    }
-    if (writeFdFrom(home, 1L, buf, n, &outOff) != 0L) {
-      obr::proc::free(home, buf, cap * 8L);
+    if (obr::stdout::out(buf, n) != 0L) {
       sayErr("tee: write error\n");
-      return stop(1L);
+      failed = 1L;
+      break;
     }
     int file = 0;
     while (file < used) {
-      long place = fileOff[file];
-      if (writeFdFrom(home, opened[file], buf, n, &place) != 0L) {
-        obr::proc::free(home, buf, cap * 8L);
+      if (obr::abi::writeAll(opened[file], buf, n) != n) {
         sayErr("tee: write error\n");
-        return stop(1L);
+        failed = 1L;
+        break;
       }
-      fileOff[file] = place;
       file = file + 1;
     }
-    inOff = inOff + n;
+    if (file < used) { break; }
   }
-  obr::proc::free(home, buf, cap * 8L);
-  if (failed != 0L) {
+  int file = 0;
+  while (file < used) {
+    if (obr::stream::close(opened[file]) != 0L) { failed = 1L; }
+    file = file + 1;
+  }
+  if (obr::stdout::flush() != 0L || failed != 0L) {
     return stop(1L);
   }
   return stop(0L);

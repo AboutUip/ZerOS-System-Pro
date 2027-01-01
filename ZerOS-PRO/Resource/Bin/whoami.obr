@@ -2,23 +2,20 @@
 #VERSION 2
 #DYN
 import obr.fs.file;
-import memory;
 import obr.proc.exit;
 import obr.proc.id;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.text.num;
 
 deRfun stop(long code): int {
-  long home = obr::proc::home();
-  obr::print::flush(home);
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
 deRfun usage(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: whoami [-h] [--help]\n");
+  obr::stdout::text("usage: whoami [-h] [--help]\n");
   return stop(0L);
 }
 
@@ -28,14 +25,8 @@ deRfun isFlag(string word): long {
   return 1L;
 }
 
-deRfun sayErr(long home, string text): void {
-  long n = length(text);
-  long i = 0L;
-  while (i < n) {
-    memory::storeOctet((long)text[(int)i], obr::proc::bytes(home) + i * 8L);
-    i = i + 1L;
-  }
-  if (n > 0L) { obr::proc::write(home, 2L, 0L, n); }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun fieldOf(string line, long which): string {
@@ -96,7 +87,6 @@ deRfun nameByUid(string passwd, long uid): string {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long options = 1L;
@@ -108,17 +98,21 @@ deRfun main(array[string] args): int {
     } else if (word == "-h" || word == "--help") {
       return usage();
     } else if (isFlag(word) == 1L) {
-      sayErr(home, "whoami: invalid option\n");
+      sayErr("whoami: invalid option\n");
       return stop(1L);
     } else {
       options = 0L;
     }
   }
   if (index < count) {
-    sayErr(home, "whoami: too many arguments\n");
+    sayErr("whoami: too many arguments\n");
     return stop(1L);
   }
   long uid = obr::id::euid();
+  if (uid < 0L) {
+    sayErr("whoami: cannot read effective user ID\n");
+    return stop(1L);
+  }
   string name = "";
   try {
     string passwd = obr::file::read("/etc/passwd");
@@ -127,10 +121,10 @@ deRfun main(array[string] args): int {
     name = "";
   }
   if (length(name) > 0) {
-    obr::print::text(home, name);
+    obr::stdout::text(name);
   } else {
-    obr::print::text(home, obr::num::text(uid));
+    obr::stdout::text(obr::num::text(uid));
   }
-  obr::print::text(home, "\n");
+  obr::stdout::text("\n");
   return stop(0L);
 }

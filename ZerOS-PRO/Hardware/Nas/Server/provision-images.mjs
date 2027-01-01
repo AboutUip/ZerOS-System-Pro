@@ -12,18 +12,16 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   imageBudgetOctets,
   inspectImageBytes,
-  validateRootfsImages,
 } from "../../../../Toolchain/image-contract-host.mjs";
+import { formatDriversIndex, paths, takeGuestRoot, validateDriverMetaBytes } from "../../../../Toolchain/Build/Plan.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const defaultRoot = path.resolve(here, "../Root");
+const repo = path.resolve(here, "../../../..");
 
 export const RequiredBootImages = [
   "kernel/start",
-  "kernel/init",
   "os/sh",
-  "os/display",
-  "os/session",
+  "bin/term",
   "bin/ls",
   "bin/true",
   "lib/nic.zdll",
@@ -33,7 +31,15 @@ export const RequiredBootImages = [
 export const FirmwareStages = ["Logo", "Bios", "Load"];
 
 function isMetadata(name) {
-  return name.endsWith(".debug") || name.endsWith(".manifest") || name.endsWith(".json");
+  return /\.(?:debug|manifest|json|obrmeta|drvmeta)$/u.test(name);
+}
+
+/** Release payloads may only contain images at paths included in the role scan. */
+export function isInstalledImagePath(relative) {
+  if (isMetadata(relative)) return false;
+  return /^(?:kernel|os|app|bin)\//u.test(relative)
+    || /^lib\/[^/]+\.zdll$/u.test(relative)
+    || /^drivers\/.+\.zo$/u.test(relative);
 }
 
 function walkImageFiles(root, relativeDir, filter, out) {
@@ -52,11 +58,9 @@ function walkImageFiles(root, relativeDir, filter, out) {
 
 function imageEntries(root) {
   const entries = [];
-  for (const dir of ["kernel", "os", "app", "bin"]) {
-    walkImageFiles(root, dir, () => true, entries);
+  for (const dir of ["kernel", "os", "app", "bin", "lib", "drivers"]) {
+    walkImageFiles(root, dir, (folder, name) => isInstalledImagePath(`${folder}/${name}`), entries);
   }
-  walkImageFiles(root, "lib", (dir, name) => dir === "lib" && name.endsWith(".zdll"), entries);
-  walkImageFiles(root, "drivers", (_dir, name) => name.endsWith(".zo"), entries);
   entries.sort((left, right) => left.localeCompare(right, "en"));
   return entries;
 }
@@ -68,7 +72,7 @@ function roleFor(relative) {
       moduleName: path.posix.basename(relative).slice(0, -".zdll".length),
     };
   }
-  if (relative.startsWith("drivers/") && relative.endsWith(".zo")) {
+  if (relative.startsWith("drivers/") || relative.startsWith("kernel/drv/")) {
     return { role: "driver" };
   }
   return { role: "exec" };
@@ -83,58 +87,51 @@ function isZbin(bytes) {
     && bytes[0] === 0x5a && bytes[1] === 0x42 && bytes[2] === 0x49 && bytes[3] === 0x4e;
 }
 
-function hasZbinImage(root) {
-  for (const relative of imageEntries(root)) {
-    const file = path.join(root, ...relative.split("/"));
-    const fd = fs.openSync(file, "r");
-    const head = Buffer.alloc(4);
-    try {
-      const read = fs.readSync(fd, head, 0, 4, 0);
-      if (read === 4 && head.toString("latin1") === "ZBIN") return true;
-    } finally {
-      fs.closeSync(fd);
-    }
-  }
-  return false;
-}
-
 /**
- * Dependency-aware rootfs scan used when any ZBIN image is installed.
+ * Dependency-aware rootfs scan for ZBIN images.
  * Shared libraries are collected first so ZBIN imports resolve in any file
  * order (including reverse dependency input order) and missing modules or
  * cycles surface as structured ImageContract failures instead of false
  * "unsupported format" results.
  */
-function validateZbinRootfs(root) {
+function validateZbinRootfs(root, { installedRoot = null, complete = false } = {}) {
   const problems = [];
   const formats = {};
   let checked = 0;
   const budget = BigInt(imageBudgetOctets());
   const zbinLibraries = new Map();
-  const entries = imageEntries(root);
-
-  for (const relative of entries) {
-    if (!relative.startsWith("lib/") || !relative.endsWith(".zdll")) continue;
-    const file = path.join(root, ...relative.split("/"));
-    try {
-      const bytes = readBytes(file);
-      if (!isZbin(bytes)) continue;
-      const inspection = inspectImageBytes(bytes, {
-        role: "any",
-        maxEffectiveImageBytes: budget,
-      });
-      if (inspection.format === "ZBIN" && inspection.kind === 2) {
-        const moduleName = path.posix.basename(relative).slice(0, -".zdll".length);
-        zbinLibraries.set(moduleName, bytes);
-      }
-    } catch {
-      /* second pass reports the structured validation error for this file */
+  const entries = new Map();
+  if (installedRoot !== null) {
+    if (complete) {
+      for (const relative of imageEntries(installedRoot)) entries.set(relative, installedRoot);
+    } else {
+      const installed = [];
+      walkImageFiles(installedRoot, "lib", (dir, name) => dir === "lib" && name.endsWith(".zdll"), installed);
+      for (const relative of installed) collectLibrary(relative, installedRoot);
     }
   }
+  for (const relative of imageEntries(root)) entries.set(relative, root);
 
-  for (const relative of entries) {
-    const file = path.join(root, ...relative.split("/"));
-    const bytes = readBytes(file);
+  function collectLibrary(relative, base) {
+    const file = path.join(base, relative);
+    const moduleName = path.posix.basename(relative, ".zdll");
+    zbinLibraries.delete(moduleName);
+    try {
+      const bytes = readBytes(file);
+      if (!isZbin(bytes)) return;
+      const inspection = inspectImageBytes(bytes, { role: "any", maxEffectiveImageBytes: budget });
+      if (inspection.kind === 2 && inspection.zbin !== null) zbinLibraries.set(moduleName, inspection.zbin);
+    } catch {
+      /* The validation pass reports errors for selected/staged images. */
+    }
+  }
+  for (const [relative, base] of entries) {
+    if (!relative.startsWith("lib/") || !relative.endsWith(".zdll")) continue;
+    collectLibrary(relative, base);
+  }
+
+  for (const [relative, base] of entries) {
+    const file = path.join(base, ...relative.split("/"));
     const { role, moduleName } = roleFor(relative);
     const libraries = [];
     for (const [name, image] of zbinLibraries) {
@@ -145,7 +142,11 @@ function validateZbinRootfs(root) {
     if (moduleName !== undefined) options.moduleName = moduleName;
     if (libraries.length > 0) options.libraries = libraries;
     try {
+      const bytes = readBytes(file);
+      if (!isZbin(bytes)) throw new Error("expected a ZBIN image");
       const inspection = inspectImageBytes(bytes, options);
+      const expectedKind = { exec: 1, library: 2, driver: 3 }[role];
+      if (inspection.kind !== expectedKind) throw new Error(`expected ZBIN kind ${expectedKind}, got ${inspection.kind}`);
       checked += 1;
       formats[inspection.format] = (formats[inspection.format] ?? 0) + 1;
       if (BigInt(inspection.fileBytes) <= 0n || BigInt(inspection.effectiveImageBytes) <= 0n) {
@@ -159,10 +160,38 @@ function validateZbinRootfs(root) {
   return { ok: problems.length === 0, checked, formats, problems };
 }
 
-export function inspectProvisionedImages(rootInput = defaultRoot, options = {}) {
+function inspectDriverIndex(root) {
+  const folder = path.join(root, "drivers");
+  const index = path.join(folder, "drivers.index");
+  if (!fs.existsSync(index)) return [];
+  const problems = [];
+  let names;
+  try {
+    const text = fs.readFileSync(index, "utf8");
+    names = text === "" ? [] : text.trimEnd().split("\n");
+    if (text !== formatDriversIndex(names)) throw new Error("index is not sorted, unique and LF-terminated");
+  } catch (error) {
+    return [`drivers/drivers.index: ${error.message}`];
+  }
+  for (const name of names) {
+    try {
+      const image = path.join(folder, name.slice(0, -".drvmeta".length));
+      if (!name.endsWith(".zo.drvmeta") || !fs.statSync(image, { throwIfNoEntry: false })?.isFile()) {
+        throw new Error("driver image is missing");
+      }
+      validateDriverMetaBytes(fs.readFileSync(path.join(folder, name)), name);
+    } catch (error) {
+      problems.push(`drivers/${name}: ${error.message}`);
+    }
+  }
+  return problems;
+}
+
+export function inspectProvisionedImages(rootInput = paths(repo).root, options = {}) {
   const root = path.resolve(rootInput);
-  const result = hasZbinImage(root) ? validateZbinRootfs(root) : validateRootfsImages(root);
+  const result = validateZbinRootfs(root, options);
   const problems = [...result.problems];
+  if (options.driverIndex !== false) problems.push(...inspectDriverIndex(root));
   if (options.required !== false) {
     for (const relative of RequiredBootImages) {
       const full = path.join(root, ...relative.split("/"));
@@ -180,11 +209,17 @@ export function inspectProvisionedImages(rootInput = defaultRoot, options = {}) 
   };
 }
 
-export function validateProvisionedImages(rootInput = defaultRoot, options = {}) {
+export function validateProvisionedImages(rootInput = paths(repo).root, options = {}) {
   const result = inspectProvisionedImages(rootInput, options);
   if (!result.ok) {
     throw new Error(`provision image contract failed:\n${result.problems.join("\n")}`);
   }
+  return result;
+}
+
+export function validateBuildImages(stage, root, { complete } = {}) {
+  const result = inspectProvisionedImages(stage, { installedRoot: root, complete, required: complete, driverIndex: false });
+  if (!result.ok) throw new Error(`build image contract failed:\n${result.problems.join("\n")}`);
   return result;
 }
 
@@ -208,6 +243,7 @@ export function inspectBootRomImages(directoryInput) {
     }
     try {
       const bytes = readBytes(file);
+      if (!isZbin(bytes)) throw new Error("expected a ZBIN image");
       const inspection = inspectImageBytes(bytes, {
         role: "exec",
         maxEffectiveImageBytes: budget,
@@ -243,7 +279,9 @@ export function validateBootRomImages(directoryInput) {
 }
 
 function parseArgs(argv) {
-  const options = { root: defaultRoot, firmware: null, required: true };
+  const root = takeGuestRoot(argv);
+  const options = { root: paths(repo, { root }).root, firmware: null, required: true };
+  let positionalRoot = root !== undefined;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--firmware") {
@@ -255,8 +293,9 @@ function parseArgs(argv) {
       options.required = false;
     } else if (arg.startsWith("--")) {
       throw new Error(`unknown option ${arg}`);
-    } else if (options.root === defaultRoot) {
+    } else if (!positionalRoot) {
       options.root = path.resolve(arg);
+      positionalRoot = true;
     } else {
       throw new Error(`unexpected argument ${arg}`);
     }

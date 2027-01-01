@@ -1,10 +1,7 @@
-/* 本壳的作业表：后台 & 派生的外部命令记在这里，壳不等它结束。
-   jobs 列出这些作业。fg 按作业号或当前作业等待并收割。
-   任务表状态 4 是停住。fg 和 bg 只给仍停着的成员送 SIGCONT，成功后再更新状态。
-   wait 无参等待全部未暂停的后台作业；带 pid 等指定子进程，等不到报 127。 */
 #DYN
-#LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import obr.proc.proc;
+import Layout.span;
+/* Track child PIDs, stop events and saved terminal modes for Shell jobs. */
+import obr.abi.core;
 import obr.sys.oct;
 import bcore;
 import parse;
@@ -13,6 +10,8 @@ import work;
 import bjob;
 import memory;
 import Win.win;
+import script;
+import Run.run;
 
 
 /* 空 __zap__ 块是内联护栏：导入调用只留在这一层包装里。 */
@@ -37,91 +36,53 @@ deRfun bjSet(long addr, long value): void {
 }
 
 
-deRfun bjPut(long addr, long index, long value): void {
+deRfun bjAlloc(long streams, long size): long {
   __zap__ {
   }
-  memory::storeOctet(value, (addr + index * 8L) + (0L) * 8L);
+  return shAlloc(size);
 }
 
 
-deRfun bjTask(long home, long start): long {
-  __zap__ {
-  }
-  return obr::proc::task(home, start);
-}
-
-
-deRfun bjWaitPid(long home, long pid): long {
-  __zap__ {
-  }
-  return obr::proc::wait(home, pid);
-}
-
-
-deRfun bjProcSlot(long home, long offset): long {
-  __zap__ {
-  }
-  return obr::proc::slot(home, offset);
-}
-
-
-deRfun bjBytes(long home): long {
-  __zap__ {
-  }
-  return obr::proc::bytes(home);
-}
-
-
-deRfun bjAlloc(long home, long size): long {
-  __zap__ {
-  }
-  return obr::proc::alloc(home, size);
-}
-
-
-/* 作业表接在四槽解析区后面。每槽 2304 位；+192 是独立组号，+1280 起为
-   管道的 16 个成员，某成员已被收割时清零，避免把复用其 pid 的进程误认为作业成员。 */
+// Each 448-byte slot has a 160-byte header (including the owned source label), 16 live PIDs,
+// 16 stop reasons (zero when running), last PID and group generation.
 deRfun bjBase(long pool): long {
   /* 四槽解析区的长度拆开乘，避免收成一条不小于 1048576 的立即数。 */
-  return pool + 393216L * 4L;
+  return pool + 49152L * 4L;
 }
 
 
 deRfun bjAt(long base, long index): long {
-  return base + 256L + index * 2304L;
+  return base + 32L + index * 448L;
 }
 
 
-deRfun bjPool(long home, long work): long {
+deRfun bjPool(long streams, long work): long {
   long slot = poolAt(work);
   long pool = bjWord(slot);
   if (pool != 0L) {
     return pool;
   }
-  long size = 393216L * 4L;
-  size = size + 65536L;
-  pool = bjAlloc(home, size);
+  long size = 49152L * 4L;
+  size = size + 8192L;
+  pool = bjAlloc(streams, size);
   if (pool == 0L) {
     return 0L;
   }
   bjSet(slot, pool);
   long runSlot = 0L;
   while (runSlot < 4L) {
-    parseReset(pool + runSlot * 393216L);
+    parseReset(pool + runSlot * 49152L);
     runSlot = runSlot + 1L;
   }
   long base = bjBase(pool);
-  long index = 0L;
-  while (index < 580L) {
-    bjSet(base + index * 64L, 0L);
-    index = index + 1L;
-  }
-  bjSet(base + 64L, 1L);
+  memory::repeat(base, 0L, 32L + 16L * 448L);
+  bjSet(base, surface(work).script);
+  bjSet(base + 8L, 1L);
   return pool;
 }
 
 
-deRfun bjSayNum(long home, long work, long value): void {
+deRfun bjSayNum(long streams, long work, long value): void {
   long number = value;
   if (number < 0L) {
     number = 0L;
@@ -133,13 +94,13 @@ deRfun bjSayNum(long home, long work, long value): void {
     probe = probe / 10L;
   }
   while (div > 0L) {
-    sayByte(home, work, 48L + (number / div) % 10L);
+    sayByte(streams, work, 48L + (number / div) % 10L);
     div = div / 10L;
   }
 }
 
 
-deRfun bjErrNum(long home, long value): void {
+deRfun bjErrNum(long streams, long value): void {
   long number = value;
   if (number < 0L) {
     number = 0L;
@@ -151,143 +112,9 @@ deRfun bjErrNum(long home, long value): void {
     probe = probe / 10L;
   }
   while (div > 0L) {
-    sayErrByte(home, 48L + (number / div) % 10L);
+    sayErrByte(streams, 48L + (number / div) % 10L);
     div = div / 10L;
   }
-}
-
-
-deRfun bjPush(long dest, long have, long value): long {
-  if (have >= 96L) {
-    return have;
-  }
-  bjPut(dest, have, value);
-  return have + 1L;
-}
-
-
-deRfun bjAppend(long dest, long have, long src, long count): long {
-  long index = 0L;
-  while (index < count && have < 96L) {
-    have = bjPush(dest, have, bjGet(src + index * 8L));
-    index = index + 1L;
-  }
-  return have;
-}
-
-
-/* 任务表：0 没有这个 pid，-1 这次没读成，其它是服务 33 的状态。5 是僵尸。 */
-deRfun bjPidState(long home, long pid): long {
-  if (pid < 1L) {
-    return 0L;
-  }
-  long index = 0L;
-  long guard = 0L;
-  while (guard < 64L) {
-    long status = bjTask(home, index);
-    if (status == 2L) {
-      return 0L;
-    }
-    if (status != 0L) {
-      return -1L;
-    }
-    long bytes = bjBytes(home);
-    long seen = bjWord(bytes);
-    long state = bjWord(bytes + 128L);
-    long next = bjProcSlot(home, 320L);
-    if (seen == pid) {
-      return state;
-    }
-    if (next <= index) {
-      return 0L;
-    }
-    index = next;
-    guard = guard + 1L;
-  }
-  return 0L;
-}
-
-
-/* 等这个 pid 结束并带回退出状态。子进程还在跑时，这次调用不返回。 */
-deRfun bjReap(long home, long pid): long {
-  long waited = bjWaitPid(home, pid);
-  if (waited == 2L) {
-    return 0L;
-  }
-  if (waited < 1L) {
-    return 125L;
-  }
-  long code = bjProcSlot(home, 192L);
-  if (code < 0L) {
-    code = 0L;
-  }
-  if (code > 255L) {
-    code = code % 256L;
-  }
-  return code;
-}
-
-
-deRfun bjRefresh(long home, long base): void {
-  long index = 0L;
-  while (index < 16L) {
-    long slot = bjAt(base, index);
-    long state = bjWord(slot);
-    if (state == 1L || state == 2L) {
-      long count = bjWord(slot + 128L);
-      if (count < 1L) {
-        count = 1L;
-      }
-      if (count > 16L) {
-        count = 16L;
-      }
-      long running = 0L;
-      long stopped = 0L;
-      long step = 0L;
-      while (step < count) {
-        long pid = bjWord(slot + 1280L + step * 64L);
-        long seen = bjPidState(home, pid);
-        if (seen == 4L) {
-          stopped = 1L;
-        } else if (seen != 0L && seen != 5L) {
-          running = 1L;
-        }
-        step = step + 1L;
-      }
-      if (running == 1L) {
-        bjSet(slot, 1L);
-      } else if (stopped == 1L) {
-        bjSet(slot, 2L);
-      } else {
-        bjSet(slot, 3L);
-      }
-    }
-    index = index + 1L;
-  }
-}
-
-
-/* 只收已经是僵尸的 pid。正在跑的进程不在这里等。 */
-deRfun bjReapIfZombie(long home, long slot): long {
-  long count = bjWord(slot + 128L);
-  long result = bjWord(slot + 1216L);
-  long step = 0L;
-  if (count < 1L) {
-    count = 1L;
-  }
-  if (count > 16L) {
-    count = 16L;
-  }
-  while (step < count) {
-    long pid = bjWord(slot + 1280L + step * 64L);
-    if (bjPidState(home, pid) == 5L) {
-      result = bjReap(home, pid);
-      bjSet(slot + 1280L + step * 64L, 0L);
-    }
-    step = step + 1L;
-  }
-  bjSet(slot + 1216L, result);
-  return result;
 }
 
 
@@ -297,7 +124,7 @@ deRfun bjNewest(long base): long {
   while (index < 16L) {
     long slot = bjAt(base, index);
     if (bjWord(slot) != 0L) {
-      long id = bjWord(slot + 64L);
+      long id = bjWord(slot + 8L);
       if (id > best) {
         best = id;
       }
@@ -310,13 +137,15 @@ deRfun bjNewest(long base): long {
 
 deRfun bjFree(long base, long index): void {
   long slot = bjAt(base, index);
-  long id = bjWord(slot + 64L);
+  long id = bjWord(slot + 8L);
+  long label = bjWord(slot + 56L);
+  if (label != 0L) { shFree(label, bjWord(slot + 48L)); }
   bjSet(slot, 0L);
-  if (bjWord(base + 128L) == id) {
-    bjSet(base + 128L, bjNewest(base));
+  if (bjWord(base + 16L) == id) {
+    bjSet(base + 16L, bjNewest(base));
   }
-  if (bjWord(base + 192L) == id) {
-    bjSet(base + 192L, 0L);
+  if (bjWord(base + 24L) == id) {
+    bjSet(base + 24L, 0L);
   }
 }
 
@@ -328,7 +157,7 @@ deRfun bjFind(long base, long id): long {
   long index = 0L;
   while (index < 16L) {
     long slot = bjAt(base, index);
-    if (bjWord(slot) != 0L && bjWord(slot + 64L) == id) {
+    if (bjWord(slot) != 0L && bjWord(slot + 8L) == id) {
       return index;
     }
     index = index + 1L;
@@ -345,13 +174,13 @@ deRfun bjFindPid(long base, long pid): long {
   while (index < 16L) {
     long slot = bjAt(base, index);
     if (bjWord(slot) != 0L) {
-      long count = bjWord(slot + 128L);
+      long count = bjWord(slot + 16L);
       long step = 0L;
       if (count > 16L) {
         count = 16L;
       }
       while (step < count) {
-        if (bjWord(slot + 1280L + step * 64L) == pid) {
+        if (bjWord(slot + 160L + step * 8L) == pid) {
           return index;
         }
         step = step + 1L;
@@ -382,25 +211,37 @@ deRfun bjTake(long base): long {
 }
 
 
-deRfun bjNote(long home, long work, long out, long first, long count, long members, long npids, long group): long {
-  if (npids < 1L || npids > 16L) {
-    return 1L;
-  }
-  long pool = bjPool(home, work);
-  if (pool == 0L) {
-    return 2L;
-  }
+// No control returns to the evaluator between reservation and commit.
+// Do not evict a completed job or assign a job number on a failed launch.
+deRfun bjReserve(long streams, long work): long {
+  long pool = bjPool(streams, work);
+  if (pool == 0L) { sayErr(streams, "sh: out of memory\n"); return -1L; }
   long base = bjBase(pool);
   long index = bjTake(base);
-  if (index < 0L) { bjRefresh(home, base); index = bjTake(base); }
-  if (index < 0L) {
-    return 1L;
-  }
+  if (index < 0L) { bjRefresh(base); index = bjTake(base); }
+  if (index < 0L) { sayErr(streams, "sh: job table full\n"); }
+  return index;
+}
+
+deRfun bjRecord(long work, long index, long label, long bytes, long count, long* members, long group, long generation): void {
+  long base = bjHave(work);
   long slot = bjAt(base, index);
-  if (bjWord(slot) == 3L) { bjReapIfZombie(home, slot); }
-  bjSet(slot, 0L);
-  bjSet(slot + 64L, 0L);
-  long id = bjWord(base + 64L);
+  if (bjWord(slot) != 0L) { bjFree(base, index); }
+  memory::repeat(slot, 0L, 448L);
+  bjSet(slot, 1L);
+  bjSet(slot + 16L, count);
+  bjSet(slot + 24L, group);
+  bjSet(slot + 32L, surface(work).shellModes);
+  for (long i = 0L; i < count; i++) { bjSet(slot + 160L + i * 8L, members[2L * i]); }
+  bjSet(slot + 416L, members[2L * (count - 1L)]);
+  bjSet(slot + 424L, generation);
+  bjSet(slot + 48L, bytes);
+  bjSet(slot + 56L, label);
+}
+
+deRfun bjPublish(long streams, long work, long base, long slot): void {
+  if (bjWord(slot + 8L) != 0L) { return; }
+  long id = bjWord(base + 8L);
   if (id < 1L) {
     id = 1L;
   }
@@ -409,86 +250,53 @@ deRfun bjNote(long home, long work, long out, long first, long count, long membe
     id = id + 1L;
     guard = guard + 1L;
   }
-  bjSet(base + 64L, id + 1L);
-  bjSet(base + 192L, bjWord(base + 128L));
-  bjSet(base + 128L, id);
-  bjSet(slot, 1L);
-  bjSet(slot + 64L, id);
-  bjSet(slot + 128L, npids);
-  bjSet(slot + 192L, group);
-  memory::move(slot + 1280L, members, npids * 8L);
-  bjSet(slot + 1216L, 0L);
-  long text = slot + 448L;
-  long have = 0L;
-  long cmdIndex = 0L;
-  if (count < 0L) {
-    count = 0L;
-  }
-  while (cmdIndex < count) {
-    if (cmdIndex > 0L) {
-      have = bjPush(text, have, 32L);
-      have = bjPush(text, have, 124L);
-      have = bjPush(text, have, 32L);
-    }
-    long cmd = cmdOf(out, first + cmdIndex);
-    long argc = cmdArgc(cmd);
-    long arg = 0L;
-    while (arg < argc) {
-      if (arg > 0L) {
-        have = bjPush(text, have, 32L);
-      }
-      have = bjAppend(text, have, cmdArgAt(cmd, arg), cmdArgLen(cmd, arg));
-      arg = arg + 1L;
-    }
-    cmdIndex = cmdIndex + 1L;
-  }
-  bjSet(slot + 384L, have);
-  say(home, work, "[");
-  bjSayNum(home, work, id);
-  say(home, work, "] ");
-  bjSayNum(home, work, group);
+  bjSet(base + 8L, id + 1L);
+  bjSet(base + 24L, bjWord(base + 16L));
+  bjSet(base + 16L, id);
+  bjSet(slot + 8L, id);
+  long group = bjWord(slot + 24L);
+  long have = bjWord(slot + 48L);
+  long text = bjWord(slot + 56L);
+  say(streams, work, "[");
+  bjSayNum(streams, work, id);
+  say(streams, work, "] ");
+  bjSayNum(streams, work, group);
   if (have > 0L) {
-    say(home, work, " ");
-    saySpan(home, work, text, have);
+    say(streams, work, " ");
+    saySpan(streams, work, text, have);
   }
-  sayByte(home, work, 10L);
-  return 0L;
+  sayByte(streams, work, 10L);
+
 }
 
 
-deRfun bjEmit(long home, long work, long base, long index): void {
+deRfun bjEmit(long streams, long work, long base, long index): void {
   long slot = bjAt(base, index);
-  long id = bjWord(slot + 64L);
+  long id = bjWord(slot + 8L);
   long state = bjWord(slot);
-  long pid = bjWord(slot + 192L);
-  long len = bjWord(slot + 384L);
-  if (len < 0L) {
-    len = 0L;
-  }
-  if (len > 96L) {
-    len = 96L;
-  }
-  say(home, work, "[");
-  bjSayNum(home, work, id);
-  say(home, work, "]");
-  if (id == bjWord(base + 128L)) {
-    say(home, work, "+ ");
+  long pid = bjWord(slot + 24L);
+  long len = bjWord(slot + 48L);
+  say(streams, work, "[");
+  bjSayNum(streams, work, id);
+  say(streams, work, "]");
+  if (id == bjWord(base + 16L)) {
+    say(streams, work, "+ ");
   } else {
-    say(home, work, "  ");
+    say(streams, work, "  ");
   }
   if (state == 2L) {
-    say(home, work, "stopped ");
+    say(streams, work, "stopped ");
   } else if (state == 3L) {
-    say(home, work, "done ");
+    say(streams, work, "done ");
   } else {
-    say(home, work, "running ");
+    say(streams, work, "running ");
   }
-  bjSayNum(home, work, pid);
+  bjSayNum(streams, work, pid);
   if (len > 0L) {
-    say(home, work, " ");
-    saySpan(home, work, slot + 448L, len);
+    say(streams, work, " ");
+    saySpan(streams, work, bjWord(slot + 56L), len);
   }
-  sayByte(home, work, 10L);
+  sayByte(streams, work, 10L);
 }
 
 
@@ -503,23 +311,23 @@ deRfun bjOne(long base, long addr, long len, long* slot): long {
   long digits = addr;
   long digitLen = len;
   if (bjGet(addr) == 37L) {
-    if (len == 1L || (len == 2L && (bjGet(addr + 8L) == 43L || bjGet(addr + 8L) == 37L))) {
-      long found = bjFind(base, bjWord(base + 128L));
+    if (len == 1L || (len == 2L && (bjGet(addr + 1L) == 43L || bjGet(addr + 1L) == 37L))) {
+      long found = bjFind(base, bjWord(base + 16L));
       if (found < 0L) {
         return 1L;
       }
       *slot = found;
       return 0L;
     }
-    if (len == 2L && bjGet(addr + 8L) == 45L) {
-      long found = bjFind(base, bjWord(base + 192L));
+    if (len == 2L && bjGet(addr + 1L) == 45L) {
+      long found = bjFind(base, bjWord(base + 24L));
       if (found < 0L) {
         return 2L;
       }
       *slot = found;
       return 0L;
     }
-    digits = addr + 8L;
+    digits = addr + 1L;
     digitLen = len - 1L;
   }
   long id = 0L;
@@ -548,7 +356,7 @@ deRfun bjResolve(long base, long cmd, long command, long* slot, long* arg, long*
     return 3L;
   }
   if (extra == 0L) {
-    long current = bjWord(base + 128L);
+    long current = bjWord(base + 16L);
     long found = bjFind(base, current);
     if (found < 0L) {
       return 1L;
@@ -564,28 +372,28 @@ deRfun bjResolve(long base, long cmd, long command, long* slot, long* arg, long*
 }
 
 
-deRfun bjFail(long home, string name, long code, long arg, long argLen): long {
+deRfun bjFail(long streams, string name, long code, long arg, long argLen): long {
   if (code == 1L) {
-    sayErr(home, "sh: ");
-    sayErr(home, name);
-    sayErr(home, ": no current job\n");
+    sayErr(streams, "sh: ");
+    sayErr(streams, name);
+    sayErr(streams, ": no current job\n");
     return 1L;
   }
   if (code == 3L) {
-    sayErr(home, "sh: ");
-    sayErr(home, name);
-    sayErr(home, ": too many arguments\n");
+    sayErr(streams, "sh: ");
+    sayErr(streams, name);
+    sayErr(streams, ": too many arguments\n");
     return 1L;
   }
   if (code == 4L) {
-    sayErr(home, "sh: ");
-    sayErr(home, name);
-    sayErr(home, ": invalid option\n");
+    sayErr(streams, "sh: ");
+    sayErr(streams, name);
+    sayErr(streams, ": invalid option\n");
     return 1L;
   }
-  sayErr(home, "sh: ");
-  sayErr(home, name);
-  sayErrMissing(home, ": ", arg, argLen, ": no such job\n");
+  sayErr(streams, "sh: ");
+  sayErr(streams, name);
+  sayErrMissing(streams, ": ", arg, argLen, ": no such job\n");
   return 1L;
 }
 
@@ -600,15 +408,15 @@ deRfun bjHave(long work): long {
 }
 
 
-deRfun bjJobs(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bjJobs(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long base = bjHave(work);
   if (base == 0L) {
     if (cmdArgc(cmd) <= command + 1L) {
       return 0L;
     }
-    return bjFail(home, "jobs", 2L, cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L));
+    return bjFail(streams, "jobs", 2L, cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L));
   }
-  bjRefresh(home, base);
+  bjRefresh(base);
   long extra = cmdArgc(cmd) - command - 1L;
   if (extra < 0L) {
     extra = 0L;
@@ -623,7 +431,7 @@ deRfun bjJobs(long home, long bs, long state, long work, long out, long env, lon
       while (index < 16L) {
         long slot = bjAt(base, index);
         if (bjWord(slot) != 0L) {
-          long id = bjWord(slot + 64L);
+          long id = bjWord(slot + 8L);
           if (id > last && (best < 0L || id < bestId)) {
             best = index;
             bestId = id;
@@ -638,9 +446,8 @@ deRfun bjJobs(long home, long bs, long state, long work, long out, long env, lon
       if (bjWord(bjAt(base, best)) == 3L) {
         done = 1L;
       }
-      bjEmit(home, work, base, best);
+      bjEmit(streams, work, base, best);
       if (done == 1L) {
-        bjReapIfZombie(home, bjAt(base, best));
         bjFree(base, best);
       }
       last = bestId;
@@ -656,16 +463,15 @@ deRfun bjJobs(long home, long bs, long state, long work, long out, long env, lon
     long argLen = cmdArgLen(cmd, at);
     long code = bjOne(base, arg, argLen, &slot);
     if (code != 0L) {
-      bjFail(home, "jobs", code, arg, argLen);
+      bjFail(streams, "jobs", code, arg, argLen);
       failed = 1L;
     } else {
       long done = 0L;
       if (bjWord(bjAt(base, slot)) == 3L) {
         done = 1L;
       }
-      bjEmit(home, work, base, slot);
+      bjEmit(streams, work, base, slot);
       if (done == 1L) {
-        bjReapIfZombie(home, bjAt(base, slot));
         bjFree(base, slot);
       }
     }
@@ -678,183 +484,400 @@ deRfun bjJobs(long home, long bs, long state, long work, long out, long env, lon
 }
 
 
-deRfun bjResume(long home, long cell): long {
-  long count = bjWord(cell + 128L);
-  if (count < 1L || count > 16L) { return 1L; }
-  long resumed = 0L;
-  for (long n = 0L; n < count; n = n + 1L) {
-    long pid = bjWord(cell + 1280L + n * 64L);
-    if (bjPidState(home, pid) == 4L) {
-      if (obr::proc::kill(home, pid, 18L) != 0L) {
-        sayErr(home, "sh: cannot continue job\n");
-        return 1L;
-      }
-      resumed = resumed + 1L;
-    }
+deRfun bjState(long slot): void {
+  long live = 0L; long stopped = 0L;
+  for (long i = 0L; i < bjWord(slot + 16L); i++) {
+    if (bjWord(slot + 160L + i * 8L) == 0L) { continue; }
+    live++;
+    if (bjWord(slot + 288L + i * 8L) != 0L) { stopped++; }
   }
-  if (resumed == 0L) { return 1L; }
-  bjSet(cell, 1L);
-  return 0L;
+  bjSet(slot, live == 0L ? 3L : (live == stopped ? 2L : 1L));
 }
 
-deRfun bjFg(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+// Wait for this child only: a pipeline's stop/exit event belongs to bjEvent.
+// The successful launcher exit follows op86 and gate release. It does not
+// require the resident to finish loading the dictionary or answer a probe.
+private deRfun bjLauncherWait(long pid, long deadline, long* code): long {
+  if (deadline <= 0L) { return -110L; }
+  array[long, 2] args;
+  array[long, 3] reply;
+  array[long, 2] iv;
+  array[long, 2] ov;
+  args[0] = pid; args[1] = 0L;
+  iv[0] = (long)&args[0]; iv[1] = 16L;
+  ov[0] = (long)&reply[0]; ov[1] = 24L;
+  long used = 0L; long detail = 0L;
+  long status = obr::abi::requestStatus(obr::abi::request(83L, (long)&iv[0], 1L, (long)&ov[0], 1L, deadline, &used, &detail));
+  if (status != 0L) { return status; }
+  if (used != 24L || reply[0] != pid || reply[1] != 1L || reply[2] < 0L || reply[2] > 255L) { return -67L; }
+  *code = reply[2];
+  return pid;
+}
+
+// A successful offer alone does not mean the terminal has finished its
+// probe. A read-only Status on a fresh pair can report it is still loading;
+// only a validated absent reply qualifies. No alias or authority is imported.
+private deRfun bjOfferAbsent(long limit): boolean {
+  long now = 0L; long wall = 0L;
+  if (obr::abi::clock(&now, &wall) != 0L || now < 0L || now >= limit) { return false; }
+  if (limit - now > 500000000L) { limit = now + 500000000L; }
+  long request = -1L; long send = -1L; long reply = -1L; long answer = -1L;
+  if (obr::abi::pipePair(&request, &send) != 0L) { return false; }
+  defer obr::abi::close(send);
+  if (obr::abi::pipePair(&reply, &answer) != 0L) { obr::abi::close(request); return false; }
+  defer obr::abi::close(reply);
+  array[long, 4] args;
+  args[0] = 0L; args[1] = 2L; args[2] = answer; args[3] = request;
+  array[long, 2] iv;
+  iv[0] = (long)&args[0]; iv[1] = 32L;
+  long used = 0L; long detail = 0L;
+  long status = obr::abi::request(86L, (long)&iv[0], 1L, 0L, 0L, limit, &used, &detail);
+  obr::abi::close(answer); obr::abi::close(request);
+  if (status != 0L || used != 0L) { return false; }
+  array[long, 16] frame;
+  long base = (long)&frame[0];
+  memory::repeat(base, 0L, 64L);
+  frame[0] = 0x314d495aL; frame[1] = 16L;
+  long pos = 0L;
+  while (pos < 64L) {
+    long n = obr::abi::writeUntil(send, base + pos, 64L - pos, limit);
+    if (n <= 0L) { return false; }
+    pos += n;
+  }
+  pos = 0L;
+  long size = 64L;
+  while (pos < size) {
+    long n = obr::abi::readUntil(reply, base + pos, size - pos, limit);
+    if (n <= 0L) { return false; }
+    pos += n;
+    if (pos == 64L) {
+      if (frame[0] != 0x314d495aL || frame[1] != 144L || frame[2] != 0L || frame[3] != 0L
+          || frame[4] != 0L || frame[7] < 0L || frame[7] > 64L) { return false; }
+      if (frame[5] != 0L) { return frame[5] == -2L && frame[6] == 0L && frame[7] == 0L; }
+      size += frame[7];
+    }
+  }
+  return false;
+}
+
+private deRfun bjReapLauncher(Script* sh, boolean shutdown): void {
+  if (sh.imePid <= 0L) { return; }
+  long pid = sh.imePid;
+  long event = 0L; long code = 0L;
+  long result = obr::abi::waitChild(pid, 1L, &event, &code);
+  if (result == 0L && !shutdown) { result = bjLauncherWait(pid, sh.imeDeadline, &code); }
+  if (result == pid || result == -2L) {
+    sh.imePid = 0L;
+    sh.imeOffered = result == pid && code == 0L;
+    return;
+  }
+  // A timed-out or interrupted wait can race a successful exit. Confirm that
+  // the exact child is still outstanding before signalling it. No PID reuse
+  // can occur between the no-hang check and signal before this shell reaps it.
+  result = obr::abi::waitChild(pid, 1L, &event, &code);
+  if (result == 0L) {
+    long now = 0L; long wall = 0L;
+    long clock = obr::abi::clock(&now, &wall);
+    long signalled = obr::abi::signal(pid, 4L);
+    if (clock == 0L && now >= 0L && now <= 9223372035854775807L && (signalled == 0L || signalled == -2L)) {
+      result = bjLauncherWait(pid, now + 1000000000L, &code);
+    } else { result = obr::abi::waitChild(pid, 1L, &event, &code); }
+  }
+  sh.imeDeadline = 0L;
+  if (result == pid || result == -2L) { sh.imePid = 0L; }
+}
+
+deRfun bjFinishLauncher(long work, boolean shutdown): void {
+  Script* sh = (Script*)surface(work).script;
+  if (sh == null) { return; }
+  bjReapLauncher(sh, shutdown);
+  if (shutdown || !sh.imeOffered) { return; }
+  sh.imeOffered = false;
+  // Only an explicit absent reply can justify a single replacement. Keep
+  // the original deadline even if the first helper finished while editing.
+  if (!bjOfferAbsent(sh.imeDeadline)) { return; }
+  long now = 0L; long wall = 0L;
+  if (obr::abi::clock(&now, &wall) != 0L || now >= sh.imeDeadline) { return; }
+  sh.imePid = startIme(sh.env);
+  bjReapLauncher(sh, false);
+  if (sh.imeOffered) {
+    sh.imeOffered = false;
+    bjOfferAbsent(sh.imeDeadline);
+  }
+}
+
+// The next event can belong to any pipeline, or to the asynchronous IME helper.
+deRfun bjEvent(long base, long flags): long {
+  long event = 0L; long code = 0L;
+  long pid = obr::abi::waitChild(0L, flags, &event, &code);
+  if (pid <= 0L) { return pid; }
+  long index = bjFindPid(base, pid);
+  if (index < 0L) {
+    Script* sh = (Script*)bjWord(base);
+    if (event == 1L && sh != null && sh.imePid == pid) { sh.imePid = 0L; sh.imeOffered = code == 0L; }
+    return pid;
+  }
+  long slot = bjAt(base, index);
+  long count = bjWord(slot + 16L);
+  for (long i = 0L; i < count; i++) {
+    long member = slot + 160L + i * 8L;
+    if (bjWord(member) != pid) { continue; }
+    if (event == 1L) {
+      bjSet(member, 0L);
+      if (i + 1L == count) { bjSet(slot + 152L, code); }
+    } else if (event == 2L) {
+      bjSet(slot + 288L + i * 8L, code);
+      bjSet(slot + 40L, code);
+    }
+    bjState(slot);
+    break;
+  }
+  return pid;
+}
+
+deRfun bjRefresh(long base): void {
+  while (bjEvent(base, 3L) > 0L) { }
+}
+
+deRfun bjAwait(long streams, long work, long index, boolean foreground): long {
   long base = bjHave(work);
-  if (base == 0L) {
-    if (cmdArgc(cmd) <= command + 1L) {
-      return bjFail(home, "fg", 1L, 0L, 0L);
-    }
-    return bjFail(home, "fg", 2L, cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L));
+  long slot = bjAt(base, index);
+  long result = 125L;
+  while (bjWord(slot) == 1L) {
+    long pid = bjEvent(base, 2L);
+    if (pid > 0L) { continue; }
+    if (pid == -4L && foreground) { continue; }
+    if (pid == -4L || pid == -125L) { result = 130L; }
+    else { sayErr(streams, "sh: child wait failed\n"); }
+    break;
   }
-  bjRefresh(home, base);
-  long slot = 0L;
-  long arg = 0L;
-  long argLen = 0L;
-  long code = bjResolve(base, cmd, command, &slot, &arg, &argLen);
-  if (code != 0L) {
-    return bjFail(home, "fg", code, arg, argLen);
+  long kind = bjWord(slot);
+  if (kind == 2L) { result = 128L + bjWord(slot + 40L); }
+  if (kind == 3L) { result = bjWord(slot + 152L); }
+  if (foreground && surface(work).interactive != 0L) {
+    if (kind == 2L) { bjSet(slot + 32L, winCurrentMode(work)); }
+    if (!winForeground(work, 0L)) { sayErr(streams, "sh: could not restore the foreground PTY\n"); result = 125L; }
   }
-  long cell = bjAt(base, slot);
-  long kind = bjWord(cell);
-  if (kind != 3L) { winForeground(home, bjWord(cell + 192L)); }
-  defer winForeground(home, 0L);
-  if (kind == 2L && bjResume(home, cell) != 0L) {
-    return 1L;
-  }
-  long len = bjWord(cell + 384L);
-  if (len < 0L) {
-    len = 0L;
-  }
-  if (len > 96L) {
-    len = 96L;
-  }
-  if (len > 0L) {
-    saySpan(home, work, cell + 448L, len);
-    sayByte(home, work, 10L);
-  }
-  long result = bjWord(cell + 1216L);
-  if (kind == 3L) {
-    result = bjReapIfZombie(home, cell);
-  } else {
-    long count = bjWord(cell + 128L);
-    if (count < 1L) {
-      count = 1L;
-    }
-    if (count > 16L) {
-      count = 16L;
-    }
-    long step = 0L;
-    while (step < count) {
-      long pid = bjWord(cell + 1280L + step * 64L);
-      long seen = bjPidState(home, pid);
-      if (seen != 0L) {
-        long waited = bjWaitPid(home, pid);
-        if (waited == -4L) { bjSet(cell, 2L); return 148L; }
-        result = waited == pid ? bjProcSlot(home, 192L) : 125L;
-        bjSet(cell + 1280L + step * 64L, 0L);
-      }
-      step = step + 1L;
-    }
-  }
-  bjFree(base, slot);
+  if (kind == 3L) { bjFree(base, index); }
+  else { bjPublish(streams, work, base, slot); }
   return result;
 }
 
+deRfun bjFinish(long streams, long work, long index, boolean background): long {
+  if (!background) { return bjAwait(streams, work, index, true); }
+  long base = bjHave(work);
+  long slot = bjAt(base, index);
+  surface(work).lastJob = bjWord(slot + 416L);
+  bjPublish(streams, work, base, slot);
+  return 0L;
+}
 
-deRfun bjBg(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bjResume(long streams, long cell): long {
+  long failed = 0L;
+  for (long n = 0L; n < bjWord(cell + 16L); n++) {
+    long pid = bjWord(cell + 160L + n * 8L);
+    long reason = cell + 288L + n * 8L;
+    if (pid <= 0L || bjWord(reason) == 0L) { continue; }
+    if (obr::abi::signal(pid, 3L) != 0L) { failed++; }
+    else { bjSet(reason, 0L); }
+  }
+  bjState(cell);
+  if (failed != 0L) { sayErr(streams, "sh: cannot continue all job members\n"); return 1L; }
+  return 0L;
+}
+
+deRfun bjFg(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long base = bjHave(work);
   if (base == 0L) {
     if (cmdArgc(cmd) <= command + 1L) {
-      return bjFail(home, "bg", 1L, 0L, 0L);
+      return bjFail(streams, "fg", 1L, 0L, 0L);
     }
-    return bjFail(home, "bg", 2L, cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L));
+    return bjFail(streams, "fg", 2L, cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L));
   }
-  bjRefresh(home, base);
+  bjRefresh(base);
   long slot = 0L;
   long arg = 0L;
   long argLen = 0L;
   long code = bjResolve(base, cmd, command, &slot, &arg, &argLen);
   if (code != 0L) {
-    return bjFail(home, "bg", code, arg, argLen);
+    return bjFail(streams, "fg", code, arg, argLen);
   }
   long cell = bjAt(base, slot);
-  long id = bjWord(cell + 64L);
+  long kind = bjWord(cell);
+  if (kind == 3L) { long done = bjWord(cell + 152L); bjFree(base, slot); return done; }
+  boolean tty = surface(work).interactive != 0L;
+  long group = bjWord(cell + 24L);
+  if (tty) { bjFinishLauncher(work, false); }
+  if (tty && (group <= 0L || !winJobMode(work, group, bjWord(cell + 32L)))) {
+    bjRefresh(base);
+    if (bjWord(cell) == 3L) { long done = bjWord(cell + 152L); bjFree(base, slot); return done; }
+    sayErr(streams, "sh: fg: could not give job the foreground PTY\n");
+    return 1L;
+  }
+  if (bjResume(streams, cell) != 0L) {
+    if (tty && !winForeground(work, 0L)) { sayErr(streams, "sh: could not restore the foreground PTY\n"); }
+    return 1L;
+  }
+  long len = bjWord(cell + 48L);
+  if (len > 0L) {
+    saySpan(streams, work, bjWord(cell + 56L), len);
+    sayByte(streams, work, 10L);
+  }
+  return bjAwait(streams, work, slot, true);
+}
+
+deRfun bjBg(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+  long base = bjHave(work);
+  if (base == 0L) {
+    if (cmdArgc(cmd) <= command + 1L) {
+      return bjFail(streams, "bg", 1L, 0L, 0L);
+    }
+    return bjFail(streams, "bg", 2L, cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L));
+  }
+  bjRefresh(base);
+  long slot = 0L;
+  long arg = 0L;
+  long argLen = 0L;
+  long code = bjResolve(base, cmd, command, &slot, &arg, &argLen);
+  if (code != 0L) {
+    return bjFail(streams, "bg", code, arg, argLen);
+  }
+  long cell = bjAt(base, slot);
+  long id = bjWord(cell + 8L);
   long kind = bjWord(cell);
   if (kind == 3L) {
-    sayErr(home, "sh: bg: job ");
-    bjErrNum(home, id);
-    sayErr(home, " has terminated\n");
+    sayErr(streams, "sh: bg: job ");
+    bjErrNum(streams, id);
+    sayErr(streams, " has terminated\n");
     bjFree(base, slot);
     return 1L;
   }
   if (kind == 2L) {
-    if (bjResume(home, cell) != 0L) { return 1L; }
-    say(home, work, "[");
-    bjSayNum(home, work, id);
-    say(home, work, "] Running\n");
+    if (bjResume(streams, cell) != 0L) { return 1L; }
+    say(streams, work, "[");
+    bjSayNum(streams, work, id);
+    say(streams, work, "] Running\n");
     return 0L;
   }
-  sayErr(home, "sh: bg: job ");
-  bjErrNum(home, id);
-  sayErr(home, " already in background\n");
+  sayErr(streams, "sh: bg: job ");
+  bjErrNum(streams, id);
+  sayErr(streams, " is already running in the background\n");
   return 1L;
 }
 
 
-deRfun bjWait(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bjSignal(long work, long pid, long sig): boolean {
+  if (obr::abi::kill(pid, sig) != 0L) { return false; }
+  // op 83 has no separate continued event. Record a successful explicit CONT.
+  long base = bjHave(work);
+  if (sig != 18L || base == 0L) { return true; }
+  long index = bjFindPid(base, pid);
+  if (index < 0L) { return true; }
+  long cell = bjAt(base, index);
+  for (long n = 0L; n < bjWord(cell + 16L); n++) {
+    if (bjWord(cell + 160L + n * 8L) == pid) { bjSet(cell + 288L + n * 8L, 0L); }
+  }
+  bjState(cell);
+  return true;
+}
+
+deRfun bjKill(long streams, long work, long cmd, long command): long {
+  long at = command + 1L;
+  long count = cmdArgc(cmd);
+  long sig = 15L;
+  if (at < count && bjGet(cmdArgAt(cmd, at)) == 45L) {
+    long option = cmdArgAt(cmd, at) + 1L;
+    long length = cmdArgLen(cmd, at) - 1L;
+    at++;
+    if (bcText(option, length, "l") == 1L && at == count) {
+      say(streams, work, "INT TERM CONT STOP\n"); return 0L;
+    }
+    if (bcText(option, length, "s") == 1L && at < count) {
+      option = cmdArgAt(cmd, at); length = cmdArgLen(cmd, at); at++;
+    }
+    if (bcText(option, length, "-") == 0L && bcSigOperand(option, length, &sig) == 0L) {
+      sayErr(streams, "sh: kill: invalid signal\n"); return 2L;
+    }
+  }
+  if (at >= count) { sayErr(streams, "sh: kill: expected pid or job\n"); return 2L; }
+  long result = 0L;
+  while (at < count) {
+    long address = cmdArgAt(cmd, at);
+    long bytes = cmdArgLen(cmd, at);
+    long pid = 0L;
+    boolean failed = false;
+    if (bytes > 0L && bjGet(address) == 37L) {
+      long base = bjHave(work);
+      long index = 0L;
+      if (base == 0L || bjOne(base, address, bytes, &index) != 0L) { failed = true; }
+      else {
+        long slot = bjAt(base, index);
+        long members = bjWord(slot + 16L);
+        for (long n = 0L; n < members; n++) {
+          pid = bjWord(slot + 160L + n * 8L);
+          if (pid > 0L && !bjSignal(work, pid, sig)) { failed = true; }
+        }
+      }
+    } else if (bcDec(address, bytes, &pid) != 0L || pid <= 0L || !bjSignal(work, pid, sig)) { failed = true; }
+    if (failed) { sayErrMissing(streams, "sh: kill: ", address, bytes, ": cannot signal target\n"); result = 1L; }
+    at++;
+  }
+  return result;
+}
+
+deRfun bjWait(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long at = command + 1L;
   long base = bjHave(work);
   if (at >= cmdArgc(cmd)) {
     if (base == 0L) { return 0L; }
-    bjRefresh(home, base);
     for (long i = 0L; i < 16L; i++) {
-      long slot = bjAt(base, i);
-      long kind = bjWord(slot);
-      if (kind == 0L || kind == 2L) { continue; }
-      long n = bjWord(slot + 128L);
-      for (long j = 0L; j < n; j++) {
-        long pid = bjWord(slot + 1280L + j * 64L);
-        if (pid > 0L) { bjWaitPid(home, pid); }
-      }
-      bjFree(base, i);
+      long kind = bjWord(bjAt(base, i));
+      if (kind == 1L || kind == 3L) { bjAwait(streams, work, i, false); }
     }
     return 0L;
   }
   long code = 0L;
   while (at < cmdArgc(cmd)) {
-    long pid = 0L;
-    if (bcDec(cmdArgAt(cmd, at), cmdArgLen(cmd, at), &pid) != 0L) {
-      sayErrMissing(home, "sh: wait: ", cmdArgAt(cmd, at), cmdArgLen(cmd, at), ": numeric argument required\n");
-      return 2L;
-    }
-    long waited = bjWaitPid(home, pid);
-    if (waited < 1L) {
-      sayErrMissing(home, "sh: wait: ", cmdArgAt(cmd, at), cmdArgLen(cmd, at), ": not a child of this shell\n");
-      code = 127L;
-    } else {
-      long got = bjProcSlot(home, 192L);
-      if (got < 0L) {
-        got = 0L;
-      }
-      if (got > 255L) {
-        got = got % 256L;
-      }
-      code = got;
-      if (base != 0L) {
-        for (long i = 0L; i < 16L; i++) {
-          long slot = bjAt(base, i);
-          if (bjWord(slot) == 0L) { continue; }
-          long n = bjWord(slot + 128L);
-          long live = 0L;
-          for (long j = 0L; j < n; j++) {
-            long member = bjWord(slot + 1280L + j * 64L);
-            if (member == pid) { bjSet(slot + 1280L + j * 64L, 0L); }
-            else if (member > 0L) { live++; }
-          }
-          if (live == 0L) { bjFree(base, i); }
-        }
+    long arg = cmdArgAt(cmd, at); long len = cmdArgLen(cmd, at);
+    long index = -1L; long pid = 0L;
+    if (len > 0L && bjGet(arg) == 37L) {
+      if (base == 0L || bjOne(base, arg, len, &index) != 0L) { index = -1L; }
+    } else if (bcDec(arg, len, &pid) != 0L) {
+      sayErrMissing(streams, "sh: wait: ", arg, len, ": numeric argument required\n"); return 2L;
+    } else if (base != 0L && pid > 0L) {
+      index = bjFindPid(base, pid);
+      for (long i = 0L; index < 0L && i < 16L; i++) {
+        long cell = bjAt(base, i);
+        if (bjWord(cell) != 0L && bjWord(cell + 416L) == pid) { index = i; }
       }
     }
-    at = at + 1L;
+    if (index < 0L) {
+      sayErrMissing(streams, "sh: wait: ", arg, len, ": not a child of this shell\n"); code = 127L;
+    } else { code = bjAwait(streams, work, index, false); }
+    at++;
   }
   return code;
+}
+
+// Interactive shell teardown: never signal an already reaped member.
+deRfun bjShutdown(long work): void {
+  long base = bjHave(work);
+  if (base == 0L) { return; }
+  // Include exits and background read stops since the last jobs/fg/wait.
+  for (long i = 0L; i < 16L; i++) {
+    if (bjWord(bjAt(base, i)) == 1L) { bjRefresh(base); break; }
+  }
+  boolean pending = false;
+  for (long i = 0L; i < 16L; i++) {
+    long cell = bjAt(base, i);
+    if (bjWord(cell) != 1L && bjWord(cell) != 2L) { continue; }
+    for (long n = 0L; n < bjWord(cell + 16L); n++) {
+      long pid = bjWord(cell + 160L + n * 8L);
+      if (pid <= 0L) { continue; }
+      pending = true;
+      obr::abi::signal(pid, 4L);
+      if (bjWord(cell + 288L + n * 8L) != 0L) { obr::abi::signal(pid, 3L); }
+    }
+  }
+  if (pending) { bjRefresh(base); }
 }

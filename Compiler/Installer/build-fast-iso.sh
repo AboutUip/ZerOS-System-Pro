@@ -5,144 +5,36 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-WORK="$HERE/work"
-OUT="$HERE/out"
 LOGO="$HERE/assets/zeros-pro.png"
 LOGO_GRUB="$HERE/assets/zeros-pro-grub.png"
-NETINST_NAME="debian-13.7.0-amd64-netinst.iso"
-NETINST_URLS=(
-  "https://deb.debian.org/debian-cd/current/amd64/iso-cd/$NETINST_NAME"
-  "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/$NETINST_NAME"
-  "https://mirrors.tuna.tsinghua.edu.cn/debian-cd/current/amd64/iso-cd/$NETINST_NAME"
-)
-SHA_URLS=(
-  "https://deb.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS"
-  "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS"
-  "https://mirrors.tuna.tsinghua.edu.cn/debian-cd/current/amd64/iso-cd/SHA256SUMS"
-)
-NETINST="$WORK/$NETINST_NAME"
-SHA_FILE="$WORK/SHA256SUMS"
-ISO="$OUT/zeros-fast-amd64.iso"
 TARGET="$HERE/target-install.sh"
 PRESEED_SRC="$HERE/preseed-fast.cfg"
-FAST_SRC="$WORK/fast-src"
-FAST_ROOT="$WORK/fast/zeros"
-PAYLOAD="$WORK/fast/payload.tar.gz"
 
 die() { echo "error: $*" >&2; exit 1; }
-need() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
+source "$HERE/media-build.sh"
+preflight fast "$@"
 
-need xorriso
-need curl
-need openssl
-need tar
-need gzip
-need sha256sum
-need stat
-need awk
-need grep
-need node
-need npm
-
-mkdir -p "$FAST_ROOT" "$OUT"
-
-fetch_sha() {
-  [[ -s "$SHA_FILE" ]] && return 0
-  echo "Fetching SHA256SUMS ..."
-  local url
-  for url in "${SHA_URLS[@]}"; do
-    rm -f "$SHA_FILE"
-    if curl -L --fail --retry 2 --connect-timeout 20 --max-time 120 -o "$SHA_FILE" "$url"; then
-      return 0
-    fi
-  done
-  return 0
-}
-
-verify_netinst() {
-  local expected actual size
-  [[ -s "$NETINST" ]] || return 1
-  size="$(stat -c%s "$NETINST" 2>/dev/null || echo 0)"
-  [[ "$size" -gt 500000000 ]] || return 1
-  [[ -s "$SHA_FILE" ]] || return 0
-  expected="$(awk -v n="$NETINST_NAME" '$2 == n { print $1; exit }' "$SHA_FILE")"
-  [[ -n "$expected" ]] || return 0
-  actual="$(sha256sum "$NETINST" | awk '{ print $1 }')"
-  [[ "$expected" == "$actual" ]]
-}
-
-download_netinst() {
-  local url
-  for url in "${NETINST_URLS[@]}"; do
-    echo "Downloading $url"
-    rm -f "$NETINST"
-    if curl -L --fail --retry 3 --connect-timeout 20 --max-time 1800 -o "$NETINST" "$url"; then
-      if verify_netinst; then return 0; fi
-      echo "verification failed: $url" >&2
-    fi
-  done
-  return 1
-}
-
-fetch_sha
-if [[ -s "$NETINST" ]] && ! verify_netinst; then
-  echo "Existing netinst failed verification; removing it." >&2
-  rm -f "$NETINST"
-fi
-[[ -s "$NETINST" ]] || download_netinst || die "could not download a verified netinst"
+prepare_medium fast
+PAYLOAD="$WORK/payload.tar.gz"
 
 build_payload() {
-  echo "Copying source to a clean host build tree ..."
-  rm -rf "$FAST_SRC"
-  mkdir -p "$FAST_SRC"
-  tar -C "$REPO" \
-    --exclude='./.git' \
-    --exclude='./.cursor' \
-    --exclude='./Compiler/Installer/work' \
-    --exclude='./Compiler/Installer/out' \
-    --exclude='./Toolchain/node_modules' \
-    --exclude='./Toolchain/Dist' \
-    --exclude='./Toolchain/Zap' \
-    --exclude='./ZerOS-PRO/Hardware/Nas/Root' \
-    --exclude='./Compiler/ObrCompiler/build' \
-    --exclude='./Compiler/ObrCompiler/out' \
-    --exclude='./Compiler/ObrCompiler/obrc' \
-    --exclude='*.exe' --exclude='*.o' --exclude='*.obj' \
-    --exclude='*.zap' --exclude='*.pdb' --exclude='*.ilk' \
-    --exclude='*.exp' --exclude='*.vsix' \
-    -cf - . | tar -C "$FAST_SRC" -xf -
-
-  echo "Building compiler on host ..."
-  cd "$FAST_SRC/Compiler/ObrCompiler"
-  bash build.sh || bash build.sh --no-test
-
-  echo "Building browser app on host ..."
-  cd "$FAST_SRC/Toolchain"
-  npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-  npm run build || ./node_modules/.bin/vite build
-  [[ -s "$FAST_SRC/Toolchain/Dist/index.html" ]] || die "host app build produced no Dist"
-
-  echo "Building guest images on host ..."
-  cd "$FAST_SRC"
-  node "$FAST_SRC/ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs"
-  [[ -s "$FAST_SRC/ZerOS-PRO/Hardware/Nas/Root/kernel/start" ]] \
-    || die "host guest build produced no kernel"
-
-  echo "Packing prebuilt payload ..."
-  rm -rf "$WORK/fast"
-  mkdir -p "$FAST_ROOT/web" "$FAST_ROOT/nas/Server"
-  cp -a "$FAST_SRC/Toolchain/Dist/." "$FAST_ROOT/web/"
-  cp -a "$FAST_SRC/ZerOS-PRO/Hardware/Nas/Root" "$FAST_ROOT/nas/Root"
-  cp -a "$FAST_SRC/ZerOS-PRO/Hardware/Nas/Server/"*.mjs "$FAST_ROOT/nas/Server/"
-  tar -czf "$PAYLOAD" -C "$FAST_ROOT" .
+  make_source "$BUILD/source"
+  pack_language_tools "$BUILD/source" "$BUILD"
+  build_runtime "$BUILD/source" "$BUILD" "$BUILD/payload" "$VSIX"
+  tar -czf "$PAYLOAD" -C "$BUILD/payload" .
 
   tar -tzf "$PAYLOAD" > "$WORK/payload-list.txt" || die "payload is unreadable"
-  for path in ./web/index.html ./nas/Root/kernel/start ./nas/Server/serve.mjs; do
+  for path in ./web/index.html ./ZerOS-PRO/Hardware/Nas/Root/kernel/start ./ZerOS-PRO/Hardware/Nas/Server/serve.mjs \
+      ./ZerOS-PRO/Hardware/Nas/Server/nas-private.mjs \
+      ./Compiler/Installer/kiosk-session.mjs ./Toolchain/nas-kiosk.mjs ./Toolchain/nas-launch.mjs ./Toolchain/browser-executable.mjs \
+      ./Toolchain/Zap/Logo ./Toolchain/Zap/Bios ./Toolchain/Zap/Load ./SDK/SDK-MANIFEST.json ./SHA256SUMS; do
     grep -Fqx -- "$path" "$WORK/payload-list.txt" \
       || die "payload is missing $path"
   done
 }
 
+BUILD="$(mktemp -d "$WORK/fast.XXXXXX")"
+trap 'rm -rf "$BUILD"' EXIT
 build_payload
 bash -n "$TARGET" || die "target-install.sh has a syntax error"
 
@@ -152,8 +44,6 @@ sed "s|__ZEROS_PASSWORD_HASH__|$HASH|g" "$PRESEED_SRC" > "$WORK/preseed.cfg"
 grep -q '__ZEROS_PASSWORD_HASH__' "$WORK/preseed.cfg" && die "preseed password placeholder was not replaced"
 grep -q 'payload.tar.gz' "$WORK/preseed.cfg" || die "preseed does not reference the fast payload"
 grep -q 'target-install.sh' "$WORK/preseed.cfg" || die "preseed does not call target-install.sh"
-
-cp -f "$TARGET" "$FAST_ROOT/target-install.sh"
 
 echo "Extracting boot configuration ..."
 rm -f "$WORK/isolinux.cfg" "$WORK/grub.cfg"
@@ -261,7 +151,7 @@ cmp -s "$WORK/verify-target-install.sh" "$TARGET" || die "ISO target script diff
 
 sha256sum "$ISO" > "$ISO.sha256"
 echo
-echo "ISO: out/$(basename "$ISO")"
+echo "ISO: $ISO"
 echo "SHA256: $(awk '{ print $1 }' "$ISO.sha256")"
-echo "Payload: work/fast/payload.tar.gz"
+echo "Payload: $PAYLOAD"
 ls -lh "$ISO" "$ISO.sha256" "$PAYLOAD"

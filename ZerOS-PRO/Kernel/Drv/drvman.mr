@@ -1,9 +1,6 @@
-/* 驱动管理器与旧驱动服务 46/55/56/57。 */
 deRfun drvManagerInit(): long;
 deRfun drvManagerPump(): void;
-/* 进程退出即时通知：清理该 pid 的 claim/绑定/输入端点并更新驱动监督状态。 */
 deRfun drvProcessExit(long pid): void;
-deRfun drvSpawnFlat(long caller, long home): long;
-deRfun drvRestartDriver(long caller, long home): long;
-deRfun drvManage(long caller, long home): long;
-deRfun drvHandover(long caller, long home): long;
+/* ZKABI2 80..82. Kernel byte address, in-place; SMALL reports required bytes.
+   AGAIN during stop: retry the original SQ, without issuing a second signal. */
+deRfun driverRequest(long pid, long op, long buf, long input, long room, long deadline, long* used): long;

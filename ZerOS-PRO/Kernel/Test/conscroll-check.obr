@@ -6,17 +6,17 @@ import conscroll;
 import memory;
 
 const long Rows = 4L;
-const long Ring = 4194304L;
-const long Scratch = 8388608L;
-const long Live = 10485760L;
-const long Witness = 9000000L;
+const long Ring = 524288L;
+const long Scratch = 1048576L;
+const long Live = 1310720L;
+const long Witness = 1125000L;
 
 deRfun liveGet(long row): long {
-  return memory::load64(Live + row * 64L);
+  return memory::load64(Live + row * 8L);
 }
 
 deRfun liveSet(long row, long ch): void {
-  memory::store64(ch, Live + row * 64L);
+  memory::store64(ch, Live + row * 8L);
 }
 
 /* 光标已经在底行时，先写下这个字，再把顶行收进回滚，屏幕上的行整体上移。 */
@@ -26,7 +26,7 @@ deRfun pushLine(long ch, long row): long {
     return row + 1L;
   }
   memory::store32(liveGet(0L), Scratch);
-  conScrollSave(1L, Scratch, Scratch + 5120L);
+  conScrollSave(1L, Scratch, Scratch + 640L);
   conScrollNote();
   liveSet(0L, liveGet(1L));
   liveSet(1L, liveGet(2L));

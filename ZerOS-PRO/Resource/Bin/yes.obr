@@ -7,41 +7,26 @@
    没有可写的字符串就一直写 y 和换行。有字符串就把它们用一个空格连起来，再加换行，同一行重复。
    不自己限制次数。写出失败写 yes: write error，退出 1。不关闭描述符 0。
    还缺、库做不到，所以不假装：--version。obr.fs、obr.text、obr.proc、obr.env、obr.stat 没有版本字符串。
-   标准输出用 obr.sys.print 的 text。缓冲满了才交给描述符 1。退出只用 obr.proc.exit 的 once。 */
+   标准输出用 obr.sys.stdout 的 text。退出只用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
+import obr.abi.core;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.text.text;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
-deRfun writeErr(long home, string text): void {
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int count = total - at;
-    if (count > 512) {
-      count = 512;
-    }
-    string chunk = text.sub(at, count);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + count;
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  long home = obr::proc::home();
-  obr::print::flush(home);
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
 deRfun usage(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: yes [-h] [--help] [--] [string...]\n");
+  obr::stdout::text("usage: yes [-h] [--help] [--] [string...]\n");
   return stop(0L);
 }
 
@@ -57,7 +42,6 @@ deRfun isFlag(string word): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long options = 1L;
@@ -69,7 +53,7 @@ deRfun main(array[string] args): int {
     } else if (word == "-h" || word == "--help") {
       return usage();
     } else if (isFlag(word) == 1L) {
-      writeErr(home, "yes: invalid option\n");
+      writeErr("yes: invalid option\n");
       return stop(1L);
     } else {
       options = 0L;
@@ -90,9 +74,9 @@ deRfun main(array[string] args): int {
   }
   line = line + "\n";
   while (1 == 1) {
-    if (obr::print::text(home, line) != 0L) {
-      writeErr(home, "yes: write error\n");
-      return stop(1L);
+    if (obr::stdout::text(line) != 0L) {
+      writeErr("yes: write error\n");
+      return (int)obr::abi::exit(1L);
     }
   }
   return stop(0L);

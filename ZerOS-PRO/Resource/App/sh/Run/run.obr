@@ -1,13 +1,12 @@
+#DYN
+import obr.text.text;
 /* 把已经拆好的命令派生出去。管道、重定向和 here-document 正文都在这里。
    不画提示符，也不读键盘。
    列表带后台标记时，外部命令派生后交给 bjob 登记，这一调用不等它结束。
    jobs、fg、bg 在 bjob。&& 仍按并且决定要不要跑下一条。
    > 和 >> 的目标整个词是 null 时打开 /dev/null：写出丢弃，读是 0 字节，
    不在当前目录建同名文件；其他目标仍是普通文件重定向。 */
-#DYN
-#LINK /sh.obr, /script.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import obr.proc.proc;
-import obr.sys.os;
+import obr.abi.core;
 import Win.win;
 import obr.text.line;
 import obr.sys.oct;
@@ -28,6 +27,7 @@ import bcmd;
 import bio;
 import bjob;
 import Run.run;
+import script;
 import memory;
 
 
@@ -39,18 +39,19 @@ deRfun u8(long addr): long {
 }
 
 
-deRfun argHome(long home): long {
-  return obr::proc::args(home);
+deRfun packArgs(long streams, long work, long out, long cmd, long begin): array[string] {
+  return fillArgs(streams, work, out, cmd, begin);
 }
 
-
-/* 通配符在 fillArgs 里展开。没有通配符时仍按原来的参数块装。 */
-deRfun packArgs(long home, long work, long out, long cmd, long begin): long {
-  return fillArgs(home, work, out, cmd, begin);
+deRfun spawnShell(long streams, string path, array[string] args, array[string] env, long output): long {
+  array[long] pairs = new array[long](6);
+  pairs[0] = shFd(streams, 0L); pairs[1] = 0L;
+  pairs[2] = output; pairs[3] = 1L;
+  pairs[4] = shFd(streams, 2L); pairs[5] = 2L;
+  return obr::abi::spawnWithHandles(path, args, env, pairs);
 }
 
-
-deRfun doHistory(long home, long state, long work): long {
+deRfun doHistory(long streams, long state, long work): long {
   long count = obr::line::editHistCount(state);
   long index = 0L;
   while (index < count) {
@@ -58,10 +59,10 @@ deRfun doHistory(long home, long state, long work): long {
     long bytes = obr::line::historyEntry(state, index, &got);
     if (bytes != 0L) {
       long number = index + 1L;
-      saySpan(home, work, paintAt(work), bcPutDec(paintAt(work), number));
-      say(home, work, "  ");
-      saySpan(home, work, bytes, got);
-      sayByte(home, work, 10L);
+      saySpan(streams, work, paintAt(work), bcPutDec(paintAt(work), number));
+      say(streams, work, "  ");
+      saySpan(streams, work, bytes, got);
+      sayByte(streams, work, 10L);
     }
     index = index + 1L;
   }
@@ -73,13 +74,13 @@ deRfun doHistory(long home, long state, long work): long {
    每槽：解析结果 262144 位 + 保留 131072 位；here-document 正文按需在堆里增长。
    池指针和下面的登记都放在工作区（work.obr），不用 static。
    #DYN 程序和挂上的 .zdll 共用同一段静态区，同槽位会互相覆盖。 */
-deRfun runOut(long home, long work, long depth): long {
+deRfun runOut(long streams, long work, long depth): long {
   /* 池由 bjob 分配。四槽解析区后面是本壳的作业表。 */
-  long pool = bjPool(home, work);
+  long pool = bjPool(streams, work);
   if (pool == 0L) {
     return 0L;
   }
-  return pool + depth * 393216L;
+  return pool + depth * 49152L;
 }
 
 
@@ -98,64 +99,110 @@ deRfun runDepth(long work, long op): long {
 }
 
 
-/* 派生登记：条数、最大 pid、最后是不是外部命令。一个 runList 一份。
-   runList 进来先用 op 0 清一次，条数才和 pidAt 的下标对得上。 */
-deRfun runTrack(long work, long op, long value): long {
-  long tally = trackAt(work, 0L);
-  long count = (memory::load64(tally));
-  if (op == 0L) {
-    memory::store64(0L, tally);
-    memory::store64(0L, trackAt(work, 1L));
-    memory::store64(0L, trackAt(work, 2L));
-    return 0L;
-  }
-  if (op == 1L) {
-    memory::store64(value, trackAt(work, 1L));
-    memory::store64(1L, trackAt(work, 2L));
-    memory::store64(count + 1L, tally);
-    return count;
-  }
-  if (op == 2L) {
-    memory::store64(0L, trackAt(work, 2L));
-    return 0L;
-  }
-  if (op == 3L) {
-    return count;
-  }
-  if (op == 4L) {
-    return (memory::load64(trackAt(work, 2L)));
-  }
-  return (memory::load64(trackAt(work, 1L)));
+deRfun startIme(long env): long {
+  array[string] vars = packEnv(env);
+  if (vars == null) { return -1L; }
+  array[string] args = new array[string](3);
+  args[0] = "ime"; args[1] = "start"; args[2] = "--quiet";
+  // Use the original login PTY, never a first command's redirected handles.
+  array[long] pairs = new array[long](6);
+  for (long i = 0L; i < 3L; i++) { pairs[i * 2L] = i; pairs[i * 2L + 1L] = i; }
+  return obr::abi::spawnWithHandles("/bin/ime", args, vars, pairs);
 }
 
+private deRfun jobStages(ShScratch* owner, long count): array[obr::abi::JobStage] {
+  if (count < 1L || count > 16L) { return null; }
+  long base = shTake(owner, 8L + count * (sizeof(obr::abi::JobStage) / 8L));
+  if (base == 0L) { return null; }
+  array[obr::abi::JobStage] result;
+  memory::store64(count, base);
+  memory::store64(base, (long)&result);
+  return result;
+}
 
-/* 外部命令：查路径、装参数和环境、派生。派生成功返回 -1，状态等收割时定。
-   路径上没有这个名字回 127。文件在，但映像或它要的库装不进去，回 126，不当成找不到命令。 */
-deRfun dispatchExternal(long home, long bs, long work, long out, long envTmp, long cmd, long command): long {
-  long got = resolve(home, bs, work, envTmp, cmdArgAt(cmd, command), cmdArgLen(cmd, command));
+deRfun jobPairs(ShScratch* owner, long streams): array[long] {
+  long base = shTake(owner, 8L + 6L * 8L);
+  if (base == 0L) { return null; }
+  array[long] pairs;
+  memory::store64(6L, base);
+  memory::store64(base, (long)&pairs);
+  for (long i = 0L; i < 3L; i++) { pairs[i * 2L] = shFd(streams, i); pairs[i * 2L + 1L] = i; }
+  return pairs;
+}
+
+// Return a negative ticket so the caller can close its temporary descriptors
+// before waiting. Ordinary noninteractive single commands keep op 2.
+deRfun submitJob(long streams, long work, long out, long list, long count, long back,
+                 array[obr::abi::JobStage] stages, long index): long {
+  EditSurface* ui = surface(work);
+  long bytes = 0L;
+  long source = listSource(out, list, &bytes);
+  // Allocate before launch: a committed job must always have a label.
+  long label = shAlloc(bytes);
+  if (label == 0L) { sayErr(streams, "sh: out of memory\n"); return 1L; }
+  memory::move(label, source, bytes);
+  long placement = ui.interactive == 0L ? 0L : (back == 0L ? 2L : 1L);
+  array[long, 32] members;
+  long generation = 0L;
+  long group = 0L;
+  if (placement == 0L && count == 1L) {
+    // A batch shell's single asynchronous child also inherits its group.
+    group = obr::abi::spawnWithHandles(stages[0].path, stages[0].argv, stages[0].env, stages[0].pairs);
+    members[0] = group;
+  } else {
+    if (placement == 2L) { bjFinishLauncher(work, false); }
+    group = obr::abi::launchJob(placement, 0L, placement == 2L ? ui.shellModes : 0L,
+                                stages, count, &members[0], &generation);
+  }
+  if (group <= 0L) {
+    shFree(label, bytes);
+    string why = ": cannot launch job\n";
+    if (group == -8L) { why = ": Exec format error\n"; }
+    else if (group == -13L) { why = ": Permission denied\n"; }
+    else if (group == -2L) { why = ": cannot execute: required file not found\n"; }
+    sayErr(streams, "sh: " + (count == 1L ? stages[0].path : "pipeline") + why);
+    return 126L;
+  }
+  bjRecord(work, index, label, bytes, count, &members[0], group, generation);
+  return -1L - index;
+}
+
+deRfun jobListForCommand(long out, long cmd): long {
+  long first = cmdIndexOf(out, cmd);
+  long lists = listCount(out);
+  for (long i = 0L; i < lists; i++) {
+    if (listCmd(out, i) == first) { return i; }
+  }
+  return -1L;
+}
+
+deRfun dispatchExternal(long streams, long bs, long work, long out, long envTmp, long cmd, long command): long {
+  long got = resolve(streams, bs, work, envTmp, cmdArgAt(cmd, command), cmdArgLen(cmd, command));
   if (got < 1L) {
-    sayErrMissing(home, "sh: ", cmdArgAt(cmd, command), cmdArgLen(cmd, command), ": command not found\n");
+    sayErrMissing(streams, "sh: ", cmdArgAt(cmd, command), cmdArgLen(cmd, command), ": command not found\n");
     return 127L;
   }
-  if (packArgs(home, work, out, cmd, command) != 0L) {
-    sayErr(home, "sh: argument list too long\n");
-    return 1L;
+  ShScratch owner;
+  defer shRelease(&owner);
+  array[string] args = childArgs(streams, work, out, cmd, command, &owner);
+  array[string] vars = childEnv(envTmp, &owner);
+  if (args == null || vars == null) { sayErr(streams, "sh: argument or environment budget exceeded\n"); return 126L; }
+  string path = shBorrowText(&owner, destAt(work), got);
+  string absent = undefined;
+  if (path == absent) { sayErr(streams, "sh: cannot pack executable path\n"); return 126L; }
+  if (surface(work).interactive != 0L) {
+    long index = bjReserve(streams, work);
+    if (index < 0L) { return 1L; }
+    array[obr::abi::JobStage] stages = jobStages(&owner, 1L);
+    if (stages == null) { sayErr(streams, "sh: out of memory\n"); return 1L; }
+    stages[0].path = path; stages[0].argv = args; stages[0].env = vars; stages[0].pairs = jobPairs(&owner, streams);
+    if (stages[0].pairs == null) { sayErr(streams, "sh: out of memory\n"); return 1L; }
+    long list = jobListForCommand(out, cmd);
+    if (list < 0L) { return 125L; }
+    return submitJob(streams, work, out, list, 1L, 0L, stages, index);
   }
-  if (packEnv(home, envTmp) != 0L) {
-    sayErr(home, "sh: environment too large\n");
-    return 1L;
-  }
-  plantRaw(home, destAt(work), got);
-  long spawnCore = (memory::load64(work + 50048L));
-  EditSurface* ui = surface(work);
-  long spawned = -25L;
-  if (ui.interactive != 0L) {
-    memory::store64(ui.group, home + 128L);
-    memory::store64(ui.background, home + 256L);
-    spawned = obr::os::svc(173L);
-  }
-  if (spawned == -25L && ui.interactive != 2L) { spawned = obr::proc::spawn(home, spawnCore); }
-  if (spawned != 0L) {
+  long spawned = spawnShell(streams, path, args, vars, shFd(streams, 1L));
+  if (spawned <= 0L) {
     string why = ": cannot execute\n";
     if (spawned == -8L) {
       why = ": Exec format error\n";
@@ -164,120 +211,114 @@ deRfun dispatchExternal(long home, long bs, long work, long out, long envTmp, lo
     } else if (spawned == -2L) {
       why = ": cannot execute: required file not found\n";
     }
-    sayErrMissing(home, "sh: ", cmdArgAt(cmd, command), cmdArgLen(cmd, command), why);
+    sayErrMissing(streams, "sh: ", cmdArgAt(cmd, command), cmdArgLen(cmd, command), why);
     return 126L;
   }
-  long pid = obr::proc::slot(home, 192L);
-  if (ui.group == 0L) { ui.group = pid; }
-  if (ui.background != 0L) { ui.lastJob = pid; }
-  long slot = runTrack(work, 1L, pid);
-  memory::store64(pid, pidAt(work, slot));
-  return -1L;
+  return -spawned;
 }
-
 
 /* 内建分发。名字表在 builtin，实现分在 bflow/bvar/bopt/bcmd/bio/bjob。
    返回 -1 表示本壳不落这一条（newgrp），调用方改走外部派生。 */
-deRfun doBuiltin(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving, long id): long {
+deRfun doBuiltin(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving, long id): long {
   switch (id) {
     case 1L:
       /* : 只回 0。 */
       return 0L;
     case 2L:
-      return doCd(home, work, cmd, env, command);
+      return doCd(streams, work, cmd, env, command);
     case 3L:
-      return bfDot(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bfDot(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 4L:
-      return bfExit(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bfExit(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 5L:
-      return doHistory(home, state, work);
+      return doHistory(streams, state, work);
     case 6L:
-      sayByte(home, work, 12L);
-      return 0L;
+      // 跟随标准输出重定向。归位、清空可见画面并丢弃终端回滚行。
+      static string clearDisplay = (char)27 + "[H" + (char)27 + "[2J" + (char)27 + "[3J";
+      return obr::abi::writeText(shFd(streams, 1L), clearDisplay) < 0L ? 1L : 0L;
     case 7L:
-      return bcAlias(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bcAlias(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 8L:
-      return bjBg(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bjBg(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 18L:
-      return bjFg(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bjFg(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 21L:
-      return bjJobs(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bjJobs(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 9L:
-      return bfBreak(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bfBreak(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 10L:
-      return bcCommand(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bcCommand(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 11L:
-      return bfContinue(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bfContinue(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 12L:
-      return bcEcho(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bcEcho(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 13L:
-      return bfEval(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bfEval(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 14L:
-      return bfExec(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bfExec(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 15L:
-      return bvExport(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bvExport(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 16L:
       /* false 忽略普通操作数。-h 和 --help 写用法并回 0，不再空着手退出。 */
       if (cmdArgc(cmd) > command + 1L) {
         long helpAt = cmdArgAt(cmd, command + 1L);
         long helpLen = cmdArgLen(cmd, command + 1L);
         long help = 0L;
-        if (helpLen == 2L && u8(helpAt) == 45L && u8(helpAt + 8L) == 104L) {
+        if (helpLen == 2L && u8(helpAt) == 45L && u8(helpAt + 1L) == 104L) {
           help = 1L;
         }
-        if (helpLen == 6L && u8(helpAt) == 45L && u8(helpAt + 8L) == 45L && u8(helpAt + 16L) == 104L && u8(helpAt + 24L) == 101L && u8(helpAt + 32L) == 108L && u8(helpAt + 40L) == 112L) {
+        if (helpLen == 6L && u8(helpAt) == 45L && u8(helpAt + 1L) == 45L && u8(helpAt + 2L) == 104L && u8(helpAt + 3L) == 101L && u8(helpAt + 4L) == 108L && u8(helpAt + 5L) == 112L) {
           help = 1L;
         }
         if (help == 1L) {
-          say(home, work, "usage: false [-h|--help]\n");
+          say(streams, work, "usage: false [-h|--help]\n");
           return 0L;
         }
       }
       return 1L;
     case 17L:
-      return bcFc(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bcFc(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 19L:
-      return boGetopts(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return boGetopts(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 20L:
-      return bcHash(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bcHash(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 22L:
+      return bjKill(streams, work, cmd, command);
     case 23L:
-      /* kill、newgrp：派生 /bin 同名工具，行为即工具行为。 */
+      /* newgrp is an external utility. */
       return -1L;
     case 24L:
-      return bcPwd(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bcPwd(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 25L:
-      return biRead(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return biRead(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 26L:
-      return bvReadonly(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bvReadonly(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 27L:
-      return bfReturn(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bfReturn(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 28L:
-      return bvSet(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bvSet(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 29L:
-      return bvShift(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bvShift(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 30L:
       /* times：内核没有 CPU 记账面，不写假的 0m0.00s。 */
-      sayErr(home, "sh: times: CPU time accounting is not available on this system\n");
+      sayErr(streams, "sh: times: CPU time accounting is not available on this system\n");
       return 1L;
     case 31L:
-      return boTrap(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return boTrap(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 32L:
       return 0L;
     case 33L:
-      return bcType(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bcType(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 34L:
-      /* ulimit：内核没有资源限制面，不记假状态。 */
-      sayErr(home, "sh: ulimit: resource limits are not available on this system\n");
-      return 1L;
+      return biUlimit(streams, work, cmd, command);
     case 35L:
-      return biUmask(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return biUmask(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 36L:
-      return bcUnalias(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bcUnalias(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 37L:
-      return bvUnset(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bvUnset(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 38L:
-      return bjWait(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+      return bjWait(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     default:
       return -1L;
   }
@@ -286,31 +327,40 @@ deRfun doBuiltin(long home, long bs, long state, long work, long out, long env, 
 
 /* 重新解析一段文本并执行。eval、. 和别名展开都走这里。
    文本里有 here-document 没有主循环收正文，明确报错。 */
-deRfun runText(long home, long bs, long state, long work, long env, long envTmp, long text, long textLen, long status, long* leaving): long {
+deRfun runText(long streams, long bs, long state, long work, long env, long envTmp, long text, long textLen, long status, long* leaving): long {
+  return runSourceText(streams, bs, state, work, env, envTmp, text, textLen, status, leaving, 0L, 0L, false);
+}
+
+deRfun runSourceText(long streams, long bs, long state, long work, long env, long envTmp, long text, long textLen,
+                     long status, long* leaving, long source, long sourceLen, boolean stripBackground): long {
   long depth = runDepth(work, 1L);
   if (depth >= 4L) {
     runDepth(work, -1L);
-    sayErr(home, "sh: too much nesting\n");
+    sayErr(streams, "sh: too much nesting\n");
     return 2L;
   }
-  long out = runOut(home, work, depth);
-  if (out == 0L) { runDepth(work, -1L); sayErr(home, "sh: out of memory\n"); return 1L; }
-  long body = out + 262144L;
+  long out = runOut(streams, work, depth);
+  if (out == 0L) { runDepth(work, -1L); sayErr(streams, "sh: out of memory\n"); return 1L; }
+  long body = out + 32768L;
   long code = 0L;
   long parsed = parseLine(text, textLen, out, status);
   if (parsed != 0L) {
     if (parsed == 2L) {
-      sayErr(home, "sh: out of memory\n");
+      sayErr(streams, "sh: out of memory\n");
       code = 1L;
     } else {
-      sayErr(home, "sh: syntax error\n");
+      sayErr(streams, "sh: syntax error\n");
       code = 2L;
     }
   } else if (hdCount(out) > 0L) {
-    sayErr(home, "sh: here-document not supported here\n");
+    sayErr(streams, "sh: here-document not supported here\n");
     code = 2L;
   } else {
-    code = runParsed(home, bs, state, work, out, env, envTmp, status, body, leaving);
+    if (source != 0L && listCount(out) == 1L) {
+      if (stripBackground && listBack(out, 0L) != 0L && u8(source + sourceLen - 1L) == 38L) { sourceLen--; }
+      listSetSource(out, source, sourceLen);
+    }
+    code = runParsed(streams, bs, state, work, out, env, envTmp, status, body, leaving);
   }
   runDepth(work, -1L);
   return code;
@@ -319,7 +369,7 @@ deRfun runText(long home, long bs, long state, long work, long env, long envTmp,
 
 /* 一条命令的完整派生：别名展开、内建、外部。返回状态。
    -1 表示外部已登记，状态等收割时定。useAlias 为 0 时跳过别名（command、exec 用）。 */
-deRfun runWord(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving, long useAlias): long {
+deRfun runWord(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving, long useAlias): long {
   long name = cmdArgAt(cmd, command);
   long nameLen = cmdArgLen(cmd, command);
   if (useAlias == 1L) {
@@ -328,9 +378,9 @@ deRfun runWord(long home, long bs, long state, long work, long out, long env, lo
       /* 单引号可能膨胀为四字节；先计算最坏占用，各层别名独立持有自己的文本。 */
       long size = bsAliasValueLen(bs, index);
       for (long i = command + 1L; i < cmdArgc(cmd); i++) { size += 3L + 4L * cmdArgLen(cmd, i); }
-      long buf = obr::proc::alloc(home, size * 8L);
+      long buf = shAlloc(size);
       if (buf <= 0L) {
-        sayErr(home, "sh: out of memory\n");
+        sayErr(streams, "sh: out of memory\n");
         return 1L;
       }
       bcCopy(bsAliasValueAt(bs, index), buf, bsAliasValueLen(bs, index));
@@ -339,38 +389,37 @@ deRfun runWord(long home, long bs, long state, long work, long out, long env, lo
       while (arg < cmdArgc(cmd)) {
         bcPut(buf, at, 32L);
         at = at + 1L;
-        long quoted = bcQuote(buf + at * 8L, cmdArgAt(cmd, arg), cmdArgLen(cmd, arg));
+        long quoted = bcQuote(buf + at, cmdArgAt(cmd, arg), cmdArgLen(cmd, arg));
         at = at + quoted;
         arg = arg + 1L;
       }
-      if (bsGuardPush(bs, name, nameLen) != 0L) { obr::proc::free(home, buf, size * 8L); return 2L; }
-      long code = runText(home, bs, state, work, env, envTmp, buf, at, status, leaving);
+      if (bsGuardPush(bs, name, nameLen) != 0L) { shFree(buf, size); return 2L; }
+      long sourceLen = 0L;
+      long source = listSource(out, jobListForCommand(out, cmd), &sourceLen);
+      long code = runSourceText(streams, bs, state, work, env, envTmp, buf, at, status, leaving, source, sourceLen, false);
       bsGuardPop(bs);
-      obr::proc::free(home, buf, size * 8L);
+      shFree(buf, size);
       return code;
     }
   }
   long id = builtinId(name, nameLen);
-  if (id != 0L) {
-    long code = doBuiltin(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving, id);
-    if (code >= 0L) {
-      return code;
-    }
+  if (id != 0L && id != 23L) {
+    // `command` can itself return a pending launch ticket.
+    return doBuiltin(streams, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving, id);
   }
-  return dispatchExternal(home, bs, work, out, envTmp, cmd, command);
+  return dispatchExternal(streams, bs, work, out, envTmp, cmd, command);
 }
 
 
 /* 没有斜杠时按 PATH 找。缺省是 /bin:/os:/kernel。找到普通文件就写进 dest，返回长度。
    bs 里的 hash 表先查（只有用 hash 内建记过的才在表里），路径失效就退回逐段搜。 */
-deRfun resolve(long home, long bs, long work, long env, long name, long nameLen): long {
+deRfun resolve(long streams, long bs, long work, long env, long name, long nameLen): long {
   if (hasSlash(name, nameLen) == 1L) {
     long got = normalize(work, name, nameLen);
     if (got < 1L) {
       return -1L;
     }
-    plantRaw(home, destAt(work), got);
-    long kind = fileKind(home);
+    long kind = fileKind(destAt(work), got);
     if (kind != 1L && kind != 5L) {
       return -1L;
     }
@@ -390,13 +439,13 @@ deRfun resolve(long home, long bs, long work, long env, long name, long nameLen)
   long pathName = scratchAt(work);
   long pathNameLen = putText(pathName, 0L, "PATH");
   if (envGet(env, pathName, pathNameLen, &path, &pathLen) == 0L) {
-    path = work + 52000L;
+    path = work + 6500L;
     pathLen = putText(path, 0L, "/bin:/os:/kernel");
   }
   long cursor = 0L;
   while (cursor <= pathLen) {
     long start = cursor;
-    while (cursor < pathLen && u8(path + cursor * 8L) != 58L) {
+    while (cursor < pathLen && u8(path + cursor) != 58L) {
       cursor = cursor + 1L;
     }
     long compLen = cursor - start;
@@ -405,14 +454,14 @@ deRfun resolve(long home, long bs, long work, long env, long name, long nameLen)
     if (compLen == 0L) {
       joined = normalize(work, name, nameLen);
     } else {
-      memory::move(join, path + start * 8L, compLen);
+      memory::move(join, path + start, compLen);
       joined = compLen;
-      if (u8(join + (joined - 1L) * 8L) != 47L) {
-        memory::storeOctet(47L, (join + joined * 8L) + (0L) * 8L);
+      if (u8(join + (joined - 1L)) != 47L) {
+        memory::storeOctet(47L, (join + joined) + (0L));
         joined = joined + 1L;
       }
       if (joined + nameLen <= 8192L) {
-        memory::move(join + joined * 8L, name, nameLen);
+        memory::move(join + joined, name, nameLen);
         joined = joined + nameLen;
         joined = normalize(work, join, joined);
       } else {
@@ -420,8 +469,7 @@ deRfun resolve(long home, long bs, long work, long env, long name, long nameLen)
       }
     }
     if (joined > 0L) {
-      plantRaw(home, destAt(work), joined);
-      long kind = fileKind(home);
+      long kind = fileKind(destAt(work), joined);
       if (kind == 1L || kind == 5L) {
         bsHashPut(bs, name, nameLen, destAt(work), joined);
         return joined;
@@ -436,53 +484,27 @@ deRfun resolve(long home, long bs, long work, long env, long name, long nameLen)
 }
 
 
-deRfun closeFd(long home, long fd): void {
-  if (fd >= 0L) {
-    obr::proc::close(home, fd);
-  }
-}
+deRfun closeFd(long streams, long fd): void { if (fd >= 0L) { obr::abi::close(fd); } }
 
-
-/* 先复制旧的一端，再把新的盖上去。跑完用 restore 放回去。失败返回 -1。 */
-deRfun steer(long home, long fd, long target): long {
-  if (fd < 0L || fd == target) {
-    return -1L;
-  }
-  long saved = obr::proc::dup(home, target);
-  if (saved != 0L) {
-    return -1L;
-  }
-  saved = obr::proc::slot(home, 192L);
-  if (obr::proc::dup2(home, fd, target) != 0L) {
-    if (saved > 2L) {
-      closeFd(home, saved);
-    }
-    return -1L;
-  }
+/* Each redirected logical stream owns a duplicate. Nested commands restore
+   the preceding map without replacing the process's numeric descriptors. */
+deRfun steer(long streams, long fd, long target): long {
+  long saved = shFd(streams, target);
+  long copy = obr::abi::dup(fd);
+  if (copy < 0L) { return copy; }
+  shSetFd(streams, target, copy);
   return saved;
 }
 
-
-deRfun restore(long home, long saved, long target): void {
-  if (saved < 0L) {
-    return;
-  }
-  obr::proc::dup2(home, saved, target);
-  /* dup 可能落到 0/1/2；那是壳自己的标准描述符，不能当临时副本关掉。 */
-  if (saved > 2L) {
-    closeFd(home, saved);
-  }
+deRfun restore(long streams, long saved, long target): void {
+  if (saved < 0L) { return; }
+  closeFd(streams, shFd(streams, target));
+  shSetFd(streams, target, saved);
 }
 
-
-deRfun openOnto(long home, long addr, long count, long flags): long {
-  plantRaw(home, addr, count);
-  if (obr::proc::open(home, flags) != 0L) {
-    return -1L;
-  }
-  return obr::proc::slot(home, 192L);
+deRfun openOnto(long streams, long addr, long count, long flags): long {
+  return obr::abi::openBytes(addr, count, flags);
 }
-
 
 /* 重定向目标整个词就是 null 时落到丢弃设备，不在当前目录建同名文件。 */
 deRfun redirBlank(long cmd): long {
@@ -492,89 +514,56 @@ deRfun redirBlank(long cmd): long {
     return 0L;
   }
   long at = cmdRedirAt(cmd);
-  if (u8(at) == 110L && u8(at + 8L) == 117L && u8(at + 16L) == 108L && u8(at + 24L) == 108L) {
+  if (u8(at) == 110L && u8(at + 1L) == 117L && u8(at + 2L) == 108L && u8(at + 3L) == 108L) {
     return 1L;
   }
   return 0L;
 }
 
 
-/* 把 /dev/null 编进请求路径再打开。写由内核丢掉，读交回 0 字节。
-   路径摆在 work 的暂存里，plantRaw 负责长度和字节区，和普通重定向同一条路。 */
-deRfun openBlank(long home, long work, long flags): long {
-  __zap__ {
-  }
-  long slot = scratchAt(work);
-  long count = putText(slot, 0L, "/dev/null");
-  plantRaw(home, slot, count);
-  if (obr::proc::open(home, flags) != 0L) {
-    return -1L;
-  }
-  return obr::proc::slot(home, 192L);
-}
-
+deRfun openBlank(long streams, long work, long flags): long { return obr::abi::open("/dev/null", flags); }
 
 /* 1 是 >，2 是 >>，3 是 <。打不开返回 -1。 */
-deRfun openRedir(long home, long work, long cmd, long redir): long {
-  long flags = 0L;
+deRfun openRedir(long streams, long work, long cmd, long redir): long {
+  long flags = 1L;
   if (redir == 1L) {
-    flags = 1L;
+    flags = 22L;
   }
   if (redir == 2L) {
-    flags = 3L;
+    flags = 38L;
   }
   if ((redir == 1L || redir == 2L) && redirBlank(cmd) == 1L) {
-    return openBlank(home, work, flags);
+    return openBlank(streams, work, flags);
   }
-  return openOnto(home, cmdRedirAt(cmd), cmdRedirLen(cmd), flags);
+  return openOnto(streams, cmdRedirAt(cmd), cmdRedirLen(cmd), flags);
 }
 
 /* 仅首次替换一个流时保留副本。管道优先连接，显式重定向随后按词法顺序覆盖。 */
-deRfun bindFd(long home, long source, long dest, ref long saved): boolean {
+deRfun bindFd(long streams, long source, long dest, ref long saved): boolean {
   if (source < 0L) { return false; }
-  if (source == dest) { return true; }
-  if (saved >= 0L) { return obr::proc::dup2(home, source, dest) == 0L; }
-  saved = steer(home, source, dest);
-  return saved >= 0L;
+  if (source == shFd(streams, dest)) { return true; }
+  long previous = steer(streams, source, dest);
+  if (previous < 0L) { return false; }
+  if (saved >= 0L) { closeFd(streams, previous); } else { saved = previous; }
+  return true;
 }
-deRfun redirectAll(long home, long work, long cmd, ref long input, ref long output, ref long error): boolean {
+deRfun redirectAll(long streams, long work, long cmd, ref long input, ref long output, ref long error): boolean {
   for (long node = cmd; node != 0L; node = redirNext(node)) {
     long kind = cmdRedir(node);
     if (kind == 0L) { continue; }
     long target = kind == 3L ? 0L : (kind == 4L || kind == 5L || kind == 7L ? 2L : 1L);
     long mode = kind == 4L || kind == 5L ? kind - 3L : kind;
-    long fd = kind >= 6L ? u8(cmdRedirAt(node)) - 48L : openRedir(home, work, node, mode);
-    if (fd < 0L) { sayErrMissing(home, "sh: ", cmdRedirAt(node), cmdRedirLen(node), ": cannot open\n"); return false; }
+    long fd = kind >= 6L ? shFd(streams, u8(cmdRedirAt(node)) - 48L) : openRedir(streams, work, node, mode);
+    if (fd < 0L) { sayErrMissing(streams, "sh: ", cmdRedirAt(node), cmdRedirLen(node), ": cannot open\n"); return false; }
     boolean ok = false;
-    if (target == 0L) { ok = bindFd(home, fd, 0L, input); }
-    else if (target == 1L) { ok = bindFd(home, fd, 1L, output); memory::store64(0L, outOffAt(work)); }
-    else { ok = bindFd(home, fd, 2L, error); }
-    if (kind < 6L && fd > 2L) { closeFd(home, fd); }
-    if (!ok) { sayErr(home, "sh: cannot redirect\n"); return false; }
+    if (target == 0L) { ok = bindFd(streams, fd, 0L, input); }
+    else if (target == 1L) { ok = bindFd(streams, fd, 1L, output); }
+    else { ok = bindFd(streams, fd, 2L, error); }
+    if (kind < 6L) { closeFd(streams, fd); }
+    if (!ok) { sayErr(streams, "sh: cannot redirect\n"); return false; }
   }
   return true;
 }
-
-
-deRfun waitCode(long home, long pid): long {
-  long waited = obr::proc::wait(home, pid);
-  if (waited == -4L) { return -4L; }
-  if (waited != pid) {
-    /* 等待本身失败，不能当成功——否则写失败会被报成 exit 0。 */
-    return 125L;
-  }
-  long code = obr::proc::slot(home, 192L);
-  if (code < 0L) {
-    code = 0L;
-  }
-  if (code > 255L) {
-    code = code % 256L;
-  }
-  return code;
-}
-
-
-/* here-document 描述符和字段读写由 parse 导出。 */
 
 
 deRfun sameBytes(long left, long leftLen, long right, long rightLen): long {
@@ -583,7 +572,7 @@ deRfun sameBytes(long left, long leftLen, long right, long rightLen): long {
   }
   long index = 0L;
   while (index < leftLen) {
-    if (u8(left + index * 8L) != u8(right + index * 8L)) {
+    if (u8(left + index) != u8(right + index)) {
       return 0L;
     }
     index = index + 1L;
@@ -595,16 +584,16 @@ deRfun sameBytes(long left, long leftLen, long right, long rightLen): long {
 /* 结束行返回 1，正文行返回 0。<<- 先去掉行首制表符再比、再收下。
    生效的正文块从堆按需倍增，容量不够时复制旧内容并释放旧块；分配或扩容失败把 tooBig 置 1，
    仍继续吞到结束行，不当成成功。 */
-deRfun absorbLine(long home, long state, long out, long index, long* tooBig): long {
+deRfun absorbLine(long streams, long state, long out, long index, long* tooBig): long {
   long line = obr::line::lineBytes(state);
   long lineLen = obr::line::editLen(state);
   long skip = 0L;
   if (hdStrip(out, index) == 1L) {
-    while (skip < lineLen && u8(line + skip * 8L) == 9L) {
+    while (skip < lineLen && u8(line + skip) == 9L) {
       skip = skip + 1L;
     }
   }
-  long from = line + skip * 8L;
+  long from = line + skip;
   long count = lineLen - skip;
   if (sameBytes(from, count, hdDelimAt(out, index), hdDelimLen(out, index)) == 1L) {
     return 1L;
@@ -631,400 +620,228 @@ deRfun absorbLine(long home, long state, long out, long index, long* tooBig): lo
         }
         next = grown;
       }
-      long made = obr::proc::alloc(home, next * 8L);
-      if (made == 0L || made < home) {
+      long made = shAlloc(next);
+      if (made == 0L) {
         *tooBig = 1L;
         return 0L;
       }
       if (have > 0L && addr != 0L) {
         if (memory::move(made, addr, have) != have) {
-          obr::proc::free(home, made, next * 8L);
+          shFree(made, next);
           *tooBig = 1L;
           return 0L;
         }
       }
       if (addr != 0L) {
-        obr::proc::free(home, addr, cap * 8L);
+        shFree(addr, cap);
       }
       hdSetBodyAddr(out, index, made);
       hdSetBodyCap(out, index, next);
       addr = made;
     }
-    if (count > 0L && memory::move(addr + have * 8L, from, count) != count) {
+    if (count > 0L && memory::move(addr + have, from, count) != count) {
       *tooBig = 1L;
       return 0L;
     }
-    memory::storeOctet(10L, addr + (have + count) * 8L);
+    memory::storeOctet(10L, addr + (have + count));
     hdSetBodyLen(out, index, need);
   }
   return 0L;
 }
 
 
-/* 正文块本身就在堆里，直接经服务 79 写进动态管道；不再复制到固定窗口，也不再按 4096 截断。
-   成功返回读端。正文写失败返回 -3，参数非法返回 -1，建不出管道返回 -2。 */
-deRfun attachHere(long home, long addr, long count): long {
-  if (count < 0L) {
-    return -1L;
+/* Submit the whole body to an empty pipe. The empty pipe can grow for one
+   write; retrying a short write without a reader could block indefinitely. */
+deRfun attachHere(long streams, long addr, long count): long {
+  if (count < 0L || (count > 0L && addr == 0L)) { return -1L; }
+  long reader = 0L; long writer = 0L;
+  if (obr::abi::pipePair(&reader, &writer) != 0L) { return -2L; }
+  long wrote = count == 0L ? 0L : obr::abi::write(writer, addr, count);
+  closeFd(streams, writer);
+  if (wrote != count) {
+    closeFd(streams, reader);
+    return -3L;
   }
-  if (obr::proc::pipe(home) != 0L) {
-    return -2L;
-  }
-  long reading = obr::proc::slot(home, 128L);
-  long writing = obr::proc::slot(home, 192L);
-  if (count > 0L) {
-    if (addr == 0L) {
-      closeFd(home, reading);
-      closeFd(home, writing);
-      return -3L;
-    }
-    if (obr::proc::writeFrom(home, writing, 0L, addr, count) != 0L || obr::proc::slot(home, 320L) != count) {
-      closeFd(home, reading);
-      closeFd(home, writing);
-      return -3L;
-    }
-  }
-  closeFd(home, writing);
-  return reading;
+  return reader;
 }
 
-
-/* 生产者已经结束。父进程松开这条管道的写端，后面的 dup 才有空位。子任务自己的那一端还在。 */
-deRfun dropWrite(long home, long work, long index, long pipes): void {
-  if (index < 0L || index >= pipes) {
-    return;
-  }
-  long wr = (memory::load64(pipeWriteAt(work, index)));
-  if (wr >= 0L) {
-    closeFd(home, wr);
-    memory::store64(-1L, pipeWriteAt(work, index));
-  }
-}
-
-
-deRfun closeHere(long home, long out): void {
-  long index = 0L;
-  long total = hdCount(out);
-  while (index < total) {
-    long fd = hdFd(out, index);
-    if (fd >= 0L) {
-      closeFd(home, fd);
-      hdSetFd(out, index, -1L);
-    }
-    index = index + 1L;
-  }
-}
-
-
-deRfun hereFail(long home, long work, long got): void {
+deRfun hereFail(long streams, long work, long got): void {
   if (got == -2L) {
-    say(home, work, "sh: pipe failed\n");
+    say(streams, work, "sh: pipe failed\n");
   } else if (got == -3L) {
-    say(home, work, "sh: here-document write failed\n");
+    say(streams, work, "sh: here-document write failed\n");
   } else {
-    say(home, work, "sh: here-document too large\n");
+    say(streams, work, "sh: here-document too large\n");
   }
 }
 
 
-/* 这条列表里有没有还要接到标准输入的 here-document。有的话管道改成用到再开，给 dup 留位置。 */
-deRfun listHere(long out, long first, long count): long {
-  long index = 0L;
-  while (index < count) {
-    if (hdLast(out, first + index) >= 0L) {
-      return 1L;
+deRfun commandIndex(long cmd): long {
+  long at = 0L; long size = 0L;
+  while (at < cmdArgc(cmd) && isAssign(cmdArgAt(cmd, at), cmdArgLen(cmd, at), &size) == 1L) { at++; }
+  return at;
+}
+
+deRfun stageEnvironment(long bs, long env, long tmp, long cmd, long command, boolean persist): boolean {
+  if (copyEnv(env, tmp) != 0L) { return false; }
+  for (long i = 0L; i < command; i++) {
+    long word = cmdArgAt(cmd, i); long size = cmdArgLen(cmd, i); long n = 0L;
+    if (isAssign(word, size, &n) != 1L || envSet(tmp, word, n, word + n + 1L, size - n - 1L) != 0L) { return false; }
+    if (persist) { bvAssign(bs, env, word, n, word + n + 1L, size - n - 1L); }
+  }
+  return true;
+}
+
+// Only the alias body is shell syntax. Arguments are already expanded and
+// must survive the child parser exactly, including empty strings and quotes.
+deRfun stageScript(long bs, array[string] words, long alias, ShScratch* owner): array[string] {
+  if (words == null) { return null; }
+  long size = alias < 0L ? 1L : bsAliasValueLen(bs, alias);
+  int first = alias < 0L ? 0 : 1;
+  long longest = 0L;
+  for (int i = first; i < length(words); i++) {
+    long n = obr::text::span(words[i]);
+    if (n > longest) { longest = n; }
+    size += 3L + 4L * n;
+  }
+  long buf = shAlloc(size + longest);
+  if (buf <= 0L) { return null; }
+  long at = 0L;
+  if (alias >= 0L) { at = bsAliasValueLen(bs, alias); bcCopy(bsAliasValueAt(bs, alias), buf, at); }
+  if (length(words) == 0) { bcPut(buf, 0L, 58L); at = 1L; }
+  for (int i = first; i < length(words); i++) {
+    if (at > 0L) { bcPut(buf, at, 32L); at++; }
+    long n = obr::text::encode(buf + size, longest, words[i]);
+    if (n < 0L) { shFree(buf, size + longest); return null; }
+    at += bcQuote(buf + at, buf + size, n);
+  }
+  array[string] args = shBorrowVector(owner, 3L);
+  string script = shBorrowText(owner, buf, at);
+  shFree(buf, size + longest);
+  string absent = undefined;
+  if (args == null || script == absent) { return null; }
+  args[0] = "sh"; args[1] = "-c"; args[2] = script;
+  return args;
+}
+
+// The descriptors in each stage map borrow inherited and pipe handles.
+// redirectAll owns only the replacements; keep them alive through op 100.
+deRfun prepareJob(long streams, long bs, long work, long out, long list, long count, long env, long tmp, long back, long index): long {
+  ShScratch owner;
+  defer shRelease(&owner);
+  long first = listCmd(out, list);
+  array[long, 96] owned;
+  long used = 0L;
+  long result = 1L;
+  array[obr::abi::JobStage] stages = jobStages(&owner, count);
+  if (stages == null) { sayErr(streams, "sh: out of memory\n"); return 1L; }
+  for (long n = 0L; n + 1L < count; n++) {
+    long reader = 0L; long writer = 0L;
+    if (obr::abi::pipePair(&reader, &writer) != 0L) { sayErr(streams, "sh: pipe failed\n"); break; }
+    owned[used] = reader; owned[used + 1L] = writer; used += 2L;
+  }
+  if (used == 2L * (count - 1L)) {
+    for (long i = 0L; i < count; i++) {
+      long cmd = cmdOf(out, first + i);
+      long command = commandIndex(cmd);
+      if (!stageEnvironment(bs, env, tmp, cmd, command, false)) { sayErr(streams, "sh: out of memory\n"); break; }
+      array[long, 3] map;
+      map[0] = i == 0L ? shFd(streams, 0L) : owned[2L * i - 2L];
+      map[1] = i + 1L == count ? shFd(streams, 1L) : owned[2L * i + 1L];
+      map[2] = shFd(streams, 2L);
+      long here = hdLast(out, first + i);
+      if (here >= 0L) {
+        long fd = attachHere(streams, hdBodyAddr(out, here), hdBodyLen(out, here));
+        if (fd < 0L) { hereFail(streams, work, fd); break; }
+        map[0] = fd; owned[used] = fd; used++;
+      }
+      long input = -1L; long output = -1L; long error = -1L;
+      long logical = (long)&map[0];
+      boolean ok = redirectAll(logical, work, cmd, input, output, error);
+      if (input >= 0L) { owned[used] = map[0]; used++; }
+      if (output >= 0L) { owned[used] = map[1]; used++; }
+      if (error >= 0L) { owned[used] = map[2]; used++; }
+      if (!ok) { break; }
+      stages[i].pairs = jobPairs(&owner, logical);
+      if (stages[i].pairs == null) { sayErr(streams, "sh: out of memory\n"); break; }
+      long alias = -1L; long id = 1L;
+      if (command < cmdArgc(cmd)) {
+        alias = bsAliasFind(bs, cmdArgAt(cmd, command), cmdArgLen(cmd, command));
+        id = builtinId(cmdArgAt(cmd, command), cmdArgLen(cmd, command));
+      }
+      if (alias >= 0L || (id != 0L && id != 23L)) {
+        stages[i].path = "/os/sh";
+        stages[i].argv = stageScript(bs, childArgs(streams, work, out, cmd, command, &owner), alias, &owner);
+      } else {
+        long got = resolve(streams, bs, work, tmp, cmdArgAt(cmd, command), cmdArgLen(cmd, command));
+        if (got < 1L) {
+          sayErrMissing(streams, "sh: ", cmdArgAt(cmd, command), cmdArgLen(cmd, command), ": command not found\n");
+          result = 127L; break;
+        }
+        stages[i].path = shBorrowText(&owner, destAt(work), got);
+        string absent = undefined;
+        if (stages[i].path == absent) { sayErr(streams, "sh: cannot pack executable path\n"); result = 126L; break; }
+        stages[i].argv = childArgs(streams, work, out, cmd, command, &owner);
+      }
+      stages[i].env = childEnv(tmp, &owner);
+      if (stages[i].argv == null || stages[i].env == null) { sayErr(streams, "sh: argument or environment budget exceeded\n"); result = 126L; break; }
+      if (i + 1L == count) { result = submitJob(streams, work, out, list, count, back, stages, index); }
     }
-    index = index + 1L;
   }
-  return 0L;
+  while (used > 0L) { used--; closeFd(streams, owned[used]); }
+  return result;
 }
 
-
-/* 一条列表。外部程序先全部派生，内置命令再在本进程里跑，最后才关掉管道。
-   派生只把 0、1、2 交给子任务，所以这里先把管道或重定向 dup2 到这两个标准描述符。
-   还生效的 here-document 把读端 dup2 到描述符 0，比管道更后。
-   父任务自己的管道号码在等子任务之前关掉，写端才算真正结束。
-   back 为 1 时外部命令记入作业表后立刻返回，不等它们结束。 */
-deRfun runList(long home, long bs, long state, long work, long out, long list, long env, long envTmp, long body, long prior, long back, long* leaving): long {
+deRfun runList(long streams, long bs, long state, long work, long out, long list, long env, long envTmp, long body, long prior, long back, long* leaving): long {
   long first = listCmd(out, list);
   long count = listCmdCount(out, list);
   if (count < 1L || count > 16L) {
-    sayErr(home, "sh: too many pipeline stages\n");
+    sayErr(streams, "sh: too many pipeline stages\n");
     return 1L;
   }
-  runTrack(work, 0L, 0L);
-  EditSurface* ui = surface(work);
-  ui.group = 0L;
-  ui.background = back;
-  memory::store64(0L, work + 50048L);
-  long pipes = count - 1L;
-  long index = 0L;
-  long lazy = listHere(out, first, count);
-  if (lazy == 0L) {
-    while (index < pipes) {
-      if (obr::proc::pipe(home) != 0L) {
-        long back = 0L;
-        while (back < index) {
-          closeFd(home, (memory::load64(pipeReadAt(work, back))));
-          closeFd(home, (memory::load64(pipeWriteAt(work, back))));
-          back = back + 1L;
-        }
-        closeHere(home, out);
-        say(home, work, "sh: pipe failed\n");
-        return 1L;
-      }
-      memory::store64(obr::proc::slot(home, 128L), pipeReadAt(work, index));
-      memory::store64(obr::proc::slot(home, 192L), pipeWriteAt(work, index));
-      index = index + 1L;
-    }
+  if (count > 1L || back != 0L) {
+    long index = bjReserve(streams, work);
+    if (index < 0L) { return 1L; }
+    long ticket = prepareJob(streams, bs, work, out, list, count, env, envTmp, back, index);
+    if (ticket >= 0L) { return ticket; }
+    return bjFinish(streams, work, index, back != 0L);
+  }
+
+  long cmd = cmdOf(out, first);
+  long argc = cmdArgc(cmd); long command = commandIndex(cmd);
+  long id = command < argc ? builtinId(cmdArgAt(cmd, command), cmdArgLen(cmd, command)) : 0L;
+  long input = -1L; long output = -1L; long error = -1L;
+  long here = hdLast(out, first);
+  if (here >= 0L) {
+    long fd = attachHere(streams, hdBodyAddr(out, here), hdBodyLen(out, here));
+    if (fd < 0L) { hereFail(streams, work, fd); return 1L; }
+    input = steer(streams, fd, 0L);
+    closeFd(streams, fd);
+    if (input < 0L) { sayErr(streams, "sh: cannot redirect here-document\n"); return 1L; }
+  }
+  long result = 1L;
+  if (redirectAll(streams, work, cmd, input, output, error)) {
+    if (!stageEnvironment(bs, env, envTmp, cmd, command, command == argc || builtinSpecial(id) == 1L)) {
+      sayErr(streams, "sh: out of memory\n");
+    } else if (command == argc) { result = 0L; }
+    else { result = runWord(streams, bs, state, work, out, env, envTmp, body, cmd, command, prior, leaving, 1L); }
+  }
+  if (result == 0L && id == 14L && command + 1L == argc && cmdRedir(cmd) != 0L) {
+    if (input > 2L) { closeFd(streams, input); }
+    if (output > 2L) { closeFd(streams, output); }
+    if (error > 2L) { closeFd(streams, error); }
   } else {
-    while (index < pipes) {
-      memory::store64(-1L, pipeReadAt(work, index));
-      memory::store64(-1L, pipeWriteAt(work, index));
-      index = index + 1L;
-    }
+    restore(streams, input, 0L); restore(streams, output, 1L); restore(streams, error, 2L);
   }
-  long lastStatus = 0L;
-  long lastPid = 0L;
-  long lastExternal = 0L;
-  long pids = 0L;
-  index = 0L;
-  while (index < count) {
-    if (lazy == 1L && index < pipes && (memory::load64(pipeReadAt(work, index))) < 0L) {
-      if (obr::proc::pipe(home) != 0L) {
-        say(home, work, "sh: pipe failed\n");
-        lastStatus = 1L;
-        lastExternal = 0L;
-        index = count;
-        continue;
-      }
-      memory::store64(obr::proc::slot(home, 128L), pipeReadAt(work, index));
-      memory::store64(obr::proc::slot(home, 192L), pipeWriteAt(work, index));
-    }
-    long cmd = cmdOf(out, first + index);
-    long argc = cmdArgc(cmd);
-    long redir = cmdRedir(cmd);
-    long inFd = -1L;
-    long outFd = -1L;
-    long hereFd = -1L;
-    long live = -1L;
-    if (index > 0L) {
-      inFd = (memory::load64(pipeReadAt(work, index - 1L)));
-    }
-    if (index + 1L < count) {
-      outFd = (memory::load64(pipeWriteAt(work, index)));
-    }
-    live = hdLast(out, first + index);
-    if (live >= 0L) {
-      hereFd = hdFd(out, live);
-      if (hereFd < 0L) {
-        if (index > 0L && inFd >= 0L && inFd == (memory::load64(pipeReadAt(work, index - 1L)))) {
-          closeFd(home, inFd);
-          memory::store64(-1L, pipeReadAt(work, index - 1L));
-          inFd = -1L;
-        }
-        hereFd = attachHere(home, hdBodyAddr(out, live), hdBodyLen(out, live));
-        if (hereFd < 0L) {
-          hereFail(home, work, hereFd);
-          lastStatus = 1L;
-          lastExternal = 0L;
-          index = count;
-          continue;
-        }
-        hdSetFd(out, live, hereFd);
-      }
-      inFd = hereFd;
-    }
-    long priorOffset = memory::load64(outOffAt(work));
-    long saveIn = -1L;
-    long saveOut = -1L;
-    long saveErr = -1L;
-    long steered = 1L;
-    /* 先把 here-document 接到描述符 0，并放开原来的读端，再打开 > 或 >>。描述符一共只有 8 个。 */
-    if (hereFd >= 0L && hereFd != 0L) {
-      saveIn = steer(home, hereFd, 0L);
-      if (saveIn < 0L) {
-        steered = 0L;
-      } else {
-        closeFd(home, hereFd);
-        hdSetFd(out, live, -1L);
-        hereFd = -1L;
-        inFd = 0L;
-      }
-    }
-    if (steered == 1L && inFd >= 0L && inFd != 0L) {
-      saveIn = steer(home, inFd, 0L);
-      if (saveIn < 0L) {
-        steered = 0L;
-      }
-    }
-    if (steered == 1L && outFd >= 0L && outFd != 1L) {
-      saveOut = steer(home, outFd, 1L);
-      if (saveOut < 0L) {
-        steered = 0L;
-      } else {
-        /* fd 1 换成了重定向目标，输出位移从头记：`>` 是截断后从 0 写，
-           `>>` 由内核按追加处理、不看位移，管道也不看。 */
-        memory::store64(0L, outOffAt(work));
-      }
-    }
-    if (steered == 1L && !redirectAll(home, work, cmd, saveIn, saveOut, saveErr)) { steered = 0L; }
-    if (hereFd >= 0L && hereFd != 0L && hereFd != 1L) {
-      closeFd(home, hereFd);
-      hdSetFd(out, live, -1L);
-      hereFd = -1L;
-    }
-    if (steered == 0L) {
-      restore(home, saveIn, 0L);
-      restore(home, saveOut, 1L);
-      restore(home, saveErr, 2L);
-      memory::store64(priorOffset, outOffAt(work));
-      lastStatus = 1L;
-      lastExternal = 0L;
-      index = count;
-      continue;
-    }
-    long command = 0L;
-    while (command < argc) {
-      long nameLen = 0L;
-      if (isAssign(cmdArgAt(cmd, command), cmdArgLen(cmd, command), &nameLen) == 0L) {
-        break;
-      }
-      command = command + 1L;
-    }
-    long id = 0L;
-    if (command < argc) {
-      id = builtinId(cmdArgAt(cmd, command), cmdArgLen(cmd, command));
-    }
-    /* 赋值都进 envTmp；特殊内建和纯赋值行按 POSIX 再落进壳环境。 */
-    if (copyEnv(env, envTmp) != 0L) {
-      restore(home, saveIn, 0L);
-      restore(home, saveOut, 1L);
-      restore(home, saveErr, 2L);
-      memory::store64(priorOffset, outOffAt(work));
-      sayErr(home, "sh: out of memory\n");
-      lastStatus = 1L;
-      lastExternal = 0L;
-      index = count;
-      continue;
-    }
-    long cursor = 0L;
-    while (cursor < command) {
-      long word = cmdArgAt(cmd, cursor);
-      long wordLen = cmdArgLen(cmd, cursor);
-      long nameLen = 0L;
-      if (isAssign(word, wordLen, &nameLen) == 1L) {
-        envSet(envTmp, word, nameLen, word + (nameLen + 1L) * 8L, wordLen - nameLen - 1L);
-        if (command >= argc || builtinSpecial(id) == 1L) {
-          bvAssign(bs, env, word, nameLen, word + (nameLen + 1L) * 8L, wordLen - nameLen - 1L);
-        }
-      }
-      cursor = cursor + 1L;
-    }
-    if (command >= argc) {
-      lastStatus = 0L;
-      lastExternal = 0L;
-    } else {
-      long code = 0L;
-      /* 管道前一段可能已经占着任何用户核；统一交给内核选择。 */
-      memory::store64(0L, work + 50048L);
-      code = runWord(home, bs, state, work, out, env, envTmp, body, cmd, command, prior, leaving, 1L);
-      if (code >= 0L) {
-        lastStatus = code;
-        lastExternal = 0L;
-      } else {
-        lastStatus = 0L;
-        lastExternal = 1L;
-        lastPid = runTrack(work, 5L, 0L);
-        pids = pids + 1L;
-      }
-    }
-    /* 外部命令的 0/1/2 在 spawn 里已经由 vfsHand 抄给子任务，这里放回的是
-       父任务自己的描述符，不会截断子任务的输出；提示符要等下面的 waitCode
-       全部返回、管道和重定向都收掉之后才画。 */
-    if (id == 14L && command + 1L == argc && redir != 0L && count == 1L) {
-      closeFd(home, saveIn);
-      closeFd(home, saveOut);
-      closeFd(home, saveErr);
-    } else {
-      restore(home, saveIn, 0L);
-      restore(home, saveOut, 1L);
-      restore(home, saveErr, 2L);
-      if (saveOut >= 0L) { memory::store64(priorOffset, outOffAt(work)); }
-    }
-    if (lazy == 1L) {
-      dropWrite(home, work, index, pipes);
-    }
-    if (*leaving == 1L) {
-      index = count;
-    } else {
-      index = index + 1L;
-    }
-  }
-  index = 0L;
-  while (index < pipes) {
-    /* 关掉这一支管道的写端。 */
-    closeFd(home, (memory::load64(pipeWriteAt(work, index))));
-    index = index + 1L;
-  }
-  closeHere(home, out);
-  if (back == 1L) {
-    index = 0L;
-    while (index < pipes) {
-      closeFd(home, (memory::load64(pipeReadAt(work, index))));
-      memory::store64(-1L, pipeReadAt(work, index));
-      index = index + 1L;
-    }
-    if (pids > 0L) {
-      long noted = bjNote(home, work, out, first, count, pidAt(work, 0L), pids, ui.group);
-      if (noted != 0L) {
-        if (noted == 2L) {
-          sayErr(home, "sh: out of memory\n");
-        } else {
-          sayErr(home, "sh: too many background jobs\n");
-        }
-        index = 0L;
-        while (index < pids) {
-          waitCode(home, (memory::load64(pidAt(work, index))));
-          index = index + 1L;
-        }
-        return 1L;
-      }
-      return 0L;
-    }
-    return lastStatus;
-  }
-  index = 0L;
-  while (index < pipes) {
-    closeFd(home, memory::load64(pipeReadAt(work, index)));
-    memory::store64(-1L, pipeReadAt(work, index));
-    index++;
-  }
-  index = 0L;
-  while (index < pids) {
-    long pid = (memory::load64(pidAt(work, index)));
-    long code = waitCode(home, pid);
-    if (code == -4L) {
-      long remaining = pids - index;
-      if (bjNote(home, work, out, first, count, pidAt(work, index), remaining, ui.group) != 0L) { sayErr(home, "sh: job table full\n"); }
-      lastStatus = 148L;
-      break;
-    }
-    if (lastExternal == 1L && pid == lastPid) {
-      lastStatus = code;
-    }
-    index = index + 1L;
-  }
-  if (pids > 0L && ui.interactive != 0L) { winForeground(home, 0L); }
-  return lastStatus;
+  if (result >= 0L) { return result; }
+  if (surface(work).interactive != 0L) { return bjFinish(streams, work, -1L - result, false); }
+  long event = 0L; long code = 0L;
+  long waited = obr::abi::waitChild(-result, 2L, &event, &code);
+  if (waited != -result) { return waited == -4L || waited == -125L ? 130L : 125L; }
+  return event == 2L ? 128L + code : code;
 }
 
-
-/* out 里已经是拆好的命令。here-document 正文由 parse 描述符指向按需增长的堆块。
-   set -e：独立列表（没有 &&/|| 连着）失败就让壳退出，状态就是失败值。 */
-deRfun runParsed(long home, long bs, long state, long work, long out, long env, long envTmp, long previous, long body, long* leaving): long {
-  /* 这一行开始执行。宿主在 svc 边界开命令 span，提示符再关。 */
-  if (surface(work).interactive == 1L && memory::load64(nestAt(work)) == 0L) { obr::proc::command(home); }
+deRfun runParsed(long streams, long bs, long state, long work, long out, long env, long envTmp, long previous, long body, long* leaving): long {
   long status = previous;
   long lists = listCount(out);
   long index = 0L;
@@ -1038,7 +855,7 @@ deRfun runParsed(long home, long bs, long state, long work, long out, long env, 
       run = 0L;
     }
     if (run == 1L) {
-      status = runList(home, bs, state, work, out, index, env, envTmp, body, status, listBack(out, index), leaving);
+      status = runList(streams, bs, state, work, out, index, env, envTmp, body, status, listBack(out, index), leaving);
       if (*leaving == 1L) {
         return status;
       }

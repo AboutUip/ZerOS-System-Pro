@@ -354,6 +354,9 @@ impl PortBackend for StandalonePort {
     }
 
     fn link_mac(&self, _endpoint: u64) -> u64 {
+        if let Wire::Radio(radio) = &self.wire {
+            return radio.station_mac().unwrap_or(0);
+        }
         0x0200_0000_0000u64 | (self.endpoint & 0xffff_ffff)
     }
 
@@ -362,7 +365,7 @@ impl PortBackend for StandalonePort {
     }
 
     fn min_tx_frame_bytes(&self) -> u64 {
-        if self.wire.kind() == radio::KIND {
+        if self.wire.kind() == 0 || (self.wire.kind() == radio::KIND && !self.wire.radio_linked()) {
             1
         } else {
             14
@@ -595,7 +598,8 @@ impl SessionPort {
                 },
             });
         }
-        let is_radio = radio::command(&normalized).is_some();
+        let data_only = normalized == "radio:data";
+        let is_radio = data_only || radio::command(&normalized).is_some();
         let lease = if is_radio {
             Some(
                 radio_gate
@@ -606,11 +610,17 @@ impl SessionPort {
             None
         };
         let mut wire = Wire::loopback();
-        if let Err(error) = wire.configure(&normalized) {
+        let profile = if data_only { "radio:link" } else { &normalized };
+        if let Err(error) = wire.configure(profile) {
             return Err(match error {
                 ConfigureError::BadArg(text) => OpenError::BadArg(text),
                 ConfigureError::Io(text) => OpenError::Failed(text),
             });
+        }
+        if data_only {
+            if let Wire::Radio(radio) = &mut wire {
+                radio.prepare_data_session().map_err(|error| OpenError::Failed(error.to_string()))?;
+            }
         }
         let backend = StandalonePort::new(wire, endpoint);
         Ok(Self {

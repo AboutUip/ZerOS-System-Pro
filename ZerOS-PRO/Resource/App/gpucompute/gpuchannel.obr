@@ -1,0 +1,105 @@
+import gpuchannel;
+import obr.abi.core;
+import memory;
+
+const long GpuEndpoint = 9L;
+
+deRfun gpuchannel::open(): long {
+  array[long, 2] args;
+  args[0] = GpuEndpoint;
+  args[1] = 3L;
+  array[long, 2] input;
+  input[0] = (long)&args[0]; input[1] = 16L;
+  long fd = 0L;
+  array[long, 2] output;
+  output[0] = (long)&fd; output[1] = 8L;
+  long used = 0L;
+  long detail = 0L;
+  long status = obr::abi::request(22L, (long)&input[0], 1L, (long)&output[0], 1L, 0L, &used, &detail);
+  if (status != 0L) return obr::abi::requestStatus(status);
+  return used == 8L && fd > 0L ? fd : -5L;
+}
+
+private deRfun receive(long fd, long dst, long size): long {
+  long at = 0L;
+  while (at < size) {
+    long bytes = size - at;
+    if (bytes > 4096L) bytes = 4096L;
+    long got = obr::abi::read(fd, dst + at, bytes);
+    if (got <= 0L) return got < 0L ? got : -5L;
+    at += got;
+  }
+  return 0L;
+}
+
+private deRfun submit(long fd, long request, long bytes, long* value): long {
+  long sent = obr::abi::write(fd, request, bytes);
+  if (sent != bytes) return sent < 0L ? sent : -5L;
+  long status = 0L;
+  long got = receive(fd, (long)&status, 8L);
+  if (got != 0L) return got;
+  if (status != 0L) return obr::abi::requestStatus(status);
+  return receive(fd, (long)value, 8L);
+}
+
+private deRfun handleResult(long fd, long request, long size, long* result): long {
+  long status = submit(fd, request, size, result);
+  if (status != 0L) return status;
+  return *result != 0L ? 0L : -5L;
+}
+
+deRfun gpuchannel::buffer(long fd, long bytes, long* id): long {
+  array[long, 2] request;
+  request[0] = 1L; request[1] = bytes;
+  return handleResult(fd, (long)&request[0], 16L, id);
+}
+
+deRfun gpuchannel::surface(long fd, long width, long height, long* id): long {
+  array[long, 4] request;
+  request[0] = 2L; request[1] = width; request[2] = height; request[3] = 1L;
+  return handleResult(fd, (long)&request[0], 32L, id);
+}
+
+deRfun gpuchannel::upload(long fd, long resource, long offset, long data, long bytes): long {
+  array[long, 516] request;
+  request[0] = 3L; request[1] = resource;
+  long done = 0L;
+  while (done < bytes) {
+    long chunk = bytes - done;
+    if (chunk > 4096L) chunk = 4096L;
+    request[2] = offset + done; request[3] = chunk;
+    memory::moveBytes((long)&request[4], data + done, chunk);
+    long wrote = 0L;
+    long status = submit(fd, (long)&request[0], 32L + chunk, &wrote);
+    if (status != 0L) return status;
+    if (wrote != chunk) return -5L;
+    done += wrote;
+  }
+  return done;
+}
+
+deRfun gpuchannel::download(long fd, long resource, long offset, long data, long bytes): long {
+  array[long, 4] request;
+  request[0] = 4L; request[1] = resource; request[2] = offset; request[3] = bytes;
+  long size = 0L;
+  long status = submit(fd, (long)&request[0], 32L, &size);
+  if (status != 0L) return status;
+  if (size != bytes) return -5L;
+  status = receive(fd, data, size);
+  return status == 0L ? size : status;
+}
+
+deRfun gpuchannel::batch(long fd, long commands, long bytes, long* fence): long {
+  array[long, 514] request;
+  if (bytes < 1L || bytes > 4096L) return -22L;
+  request[0] = 5L; request[1] = bytes;
+  memory::moveBytes((long)&request[2], commands, bytes);
+  return handleResult(fd, (long)&request[0], 16L + bytes, fence);
+}
+
+deRfun gpuchannel::wait(long fd, long fence): long {
+  array[long, 2] request;
+  request[0] = 6L; request[1] = fence;
+  long timestamp = 0L;
+  return submit(fd, (long)&request[0], 16L, &timestamp);
+}

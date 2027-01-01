@@ -1,0 +1,327 @@
+/* File object operations. VFS counted paths have an extra needDir word
+   before the count; only the length and payload are on the wire. */
+import kabi;
+import syscall;
+import proc;
+import fd;
+import vfs;
+import Share;
+import nasfd;
+import memory;
+import obr.sys.nas;
+import fsmeta;
+import guestsvc;
+import obr.text.text;
+
+deRfun kabiNasStatus(long st): long {
+  if (st <= 0L) { return kabiStatus(st); }
+  if (st == 2L) { return 10L; }
+  if (st == 11L) { return 17L; }
+  if (st == 3L) { return 18L; }
+  if (st == 4L) { return 19L; }
+  if (st == 5L) { return 24L; }
+  if (st == 7L) { return 22L; }
+  if (st == 12L) { return 20L; }
+  if (st == 14L) { return 9L; }
+  if (st == 15L) { return 15L; }
+  if (st == 16L) { return 26L; }
+  if (st == 9L) { return 8L; }
+  if (st == 1L || st == 10L) { return 16L; }
+  if (st == 6L || st == 13L) { return 1L; }
+  return 14L;
+}
+
+/* Materialize a counted name for an open directory. A moved VFS node
+   keeps its identity. An unlinked/replaced NAS object must never resolve
+   to the unrelated object now occupying its old pathname. */
+deRfun kabiDirectory(long pid, long fd, long counted, long want): long {
+  long table = procFdTable(pid);
+  long node = fdNode(table, fd);
+  if (node < 0L || fdNasOf(table, fd) > 0L) { return -20L; }
+  long dev = 0L;
+  long ino = fdNasDirectoryId(table, fd, &dev);
+  if (ino < 0L) { return ino; }
+  if (ino == 0L) {
+    if (!fdObjectMatches(table, fd, vfsObject(node))) { return -116L; }
+    if (vfsKind(node) != 1L) { return -20L; }
+    if (vfsPermitPid(node, pid, procCapsEffective(pid), want) != 0L) { return -13L; }
+  }
+  string name = ino == 0L ? vfsPathOf(node) : fdNasPathOf(table, fd);
+  long bytes = obr::text::span(name);
+  if (bytes < 1L) { return -116L; }
+  if (bytes > VfsPathMax) { return -36L; }
+  if (obr::text::encode(counted + 8L, bytes, name) != bytes) { return -22L; }
+  kabiStore(counted, bytes);
+  if (ino > 0L) {
+    long kind = 0L; long size = 0L; long mode = 0L; long uid = 0L; long gid = 0L;
+    long d = 0L; long i = 0L; long links = 0L; long ctx = 0L;
+    long status = obr::nas::statxAt(counted, &kind, &size, &mode, &uid, &gid, &d, &i, &links, 0L, 0L, &ctx);
+    if (status != 0L && status != 2L && status != 14L) { return -5L; }
+    if (status != 0L || kind != 2L || dev != d || ino != i) { return -116L; }
+    if (nasPermitPath(counted, pid, procCapsEffective(pid), want) != 0L) { return -13L; }
+  }
+  return bytes;
+}
+
+deRfun kabiOpenAt(long pid, long directory, long mode, long path, long bytes): long {
+  if (pid <= 0L || pid != procCurrentPid() || procIsRestrictedDriver(pid) != 0L) { return -1L; }
+  if (procSupervised(pid) && (mode != 1L || directory != -1L || procFileRuleSize(pid) == 0L)) { return -13L; }
+  if (mode < 1L || mode > 63L || (long)(mode & 3L) == 0L || ((long)(mode & 8L) != 0L && (long)(mode & 4L) == 0L)
+      || ((long)(mode & 48L) != 0L && (long)(mode & 2L) == 0L)) { return -22L; }
+  if (path <= 0L || bytes < 0L) { return -22L; }
+  if (bytes == 0L) { return -2L; }
+  if (bytes > VfsPathMax) { return -36L; }
+  if (memory::span(path, bytes, 1L, 255L) != bytes) { return -22L; }
+  long table = procFdTable(pid);
+  long size = VfsPathWorkBytes;
+  long work = kabiAlloc(size);
+  if (work == 0L) { return -12L; }
+  defer kabiFree(work, size);
+  long raw = work + VfsPathRawOffset;
+  long prefix = 0L;
+  if (memory::loadOctet(path) != 47L && directory != -1L) {
+    long fd = fdResolveHandle(table, directory);
+    if (fd < 0L) { return fd; }
+    prefix = kabiDirectory(pid, fd, raw - 8L, 1L);
+    if (prefix < 0L) { return prefix; }
+  }
+  long separator = prefix > 1L ? 1L : 0L;
+  if (bytes > VfsPathMax - prefix - separator) { return -36L; }
+  if (separator != 0L) { memory::storeOctet(47L, raw + prefix); }
+  prefix += separator;
+  memory::move(raw + prefix, path, bytes);
+  memory::storeOctet(0L, raw + prefix + bytes);
+  long normalized = vfsNormalizePid(pid, raw, work + 8L);
+  if (normalized < 0L) { return normalized; }
+  long absolute = work + 16L;
+  long node = -1L; long nas = 0L;
+  long access = fmGuard(pid, work + 8L, procSupervised(pid) ? 4L : 0L, &node, &nas);
+  if (procSupervised(pid) && (access != 0L || nas != 1L || node >= 0L || kabiLoad(work) != 0L)) { return -13L; }
+  if (access == 10L && (kabiLoad(work) != 0L || (long)(mode & 4L) == 0L)) { return -2L; }
+  if (access == 18L) { return -20L; }
+  if (access == 3L) { return -1L; }
+  if (access == 31L) { return -13L; }
+  if (access != 0L && access != 10L) { return -5L; }
+  long flags = (long)(mode & 3L) == 1L ? 0L : ((long)(mode & 3L) == 3L ? 2L : ((long)(mode & 32L) != 0L ? 3L : 1L));
+  long opened = -1L;
+  if (node >= 0L && vfsKind(node) == 1L && nas == 1L) {
+    if ((long)(mode & 8L) != 0L) { return -17L; }
+    if (flags != 0L) { return -21L; }
+    if (vfsPermitPid(node, pid, procCapsEffective(pid), 4L) != 0L) { return -13L; }
+    opened = nasfdOpenMode(table, absolute, flags, node, 384L, mode);
+  } else { opened = guestOpenPath(table, absolute, flags, mode); }
+  if (opened < 0L) { return opened; }
+  long handle = fdHandle(table, opened);
+  if (handle < 0L) { fdClose(table, opened); }
+  return handle;
+}
+
+deRfun kabiNodeMeta(long node, long dest): long {
+  long kind = vfsKind(node);
+  if (kind <= 0L) { return 10L; }
+  if (kind != 1L && kind != 2L && kind != 7L) { return 2L; }
+  long object = vfsObject(node);
+  if (object < 0L) { return kabiStatus(object); }
+  kabiStore(dest, object); kabiStore(dest + 8L, kind == 1L ? 2L : 1L);
+  kabiStore(dest + 16L, kind == 1L ? 0L : vfsSize(node));
+  kabiStore(dest + 24L, vfsModified(node)); kabiStore(dest + 32L, vfsMode(node));
+  kabiStore(dest + 40L, vfsOwnerUid(node)); kabiStore(dest + 48L, vfsOwnerGid(node));
+  return 0L;
+}
+
+deRfun kabiNasMeta(long counted, long dest, long table, long fd): long {
+  long kind = 0L; long size = 0L; long mode = 0L; long uid = 0L; long gid = 0L;
+  long ino = 0L;
+  long modified = 0L; long st = 0L;
+  if (fd >= 0L) {
+    st = obr::nas::statfd(fdNasOf(table, fd), &ino, &kind, &size, &modified, &mode, &uid, &gid);
+  } else {
+    /* The extended reply starts with the seven standard metadata words.
+       Keep the signed nanoseconds instead of round-tripping through ms. */
+    long record = kabiAlloc(360L);
+    if (record == 0L) { return 6L; }
+    long status = fmStatNas(-1L, counted, record);
+    if (status == 0L) { memory::move(dest, record, 56L); }
+    kabiFree(record, 360L);
+    return status;
+  }
+  if (st != 0L) { return kabiNasStatus(st); }
+  if (ino <= 0L || (kind != 1L && kind != 2L) || size < 0L || mode < 0L || mode > 4095L) { return 14L; }
+  kabiStore(dest, ino); kabiStore(dest + 8L, kind); kabiStore(dest + 16L, kind == 2L ? 0L : size);
+  kabiStore(dest + 24L, modified); kabiStore(dest + 32L, mode);
+  kabiStore(dest + 40L, uid); kabiStore(dest + 48L, gid);
+  return 0L;
+}
+
+deRfun kabiFileObject(long pid, long op, long buf): long {
+  long table = procFdTable(pid);
+  long fd = fdResolveHandle(table, kabiLoad(buf));
+  if (fd < 0L) { return kabiStatus(fd); }
+  long node = fdNode(table, fd);
+  if (node < 0L || fdPty(table, fd, 1L) >= 0L || fdPty(table, fd, 2L) >= 0L) { return 1L; }
+  long handle = fdNasOf(table, fd);
+  long dev = 0L;
+  if (fdNasDirectoryId(table, fd, &dev) > 0L) {
+    if (op != 55L) { return 19L; }
+    long base = kabiAlloc(VfsPathMax + 16L);
+    if (base == 0L) { return 6L; }
+    defer kabiFree(base, VfsPathMax + 16L);
+    long counted = base + 8L;
+    long checked = kabiDirectory(pid, fd, counted, 0L);
+    if (checked < 0L) { return kabiStatus(checked); }
+    return kabiNasMeta(counted, buf, -1L, -1L);
+  }
+  if (op == 35L) {
+    if (handle <= 0L && vfsKind(node) == 1L) { return 19L; }
+    long access = fdCheckIo(table, fd, true, false, 0L, 0L);
+    if (access < 0L) { return kabiStatus(access); }
+    if (kabiLoad(buf + 8L) < 0L) { return 5L; }
+  }
+  if (handle > 0L) {
+    if (op == 55L) { return kabiNasMeta(0L, buf, table, fd); }
+    if (op == 12L) { return kabiNasStatus(obr::nas::flush(handle)); }
+    long status = obr::nas::resize(handle, kabiLoad(buf + 8L));
+    if (status == 0L && length(fdNasPathOf(table, fd)) != 0) { fsEventString(fdNasPathOf(table, fd), FsEventModify); }
+    return kabiNasStatus(status);
+  }
+  if (!fdObjectMatches(table, fd, vfsObject(node))) { return 9L; }
+  if (op == 55L) { return kabiNodeMeta(node, buf); }
+  if (vfsKind(node) == 1L) { return 19L; }
+  if (vfsKind(node) != 2L) { return 1L; }
+  /* In-memory VFS objects commit synchronously to their only backing. */
+  if (op == 12L) { return 0L; }
+  return kabiStatus(vfsResize(node, kabiLoad(buf + 8L)));
+}
+
+deRfun kabiFsPath(long pid, long op, long sq, long input, long room, long buf, long* used, long work): long {
+  long header = op == 16L ? 24L : (op == 32L ? 16L : (op == 36L ? 40L : 8L));
+  if (input < header) { return 1L; }
+  kabiCopy(sq + 48L, 0L, buf, header, false);
+  long n = kabiLoad(buf + header - 8L);
+  if (n < 0L || n > input - header || (op != 34L && n != input - header)) { return 1L; }
+  long other = 0L;
+  if (op == 34L) {
+    if (input - header - n < 8L) { return 1L; }
+    kabiCopy(sq + 48L, header + n, buf, 8L, false);
+    other = kabiLoad(buf);
+    if (other < 0L || other != input - header - n - 8L) { return 1L; }
+    if (other == 0L) { return 10L; }
+    if (other > VfsPathMax) { return 22L; }
+  }
+  if (n == 0L) { return 10L; }
+  if (n > VfsPathMax) { return 22L; }
+  long path = kabiPath(pid, sq, header, n, work);
+  if (path < 0L) { return kabiStatus(path); }
+  long counted = path - 8L;
+  long caps = procCapsEffective(pid);
+  long node = -1L; long overlay = 0L;
+  if (procSupervised(pid)) {
+    if (kabiExpired(sq)) { return 13L; }
+    if (op == 16L) { return kabiList(pid, kabiLoad(buf), kabiLoad(buf + 8L), path, room, buf, used); }
+    if (op != 15L) { return 3L; }
+    return nasManagedStat(pid, counted, buf, 56L);
+  }
+  long access = fmGuard(pid, path - 8L, 0L, &node, &overlay);
+  if (access != 0L && !(op == 32L && access == 10L)) { return access; }
+  long nas = overlay == 1L ? 0L : 2L;
+  if (kabiExpired(sq)) { return 13L; }
+  if (op == 32L) {
+    long mode = kabiLoad(buf);
+    if (mode < 0L || mode > 4095L) { return 1L; }
+    if (node >= 0L || nas == 0L) { return 17L; }
+    return kabiNasStatus(nasfdMkdirPath(path, mode, 0L, 0L));
+  }
+  if (node < 0L && nas == 2L) { return 10L; }
+  if (kabiLoad(work) != 0L || op == 16L || op == 37L) {
+    if (nas == 0L) {
+      long kind = 0L; long size = 0L;
+      long status = obr::nas::statAt(counted, &kind, &size);
+      if (status != 0L) { return kabiNasStatus(status); }
+      if (kind != 2L) { return 18L; }
+    } else if (vfsKind(node) != 1L) { return 18L; }
+  }
+  if (op == 16L || op == 37L) {
+    long want = op == 16L ? 5L : 1L;
+    if (node >= 0L && vfsPermitPid(node, pid, caps, want) != 0L) { return 31L; }
+    if (nas == 0L && nasPermitPath(counted, pid, caps, want) != 0L) { return 31L; }
+  }
+  if (op == 15L) {
+    if (nas == 0L) { return kabiNasMeta(path - 8L, buf, -1L, -1L); }
+    return kabiNodeMeta(node, buf);
+  }
+  if (op == 16L) { return kabiList(pid, kabiLoad(buf), kabiLoad(buf + 8L), path, room, buf, used); }
+  if (op == 37L) { return nas == 0L ? kabiNasStatus(obr::nas::syncdirAt(counted)) : 0L; }
+  if (op == 33L) {
+    if (nas == 0L && node >= 0L) { return vfsSystem(node) == 1L ? 3L : 8L; }
+    if (nas == 0L) { return kabiNasStatus(nasfdRemovePath(path)); }
+    if (vfsSystem(node) == 1L) { return 3L; }
+    long parent = vfsParentNode(node);
+    if (parent < 0L || vfsPermitPid(parent, pid, caps, 3L) != 0L) { return 31L; }
+    return kabiStatus(vfsUnlinkUser(procCwd(pid), path, procEuid(pid), caps));
+  }
+  if (op == 34L) {
+    long target = kabiPath(pid, sq, header + n + 8L, other, work + VfsPathWorkBytes);
+    if (target < 0L) { return kabiStatus(target); }
+    long dest = target - 8L;
+    long next = -1L; long targetOverlay = 0L;
+    long permitted = fmGuard(pid, target - 8L, 0L, &next, &targetOverlay);
+    if (permitted != 0L && permitted != 10L) { return permitted; }
+    if (kabiExpired(sq)) { return 13L; }
+    if (nas == 0L) {
+      if (next >= 0L || node >= 0L) { return 2L; }
+      return kabiStatus(syscallRenameNas(counted, dest, pid));
+    }
+    if (targetOverlay == 1L) { return kabiStatus(-18L); }
+    return kabiStatus(vfsRenameCounted(counted, dest, procEuid(pid), caps, pid));
+  }
+  long mode = kabiLoad(buf); long uid = kabiLoad(buf + 8L); long gid = kabiLoad(buf + 16L);
+  if (mode < 0L || mode > 4095L || uid < 0L || gid < 0L) { return 1L; }
+  long owner = 0L; long group = 0L;
+  if (node >= 0L && vfsProtect(node) != 0L && procCap(pid, CapFsEtc) != 1L) { return 3L; }
+  if (nas == 0L) {
+    if (nasPathUnderEtc(counted) == 1L && procCap(pid, CapFsEtc) != 1L) { return 3L; }
+    long kind = 0L; long size = 0L; long oldMode = 0L;
+    long dev = 0L; long ino = 0L; long links = 0L; long ctxLen = 0L;
+    long st = obr::nas::statxAt(counted, &kind, &size, &oldMode, &owner, &group, &dev, &ino, &links, 0L, 0L, &ctxLen);
+    if (st != 0L) { return kabiNasStatus(st); }
+    if (procFileDenied(pid, counted, dev, ino, node)) { return 3L; }
+  } else { owner = vfsOwnerUid(node); group = vfsOwnerGid(node); }
+  if (procEuid(pid) != 0L) {
+    if (procEuid(pid) != owner && procCap(pid, CapFowner) != 1L) { return 3L; }
+    if ((uid != owner || gid != group) && procCap(pid, CapChown) != 1L) { return 3L; }
+    if ((long)(mode & 3072L) != 0L) { return 3L; }
+  }
+  if (nas == 0L) {
+    if (kabiExpired(sq)) { return 13L; }
+    long status = obr::nas::setmetaAt(counted, mode, uid, gid, kabiLoad(buf + 24L));
+    if (status == 0L) { fsEventCounted(counted, FsEventAttrib); }
+    return kabiNasStatus(status);
+  }
+  return kabiStatus(vfsSetMetadata(node, mode, uid, gid, kabiLoad(buf + 24L)));
+}
+
+deRfun kabiFs(long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  if (procSupervised(pid) && (op < 15L || op > 17L)) { *used = 0L; return 3L; }
+  *used = op == 15L || op == 55L ? 56L : (op == 56L ? 8L : 0L);
+  if (op == 12L || op == 17L || op == 35L || op == 55L || op == 56L) {
+    if (input != (op == 35L ? 16L : 8L)) { return 1L; }
+    if (room < *used) { return 11L; }
+    kabiCopy(sq + 48L, 0L, buf, input, false);
+    if (op == 17L) { return kabiRelease(pid, kabiLoad(buf)); }
+    if (op == 56L) {
+      long mask = kabiLoad(buf);
+      if (mask < 0L || mask > 511L) { return 1L; }
+      long previous = procUmask(pid, mask, 1L);
+      if (previous < 0L) { return kabiStatus(previous); }
+      kabiStore(buf, previous); return 0L;
+    }
+    return kabiFileObject(pid, op, buf);
+  }
+  if (room < *used) { return 11L; }
+  long size = VfsPathWorkBytes * (op == 34L ? 2L : 1L);
+  long work = kabiAlloc(size);
+  if (work == 0L) { return 6L; }
+  long result = kabiFsPath(pid, op, sq, input, room, buf, used, work);
+  kabiFree(work, size);
+  return result;
+}

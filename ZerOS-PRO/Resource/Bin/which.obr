@@ -17,74 +17,37 @@
    当前目录拿不到写 which: cannot get current directory。路径超过 8192 个八位组写
    which: path too long。写出失败写 which: write error。这三种立刻退出 1。
    还缺、库做不到，所以不假装：别名、函数、~ 展开、只在终端上才找。
-   obr.stat.type 交回的是方式字（普通文件 33261，目录 16877），不是服务 4 的种类 1 或 5，
-   所以查找仍用 obr.proc.stat。obr.fs.place 会删掉 . 和 ..，这里不用它。
-   obr.env.env 的清单写了 ../text/num.obr，这份 obrc 拒绝，所以 PATH 按已发布的环境块自己读。
-   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+   标准输出用 obr.sys.stdout 的 text。退出只用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.abi.core;
+import obr.env.env;
 import obr.env.cwd;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.text.text;
 
-deRfun writeErr(long home, string text): void {
-  long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (wrote > 0L) {
-    obr::proc::write(home, 2L, 0L, wrote);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun word(long addr): long {
-  return obr::oct::le64(addr);
-}
-
-/* 环境条数在参数块 +64，长度从 +8448，八位组从 +82176。 */
-deRfun pathOf(long home): string {
-  long base = obr::proc::args(home);
-  long entries = word(base + 64L);
-  if (entries < 0L || entries > 128L) {
+deRfun pathOf(): string {
+  try {
+    return obr::env::get("PATH")?;
+  } catch (fail missing) {
     return "/bin:/os:/kernel";
   }
-  long cursor = 0L;
-  long filled = 0L;
-  while (cursor < entries) {
-    long len = word(base + 8448L + cursor * 64L);
-    long at = base + 82176L + filled * 8L;
-    if (len >= 5L && u8(at) == 80L && u8(at + 8L) == 65L && u8(at + 16L) == 84L && u8(at + 24L) == 72L && u8(at + 32L) == 61L) {
-      string value = "";
-      long index = 5L;
-      while (index < len && index < 8192L) {
-        long bit = u8(at + index * 8L);
-        value = value + ("" + (char)bit);
-        index = index + 1L;
-      }
-      return value;
-    }
-    if (len > 0L) {
-      filled = filled + len;
-    }
-    cursor = cursor + 1L;
-  }
-  return "/bin:/os:/kernel";
 }
 
 deRfun stop(long code): int {
-  long home = obr::proc::home();
-  obr::print::flush(home);
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
 deRfun usage(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: which [-a] [-s] [-h] [--help] [--] name...\n");
+  obr::stdout::text("usage: which [-a] [-s] [-h] [--help] [--] name...\n");
   return stop(0L);
 }
 
@@ -111,14 +74,10 @@ deRfun hasSlash(string name): long {
   return 0L;
 }
 
-deRfun fileKind(long home, string path): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return -1L;
-  }
-  if (obr::proc::stat(home) != 0L) {
-    return -1L;
-  }
-  return obr::proc::slot(home, 128L);
+deRfun fileKind(string path): long {
+  obr::abi::Meta meta;
+  if (obr::abi::statPath(path, &meta) != 0L) { return -1L; }
+  return meta.kind;
 }
 
 deRfun joinDir(string dir, string name): string {
@@ -148,7 +107,7 @@ deRfun absolute(string path, string* out): long {
 }
 
 /* 1 找到并已按需要写出。0 没找到。2 当前目录失败。3 路径太长。4 写出失败。 */
-deRfun emitHit(long home, string path, long silent): long {
+deRfun emitHit(string path, long silent): long {
   string shown = "";
   if (absolute(path, &shown) == 0L) {
     return 2L;
@@ -157,24 +116,24 @@ deRfun emitHit(long home, string path, long silent): long {
     return 3L;
   }
   if (silent == 0L) {
-    if (obr::print::text(home, shown) != 0L) {
+    if (obr::stdout::text(shown) != 0L) {
       return 4L;
     }
-    if (obr::print::text(home, "\n") != 0L) {
+    if (obr::stdout::text("\n") != 0L) {
       return 4L;
     }
   }
   return 1L;
 }
 
-deRfun search(long home, string name, long all, long silent, long* found): long {
+deRfun search(string name, long all, long silent, long* found): long {
   *found = 0L;
   if (hasSlash(name) == 1L) {
     if (length(name) < 1) {
       return 0L;
     }
-    if (fileKind(home, name) == 1L || fileKind(home, name) == 5L) {
-      long hit = emitHit(home, name, silent);
+    if (fileKind(name) == 1L || fileKind(name) == 5L) {
+      long hit = emitHit(name, silent);
       if (hit == 1L) {
         *found = 1L;
         return 0L;
@@ -183,7 +142,7 @@ deRfun search(long home, string name, long all, long silent, long* found): long 
     }
     return 0L;
   }
-  string path = pathOf(home);
+  string path = pathOf();
   int cursor = 0;
   int n = length(path);
   long more = 1L;
@@ -197,8 +156,8 @@ deRfun search(long home, string name, long all, long silent, long* found): long 
     if (length(part) > 0) {
       joined = joinDir(part, name);
     }
-    if (length(name) > 0 && (fileKind(home, joined) == 1L || fileKind(home, joined) == 5L)) {
-      long hit = emitHit(home, joined, silent);
+    if (length(name) > 0 && (fileKind(joined) == 1L || fileKind(joined) == 5L)) {
+      long hit = emitHit(joined, silent);
       if (hit != 1L) {
         return hit;
       }
@@ -217,7 +176,6 @@ deRfun search(long home, string name, long all, long silent, long* found): long 
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long options = 1L;
@@ -237,36 +195,36 @@ deRfun main(array[string] args): int {
       silent = 1L;
       index = index + 1;
     } else if (isFlag(word) == 1L) {
-      writeErr(home, "which: invalid option\n");
+      writeErr("which: invalid option\n");
       return stop(1L);
     } else {
       options = 0L;
     }
   }
   if (index >= count) {
-    writeErr(home, "which: missing operand\n");
+    writeErr("which: missing operand\n");
     return stop(1L);
   }
   long missing = 0L;
   while (index < count) {
     string name = args[index];
     long found = 0L;
-    long status = search(home, name, all, silent, &found);
+    long status = search(name, all, silent, &found);
     if (status == 2L) {
-      writeErr(home, "which: cannot get current directory\n");
+      writeErr("which: cannot get current directory\n");
       return stop(1L);
     }
     if (status == 3L) {
-      writeErr(home, "which: path too long\n");
+      writeErr("which: path too long\n");
       return stop(1L);
     }
     if (status == 4L) {
-      writeErr(home, "which: write error\n");
+      writeErr("which: write error\n");
       return stop(1L);
     }
     if (found == 0L) {
       if (silent == 0L) {
-        writeErr(home, "which: " + name + ": not found\n");
+        writeErr("which: " + name + ": not found\n");
       }
       missing = 1L;
     }

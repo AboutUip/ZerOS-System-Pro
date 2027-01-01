@@ -25,15 +25,15 @@ deRfun keyName(long usage): long {
 /* 一次轮询按 ZKP2 描述字/UTF-8 arena 读取当前事件；最多扫 128 个环项，
    找到 BIOS 认识的按下或连按就填快照交 onkey，键松开/文本事件直接消费掉。 */
 deRfun poll(): int {
-  if (memory::load64(InputKbdBaseBits + InputHdrMagic) != InputMagicKbd
-      || memory::load64(InputKbdBaseBits + InputHdrReady) != 1L) {
+  if (memory::load64(InputKbdBaseBytes + InputHdrMagic) != InputMagicKbd
+      || memory::load64(InputKbdBaseBytes + InputHdrReady) != 1L) {
     return 0;
   }
-  long head = memory::load64(InputKbdBaseBits + InputHdrConsumer);
-  long tail = memory::load64(InputKbdBaseBits + InputHdrProducer);
-  if (memory::load64(InputKbdBaseBits + InputHdrOverflow) != 0L) {
-    memory::store64(0L, InputKbdBaseBits + InputHdrOverflow);
-    memory::store64(tail, InputKbdBaseBits + InputHdrConsumer);
+  long head = memory::load64(InputKbdBaseBytes + InputHdrConsumer);
+  long tail = memory::load64(InputKbdBaseBytes + InputHdrProducer);
+  if (memory::load64(InputKbdBaseBytes + InputHdrOverflow) != 0L) {
+    memory::store64(0L, InputKbdBaseBytes + InputHdrOverflow);
+    memory::store64(tail, InputKbdBaseBytes + InputHdrConsumer);
     return 0;
   }
   if (head >= tail) {
@@ -43,25 +43,25 @@ deRfun poll(): int {
   while (head < tail && processed < 128L) {
     long seq = head + 1L;
     long slot = (seq - 1L) % InputKbdSlots;
-    long desc = memory::load64(InputKbdDescBaseBits + slot * 64L);
+    long desc = memory::load64(InputKbdDescBaseBytes + slot * 8L);
     long offset = desc % 4294967296L;
     long length = desc / 4294967296L;
     head = seq;
     processed = processed + 1L;
     if (length < 56L || length > InputKbdTextBytes + 56L
         || offset < 0L || offset + length > InputKbdArenaBytes) {
-      memory::store64(memory::load64(InputKbdBaseBits + InputHdrInvalid) + 1L, InputKbdBaseBits + InputHdrInvalid);
+      memory::store64(memory::load64(InputKbdBaseBytes + InputHdrInvalid) + 1L, InputKbdBaseBytes + InputHdrInvalid);
       continue;
     }
-    long eventAt = InputKbdArenaBaseBits + offset * 8L;
+    long eventAt = InputKbdArenaBaseBytes + offset;
     long eventSeq = memory::load64(eventAt);
-    long action = memory::load64(eventAt + 256L);
-    long key = memory::load64(eventAt + 192L);
-    long modifiers = memory::load64(eventAt + 320L);
-    long textLength = memory::load64(eventAt + 384L);
+    long action = memory::load64(eventAt + 32L);
+    long key = memory::load64(eventAt + 24L);
+    long modifiers = memory::load64(eventAt + 40L);
+    long textLength = memory::load64(eventAt + 48L);
     if (eventSeq != seq || textLength != length - 56L || action < 1L || action > 6L
         || modifiers < 0L || modifiers > 15L) {
-      memory::store64(memory::load64(InputKbdBaseBits + InputHdrInvalid) + 1L, InputKbdBaseBits + InputHdrInvalid);
+      memory::store64(memory::load64(InputKbdBaseBytes + InputHdrInvalid) + 1L, InputKbdBaseBytes + InputHdrInvalid);
       continue;
     }
     if ((action == 1L || action == 3L) && textLength == 0L) {
@@ -72,16 +72,16 @@ deRfun poll(): int {
       if (name == 0L) {
         continue;
       }
-      *(long*)5056 = action == 3L ? 1L : 0L;
-      *(long*)4992 = key;
-      *(long*)4928 = modifiers;
-      *(long*)4864 = name;
-      *(long*)5120 = seq;
-      memory::store64(head, InputKbdBaseBits + InputHdrConsumer);
+      *(long*)632 = action == 3L ? 1L : 0L;
+      *(long*)624 = key;
+      *(long*)616 = modifiers;
+      *(long*)608 = name;
+      *(long*)640 = seq;
+      memory::store64(head, InputKbdBaseBytes + InputHdrConsumer);
       return 1;
     }
   }
-  memory::store64(head, InputKbdBaseBits + InputHdrConsumer);
+  memory::store64(head, InputKbdBaseBytes + InputHdrConsumer);
   return 0;
 }
 

@@ -1,2 +1,0 @@
-/* L2 size-spike interface (compile-only). */
-deRfun l2SizeProbe(): long;

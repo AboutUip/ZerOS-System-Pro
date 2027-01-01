@@ -17,30 +17,26 @@
 import dns;
 import net;
 import memory;
-import obr.sys.os;
+import obr.abi.core;
 
 /* Cap each DNS server attempt so a silent DHCP resolver cannot consume most
    of a large caller deadline (e.g. curl's 600 s default open budget). */
 const long DnsStageCapMs = 2000L;
 
 deRfun dnsNow(long home): long {
-  long status = obr::os::svc(30L);
-  if (status != 0L) {
-    return 0L;
-  }
-  return memory::load64(home + 128L);
+  return obr::abi::monotonicMs();
 }
 
 /* udpRecv 把载荷抄到 net 公布的 UDP 载荷区。这里只读抄好的载荷，不重扫以太网头。 */
-const long DnsReplyAt = net::UdpPayloadAt;
+
 
 /* loadOctet 是补码。线上的八位组先与 255 相与。 */
 private deRfun dnsU8(long base, long offset): long {
-  return memory::loadOctet(base + offset * 8L) & 255L;
+  return memory::loadOctet(base + offset) & 255L;
 }
 
 private deRfun dnsPut(long base, long offset, long value): void {
-  memory::storeOctet(value & 255L, base + offset * 8L);
+  memory::storeOctet(value & 255L, base + offset);
 }
 
 private deRfun dnsGet16(long base, long offset): long {
@@ -192,7 +188,7 @@ private deRfun dnsWalk(long base, long length, long offset, long* next, string e
 }
 
 deRfun dns::encode(long buffer, string name, long id): long {
-  if (buffer < 0L || buffer % 8L != 0L || id < 0L || id > 65535L) {
+  if (buffer < 0L || id < 0L || id > 65535L) {
     return -7L;
   }
   /* 先量名字。这一步失败就返回，下面的写入还没发生。 */
@@ -240,7 +236,7 @@ deRfun dns::encode(long buffer, string name, long id): long {
 }
 
 deRfun dns::read(long payload, long length, long id, string name, long* ip): long {
-  if (payload < 0L || payload % 8L != 0L || length < 12L || length > 65535L || id < 0L || id > 65535L) {
+  if (payload < 0L || length < 12L || length > 65535L || id < 0L || id > 65535L) {
     return -7L;
   }
   if (dnsGet16(payload, 0L) != id) {
@@ -325,7 +321,7 @@ private deRfun dnsAsk(long home, NetConfig cfg, long dst, string name, long time
   if (size < 0L) {
     return size;
   }
-  long sent = net::udpSendTimeout(home, cfg, dst, dns::ClientPort, dns::Port, buffer, size, budget);
+  long sent = net::udpSendTimeout(cfg, dst, dns::ClientPort, dns::Port, buffer, size, budget);
   if (sent != net::StatusOk) {
     return -4L;
   }
@@ -333,11 +329,11 @@ private deRfun dnsAsk(long home, NetConfig cfg, long dst, string name, long time
   if (left < 0L) {
     left = 0L;
   }
-  long got = net::udpReply(home, cfg, dns::ClientPort, left, dst, dns::Port);
+  long got = net::udpReply(cfg, dns::ClientPort, left, dst, dns::Port);
   if (got < 0L) {
     return -4L;
   }
-  if (dns::read(home + DnsReplyAt, got, dns::QueryId, name, ip) == 0L) {
+  if (dns::read(net::udpData(), got, dns::QueryId, name, ip) == 0L) {
     return 1L;
   }
   return -4L;
@@ -354,7 +350,7 @@ private deRfun dnsAskEx(long home, NetConfig cfg, long dst, string name, long ti
   }
   long deadline = dnsNow(home) + budget;
   long buffer = home + dns::QueryAt;
-  long sent = net::udpSendTimeout(home, cfg, dst, dns::ClientPort, dns::Port, buffer, size, budget);
+  long sent = net::udpSendTimeout(cfg, dst, dns::ClientPort, dns::Port, buffer, size, budget);
   if (sent != net::StatusOk) {
     return -4L;
   }
@@ -362,11 +358,11 @@ private deRfun dnsAskEx(long home, NetConfig cfg, long dst, string name, long ti
   if (left < 0L) {
     left = 0L;
   }
-  long got = net::udpReply(home, cfg, dns::ClientPort, left, dst, dns::Port);
+  long got = net::udpReply(cfg, dns::ClientPort, left, dst, dns::Port);
   if (got < 0L) {
     return -4L;
   }
-  long read = dns::read(home + DnsReplyAt, got, dns::QueryId, name, ip);
+  long read = dns::read(net::udpData(), got, dns::QueryId, name, ip);
   if (read == 0L) {
     return 1L;
   }
@@ -377,7 +373,7 @@ private deRfun dnsAskEx(long home, NetConfig cfg, long dst, string name, long ti
 }
 
 deRfun dns::resolveServer(long home, NetConfig cfg, long server, string name, long timeoutMs, long* ip): long {
-  if (home < 0L || home % 8L != 0L || cfg.ok == 0L || timeoutMs < 0L) {
+  if (home < 0L || cfg.ok == 0L || timeoutMs < 0L) {
     return -7L;
   }
   if (server <= 0L || server >= 4294967295L) {
@@ -391,7 +387,7 @@ deRfun dns::resolveServer(long home, NetConfig cfg, long server, string name, lo
 }
 
 deRfun dns::resolveEx(long home, NetConfig cfg, long server, string name, long timeoutMs, long* ip): long {
-  if (home < 0L || home % 8L != 0L || cfg.ok == 0L || timeoutMs < 0L) {
+  if (home < 0L || cfg.ok == 0L || timeoutMs < 0L) {
     return -7L;
   }
   /* The query lies outside both RX workspaces. Reuse it across fallback servers. */
@@ -462,7 +458,7 @@ deRfun dns::resolveEx(long home, NetConfig cfg, long server, string name, long t
 }
 
 deRfun dns::resolve(long home, NetConfig cfg, string name, long timeoutMs, long* ip): long {
-  if (home < 0L || home % 8L != 0L || cfg.ok == 0L || timeoutMs < 0L) {
+  if (home < 0L || cfg.ok == 0L || timeoutMs < 0L) {
     return -7L;
   }
   /* 名字不合法就停在这里。网关和 8.8.8.8 都不会收到这一问。 */

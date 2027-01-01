@@ -1,201 +1,32 @@
-/* 与 niclib.obr 同一份用户侧 NIC 实现，去掉 export；只链接进 /lib/netlib.zdll，\n   避免 netlib 暴露底层 nic:: 符号。/lib/nic.zdll 仍由 niclib.obr 构建。 */
-/* 网卡 API 的用户侧实现。编成 /lib/nic.zdll。
-   只把参数放进调用者窗口再发系统调用；不解析以太网，也不建 TCP/IP。 */
+#VERSION 2
 import nic;
-import board;
-import memory;
-import obr.sys.os;
+import nicchannel;
 
-deRfun nic::home(): long {
-  return query(1L, 8L, obr::os::core());
+deRfun nic::attach(string name, long rx, long tx, long timeout, NicChannelInfo* info): long {
+  return ncAttach(name, rx, tx, timeout, info);
 }
+
+deRfun nic::link(long* mtu, long* mac, long* internal): long {
+  return ncLink(mtu, mac, internal);
+}
+
+deRfun nic::close(): long { return ncClose(); }
 
 deRfun nic::probe(): long {
-  return obr::os::svc(41L);
+  long mtu = 0L;
+  long mac = 0L;
+  long internal = 0L;
+  long status = ncLink(&mtu, &mac, &internal);
+  return 0L - status;
 }
 
-deRfun nic::send(long address, long length): long {
-  return nic::sendQueue(1L, address, length);
-}
+deRfun nic::send(long address, long bytes): long { return ncSend(1L, address, bytes, false); }
+deRfun nic::sendQueue(long queue, long address, long bytes): long { return ncSend(queue, address, bytes, false); }
+deRfun nic::sendBatch(long queue, long address, long bytes): long { return ncSend(queue, address, bytes, true); }
+deRfun nic::recv(long address, long capacity): long { return ncReceive(1L, address, capacity, 0L, false); }
+deRfun nic::recvWait(long address, long capacity, long wait): long { return ncReceive(1L, address, capacity, wait, false); }
+deRfun nic::recvQueue(long queue, long address, long capacity): long { return ncReceive(queue, address, capacity, 0L, false); }
+deRfun nic::recvQueueWait(long queue, long address, long capacity, long wait): long { return ncReceive(queue, address, capacity, wait, false); }
+deRfun nic::recvBatch(long queue, long address, long capacity, long wait): long { return ncReceive(queue, address, capacity, wait, true); }
 
-deRfun nic::sendQueue(long queue, long address, long length): long {
-  long home = nic::home();
-  memory::store64(length, home + 128L);
-  memory::store64(address, home + 192L);
-  memory::store64(queue, home + 448L);
-  memory::store64(0L, home + 512L);
-  return obr::os::svc(42L);
-}
-
-deRfun nic::sendBatch(long queue, long address, long length): long {
-  long home = nic::home();
-  memory::store64(length, home + 128L);
-  memory::store64(address, home + 192L);
-  memory::store64(queue, home + 448L);
-  memory::store64(1L, home + 512L);
-  return obr::os::svc(42L);
-}
-
-deRfun nic::clampWait(long waitMs): long {
-  long wait = waitMs;
-  if (wait < 0L) {
-    wait = 0L;
-  }
-  if (wait > 60000L) {
-    wait = 60000L;
-  }
-  return wait;
-}
-
-deRfun nic::recvWait(long address, long capacity, long waitMs): long {
-  return nic::recvQueueWait(1L, address, capacity, waitMs);
-}
-
-deRfun nic::recvQueueWait(long queue, long address, long capacity, long waitMs): long {
-  long home = nic::home();
-  memory::store64(capacity, home + 128L);
-  memory::store64(address, home + 192L);
-  memory::store64(nic::clampWait(waitMs), home + 384L);
-  memory::store64(queue, home + 448L);
-  memory::store64(0L, home + 512L);
-  long got = obr::os::svc(43L);
-  memory::store64(0L, home + 384L);
-  return got;
-}
-
-deRfun nic::recvQueue(long queue, long address, long capacity): long {
-  return nic::recvQueueWait(queue, address, capacity, 0L);
-}
-
-deRfun nic::recvBatch(long queue, long address, long capacity, long waitMs): long {
-  long home = nic::home();
-  memory::store64(capacity, home + 128L);
-  memory::store64(address, home + 192L);
-  memory::store64(nic::clampWait(waitMs), home + 384L);
-  memory::store64(queue, home + 448L);
-  memory::store64(1L, home + 512L);
-  long got = obr::os::svc(43L);
-  memory::store64(0L, home + 384L);
-  return got;
-}
-
-deRfun nic::recv(long address, long capacity): long {
-  return nic::recvWait(address, capacity, 0L);
-}
-
-deRfun nic::selfCheck(): long {
-  return obr::os::svc(44L);
-}
-
-deRfun nic::info(long* frameMax, long* queueDepth, long* wireKind): long {
-  long status = nic::probe();
-  long home = nic::home();
-  *frameMax = memory::load64(home + 192L);
-  *queueDepth = memory::load64(home + 256L);
-  *wireKind = memory::load64(home + 320L);
-  return status;
-}
-
-deRfun nic::queues(long* rxQueues, long* txQueues): long {
-  long status = nic::probe();
-  long home = nic::home();
-  *rxQueues = memory::load64(home + 576L);
-  *txQueues = memory::load64(home + 640L);
-  return status;
-}
-
-deRfun nic::configure(long mode, long address, long port): long {
-  /* 不小于 1048576 的立即数在动态库里会被当成数据地址。
-     2^16 起全部用运行时相乘得到。 */
-  long base16 = 65536L;
-  long base24 = base16 * 256L;
-  long base32 = base16 * base16;
-  long base40 = base32 * 256L;
-  long base48 = base32 * base16;
-  long base56 = base48 * 256L;
-  if ((mode != 0L && mode != 1L && mode != 2L) || address < 0L || address > base32 - 1L || port < 0L || port > 65535L) {
-    return 7L;
-  }
-  long a = (address / base24) % 256L;
-  long b = (address / base16) % 256L;
-  long c = (address / 256L) % 256L;
-  long d = address % 256L;
-  long high = (port / 256L) % 256L;
-  long low = port % 256L;
-  long word = 1L + mode * 256L + a * base16 + b * base24 + c * base32 + d * base40 + high * base48 + low * base56;
-  long home = nic::home();
-  /* +256 的 77 才走字符串。控制字这条路径把它清掉，段名不进这 8 个八位组。 */
-  memory::store64(0L, home + 256L);
-  memory::store64(word, home + 128L);
-  return obr::os::svc(45L);
-}
-
-private deRfun nicSame(string text, string other): long {
-  long count = (long)length(text);
-  if (count != (long)length(other)) {
-    return 0L;
-  }
-  long index = 0L;
-  while (index < count) {
-    if ((long)text[index] != (long)other[index]) {
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return 1L;
-}
-
-/* 这三句必须和主机射频命令整段相等。多一个八位组就不是命令。 */
-private deRfun nicRadioText(string text): long {
-  if (nicSame(text, "radio") != 0L) {
-    return 1L;
-  }
-  if (nicSame(text, "radio:scan") != 0L) {
-    return 1L;
-  }
-  if (nicSame(text, "radio:link") != 0L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun nic::configureText(string text): long {
-  long count = (long)length(text);
-  long radio = nicRadioText(text);
-  if (radio == 0L && (count < 8L || count > 96L)) {
-    return 7L;
-  }
-  long index = 0L;
-  while (index < count) {
-    long value = (long)text[index];
-    if (value < 32L || value > 126L) {
-      return 7L;
-    }
-    index = index + 1L;
-  }
-  if (radio == 0L) {
-    string prefix = "virtual:";
-    index = 0L;
-    while (index < 8L) {
-      if ((long)text[index] != (long)prefix[index]) {
-        return 7L;
-      }
-      index = index + 1L;
-    }
-  }
-  long home = nic::home();
-  memory::store64(0L, home + 128L);
-  memory::store64(count, home + 192L);
-  index = 0L;
-  while (index < count) {
-    long value = (long)text[index];
-    if (value < 0L) {
-      value = value + 256L;
-    }
-    memory::storeOctet(value, home + 131072L + index * 8L);
-    index = index + 1L;
-  }
-  /* 正文已经落在字节区。77 告诉核心这次原样送出，不要把控制字翻成裸 virtual。 */
-  memory::store64(77L, home + 256L);
-  return obr::os::svc(45L);
-}
+deRfun nic::selfCheck(): long { return nic::probe(); }

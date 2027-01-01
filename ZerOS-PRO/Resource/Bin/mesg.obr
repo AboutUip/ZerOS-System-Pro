@@ -9,40 +9,29 @@
    库做不到、这里不假装的：
    终端消息许可位。obr.term 没有这一位，y 和 n 都不改内核状态。
    obr.fs、obr.text、obr.proc、obr.env、obr.stat 也没有可写的许可位可补。
-   当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。 */
+ */
 #VERSION 2
 #DYN
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
-deRfun mesgErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun mesgErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun mesgStop(long home, long code): int {
-  obr::print::flush(home);
+deRfun mesgStop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun mesgHelp(long home): int {
-  obr::print::text(home, "usage: mesg [-h|--help] [y|n]\n");
-  return mesgStop(home, 0L);
+deRfun mesgHelp(): int {
+  obr::stdout::text("usage: mesg [-h|--help] [y|n]\n");
+  return mesgStop(0L);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long count = (long)length(args);
   long index = 1L;
   long ended = 0L;
@@ -54,10 +43,10 @@ deRfun main(array[string] args): int {
       ended = 1L;
     } else if (ended == 0L && length(word) >= 2 && word[0] == '-') {
       if (word == "-h" || word == "--help") {
-        return mesgHelp(home);
+        return mesgHelp();
       }
-      mesgErr(home, "mesg: invalid option\n");
-      return mesgStop(home, 1L);
+      mesgErr("mesg: invalid option\n");
+      return mesgStop(1L);
     } else {
       if (operands == 0L) {
         operand = word;
@@ -67,20 +56,20 @@ deRfun main(array[string] args): int {
     index = index + 1L;
   }
   if (operands == 0L) {
-    obr::print::text(home, "is y\n");
-    return mesgStop(home, 0L);
+    obr::stdout::text("is y\n");
+    return mesgStop(0L);
   }
   if (operands > 1L) {
-    mesgErr(home, "mesg: invalid operand\n");
-    return mesgStop(home, 1L);
+    mesgErr("mesg: invalid operand\n");
+    return mesgStop(1L);
   }
   if (operand == "y") {
-    return mesgStop(home, 0L);
+    return mesgStop(0L);
   }
   if (operand == "n") {
-    mesgErr(home, "mesg: terminal messages cannot be disabled\n");
-    return mesgStop(home, 1L);
+    mesgErr("mesg: terminal messages cannot be disabled\n");
+    return mesgStop(1L);
   }
-  mesgErr(home, "mesg: invalid operand\n");
-  return mesgStop(home, 1L);
+  mesgErr("mesg: invalid operand\n");
+  return mesgStop(1L);
 }

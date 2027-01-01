@@ -45,10 +45,12 @@
    本文件公开的选项字面量："-b" "--bytes" "-s" "--spaces" "-w" "--width" "--help" "--version"。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.sys.oct;
-import obr.sys.print;
 import obr.text.text;
 
 /* 折行器状态。width 是已校验的宽度；超过 long 正上界的合法宽度记成 -1（视为极大）。
@@ -75,20 +77,8 @@ deRfun getU8(long addr): long {
 }
 
 /* 诊断写描述符 2。text 是 Unicode 标量串，按 UTF-8 分块编码后写出；标准输出只走 print。 */
-deRfun err(long home, string text): void {
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int n = total - at;
-    if (n > 1024) {
-      n = 1024;
-    }
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, text.sub(at, n));
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + n;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun tryText(): string {
@@ -206,29 +196,29 @@ deRfun reason(long status): string {
 }
 
 /* 文件名打开/读取/关闭错误：fold: 路径: 原因。 */
-deRfun fileError(long home, string path, long status): void {
-  err(home, "fold: " + quoteName(path) + ": " + reason(status) + "\n");
+deRfun fileError(string path, long status): void {
+  err("fold: " + quoteName(path) + ": " + reason(status) + "\n");
 }
 
 /* 输出失败统一诊断；返回 1，调用方据此立刻退出。 */
-deRfun writeError(long home): long {
-  err(home, "fold: write error\n");
+deRfun writeError(): long {
+  err("fold: write error\n");
   return 1L;
 }
 
 /* 写当前缓冲的前 count 个八位组。count<=0 不调用 print。返回 1 表示写失败，诊断已写。 */
-deRfun emit(long home, long buf, long count): long {
+deRfun emit(long buf, long count): long {
   if (count < 1L) {
     return 0L;
   }
-  if (obr::print::out(home, buf, count) != 0L) {
-    return writeError(home);
+  if (obr::stdout::out(buf, count) != 0L) {
+    return writeError();
   }
   return 0L;
 }
 
 /* 把容量扩到严格大于 need 个八位组，保留前 used 个；旧块释放。成功 1，内存不足 0。 */
-deRfun reserve(Fold* run, long home, long need): long {
+deRfun reserve(Fold* run, long need): long {
   if (run.cap > need) {
     return 1L;
   }
@@ -249,15 +239,15 @@ deRfun reserve(Fold* run, long home, long need): long {
   if (next <= need || next > MaxFoldBytes) {
     return 0L;
   }
-  long block = obr::proc::alloc(home, next * 8L);
-  if (block == 0L || block < home) {
+  long block = obr::mem::alloc(next);
+  if (block == 0L) {
     return 0L;
   }
-  if (run.len > 0L && run.buf != 0L && run.buf >= home) {
+  if (run.len > 0L && run.buf != 0L) {
     obr::oct::copy(run.buf, block, run.len);
   }
-  if (run.buf != 0L && run.buf >= home && run.cap > 0L) {
-    obr::proc::free(home, run.buf, run.cap * 8L);
+  if (run.buf != 0L && run.cap > 0L) {
+    obr::mem::free(run.buf, run.cap);
   }
   run.buf = block;
   run.cap = next;
@@ -306,7 +296,7 @@ deRfun findBlank(long buf, long count): long {
   long index = count;
   while (index > 0L) {
     index = index - 1L;
-    long b = getU8(buf + index * 8L);
+    long b = getU8(buf + index);
     if (b == 32L || b == 9L) {
       return index;
     }
@@ -319,7 +309,7 @@ deRfun measure(long buf, long count, long byByte): long {
   long column = 0L;
   long index = 0L;
   while (index < count) {
-    column = columnAfter(column, getU8(buf + index * 8L), byByte);
+    column = columnAfter(column, getU8(buf + index), byByte);
     index = index + 1L;
   }
   return column;
@@ -329,16 +319,16 @@ deRfun measure(long buf, long count, long byByte): long {
    新行首先把当前缓冲加换行写出；-s 找到空白时写出到空白为止并保留后缀；
    没有空白时把旧缓冲写出补换行后从列号 0 重新看当前字节；
    空缓冲里超宽的单个字节先收下，等下一个字节再决定折点。 */
-deRfun pushByte(long home, Fold* run, long b): long {
+deRfun pushByte(Fold* run, long b): long {
   long again = 1L;
   while (again == 1L) {
     again = 0L;
     if (b == 10L) {
-      if (reserve(run, home, run.len + 1L) == 0L) {
+      if (reserve(run, run.len + 1L) == 0L) {
         return 1L;
       }
       putHold(run, b);
-      if (emit(home, run.buf, run.len) != 0L) {
+      if (emit(run.buf, run.len) != 0L) {
         return 2L;
       }
       run.len = 0L;
@@ -353,33 +343,33 @@ deRfun pushByte(long home, Fold* run, long b): long {
       }
       if (blankAt >= 0L) {
         long head = blankAt + 1L;
-        if (emit(home, run.buf, head) != 0L) {
+        if (emit(run.buf, head) != 0L) {
           return 2L;
         }
-        if (obr::print::byte(home, 10L) != 0L) {
-          writeError(home);
+        if (obr::stdout::byte(10L) != 0L) {
+          writeError();
           return 2L;
         }
         long keep = run.len - head;
-        obr::oct::copy(run.buf + head * 8L, run.buf, keep);
+        obr::oct::copy(run.buf + head, run.buf, keep);
         run.len = keep;
         run.column = measure(run.buf, keep, run.byByte);
         again = 1L;
         continue;
       }
       if (run.len == 0L) {
-        if (reserve(run, home, run.len + 1L) == 0L) {
+        if (reserve(run, run.len + 1L) == 0L) {
           return 1L;
         }
         putHold(run, b);
         run.column = next;
         continue;
       }
-      if (reserve(run, home, run.len + 1L) == 0L) {
+      if (reserve(run, run.len + 1L) == 0L) {
         return 1L;
       }
       putHold(run, 10L);
-      if (emit(home, run.buf, run.len) != 0L) {
+      if (emit(run.buf, run.len) != 0L) {
         return 2L;
       }
       run.len = 0L;
@@ -387,7 +377,7 @@ deRfun pushByte(long home, Fold* run, long b): long {
       again = 1L;
       continue;
     }
-    if (reserve(run, home, run.len + 1L) == 0L) {
+    if (reserve(run, run.len + 1L) == 0L) {
       return 1L;
     }
     putHold(run, b);
@@ -397,9 +387,9 @@ deRfun pushByte(long home, Fold* run, long b): long {
 }
 
 /* 文件结束或读失败时把未决缓冲原样写出，不补换行。返回 1 写失败，否则 0。 */
-deRfun flushTail(long home, Fold* run): long {
+deRfun flushTail(Fold* run): long {
   if (run.len > 0L) {
-    if (emit(home, run.buf, run.len) != 0L) {
+    if (emit(run.buf, run.len) != 0L) {
       return 1L;
     }
   }
@@ -410,22 +400,17 @@ deRfun flushTail(long home, Fold* run): long {
 
 /* 读取一个已打开描述符。fd==0 用跨操作数共享的 stdinAt，文件从 0 起。
    返回 0 成功，1 读取/关闭失败（已报诊断），2 写失败（已报诊断），3 内存不足。 */
-deRfun pourFd(long home, Fold* run, long fd, string path): long {
+deRfun pourFd(Fold* run, long fd, string path): long {
   long offset = 0L;
   if (fd == 0L) {
     offset = run.stdinAt;
   }
   long failed = 0L;
   while (1L == 1L) {
-    long status = obr::proc::readInto(home, fd, offset, run.stage, run.chunk);
-    if (status != 0L) {
-      fileError(home, path, status);
-      failed = 1L;
-      break;
-    }
-    long got = obr::proc::slot(home, 320L);
+    long got = fd == 0L ? obr::stream::read(fd, run.stage, run.chunk)
+        : obr::stream::readInto(fd, offset, run.stage, run.chunk);
     if (got < 0L) {
-      fileError(home, path, got);
+      fileError(path, got);
       failed = 1L;
       break;
     }
@@ -437,7 +422,7 @@ deRfun pourFd(long home, Fold* run, long fd, string path): long {
     }
     long index = 0L;
     while (index < got) {
-      long pushed = pushByte(home, run, getU8(run.stage + index * 8L));
+      long pushed = pushByte(run, getU8(run.stage + index));
       if (pushed == 1L) {
         return 3L;
       }
@@ -452,16 +437,16 @@ deRfun pourFd(long home, Fold* run, long fd, string path): long {
     }
   }
   /* GNU 在读错误后仍先把最后一段未决缓冲写出，再返回失败。 */
-  if (flushTail(home, run) != 0L) {
+  if (flushTail(run) != 0L) {
     return 2L;
   }
   if (failed != 0L) {
     return 1L;
   }
   if (fd != 0L) {
-    long closed = obr::proc::close(home, fd);
+    long closed = obr::stream::close(fd);
     if (closed != 0L) {
-      fileError(home, path, closed);
+      fileError(path, closed);
       return 1L;
     }
   }
@@ -469,18 +454,14 @@ deRfun pourFd(long home, Fold* run, long fd, string path): long {
 }
 
 /* 打开一个文件再读。path 已是操作数，不是 "-"。返回值与 pourFd 相同。 */
-deRfun pourFile(long home, Fold* run, string path): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    fileError(home, path, 6L);
+deRfun pourFile(Fold* run, string path): long {
+  long opened = obr::stream::open(path, obr::stream::OpenRead);
+  if (opened < 0L) {
+    fileError(path, opened);
     return 1L;
   }
-  long opened = obr::proc::open(home, 0L);
-  if (opened != 0L) {
-    fileError(home, path, opened);
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  return pourFd(home, run, fd, path);
+  long fd = opened;
+  return pourFd(run, fd, path);
 }
 
 /* 长选项名匹配：bytes/spaces/width/help/version。空前缀会匹配全部，按 GNU 视为歧义。
@@ -616,31 +597,29 @@ deRfun takeWidth(string text, long* out): long {
   return 1L;
 }
 
-deRfun widthBad(long home, long kind, string text): int {
+deRfun widthBad(long kind, string text): int {
   string line = "fold: invalid number of columns: " + quoteAlways(text);
   if (kind == 2L) {
     line = line + ": Numerical result out of range";
   } else if (kind == 3L) {
     line = line + ": Value too large for defined data type";
   }
-  err(home, line + "\n");
-  obr::print::flush(home);
+  err(line + "\n");
+  obr::stdout::flush();
   obr::exit::once(1L);
   return 1;
 }
 
 /* 停止：先 flush 标准输出，flush 失败按 GNU close_stdout 写 fold: write error 并改成退出 1。 */
-deRfun stop(long home, long code): int {
-  if (obr::print::flush(home) != 0L) {
-    err(home, "fold: write error\n");
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L) {
+    err("fold: write error\n");
     code = 1L;
   }
-  obr::exit::once(code);
   return (int)code;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   Fold run;
   run.width = 80L;
   run.byByte = 0L;
@@ -650,7 +629,7 @@ deRfun main(array[string] args): int {
   run.cap = 0L;
   run.len = 0L;
   run.stage = 0L;
-  run.chunk = obr::proc::ioOctets();
+  run.chunk = obr::stream::chunkOctets();
   if (run.chunk < 1L) {
     run.chunk = 4096L;
   }
@@ -698,20 +677,20 @@ deRfun main(array[string] args): int {
         }
         long which = longMatch(name);
         if (which == -1L) {
-          err(home, "fold: ambiguous option -- " + name + "\n" + tryText());
-          return stop(home, 1L);
+          err("fold: ambiguous option -- " + name + "\n" + tryText());
+          return stop(1L);
         }
         if (which == 0L) {
-          err(home, "fold: unknown option -- " + rest + "\n" + tryText());
-          return stop(home, 1L);
+          err("fold: unknown option -- " + rest + "\n" + tryText());
+          return stop(1L);
         }
         long consumed = 0L;
         if (which == 3L) {
           string arg = value;
           if (hasEq == 0L) {
             if (index + 1L >= count) {
-              err(home, "fold: option requires an argument -- " + name + "\n" + tryText());
-              return stop(home, 1L);
+              err("fold: option requires an argument -- " + name + "\n" + tryText());
+              return stop(1L);
             }
             consumed = 1L;
             arg = args[(int)(index + 1L)];
@@ -719,34 +698,34 @@ deRfun main(array[string] args): int {
           long width = 0L;
           long kind = takeWidth(arg, &width);
           if (kind == 0L) {
-            return widthBad(home, 0L, arg);
+            return widthBad(0L, arg);
           }
           if (kind == 2L) {
-            return widthBad(home, 2L, arg);
+            return widthBad(2L, arg);
           }
           if (kind == 3L) {
-            return widthBad(home, 3L, arg);
+            return widthBad(3L, arg);
           }
           run.width = width;
         } else {
           if (hasEq == 1L) {
-            err(home, "fold: option doesn't take an argument -- " + name + "\n" + tryText());
-            return stop(home, 1L);
+            err("fold: option doesn't take an argument -- " + name + "\n" + tryText());
+            return stop(1L);
           }
           if (which == 1L) {
             run.byByte = 1L;
           } else if (which == 2L) {
             run.breakSpace = 1L;
           } else if (which == 4L) {
-            if (obr::print::text(home, usageText()) != 0L) {
-              return stop(home, 1L);
+            if (obr::stdout::text(usageText()) != 0L) {
+              return stop(1L);
             }
-            return stop(home, 0L);
+            return stop(0L);
           } else if (which == 5L) {
-            if (obr::print::text(home, versionText()) != 0L) {
-              return stop(home, 1L);
+            if (obr::stdout::text(versionText()) != 0L) {
+              return stop(1L);
             }
-            return stop(home, 0L);
+            return stop(0L);
           }
         }
         index = index + 1L + consumed;
@@ -767,8 +746,8 @@ deRfun main(array[string] args): int {
             arg = item.sub(cursor + 1, itemLen - cursor - 1);
           } else {
             if (index + 1L >= count) {
-              err(home, "fold: option requires an argument -- w\n" + tryText());
-              return stop(home, 1L);
+              err("fold: option requires an argument -- w\n" + tryText());
+              return stop(1L);
             }
             index = index + 1L;
             arg = args[(int)index];
@@ -776,13 +755,13 @@ deRfun main(array[string] args): int {
           long width = 0L;
           long kind = takeWidth(arg, &width);
           if (kind == 0L) {
-            return widthBad(home, 0L, arg);
+            return widthBad(0L, arg);
           }
           if (kind == 2L) {
-            return widthBad(home, 2L, arg);
+            return widthBad(2L, arg);
           }
           if (kind == 3L) {
-            return widthBad(home, 3L, arg);
+            return widthBad(3L, arg);
           }
           run.width = width;
           cursor = itemLen;
@@ -793,19 +772,19 @@ deRfun main(array[string] args): int {
           long width = 0L;
           long kind = takeWidth(arg, &width);
           if (kind == 0L) {
-            return widthBad(home, 0L, arg);
+            return widthBad(0L, arg);
           }
           if (kind == 2L) {
-            return widthBad(home, 2L, arg);
+            return widthBad(2L, arg);
           }
           if (kind == 3L) {
-            return widthBad(home, 3L, arg);
+            return widthBad(3L, arg);
           }
           run.width = width;
           cursor = itemLen;
         } else {
-          err(home, "fold: unknown option -- " + item.sub(cursor, 1) + "\n" + tryText());
-          return stop(home, 1L);
+          err("fold: unknown option -- " + item.sub(cursor, 1) + "\n" + tryText());
+          return stop(1L);
         }
       }
       index = index + 1L;
@@ -816,21 +795,21 @@ deRfun main(array[string] args): int {
     index = index + 1L;
   }
 
-  run.stage = obr::proc::alloc(home, run.chunk * 8L);
-  if (run.stage == 0L || run.stage < home) {
-    err(home, "fold: memory exhausted\n");
-    return stop(home, 1L);
+  run.stage = obr::mem::alloc(run.chunk);
+  if (run.stage == 0L) {
+    err("fold: memory exhausted\n");
+    return stop(1L);
   }
 
   long failed = 0L;
   if (nops == 0L) {
-    long status = pourFd(home, &run, 0L, "-");
+    long status = pourFd(&run, 0L, "-");
     if (status == 2L) {
-      return stop(home, 1L);
+      return stop(1L);
     }
     if (status == 3L) {
-      err(home, "fold: memory exhausted\n");
-      return stop(home, 1L);
+      err("fold: memory exhausted\n");
+      return stop(1L);
     }
     if (status != 0L) {
       failed = 1L;
@@ -843,28 +822,28 @@ deRfun main(array[string] args): int {
     run.column = 0L;
     long status = 0L;
     if (path == "-") {
-      status = pourFd(home, &run, 0L, "-");
+      status = pourFd(&run, 0L, "-");
     } else {
-      status = pourFile(home, &run, path);
+      status = pourFile(&run, path);
     }
     if (status == 2L) {
-      return stop(home, 1L);
+      return stop(1L);
     }
     if (status == 3L) {
-      err(home, "fold: memory exhausted\n");
-      return stop(home, 1L);
+      err("fold: memory exhausted\n");
+      return stop(1L);
     }
     if (status != 0L) {
       failed = 1L;
     }
     at = at + 1L;
   }
-  if (run.buf != 0L && run.buf >= home && run.cap > 0L) {
-    obr::proc::free(home, run.buf, run.cap * 8L);
+  if (run.buf != 0L && run.cap > 0L) {
+    obr::mem::free(run.buf, run.cap);
   }
-  obr::proc::free(home, run.stage, run.chunk * 8L);
+  obr::mem::free(run.stage, run.chunk);
   if (failed != 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

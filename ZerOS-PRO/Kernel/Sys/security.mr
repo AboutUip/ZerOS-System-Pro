@@ -3,8 +3,8 @@
    Explicit relabeling requires CAP_FS_ETC (bit 35). */
 const long SecurityCap = 35L;
 
-deRfun securityValidRaw(long bits, long len): long;
+deRfun securityValidRaw(long address, long len): long;
 deRfun securityValid(string ctx): long;
-deRfun securityPermitRaw(long bits, long len, long uid, long gid, long caps, long want): long;
+deRfun securityPermitRaw(long address, long len, long uid, long gid, long caps, long want): long;
 deRfun securityPermitText(string ctx, long uid, long gid, long caps, long want): long;
 deRfun securityPathContext(string path): string;

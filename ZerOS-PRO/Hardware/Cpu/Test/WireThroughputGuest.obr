@@ -1,0 +1,18 @@
+import obr.zcp3;
+
+deRfun main(): int {
+  array[long, 12] sq;
+  array[long, 8] cq;
+  array[long, 4] inputs;
+  array[long, 4] outputs;
+  long a = 0L; long b = 0L; long x = 0L; long y = 0L;
+  inputs[0] = (long)&a; inputs[1] = 8L; inputs[2] = (long)&b; inputs[3] = 8L;
+  outputs[0] = (long)&x; outputs[1] = 8L; outputs[2] = (long)&y; outputs[3] = 8L;
+  sq[0] = 19L; sq[1] = 2L; sq[2] = 7L; sq[4] = 301L;
+  sq[6] = (long)&inputs[0]; sq[7] = 2L; sq[8] = (long)&outputs[0]; sq[9] = 2L; sq[11] = (long)&cq[0];
+  for (long tag = 1L; tag <= 1500L; tag++) {
+    sq[3] = tag; a = tag * 3L; b = tag + 5L;
+    if (obr::zcp3::svc((long)&sq[0]) != 0L || cq[3] != tag || cq[5] != 16L || x != a + b || y != a - b) { return 1; }
+  }
+  return 0;
+}

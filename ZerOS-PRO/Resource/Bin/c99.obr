@@ -9,31 +9,26 @@
    库做不到、这里不假装的：obr.fs 能看目录和源文件在不在，obr.text 能切开 -D 的名字，
    但没有预处理器、编译器、汇编器和链接器。-E -c -g -O -s -D -U -I -L -l -o
    只检查形状，不生成目标文件，不改写 outfile，不定义宏。
-   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+   标准输出用 obr.sys.stdout 的 text。退出只用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  obr::print::flush(obr::proc::home());
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
 deRfun usage(): void {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: c99 [-c] [-E] [-g] [-O] [-s] [-D name] [-U name] [-I dir] [-L dir] [-l library] [-o outfile] [-h] [--help] [--] operand...\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: c99 [-c] [-E] [-g] [-O] [-s] [-D name] [-U name] [-I dir] [-L dir] [-l library] [-o outfile] [-h] [--help] [--] operand...\n");
+  obr::stdout::flush();
 }
 
 deRfun isFlag(string item): long {

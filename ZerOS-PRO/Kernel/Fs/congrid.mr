@@ -1,2 +1,2 @@
-/* 控制台格子服务的用户窗口边界。只在已按 pid 选择终端后调用。 */
-deRfun conGridService(long service, long home, long pid): long;
+/* Grid cells supplied in a protected display batch. */
+deRfun conGridCellWidth(long scalar, long attr, boolean continuation): long;

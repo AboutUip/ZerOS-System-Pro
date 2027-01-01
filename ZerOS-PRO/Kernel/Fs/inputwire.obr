@@ -27,10 +27,10 @@ deRfun inputWireInitRing(long base, long magic, long events, long param): void {
 
 deRfun inputWireInit(): void {
   /* 控制台动态区起点发布给宿主缓存；槽表指针和容量由控制台在首个槽分配时填写。 */
-  memory::store64(MachineConsoleArenaOriginBits, MachineSupervisorOriginBits + 13376L);
-  memory::store64(0L, MachineSupervisorOriginBits + 13440L);
-  memory::store64(0L, MachineSupervisorOriginBits + 13504L);
-  inputWireInitRing(InputKbdBaseBits, InputMagicKbd, InputKbdSlots, InputKbdTextBytes);
-  inputWireInitRing(InputPointerBaseBits, InputMagicPointer, InputPointerSlots, InputPointerPointers);
+  memory::store64(MachineConsoleArenaOriginBytes, MachineSupervisorOriginBytes + 1672L);
+  memory::store64(0L, MachineSupervisorOriginBytes + 1680L);
+  memory::store64(0L, MachineSupervisorOriginBytes + 1688L);
+  inputWireInitRing(InputKbdBaseBytes, InputMagicKbd, InputKbdSlots, InputKbdTextBytes);
+  inputWireInitRing(InputPointerBaseBytes, InputMagicPointer, InputPointerSlots, InputPointerPointers);
   memory::fence();
 }

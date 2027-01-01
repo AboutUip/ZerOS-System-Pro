@@ -2,13 +2,13 @@
    uucp [-c] [-C] [-d] [-f] [-g grade] [-j] [-m] [-n user] [-r]
         [-s file] [-S file] [-u] [-x debug] [-h] [--] source... destination
    把文件排进 /var/spool/uucp。本机没有 uucico。队列是作业记录加内容副本，
-   由 uustat -X 落地。system!path 忽略 system，只按 ! 后面的路径拷贝。
+   由 uustat -X 落地。支持本地路径和 !path；拒绝远程 system!path。
    一项一个参数。带值的旗标，值是下一项。不认 -gN，不认 --name=value。
    下标 0 是程序名。单独一项 -- 之后都是操作数。旗标和操作数可以交错，直到 --。
    -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
    不认识的旗标写 uucp: invalid option，然后 obr::exit::once(1)。
    缺 destination 写 uucp: missing operand。打不开 source 写 uucp: 路径: cannot access。
-   成功时标准输出用 obr.sys.print 的 text 写 job N。
+   成功时标准输出用 obr.sys.stdout 的 text 写 job N。
    -C 是缺省，把八位组抄进 data.N。-c 只登记路径，不抄副本。
    -d 记下要建目录。落地时只 obr.proc.proc 的 mkdir 建父目录这一层。
    -f 不建。obr.fs.layer::make 的函数体用 string.sub，当前 obrc 报
@@ -19,68 +19,51 @@
    -x 大于 0 时向标准错误写一行 debug。
    当前 obrc 读 obr.env.args 的清单时拒绝 ../text/num.obr，所以不 import 该模块。
    数字用 obr.text.num。目录用 obr.fs.layer。作业正文用 obr.fs.file。
-   库做不到：没有 uucico，没有网络，-m 不能发信。system 名不路由。
+   没有 uucico，没有网络，-m 不能发信。
    obr.fs.file::copy 会按 UTF-8 重写，二进制副本改走 obr.proc.proc 的读和写。
    obr.fs.piece 在这台 obrc 上是「无法编码 move」，父路径在这里用字符串切开。 */
 #DYN
-import obr.sys.print;
-import obr.sys.oct;
+import obr.sys.stderr;
+import obr.mem.heap;
+import obr.fs.file;
+import obr.fs.stream;
+import obr.abi.core;
+import obr.sys.stdout;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.num;
 import obr.text.text;
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    obr::oct::put(obr::proc::bytes(home), index, text[index]);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun writeErrPath(long home, string path): void {
-  long n = obr::text::span(path);
-  if (n < 0L || n > obr::proc::ioOctets()) {
-    writeErr(home, "???");
-    return;
-  }
-  if (obr::text::encode(obr::proc::bytes(home), n, path) != n) {
-    writeErr(home, "???");
-    return;
-  }
-  if (n > 0L) {
-    obr::proc::write(home, 2L, 0L, n);
-  }
+deRfun writeErrPath(string path): void {
+  obr::stderr::write(path);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: uucp [-cCdfjmruh] [-g grade] [-n user] [-s file] [-S file] [-x debug] [--] source... destination\n");
-  obr::print::text(home, "  -c          do not copy into the spool\n");
-  obr::print::text(home, "  -C          copy into the spool\n");
-  obr::print::text(home, "  -d          create missing directories when the job is delivered\n");
-  obr::print::text(home, "  -f          do not create directories\n");
-  obr::print::text(home, "  -g grade    one-character grade\n");
-  obr::print::text(home, "  -j          print the job id\n");
-  obr::print::text(home, "  -m          record a mail request\n");
-  obr::print::text(home, "  -n user     record a notify name\n");
-  obr::print::text(home, "  -r          do not start a transfer daemon\n");
-  obr::print::text(home, "  -s file     append queue status to file\n");
-  obr::print::text(home, "  -S file     append queue status to file\n");
-  obr::print::text(home, "  -u          record a user notification\n");
-  obr::print::text(home, "  -x debug    non-negative debug level\n");
-  obr::print::text(home, "  -h, --help  print this help and exit\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: uucp [-cCdfjmruh] [-g grade] [-n user] [-s file] [-S file] [-x debug] [--] source... destination\n");
+  obr::stdout::text("  -c          do not copy into the spool\n");
+  obr::stdout::text("  -C          copy into the spool\n");
+  obr::stdout::text("  -d          create missing directories when the job is delivered\n");
+  obr::stdout::text("  -f          do not create directories\n");
+  obr::stdout::text("  -g grade    one-character grade\n");
+  obr::stdout::text("  -j          print the job id\n");
+  obr::stdout::text("  -m          record a mail request\n");
+  obr::stdout::text("  -n user     record a notify name\n");
+  obr::stdout::text("  -r          do not start a transfer daemon\n");
+  obr::stdout::text("  -s file     append queue status to file\n");
+  obr::stdout::text("  -S file     append queue status to file\n");
+  obr::stdout::text("  -u          record a user notification\n");
+  obr::stdout::text("  -x debug    non-negative debug level\n");
+  obr::stdout::text("  -h, --help  print this help and exit\n");
+  return stop(0L);
 }
 
 deRfun digits(long value): string {
@@ -165,8 +148,9 @@ deRfun localPath(string path): string {
   int n = length(path);
   int index = 0;
   while (index < n) {
+    if (path[index] == '/') { return path; }
     if (path[index] == '!') {
-      return restOf(path, index + 1);
+      return index == 0 ? restOf(path, 1) : "";
     }
     index = index + 1;
   }
@@ -185,202 +169,68 @@ deRfun parentPath(string path): string {
   return "";
 }
 
-deRfun makeOne(long home, string path): void {
-  if (obr::text::put(obr::proc::path(home), path) == 0L) {
-    obr::proc::mkdir(home);
+deRfun makeOne(string path): void {
+  obr::abi::makeDirectory(path, 0L, 0L);
+}
+
+deRfun writeTextFile(string path, string body, long mode): long {
+  long fd = obr::stream::open(path, mode);
+  if (fd < 0L) { return fd; }
+  long wrote = obr::stream::writeText(fd, body);
+  long closed = obr::stream::close(fd);
+  return wrote < 0L ? wrote : closed;
+}
+
+deRfun appendTextFile(string path, string body): int {
+  long fd = obr::stream::open(path, obr::stream::OpenAppend);
+  if (fd < 0L) { return 1; }
+  long wrote = obr::stream::writeText(fd, body);
+  long closed = obr::stream::close(fd);
+  return wrote < 0L || closed != 0L ? 1 : 0;
+}
+
+deRfun readTextFile(string path, string* out): long {
+  try {
+    *out = obr::file::read(path)?;
+    return 0;
+  } catch (fail bad) {
+    return bad.code;
   }
 }
 
-deRfun writeTextFile(long home, string path, string body): int {
-  long n = obr::text::span(body);
-  if (n < 0L || n > obr::proc::ioOctets()) {
-    return 1;
-  }
-  long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
+deRfun copyError(string path, string action, long status): void {
+  writeErr("uucp: ");
+  writeErrPath(path);
+  writeErr(": " + action + " (" + obr::num::text(status) + ")\n");
+}
+
+deRfun rawCopy(string from, string to): int {
+  long input = obr::stream::open(from, obr::stream::OpenRead);
+  if (input < 0L) { copyError(from, "cannot access source", input); return 1; }
+  defer obr::stream::close(input);
+  long count = 4096L;
+  long buf = obr::mem::alloc(count);
   if (buf == 0L) {
+    writeErr("uucp: out of memory\n");
     return 1;
   }
-  if (n > 0L && obr::text::encode(buf, n, body) != n) {
-    return 1;
+  defer obr::mem::free(buf, count);
+  long output = obr::stream::open(to, 14L); // Write, create, exclusive.
+  if (output < 0L) { copyError(to, "cannot open spool data", output); return 1; }
+  long status = 0L;
+  while (true) {
+    long got = obr::stream::read(input, buf, count);
+    if (got == 0L) { break; }
+    if (got < 0L) { copyError(from, "read error", got); status = got; break; }
+    long wrote = obr::stream::writeAll(output, buf, got);
+    if (wrote != got) { copyError(to, "write error", wrote); status = -5L; break; }
   }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1;
-  }
-  if (obr::proc::open(home, 1L) != 0L) {
-    return 1;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long off = 0L;
-  int bad = 0;
-  while (off < n && bad == 0) {
-    long chunk = n - off;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    if (obr::proc::writeFrom(home, fd, off, buf + off * 8L, chunk) != 0L) {
-      bad = 1;
-    } else {
-      long wrote = obr::proc::slot(home, 320L);
-      if (wrote < 1L || wrote > chunk) {
-        bad = 1;
-      } else {
-        off = off + wrote;
-      }
-    }
-  }
-  obr::proc::close(home, fd);
-  return bad;
-}
-
-deRfun appendTextFile(long home, string path, string body): int {
-  long n = obr::text::span(body);
-  if (n < 0L || n > obr::proc::ioOctets()) {
-    return 1;
-  }
-  long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
-  if (buf == 0L) {
-    return 1;
-  }
-  if (n > 0L && obr::text::encode(buf, n, body) != n) {
-    return 1;
-  }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1;
-  }
-  if (obr::proc::open(home, 3L) != 0L) {
-    return 1;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long off = 0L;
-  int bad = 0;
-  while (off < n && bad == 0) {
-    long chunk = n - off;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    if (obr::proc::writeFrom(home, fd, 0L, buf + off * 8L, chunk) != 0L) {
-      bad = 1;
-    } else {
-      long wrote = obr::proc::slot(home, 320L);
-      if (wrote < 1L || wrote > chunk) {
-        bad = 1;
-      } else {
-        off = off + wrote;
-      }
-    }
-  }
-  obr::proc::close(home, fd);
-  return bad;
-}
-
-deRfun readTextFile(long home, string path, string* out): int {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1;
-  }
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 1;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long buf = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
-  if (buf == 0L) {
-    obr::proc::close(home, fd);
-    return 1;
-  }
-  long total = 0L;
-  int bad = 0;
-  while (total < obr::proc::ioOctets() && bad == 0) {
-    long ask = obr::proc::ioOctets() - total;
-    if (obr::proc::read(home, fd, total, ask) != 0L) {
-      bad = 1;
-    } else {
-      long got = obr::proc::slot(home, 320L);
-      if (got <= 0L) {
-        break;
-      }
-      if (got > ask) {
-        got = ask;
-      }
-      obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
-      total = total + got;
-      if (got < ask) {
-        break;
-      }
-    }
-  }
-  obr::proc::close(home, fd);
-  if (bad != 0) {
-    return 1;
-  }
-  long ok = 0L;
-  *out = obr::text::decode(buf, total, &ok);
-  if (ok != 1L) {
-    return 1;
-  }
-  return 0;
-}
-
-deRfun rawCopy(long home, string from, string to): int {
-  if (obr::text::put(obr::proc::path(home), from) != 0L) {
-    return 1;
-  }
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 1;
-  }
-  long inFd = obr::proc::slot(home, 192L);
-  if (obr::text::put(obr::proc::path(home), to) != 0L) {
-    obr::proc::close(home, inFd);
-    return 1;
-  }
-  if (obr::proc::open(home, 1L) != 0L) {
-    obr::proc::close(home, inFd);
-    return 1;
-  }
-  long outFd = obr::proc::slot(home, 192L);
-  long inOff = 0L;
-  long outOff = 0L;
-  int bad = 0;
-  while (bad == 0) {
-    if (obr::proc::read(home, inFd, inOff, obr::proc::ioOctets()) != 0L) {
-      bad = 1;
-    } else {
-      long got = obr::proc::slot(home, 320L);
-      if (got <= 0L) {
-        break;
-      }
-      if (got > obr::proc::ioOctets()) {
-        got = obr::proc::ioOctets();
-      }
-      long done = 0L;
-      while (done < got && bad == 0) {
-        long chunk = got - done;
-        if (chunk > obr::proc::ioOctets()) {
-          chunk = obr::proc::ioOctets();
-        }
-        if (obr::proc::writeFrom(home, outFd, outOff, obr::proc::bytes(home) + done * 8L, chunk) != 0L) {
-          bad = 1;
-        } else {
-          long wrote = obr::proc::slot(home, 320L);
-          if (wrote < 1L || wrote > chunk) {
-            bad = 1;
-          } else {
-            done = done + wrote;
-            outOff = outOff + wrote;
-          }
-        }
-      }
-      inOff = inOff + got;
-      if (bad == 0 && got < obr::proc::ioOctets()) {
-        break;
-      }
-    }
-  }
-  obr::proc::close(home, inFd);
-  obr::proc::close(home, outFd);
-  return bad;
+  long closed = obr::stream::close(output);
+  if (closed != 0L) { copyError(to, "close error", closed); }
+  return status == 0L && closed == 0L ? 0 : 1;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -400,7 +250,7 @@ deRfun main(array[string] args): int {
     if (ended == 0 && item == "--") {
       ended = 1;
     } else if (ended == 0 && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0 && item == "-c") {
       copyOff = 1;
     } else if (ended == 0 && item == "-C") {
@@ -420,14 +270,14 @@ deRfun main(array[string] args): int {
     } else if (ended == 0 && (item == "-g" || item == "-n" || item == "-s" || item == "-S" || item == "-x")) {
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "uucp: option requires an argument\n");
-        return stop(home, 1L);
+        writeErr("uucp: option requires an argument\n");
+        return stop(1L);
       }
       string value = args[index];
       if (item == "-g") {
         if (length(value) < 1) {
-          writeErr(home, "uucp: invalid option\n");
-          return stop(home, 1L);
+          writeErr("uucp: invalid option\n");
+          return stop(1L);
         }
         grade = restOf(value, 0);
         if (length(value) > 0) {
@@ -441,17 +291,17 @@ deRfun main(array[string] args): int {
         status = value;
       } else {
         if (parseCount(value, &debug) == 0) {
-          writeErr(home, "uucp: invalid number\n");
-          return stop(home, 1L);
+          writeErr("uucp: invalid number\n");
+          return stop(1L);
         }
       }
     } else if (ended == 0 && length(item) >= 1 && item[0] == '-' && item != "-") {
-      writeErr(home, "uucp: invalid option\n");
-      return stop(home, 1L);
+      writeErr("uucp: invalid option\n");
+      return stop(1L);
     } else {
       if (nsrc >= 64) {
-        writeErr(home, "uucp: too many operands\n");
-        return stop(home, 1L);
+        writeErr("uucp: too many operands\n");
+        return stop(1L);
       }
       src[nsrc] = item;
       nsrc = nsrc + 1;
@@ -459,39 +309,52 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (nsrc < 2) {
-    writeErr(home, "uucp: missing operand\n");
-    return stop(home, 1L);
+    writeErr("uucp: missing operand\n");
+    return stop(1L);
   }
   string dest = localPath(src[nsrc - 1]);
   nsrc = nsrc - 1;
-  if (debug > 0L) {
-    writeErr(home, "uucp: debug ");
-    writeErr(home, digits(debug));
-    writeErr(home, "\n");
+  if (dest == "") {
+    writeErr("uucp: destination must be a local path\n");
+    return stop(1L);
   }
-  makeOne(home, "/var");
-  makeOne(home, "/var/spool");
-  makeOne(home, "/var/spool/uucp");
+  for (int i = 0; i < nsrc; i++) {
+    src[i] = localPath(src[i]);
+    if (src[i] == "") {
+      writeErr("uucp: source must be a local path\n");
+      return stop(1L);
+    }
+  }
+  if (debug > 0L) {
+    writeErr("uucp: debug ");
+    writeErr(digits(debug));
+    writeErr("\n");
+  }
+  makeOne("/var");
+  makeOne("/var/spool");
+  makeOne("/var/spool/uucp");
   long job = 1L;
   string raw = "";
-  if (readTextFile(home, "/var/spool/uucp/.next", &raw) == 0) {
-    long parsed = 0L;
-    if (parseCount(raw, &parsed) == 1 && parsed >= 1L) {
-      job = parsed;
+  string counter = "/var/spool/uucp/.next";
+  long read = readTextFile(counter, &raw);
+  if (read == 0L) {
+    if (parseCount(raw, &job) == 0 || job < 1L || job > 9223372036854775807L - (long)nsrc) {
+      writeErr("uucp: invalid next job id\n");
+      return stop(1L);
     }
+  } else if (read != (long)obr::file::Status::Missing) {
+    copyError(counter, "cannot read next job id", read);
+    return stop(1L);
   }
   int failed = 0;
   int s = 0;
   while (s < nsrc) {
-    string source = localPath(src[s]);
+    string source = src[s];
     string id = digits(job);
     string dataPath = join2("/var/spool/uucp/data.", id);
     string jobPath = join2("/var/spool/uucp/job.", id);
     if (copyOff == 0) {
-      if (rawCopy(home, source, dataPath) != 0) {
-        writeErr(home, "uucp: ");
-        writeErrPath(home, source);
-        writeErr(home, ": cannot access\n");
+      if (rawCopy(source, dataPath) != 0) {
         failed = 1;
         s = s + 1;
         job = job + 1L;
@@ -536,36 +399,34 @@ deRfun main(array[string] args): int {
       body = join2(body, "\n");
     }
     body = join2(body, "\n");
-    int wrote = 1;
-    if (writeTextFile(home, jobPath, body) != 0) {
-      wrote = 0;
-    }
-    if (wrote == 0) {
-      writeErr(home, "uucp: cannot queue job\n");
+    long wrote = writeTextFile(jobPath, body, 14L); // Preserve any job at this id.
+    if (wrote != 0L) {
+      copyError(jobPath, "cannot queue job", wrote);
       failed = 1;
       s = s + 1;
       job = job + 1L;
       continue;
     }
     if (status != "") {
-      if (appendTextFile(home, status, join2(join2("queued ", id), "\n")) != 0) {
-        writeErr(home, "uucp: cannot write status\n");
+      if (appendTextFile(status, join2(join2("queued ", id), "\n")) != 0) {
+        writeErr("uucp: cannot write status\n");
         failed = 1;
       }
     }
-    if (obr::print::text(home, join2(join2("job ", id), "\n")) != 0L) {
-      writeErr(home, "uucp: write error\n");
-      return stop(home, 1L);
+    if (obr::stdout::text(join2(join2("job ", id), "\n")) != 0L) {
+      writeErr("uucp: write error\n");
+      return stop(1L);
     }
     job = job + 1L;
     s = s + 1;
   }
-  if (writeTextFile(home, "/var/spool/uucp/.next", digits(job)) != 0) {
-    writeErr(home, "uucp: cannot queue job\n");
-    return stop(home, 1L);
+  long saved = writeTextFile(counter, digits(job), obr::stream::OpenWrite);
+  if (saved != 0L) {
+    copyError(counter, "cannot save next job id", saved);
+    return stop(1L);
   }
   if (failed != 0) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

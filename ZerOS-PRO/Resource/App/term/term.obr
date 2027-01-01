@@ -1,0 +1,1500 @@
+#VERSION 2
+#DYN
+import termwire;
+import termclip;
+import termime;
+import termgrid;
+import obr.abi.core;
+import obr.sys.status;
+import obr.input;
+import obr.input.layout;
+import obr.ime;
+import obr.keymap;
+import obr.term.key;
+import obr.text.text;
+import obr.text.num;
+import memory;
+
+const long QueueBytes = 524288L;
+const long DisplayBytes = 65536L;
+const long BulkReserve = 400000L;
+const long BindingWait = 350000000L;
+const long PasteWait = 8000000000L;
+const long ClipboardWait = 20000000000L;
+const long ImeWriteBudget = 16000000L;
+const long KeyWriteBudget = 1000000L;
+const long SecretInput = 2L;
+const long SecretPaste = 3L;
+const long SecretPasteLimit = 4096L;
+const long SecretPasteHintTime = 2000000000L;
+
+struct TermSession {
+  TermGrid grid;
+  TermClipboard clip;
+  TermIme ime;
+  long input; long display; long master;
+  long session; long scope; long job; boolean visible;
+  long* inputState;
+  long cols; long rows; long cellW; long cellH;
+  long epoch; long displayFocus; long inputEpoch; boolean focused;
+  long pointer; boolean dragging;
+  long imeMode; boolean imeAcquire; boolean inputPending;
+  boolean textPaste; boolean secretUnbracketed; long secretGroup; long secretUid; long secretUntil;
+  long inputKind; long* inputEvent;
+  string imeLine;
+  long controlError;
+  long* primaryKeys; long* alternateKeys; long activeScreen;
+  long* layout; long layoutSource; long layoutSeat; long layoutLocks;
+  long* bindings; long* keyState;
+  byte* queue; long first; long last;
+  long pasteStart; long pasteEnd; long pasteGroup; long pasteFocus; long pasteScope; long pasteJob;
+  boolean imeWrite;
+  boolean displayReady; boolean resizePending;
+  string notice; long noticeUntil;
+  long cursorDeadline; long cursorChange; boolean cursorWake;
+}
+
+private deRfun termKeys(TermSession* s): long* {
+  return s.activeScreen == 0L ? s.primaryKeys : s.alternateKeys;
+}
+
+private deRfun termCompact(TermSession* s): void {
+  if (s.first == 0L || (s.first < 32768L && s.first != s.last)) return;
+  long kept = s.last - s.first;
+  memory::moveBytes((long)s.queue, (long)s.queue + s.first, kept);
+  memory::repeat((long)s.queue + kept, 0L, s.first);
+  if (s.pasteEnd != 0L) {
+    s.pasteStart -= s.first;
+    s.pasteEnd -= s.first;
+  }
+  s.last -= s.first;
+  s.first = 0L;
+}
+
+private deRfun termCurrent(long save): TermSession* {
+  static long current = 0L;
+  if (save >= 0L) current = save;
+  return (TermSession*)current;
+}
+
+private deRfun termOscMatches(byte* frame, long end, long start, string text): boolean {
+  if (end - start != (long)length(text)) return false;
+  for (long i = start; i < end; i += 1L) {
+    if ((long)frame[i] != (long)text[i - start]) return false;
+  }
+  return true;
+}
+
+private deRfun termInputMode(TermSession* s, byte* frame, long bytes): void {
+  long end = bytes;
+  if ((long)frame[end - 1L] == 7L) end -= 1L;
+  else if ((long)frame[end - 1L] == 92L && (long)frame[end - 2L] == 27L) end -= 2L;
+  else return;
+  long mode = -1L;
+  if (termOscMatches(frame, end, 2L, "1337;TextInput=off")) mode = 0L;
+  else if (termOscMatches(frame, end, 2L, "1337;TextInput=text")) mode = 1L;
+  else if (termOscMatches(frame, end, 2L, "1337;TextInput=text-paste")) {
+    if (s.imeMode == 1L && !s.textPaste) {
+      s.ime.shiftTap = 0L;
+      obr::keymap::cancel(s.keyState);
+      s.textPaste = true;
+    }
+    return;
+  } else if (termOscMatches(frame, end, 2L, "1337;TextInput=secret")) mode = SecretInput;
+  else if (termOscMatches(frame, end, 2L, "1337;TextInput=secret-paste")) {
+    // An explicit opt-in must follow the sensitive-input boundary and ?2004l.
+    if (s.imeMode != SecretInput || !s.secretUnbracketed || !s.visible || !s.focused || !s.displayReady) return;
+    s.secretUnbracketed = false;
+    array[long, 4] info;
+    if (termPtyInfo(s.master, &info[0]) != 0L || info[2] != 0L || info[3] <= 0L) return;
+    long uid = termForegroundUid(s.master);
+    if (uid < 0L) return;
+    s.secretGroup = info[3]; s.secretUid = uid;
+    mode = SecretPaste;
+  }
+  if (mode < 0L) return;
+  if (s.textPaste) s.ime.shiftTap = 0L;
+  s.textPaste = false;
+  if (mode == s.imeMode && mode < SecretInput) return;
+  if (mode >= SecretInput || s.imeMode >= SecretInput) {
+    termClipCancel(&s.clip);
+    termDiscardAsync(s);
+    s.secretUnbracketed = false;
+    termNotice(s, "", 0L);
+  }
+  if (s.ime.loadNext != 0L || s.ime.manageOp >= 19L) termImeCloseManagement(&s.ime);
+  s.imeMode = mode;
+  termResetIme(s);
+  if (mode == 1L) s.imeAcquire = true;
+  obr::keymap::cancel(s.keyState);
+  if (mode < SecretInput) return;
+  // Keep the already authorized, context-free startup probe. A partly sent
+  // Focus on the data pair must not finish publishing in a hidden context.
+  if (s.ime.client.pending == 1L && s.ime.client.sent < obr::ime::HeaderBytes) termImeDropClient(&s.ime);
+  termImeCloseManagement(&s.ime);
+  gridSelect(&s.grid, 0L, 0L, 0L);
+  s.dragging = false;
+}
+
+private deRfun termControl(long address, long bytes): long {
+  TermSession* s = termCurrent(-1L);
+  byte* frame = (byte*)address;
+  s.activeScreen = gridAlternate(&s.grid);
+  if (bytes >= 3L && (long)frame[0] == 27L && (long)frame[1] == 93L) {
+    termInputMode(s, frame, bytes);
+    return 0L;
+  }
+  if (bytes > 3L && (long)frame[2] == 63L && ((long)frame[bytes - 1L] == 104L || (long)frame[bytes - 1L] == 108L)) {
+    long mode = 0L;
+    for (long i = 3L; i < bytes; i += 1L) {
+      long c = (long)frame[i];
+      if (c >= 48L && c <= 57L && mode < 100000L) mode = mode * 10L + c - 48L;
+      else {
+        if (mode == 2004L && (c == 59L || i == bytes - 1L)) {
+          boolean enabled = (long)frame[bytes - 1L] == 104L;
+          if (enabled && s.imeMode == SecretPaste) {
+            termRevokeSecretPaste(s);
+            termNotice(s, "", 0L);
+          }
+          s.secretUnbracketed = !enabled && s.imeMode == SecretInput;
+          return obr::term::key::setPaste(termKeys(s), enabled ? 1L : 0L);
+        }
+        mode = 0L;
+      }
+    }
+    return 0L;
+  }
+  if (bytes < 3L || (long)frame[bytes - 1L] != 117L) return 0L;
+  long n = obr::term::key::control(termKeys(s), frame, bytes, s.queue + s.last, QueueBytes - s.last);
+  if (n > 0L && s.visible) s.last += n;
+  if (n == -2L) s.controlError = -90L;
+  // Invalid or unrecognized application CSI is ignored just as unsupported VT.
+  return 0L;
+}
+
+private deRfun termBind(long* table, byte* value, long bytes, long action): long {
+  array[long, 8] chords;
+  long n = obr::keymap::parse(value, bytes, &chords[0]);
+  if (n < 0L) return n;
+  return obr::keymap::bind(table, 0L, &chords[0], n, action);
+}
+
+private deRfun termDefault(long* table, string value, long action): long {
+  array[long, 4] scratch;
+  long n = obr::text::encode((long)&scratch[0], 32L, value);
+  return n < 0L ? n : termBind(table, (byte*)&scratch[0], n, action);
+}
+
+private deRfun termBindingFile(long* table, byte* data, long bytes): long {
+  long start = 0L;
+  while (start < bytes) {
+    long end = start;
+    while (end < bytes && (long)data[end] != 10L) end += 1L;
+    long next = end + 1L;
+    if (end > start && (long)data[end - 1L] == 13L) end -= 1L;
+    if (end > start && (long)data[start] != 35L) {
+      if (end - start < 3L || (long)data[start + 1L] != 61L) return -22L;
+      long action = (long)data[start] - 48L;
+      if (action < 1L || action > 9L) return -22L;
+      long status = termBind(table, data + start + 2L, end - start - 2L, action);
+      if (status != 0L) return status;
+    }
+    start = next;
+  }
+  return 0L;
+}
+
+private deRfun termLoadBindings(long* table): long {
+  long fd = obr::abi::open("/etc/term.bindings", 1L);
+  if (fd == -2L) {
+    if (termDefault(table, "Ctrl+Shift+c", 1L) != 0L || termDefault(table, "Ctrl+Shift+v", 2L) != 0L
+        || termDefault(table, "Ctrl+Shift+c@repeat", 8L) != 0L || termDefault(table, "Ctrl+Shift+c@release", 8L) != 0L
+        || termDefault(table, "Ctrl+Shift+v@repeat", 8L) != 0L || termDefault(table, "Ctrl+Shift+v@release", 8L) != 0L
+        || termDefault(table, "Alt+Enter", 3L) != 0L || termDefault(table, "Alt+Esc", 4L) != 0L
+        || termDefault(table, "Shift+PageUp", 5L) != 0L || termDefault(table, "Shift+PageDown", 6L) != 0L
+        || termDefault(table, "Shift+End", 7L) != 0L || termDefault(table, "Ctrl+Alt+PageDown", 9L) != 0L) return -22L;
+    return 0L;
+  }
+  if (fd < 0L) return fd;
+  array[long, 513] data;
+  long n = 0L;
+  while (n <= 4096L) {
+    long got = obr::abi::read(fd, (long)&data[0] + n, 4097L - n);
+    if (got <= 0L) {
+      obr::abi::close(fd);
+      return got < 0L ? got : termBindingFile(table, (byte*)&data[0], n);
+    }
+    n += got;
+  }
+  obr::abi::close(fd);
+  return -90L;
+}
+
+private deRfun termCursorSetting(TermGrid* grid, byte* line, long bytes): void {
+  long first = 0L;
+  while (first < bytes && (line[first] == (byte)32L || line[first] == (byte)9L)) first += 1L;
+  const string name = "TERM_CURSOR_BLINK=";
+  long value = first + (long)length(name);
+  if (value >= bytes || !termOscMatches(line, value, first, name)) return;
+  while (value < bytes && (line[value] == (byte)32L || line[value] == (byte)9L)) value += 1L;
+  while (bytes > value && (line[bytes - 1L] == (byte)32L || line[bytes - 1L] == (byte)9L || line[bytes - 1L] == (byte)13L)) bytes -= 1L;
+  if (termOscMatches(line, bytes, value, "on")) grid.blinkMillis = 500L;
+  else if (termOscMatches(line, bytes, value, "off") || termOscMatches(line, bytes, value, "no")
+      || termOscMatches(line, bytes, value, "false")) grid.blinkMillis = 0L;
+  else gridBlinkInterval(grid, (long)(line + value), bytes - value);
+}
+
+private deRfun termLoadCursor(TermGrid* grid): void {
+  long fd = obr::abi::open("/etc/terminal.conf", 1L);
+  if (fd < 0L) return;
+  array[byte, 512] data;
+  array[byte, 128] line;
+  long used = 0L;
+  long n = obr::abi::read(fd, (long)&data[0], 512L);
+  while (n > 0L) {
+    for (long at = 0L; at < n; at += 1L) {
+      if (data[at] == (byte)10L) {
+        if (used < 128L) termCursorSetting(grid, &line[0], used);
+        used = 0L;
+      } else if (used < 128L) {
+        line[used] = data[at]; used += 1L;
+      }
+    }
+    n = obr::abi::read(fd, (long)&data[0], 512L);
+  }
+  if (n == 0L && used < 128L) termCursorSetting(grid, &line[0], used);
+  obr::abi::close(fd);
+}
+
+private deRfun termReport(string message): void { obr::abi::writeText(2L, "term: " + message + "\n"); }
+
+private deRfun termNotice(TermSession* s, string message, long until): void {
+  if (s.notice != message) gridDirtyRow(&s.grid, s.rows - 1L);
+  s.notice = message;
+  s.noticeUntil = until;
+}
+
+private deRfun termImeLine(TermSession* s, string line): void {
+  if (s.imeLine == line) return;
+  s.imeLine = line;
+  if (s.notice == "") gridDirtyRow(&s.grid, s.rows - 1L);
+}
+
+private deRfun termResetIme(TermSession* s): void {
+  termImeReset(&s.ime);
+  termImeLine(s, "");
+  if (s.imeWrite) termDiscardAsync(s);
+}
+
+private deRfun termDiscardAsync(TermSession* s): void {
+  if (s.pasteEnd == 0L) return;
+  long start = s.first > s.pasteStart ? s.first : s.pasteStart;
+  long end = start + s.last - s.pasteEnd;
+  memory::moveBytes((long)s.queue + start, (long)s.queue + s.pasteEnd, s.last - s.pasteEnd);
+  memory::repeat((long)s.queue + end, 0L, s.last - end);
+  s.last = end;
+  s.pasteEnd = 0L;
+  s.imeWrite = false;
+  s.secretUntil = 0L;
+}
+
+private deRfun termRevokeSecretPaste(TermSession* s): void {
+  s.secretUnbracketed = false;
+  if (s.imeMode != SecretPaste) return;
+  s.imeMode = SecretInput;
+  termClipCancel(&s.clip);
+  termDiscardAsync(s);
+}
+
+private deRfun termInteractiveReset(TermSession* s): long {
+  // Drop work from the old focus, but keep an active hidden context bound to
+  // its foreground identity. A new shortcut must pass the PTY checks again.
+  s.secretUnbracketed = false;
+  if (s.ime.loadNext != 0L || s.ime.manageOp >= 19L) termImeCloseManagement(&s.ime);
+  obr::keymap::cancel(s.keyState);
+  // A PTY handoff cancels held modifiers and bindings. The lock switches
+  // still belong to the keyboard which supplied the next event.
+  obr::input::layout::reset(s.layout, s.layoutLocks);
+  s.dragging = false;
+  s.pointer = 0L;
+  termResetIme(s);
+  termClipCancel(&s.clip);
+  termNotice(s, "", 0L);
+  gridSelect(&s.grid, 0L, 0L, 0L);
+  termDiscardAsync(s);
+  return s.controlError;
+}
+
+private deRfun termLoseFocus(TermSession* s): long {
+  long status = termInteractiveReset(s);
+  // Undelivered ordinary keys belong to the old focus as well.
+  memory::repeat((long)s.queue, 0L, s.last);
+  s.first = 0L;
+  s.last = 0L;
+  s.focused = false;
+  s.cursorDeadline = 0L; s.cursorWake = true;
+  s.inputPending = false;
+  s.inputKind = 0L;
+  return status;
+}
+
+private deRfun termListen(TermSession* s): long {
+  long status = obr::input::listen(s.inputState);
+  if (status != 0L) return status;
+  s.input = obr::input::handle(s.inputState);
+  return 0L;
+}
+
+private deRfun termLeaseLost(long status): boolean {
+  return status == -9L || status == -13L || status == -116L || status == -125L;
+}
+
+private deRfun termDetach(TermSession* s): long {
+  long status = termLoseFocus(s);
+  termImeSuspend(&s.ime);
+  if (s.input > 0L) obr::input::close(s.inputState);
+  if (s.display > 0L) obr::abi::close(s.display);
+  termImeCloseManagement(&s.ime);
+  s.input = -1L;
+  s.display = -1L;
+  s.displayReady = false;
+  return status;
+}
+
+private deRfun termSecretPty(TermSession* s, long* info): boolean {
+  return s.imeMode == SecretPaste && info[2] == 0L && info[3] == s.secretGroup
+      && termForegroundUid(s.master) == s.secretUid;
+}
+
+private deRfun termStartPaste(TermSession* s, long now): void {
+  s.ime.shiftTap = 0L;
+  if (!s.visible || !s.focused || !s.displayReady || s.displayFocus != s.inputEpoch
+      || s.pasteEnd != 0L || termClipHandle(&s.clip) > 0L) return;
+  array[long, 4] info;
+  boolean hidden = s.imeMode == SecretPaste;
+  if (termPtyInfo(s.master, &info[0]) != 0L || info[3] <= 0L || (hidden && !termSecretPty(s, &info[0]))) {
+    if (hidden) termRevokeSecretPaste(s);
+    return;
+  }
+  long limit = hidden ? SecretPasteLimit : s.clip.capacity;
+  if (termClipRead(&s.clip, limit, s.inputEpoch, s.scope, info[3], s.job, now + ClipboardWait) < 0L) {
+    termNotice(s, "Clipboard denied or unavailable", now + PasteWait);
+  } else termNotice(s, "", 0L);
+}
+
+private deRfun termAction(TermSession* s, long action, long now): long {
+  // Keep old action-3 bindings consumed without performing a clipboard action.
+  if (action == 3L) return 0L;
+  // Local bindings stay consumed in secret mode without opening any service.
+  if (s.imeMode >= SecretInput && (action == 1L || action == 2L || (action == 4L && s.imeMode == SecretInput))) return 0L;
+  if (action == 1L) {
+    if (!s.visible || !s.focused || termClipHandle(&s.clip) > 0L) return 0L;
+    termClipCancel(&s.clip);
+    long n = gridCopy(&s.grid, 0L, 0L);
+    if (n > 0L && n <= s.clip.capacity && gridCopy(&s.grid, (long)s.clip.text, s.clip.capacity) == n) {
+      if (termClipCopy(&s.clip, n, now + ClipboardWait) < 0L) termNotice(s, "Copy denied or unavailable", now + PasteWait);
+    } else if (n > s.clip.capacity) termNotice(s, "Selection exceeds clipboard limit", now + PasteWait);
+  } else if (action == 2L) {
+    termStartPaste(s, now);
+  } else if (action == 4L) {
+    termClipCancel(&s.clip);
+    if (s.pasteEnd != 0L && !s.imeWrite && s.first <= s.pasteStart) termDiscardAsync(s);
+    termNotice(s, "", 0L);
+  }
+  else if (action == 5L || action == 6L) gridScrollBack(&s.grid, action == 5L ? s.rows - 1L : 1L - s.rows);
+  else if (action == 7L) gridScrollBack(&s.grid, -65536L);
+  else if (action == 9L && s.visible && s.focused) {
+    if (termSelectConsole() == 0L) return termDetach(s);
+  }
+  return 0L;
+}
+
+private deRfun termStepClipboard(TermSession* s, long events, long now): void {
+  if (!s.visible || !s.focused || s.imeMode == SecretInput) { termClipCancel(&s.clip); return; }
+  boolean reading = s.clip.reading;
+  boolean hidden = s.imeMode == SecretPaste;
+  if (reading && (s.clip.focus != s.inputEpoch || s.clip.scope != s.scope || s.clip.job != s.job)) {
+    termClipCancel(&s.clip);
+    return;
+  }
+  // Drain input first so a pending cancel or focus record can win. The
+  // guarded PTY range may also hold an IME commit from this same watch.
+  if (s.inputPending || (reading && (s.pasteEnd != 0L || !s.displayReady))) return;
+  long until = s.clip.expires;
+  long rc = termClipStep(&s.clip, events);
+  if (rc == 0L) return;
+  if (rc < 0L) {
+    if (rc == -90L) termNotice(s, "Unsafe or oversized clipboard text", now + PasteWait);
+    else termNotice(s, "Clipboard denied or unavailable", now + PasteWait);
+  } else if (reading && (s.clip.bytes > 0L || hidden) && s.clip.focus == s.displayFocus) {
+    array[long, 4] info;
+    if (termPtyInfo(s.master, &info[0]) == 0L && info[3] == s.clip.group && (!hidden || termSecretPty(s, &info[0]))) {
+      long finished = termNow();
+      if (finished >= 0L && finished < until) {
+        long n = hidden ? termClipEncodeSecret(&s.clip, s.queue + s.last, QueueBytes - s.last)
+            : termClipEncode(&s.clip, termKeys(s), s.queue + s.last, QueueBytes - s.last);
+        if (n > 0L) {
+          s.pasteStart = s.last;
+          s.last += n;
+          s.pasteEnd = s.last;
+          s.pasteGroup = s.clip.group;
+          s.pasteFocus = s.clip.focus;
+          s.pasteScope = s.clip.scope;
+          s.pasteJob = s.clip.job;
+          s.imeWrite = false;
+          if (hidden) s.secretUntil = until;
+        } else if (n < 0L) termNotice(s, "Unsafe or oversized clipboard text", finished + PasteWait);
+      }
+    } else if (hidden) termRevokeSecretPaste(s);
+  }
+  termClipCancel(&s.clip);
+}
+
+private deRfun termSendKey(TermSession* s, long key): long {
+  if (key <= 0L) return 0L;
+  long code = key % 2097152L;
+  long mods = key / 2097152L % 64L;
+  long flags = obr::term::key::flags(termKeys(s));
+  // ZKP2 transports committed characters independently. Never synthesize a
+  // second printable character from an ordinary physical key.
+  boolean printable = code >= 32L && code < 127L;
+  // ZKP2 cannot disambiguate AltGraph from Ctrl+Alt. Keep the text path for
+  // both in conventional mode rather than emitting a speculative chord.
+  boolean textOwned = mods <= 1L || mods == 6L || mods == 7L;
+  if (printable && textOwned && flags / 8L % 2L == 0L
+      && (flags / 2L % 2L == 0L || key / 536870912L == 1L)) return 0L;
+  long n = obr::term::key::encodeKey(termKeys(s), key, -1L, s.queue + s.last, QueueBytes - s.last);
+  if (n == -3L) return 0L; // no representation in the active protocol
+  if (n < 0L) return n;
+  s.last += n;
+  return 0L;
+}
+
+private deRfun termImeEligible(TermSession* s): boolean {
+  return s.ime.authorized && s.visible && s.focused && s.displayReady && s.inputEpoch == s.displayFocus && s.imeMode == 1L;
+}
+
+private deRfun termImeCurrent(TermSession* s): boolean {
+  if (!s.visible || !s.ime.authorized) return false;
+  if (termImeAuthorize(&s.ime, termForegroundUid(s.master))) return true;
+  termImeLine(s, "");
+  if (s.imeWrite) termDiscardAsync(s);
+  return false;
+}
+
+private deRfun termImeSendInput(TermSession* s, long op, long arg, long extra, long now): boolean {
+  if (s.ime.switchNext != 0L) return false;
+  if (s.ime.scope != s.scope || s.ime.job != s.job || !termImeCurrent(s)) {
+    termResetIme(s);
+    return false;
+  }
+  return termImeRequest(&s.ime, op, arg, extra, now);
+}
+
+private deRfun termImeKey(TermSession* s, long key, long now): boolean {
+  if (!termImeEligible(s) || !s.ime.focused || key <= 0L) return false;
+  long code = key % 2097152L;
+  long mods = key / 2097152L % 64L;
+  long phase = key / 536870912L;
+  long token = obr::keymap::event(code, mods, phase);
+  if (token == s.ime.toggle || token == s.ime.dict || token == s.ime.scheme) {
+    if (token == s.ime.dict) {
+      if (s.ime.switchNext != 0L) return true;
+      if (!termImeSendInput(s, 3L, token, 1L, now)) return false;
+      termImeLine(s, "");
+      if (s.imeWrite) termDiscardAsync(s);
+      return true;
+    }
+    return termImeSendInput(s, 3L, token, 0L, now);
+  }
+  if (!s.ime.composing || phase == 3L || mods != 0L) return false;
+  if (code == 13L && s.ime.shown > 0L) return termImeSendInput(s, 4L, 0L, s.ime.revision, now);
+  if (code == 27L) return termImeSendInput(s, 5L, 0L, 0L, now);
+  if (code == 57354L || code == 57355L) return termImeSendInput(s, code == 57354L ? 7L : 6L, 0L, 0L, now);
+  if (code != 127L || !termImeSendInput(s, 3L, token, 0L, now)) return false;
+  s.ime.fallbackKey = key;
+  return true;
+}
+
+private deRfun termResolve(TermSession* s, long* result, long now): long {
+  long status = termAction(s, result[0], now);
+  for (long i = 0L; i < result[1] && status == 0L; i += 1L) status = termSendKey(s, result[i + 2L]);
+  return status;
+}
+
+private deRfun termDispatch(TermSession* s, long key, long now): long {
+  if (key <= 0L) return 0L;
+  array[long, 10] result;
+  long kind = obr::keymap::dispatch(s.bindings, s.keyState, key, now, BindingWait, &result[0]);
+  if (kind == 3L) {
+    long rc = termResolve(s, &result[0], now);
+    if (rc != 0L) return rc;
+    kind = obr::keymap::dispatch(s.bindings, s.keyState, key, now, BindingWait, &result[0]);
+  }
+  if (kind == 0L) return termImeKey(s, key, now) ? 0L : termSendKey(s, key);
+  if (kind == 2L) return termAction(s, result[0], now);
+  return kind == 1L ? 0L : -22L;
+}
+
+private deRfun termText(TermSession* s, long address, long bytes): long {
+  // A single printable ASCII commit is already the legacy wire encoding.
+  // Kitty associated-text reporting still needs the full encoder.
+  if (bytes == 1L) {
+    byte ch = ((byte*)address)[0];
+    if ((long)ch >= 32L && (long)ch < 127L && obr::term::key::flags(termKeys(s)) / 8L % 4L != 3L) {
+      if (s.last >= QueueBytes) return -2L;
+      s.queue[s.last] = ch;
+      s.last += 1L;
+      return 0L;
+    }
+  }
+  long offset = 0L;
+  while (offset < bytes) {
+    array[long, 4] scalars;
+    long count = 0L;
+    while (count < 4L && offset < bytes) {
+      long scalar = 0L;
+      long next = obr::text::next(address, bytes, offset, &scalar);
+      if (next <= offset) return -22L;
+      offset = next;
+      if (scalar < 32L || (scalar >= 127L && scalar < 160L)) continue;
+      scalars[count] = scalar;
+      count += 1L;
+    }
+    if (count == 0L) break;
+    long n = obr::term::key::encodeEvent(termKeys(s), 0L, 0L, 0L, &scalars[0], count, s.queue + s.last, QueueBytes - s.last);
+    if (n < 0L) return n;
+    s.last += n;
+  }
+  return 0L;
+}
+
+private deRfun termPointer(TermSession* s, long* event): long {
+  array[long, 12] p;
+  if (obr::input::pointer(event, &p[0]) != 0L) return -22L;
+  if (p[4] != s.epoch) return 0L;
+  if (p[10] != 0L && !s.dragging) gridScrollBack(&s.grid, p[10] < 0L ? 3L : -3L);
+  if (s.imeMode >= SecretInput) return 0L;
+  long col = p[5] / (s.cellW * 256L);
+  long row = p[6] / (s.cellH * 256L);
+  col = col < 0L ? 0L : (col >= s.cols ? s.cols - 1L : col);
+  row = row < 0L ? 0L : (row >= s.rows ? s.rows - 1L : row);
+  if (s.dragging && p[2] != s.pointer) return 0L;
+  boolean held = ((ulong)p[11] % (ulong)2L) != (ulong)0L;
+  if (held || s.dragging) gridSelect(&s.grid, row, col, held ? (s.dragging ? 2L : 1L) : 3L);
+  s.dragging = held;
+  s.pointer = held ? p[2] : 0L;
+  return 0L;
+}
+
+// Apply leading focus/loss records before parsing fresh PTY output. Otherwise
+// a loss marker can clear a query reply just generated for the new job.
+private deRfun termInputBoundary(TermSession* s): long {
+  while (s.inputKind == 0L) {
+    long kind = obr::input::next(s.inputState, s.inputEvent);
+    if (kind <= 0L) { s.inputPending = false; return kind; }
+    if (kind < 3L || kind > 5L) { s.inputKind = kind; return 0L; }
+    long rc = kind == 3L && !s.focused ? termInteractiveReset(s) : termLoseFocus(s);
+    if (rc != 0L) return rc;
+    s.focused = obr::input::focus(s.inputState, &s.inputEpoch) == 1L;
+    s.cursorWake = true;
+    if (kind == 4L) return -116L;
+    s.inputPending = true;
+  }
+  return 0L;
+}
+
+// Observe the raw stream before shortcuts or paste can consume events. Keep
+// normal layout/Kitty press and release delivery balanced; the IME gets only
+// the canonical physical release, never a raw logical Shift event.
+private deRfun termShiftTap(TermSession* s, long source, long* k, long now): void {
+  TermIme* i = &s.ime;
+  long armed = i.shiftTap;
+  i.shiftTap = 0L;
+  if (!termImeEligible(s) || !i.focused || i.reset) return;
+  long hid = k[3]; long action = k[4];
+  if (hid < 1L || hid > 255L || action > 3L) return;
+  boolean same = source == s.layoutSource && k[2] == s.layoutSeat;
+  if (!same) {
+    memory::repeat(i.heldKeys, 0L, 256L);
+    i.heldCount = 0L;
+  }
+  boolean down = memory::loadOctet(i.heldKeys + hid) != 0L;
+  if (action == 2L && down) {
+    memory::storeOctet(0L, i.heldKeys + hid);
+    i.heldCount -= 1L;
+  } else if (action != 2L && !down) {
+    memory::storeOctet(1L, i.heldKeys + hid);
+    i.heldCount += 1L;
+  }
+  if ((hid != 225L && hid != 229L) || i.switchNext != 0L || s.dragging || s.pasteEnd != 0L || termClipHandle(&s.clip) > 0L
+      || i.client.pending != 0L || obr::keymap::deadline(s.keyState) >= 0L) return;
+  if (action == 1L && !down && armed == 0L && i.heldCount == 1L && k[5] == 1L) i.shiftTap = hid;
+  if (action == 2L && same && down && armed == hid && i.heldCount == 0L && k[5] == 0L) {
+    termImeSendInput(s, 3L, i.shiftToken, 0L, now);
+  }
+}
+
+private deRfun termInput(TermSession* s, long now): long {
+  while (true) {
+    long pending = s.ime.client.pending;
+    if (termImeEligible(s) && ((pending >= 3L && pending <= 7L)
+        || (pending != 0L && pending < 19L && s.ime.until > 0L && s.ime.flags % 4L == 3L))) return 0L;
+    long boundary = termInputBoundary(s);
+    if (boundary != 0L || !s.inputPending) return boundary;
+    long kind = s.inputKind;
+    long* event = s.inputEvent;
+    s.inputKind = 0L;
+    if (!s.focused || event[1] != s.inputEpoch || s.inputEpoch != s.displayFocus) { s.ime.shiftTap = 0L; continue; }
+    if (kind == 2L) {
+      s.ime.shiftTap = 0L;
+      long rc = termPointer(s, event);
+      if (rc != 0L) return rc;
+      continue;
+    }
+    array[long, 8] k;
+    if (obr::input::keyboard(event, &k[0]) != 0L) return -67L;
+    // Includes ComposeClear before synthetic releases on source blur.
+    if (kind == 6L) s.ime.shiftTap = 0L;
+    else if (s.ime.toggle == s.ime.shiftToken) termShiftTap(s, event[2], &k[0], now);
+    // Opt-in shortcuts use physical V and the aggregate Ctrl/Shift snapshot.
+    // Custom action-2 bindings still work in ordinary text, never in secrets.
+    if (kind == 1L && k[3] == 25L && ((s.textPaste && k[5] == 2L)
+        || (s.imeMode >= SecretInput && (k[5] == 2L || k[5] == 3L)))) {
+      if ((s.textPaste || s.imeMode == SecretPaste) && k[4] == 1L) {
+        obr::keymap::cancel(s.keyState);
+        termStartPaste(s, now);
+      }
+      continue;
+    }
+    if (s.imeMode == SecretPaste && kind == 1L && k[4] == 1L
+        && (k[3] == 40L || k[3] == 88L || k[3] == 41L || (k[3] == 6L && k[5] == 2L))) {
+      // An explicit submit/cancel must not leave a delayed result for the next prompt.
+      termClipCancel(&s.clip);
+      if (s.secretUntil > 0L && s.first <= s.pasteStart) termDiscardAsync(s);
+    }
+    if (kind == 6L) {
+      if (k[4] == 5L) {
+        s.cursorWake = true;
+        if (termImeEligible(s) && s.ime.focused && s.ime.flags % 4L == 3L && k[7] == 1L) {
+          long ch = (long)((byte*)k[6])[0];
+          if (s.ime.composing && s.ime.shown > 0L && (ch == 32L || (ch >= 49L && ch <= 57L && ch - 49L < s.ime.shown))) {
+            if (termImeSendInput(s, 4L, ch == 32L ? 0L : ch - 49L, s.ime.revision, now)) continue;
+          }
+          if ((ch >= 97L && ch <= 122L) || (ch == 39L && s.ime.composing)) {
+            if (termImeSendInput(s, 3L, obr::keymap::event(ch, 0L, 1L), 0L, now)) {
+              s.ime.fallbackText = ch;
+              continue;
+            }
+          }
+        }
+        long rc = termText(s, k[6], k[7]);
+        if (rc != 0L) return rc;
+      }
+      continue;
+    }
+    if (s.layoutSource != event[2] || s.layoutSeat != k[2]) {
+      s.layoutLocks = 0L;
+      obr::input::layout::reset(s.layout, 0L);
+      obr::keymap::cancel(s.keyState);
+      s.layoutSource = event[2];
+      s.layoutSeat = k[2];
+    }
+    array[long, 6] translated;
+    if (k[4] == 1L || k[4] == 3L) s.cursorWake = true;
+    long rc = obr::input::layout::convert(s.layout, k[3], k[4], k[5], (long*)0L, &translated[0]);
+    if (rc < 0L) return rc;
+    if (rc == 1L) {
+      s.layoutLocks = translated[5];
+      rc = termDispatch(s, translated[0], now);
+      if (rc != 0L) return rc;
+    }
+  }
+  return 0L;
+}
+
+// The last foreground member can exit before the shell consumes its return
+// grant. Group zero is an observable gap, never a target for setTerminal.
+// Keep only the latest grid size; the session watch reports the next job.
+private deRfun termResizePty(TermSession* s, long cols, long rows): long {
+  array[long, 4] info;
+  long rc = termPtyInfo(s.master, &info[0]);
+  if (rc != 0L) return rc;
+  for (long attempt = 0L; attempt < 2L; attempt++) {
+    long mode = info[2]; long group = info[3];
+    if (group == 0L) { s.resizePending = true; return 0L; }
+    if (group < 0L) return -67L;
+    rc = obr::abi::setTerminal(s.master, cols, rows, mode, group);
+    if (rc == 0L) { s.resizePending = false; return 0L; }
+    if (rc != (long)obr::status::Status::Denied) return rc;
+    long checked = termPtyInfo(s.master, &info[0]);
+    if (checked != 0L) return checked;
+    if (group == info[3] && mode == info[2]) return rc;
+    if (attempt != 0L && group != info[3] && info[3] >= 0L) {
+      // A second handoff already queued another session notification.
+      s.resizePending = true;
+      return 0L;
+    }
+  }
+  return rc;
+}
+
+private deRfun termReadDisplay(TermSession* s, boolean initial): long {
+  array[long, 6] screen;
+  long n = obr::abi::read(s.display, (long)&screen[0], 48L);
+  if (n != 48L) return n < 0L ? n : -67L;
+  if (screen[0] <= 0L || screen[0] > 512L || screen[1] <= 0L || screen[1] > 256L
+      || screen[2] <= 0L || screen[2] > 65536L || screen[3] <= 0L || screen[3] > 65536L) return -22L;
+  long rc = 0L;
+  boolean changed = !initial && (s.cols != screen[0] || s.rows != screen[1]);
+  if (!initial && (changed || s.resizePending)) {
+    rc = termResizePty(s, screen[0], screen[1]);
+    if (rc == 0L && changed) rc = gridResize(&s.grid, screen[0], screen[1]);
+    if (rc != 0L) return rc;
+  }
+  if (!initial && s.displayFocus != screen[5]) {
+    rc = termLoseFocus(s);
+    if (rc != 0L) return rc;
+  }
+  s.cols = screen[0]; s.rows = screen[1]; s.cellW = screen[2]; s.cellH = screen[3];
+  s.epoch = screen[4]; s.displayFocus = screen[5]; s.displayReady = true;
+  s.cursorWake = true;
+  if (!initial) gridEpoch(&s.grid, s.epoch);
+  return 0L;
+}
+
+private deRfun termOpenDisplay(TermSession* s, boolean initial): long {
+  s.display = termOpenDevice(7L, 3L);
+  return s.display < 0L ? s.display : termReadDisplay(s, initial);
+}
+
+private deRfun termAttach(TermSession* s, boolean initial): long {
+  long rc = termListen(s);
+  return rc != 0L ? rc : termOpenDisplay(s, initial);
+}
+
+private deRfun termRenewInteractive(TermSession* s): long {
+  long rc = termDetach(s);
+  if (rc != 0L || !s.visible) return rc;
+  rc = termAttach(s, false);
+  if (rc == 0L && s.visible && (s.ime.client.request >= 0L || s.ime.probe.request >= 0L)) s.imeAcquire = true;
+  return termLeaseLost(rc) ? termDetach(s) : rc;
+}
+
+private deRfun termWaitVisible(TermSession* s): long {
+  while (true) {
+    array[long, 3] notice;
+    long rc = termSessionNotice(s.session, &notice[0]);
+    if (rc != 0L) return rc;
+    if (notice[0] <= s.scope) return -67L;
+    s.scope = notice[0]; s.job = notice[2]; s.visible = notice[1] == 1L;
+    if (s.visible) return 0L;
+    rc = obr::abi::watch(s.session, 5L, 0L);
+    if (rc < 0L || rc >= 4L) return rc < 0L ? rc : -116L;
+  }
+  return -67L;
+}
+
+private deRfun termSessionChanged(TermSession* s, long events): long {
+  if (events >= 4L) return -116L;
+  array[long, 3] notice;
+  long rc = termSessionNotice(s.session, &notice[0]);
+  if (rc != 0L) return rc;
+  if (notice[0] <= s.scope || notice[2] < s.job) return -67L;
+  if (notice[2] != s.job) termRevokeSecretPaste(s);
+  boolean nextVisible = notice[1] == 1L;
+  if (nextVisible && s.visible && s.input > 0L && s.display > 0L) {
+    if (notice[2] != s.job) {
+      // The kernel cut its input queue at the job boundary and kept the raw
+      // lease. Discard only old data already inside this process.
+      if (s.inputPending) {
+        array[long, 5] ignored;
+        while (obr::input::next(s.inputState, &ignored[0]) > 0L) { }
+      }
+      rc = termLoseFocus(s);
+      if (rc != 0L) return rc;
+      s.focused = obr::input::focus(s.inputState, &s.inputEpoch) == 1L;
+      termImeSuspend(&s.ime);
+      if (s.imeMode == 1L) { s.imeMode = 0L; s.textPaste = false; }
+    } else {
+      // Offers advance the serial; actual focus loss revokes the raw/display
+      // descriptors even when a switch out and back was coalesced.
+      s.ime.scope = notice[0];
+      if (s.clip.scope == s.scope) s.clip.scope = notice[0];
+      if (s.pasteEnd != 0L) s.pasteScope = notice[0];
+    }
+    s.scope = notice[0];
+    s.job = notice[2];
+    s.imeAcquire = true;
+    return 0L;
+  }
+  if (notice[2] != s.job && s.imeMode == 1L) { s.imeMode = 0L; s.textPaste = false; }
+  rc = termDetach(s);
+  if (rc != 0L) return rc;
+  s.visible = nextVisible; s.scope = notice[0]; s.job = notice[2];
+  s.imeAcquire = nextVisible;
+  if (!s.visible) return 0L;
+  rc = termAttach(s, false);
+  return termLeaseLost(rc) ? termDetach(s) : rc;
+}
+
+private deRfun termImeUpdate(TermSession* s): void {
+  obr::ime::UpdateView view;
+  if (obr::ime::updateView(&s.ime.client, &view) != 0L) return;
+  s.ime.flags = view.flags; s.ime.toggle = view.toggle; s.ime.dict = view.dictionary; s.ime.scheme = view.scheme;
+  s.ime.revision = view.revision; s.ime.shown = 0L; s.ime.composing = view.keyBytes > 0L;
+  if (!s.ime.composing) { termImeLine(s, ""); return; }
+  long ok = 0L;
+  string line = "[" + obr::num::text(view.page + 1L) + "] " + obr::text::decode(view.key, view.keyBytes, &ok);
+  long width = (long)length(line);
+  // Keep space for one complete candidate even for long pinyin prefixes.
+  if (width > s.cols / 2L) { line = line.sub(0, (int)(s.cols / 2L)); width = (long)length(line); }
+  for (long slot = 0L; slot < view.shown && slot < 9L; slot += 1L) {
+    long bytes = 0L;
+    long at = obr::ime::candidate(&s.ime.client, slot, &bytes);
+    if (at <= 0L) break;
+    string candidate = "";
+    long room = s.cols - width - 3L;
+    long used = 0L;
+    long pos = 0L;
+    while (used < room && pos < bytes) {
+      long cp = 0L;
+      long next = obr::text::next(at, bytes, pos, &cp);
+      if (next <= pos) break;
+      long cells = termWide(cp) ? 2L : 1L;
+      if (cells > room - used) break;
+      candidate = candidate + (char)cp;
+      used += cells; pos = next;
+    }
+    if (pos != bytes) break;
+    line = line + " " + obr::num::text(slot + 1L) + ":" + candidate;
+    width += used + 3L;
+    s.ime.shown += 1L;
+  }
+  termImeLine(s, line);
+}
+
+private deRfun termImeFallback(TermSession* s, long key, long scalar): long {
+  if (scalar != 0L) {
+    byte ch = (byte)scalar;
+    return termText(s, (long)&ch, 1L);
+  }
+  return key == 0L ? 0L : termSendKey(s, key);
+}
+
+private deRfun termImeLost(TermSession* s): long {
+  boolean keep = termImeEligible(s) && !s.ime.reset && s.ime.scope == s.scope && s.ime.job == s.job
+      && (s.ime.fallbackKey != 0L || s.ime.fallbackText != 0L) && termForegroundUid(s.master) == s.ime.uid;
+  long key = s.ime.fallbackKey;
+  long scalar = s.ime.fallbackText;
+  termImeDropClient(&s.ime);
+  termResetIme(s);
+  return keep ? termImeFallback(s, key, scalar) : 0L;
+}
+
+// A failed multi-handle watch does not identify the expired lease. Probe
+// both IME ends separately from the raw input/display and management leases.
+// No data is read or written, even if the foreground has already changed.
+private deRfun termImePipeLive(long send, long receive, long limit): boolean {
+  if (send < 0L || receive < 0L || limit <= 0L) return false;
+  array[long, 4] pair;
+  array[long, 2] events;
+  pair[0] = send; pair[1] = 6L;
+  pair[2] = receive; pair[3] = 5L;
+  long status = termWatch(&pair[0], 2L, &events[0], limit);
+  if (status == -110L) return true;
+  return status == 0L && events[0] < 4L && events[1] < 4L;
+}
+
+private deRfun termImeExpire(TermSession* s): long {
+  TermIme* i = &s.ime;
+  long op = i.client.pending;
+  if (op == 0L) { i.until = 0L; return 0L; }
+  // A job or index load can outlast the UI transaction. A fully sent
+  // Focus/Blur/Status/Reload cannot carry a commit. Expire it now and drain
+  // its single stale response without blocking ordinary input or retrying
+  // the operation. Never drain a partially sent request as a complete one.
+  if ((op == 1L || op == 2L || op == 16L || op == 17L || op >= 19L) && i.client.sent == obr::ime::HeaderBytes) {
+    i.until = 0L;
+    termResetIme(s);
+    if (i.manageForwarded && i.manageOp == op) termImeCloseManagement(i);
+    return 0L;
+  }
+  if ((op == 1L || op == 2L || op >= 16L) && i.client.sent == 0L) {
+    // No byte has crossed the pipe. The next Focus carries a fresh epoch,
+    // so an expired, never sent Blur cannot authorize an old commit.
+    if (obr::ime::cancelQueued(&i.client) != 0L) return termImeLost(s);
+    i.until = 0L;
+    if (op >= 16L) {
+      termResetIme(s);
+      if (i.manageForwarded && i.manageOp == op) termImeCloseManagement(i);
+      return 0L;
+    }
+    i.focused = false; i.attempted = op == 1L; i.reset = false;
+    return 0L;
+  }
+  return termImeLost(s);
+}
+
+private deRfun termImeReply(TermSession* s): long {
+  TermIme* i = &s.ime;
+  long op = i.client.pending;
+  boolean control = op >= 16L;
+  boolean expired = i.until == 0L;
+  boolean eligible = !expired && termImeEligible(s) && i.scope == s.scope && i.job == s.job && !i.reset;
+  long status = 0L;
+  long step = obr::ime::receiveStep(&i.client, op == 2L || control ? 0L : 1L, control ? 0L : i.epoch, eligible, &status);
+  if (step == 0L) return 0L;
+  // A partial frame grants nothing. Recheck at completion, before publishing
+  // a candidate, fallback byte, management response or commit.
+  boolean current = termImeCurrent(s);
+  if (!expired && i.until > 0L) {
+    long finished = termNow();
+    if (finished < 0L) return finished;
+    if (finished >= i.until) {
+      expired = true;
+      eligible = false;
+      if (control && i.manageForwarded && i.manageOp == op) termImeCloseManagement(i);
+    }
+  }
+  eligible = eligible && current;
+  if (step < 0L) status = step;
+  i.until = 0L;
+  // A dictionary Key starts a continuation on this exact client. Control
+  // frames for it are never forwarded to a management requester.
+  if (i.switchNext != 0L && i.switchNext == op) {
+    if (!eligible || !i.focused) { termResetIme(s); return 0L; }
+    if ((op == 3L && status == -115L) || (op == 20L && status > 0L)) {
+      long ticket = memory::load64(i.client.frame + 48L);
+      if (ticket <= i.switchTicket) { termResetIme(s); return 0L; }
+      i.switchTicket = ticket;
+      i.switchNext = status == obr::ime::Prepared ? 21L : 20L;
+      return 0L;
+    }
+    i.switchNext = 0L; i.switchTicket = 0L; i.switchLimit = 0L;
+    if (op == 21L && status == 0L) {
+      i.flags = memory::load64(i.client.frame + 48L);
+      return 0L;
+    }
+    if (op != 3L || status != 1L) { termResetIme(s); return 0L; }
+  }
+  if (control) {
+    if (expired) return 0L;
+    if (current && i.manageForwarded && i.manageOp == op) termImeFinishManagement(i, status);
+    else if (!current) termImeCloseManagement(i);
+    if (op == 18L && i.client.request >= 0L) obr::ime::disconnect(&i.client);
+    return 0L;
+  }
+  if (op == 2L) return 0L;
+  if (!eligible) {
+    termResetIme(s);
+    return 0L;
+  }
+  long fallbackKey = i.fallbackKey;
+  long fallbackText = i.fallbackText;
+  i.fallbackKey = 0L; i.fallbackText = 0L;
+  if (i.client.request < 0L) termResetIme(s);
+  if (status == 1L) {
+    if (op == 1L) i.focused = true;
+    termImeUpdate(s);
+  } else if (status == 2L && op == 4L) {
+    i.composing = false; i.shown = 0L; i.revision = 0L;
+    termImeLine(s, "");
+    if (s.pasteEnd != 0L) return 0L;
+    array[long, 4] info;
+    if (termPtyInfo(s.master, &info[0]) != 0L || info[3] <= 0L) return 0L;
+    long n = obr::ime::takeCommit(&i.client, 1L, i.epoch, true, (long)(s.queue + s.last), QueueBytes - s.last);
+    if (n > 0L) {
+      s.pasteStart = s.last; s.last += n; s.pasteEnd = s.last;
+      s.pasteScope = s.scope; s.pasteJob = s.job; s.pasteGroup = info[3]; s.pasteFocus = s.inputEpoch;
+      s.imeWrite = true;
+    }
+  } else if (status <= 0L && op == 3L) {
+    return termImeFallback(s, fallbackKey, fallbackText);
+  }
+  return 0L;
+}
+
+private deRfun termWide(long cp): boolean {
+  return (cp >= 0x2e80L && cp <= 0x9fffL) || (cp >= 0xf900L && cp <= 0xfaffL) || (cp >= 0x20000L && cp <= 0x323afL);
+}
+
+private deRfun termCursor(TermSession* s, long now): void {
+  boolean show = s.visible && s.displayReady && s.focused && s.inputEpoch == s.displayFocus
+      && s.grid.visible == 1L && (s.grid.alt != 0L || s.grid.back == 0L);
+  boolean restart = s.cursorWake || s.cursorChange != s.grid.cursorChange;
+  s.cursorChange = s.grid.cursorChange; s.cursorWake = false;
+  if (!show || s.grid.blink == 0L || s.grid.blinkMillis == 0L) {
+    s.grid.cursorLit = show;
+    s.cursorDeadline = 0L;
+    return;
+  }
+  long period = s.grid.blinkMillis * 1000000L;
+  if (restart || s.cursorDeadline == 0L) {
+    s.grid.cursorLit = true;
+    s.cursorDeadline = now + period;
+  } else if (now >= s.cursorDeadline) {
+    long steps = 1L + (now - s.cursorDeadline) / period;
+    if (steps % 2L == 1L) s.grid.cursorLit = !s.grid.cursorLit;
+    s.cursorDeadline += steps * period;
+  }
+}
+
+private deRfun termOverlay(TermSession* s, long* cells, string overlay): void {
+  long at = 0L;
+  for (long i = 0L; i < s.cols; i += 1L) {
+    long cp = at < (long)length(overlay) ? (long)overlay[at] : 32L;
+    at += 1L;
+    boolean wide = termWide(cp);
+    if (wide && i + 1L >= s.cols) cp = 32L;
+    cells[i * 2L] = cp;
+    cells[i * 2L + 1L] = wide && cp != 32L ? 0x02002f3a48ffffffL : 0x01002f3a48ffffffL;
+    if (wide && cp != 32L) {
+      i += 1L;
+      cells[i * 2L] = 0L; cells[i * 2L + 1L] = 0x002f3a48ffffffL;
+    }
+  }
+}
+
+private deRfun termPresent(TermSession* s, long out): long {
+  if (!s.displayReady) return 0L;
+  string overlay = s.notice != "" ? s.notice : s.imeLine;
+  while (true) {
+    long n = gridPresent(&s.grid, out, DisplayBytes);
+    if (n < 0L) return n;
+    if (n == 0L) break;
+    long lastRow = out + n - (24L + s.cols * 16L);
+    if (overlay != "" && n > 48L && memory::load64(lastRow) == s.rows - 1L) {
+      termOverlay(s, (long*)(lastRow + 24L), overlay);
+    }
+    long sent = obr::abi::write(s.display, out, n);
+    if (sent == n) continue;
+    if (termLeaseLost(sent) || sent == (long)obr::status::Status::Denied || sent == -11L) {
+      // Keep the input lease and VT state. The screen watch distinguishes
+      // an obsolete snapshot from a revoked display descriptor.
+      s.displayReady = false;
+      s.cursorDeadline = 0L;
+      gridEpoch(&s.grid, s.epoch);
+      return 0L;
+    }
+    return sent < 0L ? sent : -67L;
+  }
+  return 0L;
+}
+
+private deRfun termWritePty(TermSession* s, long deadline): long {
+  long limit = s.last;
+  long hiddenWriteAt = 0L;
+  if (s.pasteEnd != 0L) {
+    if (s.first < s.pasteStart) limit = s.pasteStart;
+    else if (s.first < s.pasteEnd) {
+      array[long, 4] info;
+      if (!s.visible || !s.focused || !s.displayReady || s.displayFocus != s.pasteFocus
+          || s.scope != s.pasteScope || s.job != s.pasteJob) return termInteractiveReset(s);
+      if (termPtyInfo(s.master, &info[0]) != 0L || info[3] != s.pasteGroup) {
+        if (s.secretUntil > 0L) termRevokeSecretPaste(s);
+        return termInteractiveReset(s);
+      }
+      if (s.secretUntil > 0L) {
+        if (!termSecretPty(s, &info[0])) { termRevokeSecretPaste(s); return 0L; }
+        hiddenWriteAt = termNow();
+        if (hiddenWriteAt < 0L) return hiddenWriteAt;
+        if (hiddenWriteAt >= s.secretUntil) { termDiscardAsync(s); return 0L; }
+        deadline = hiddenWriteAt + KeyWriteBudget;
+        if (s.secretUntil < deadline) deadline = s.secretUntil;
+      }
+      limit = s.pasteEnd;
+    }
+  }
+  long count = limit - s.first;
+  if (count > 4096L) count = 4096L;
+  boolean guarded = s.pasteEnd != 0L && s.first >= s.pasteStart;
+  if (guarded && s.imeWrite && !termImeCurrent(s)) { termDiscardAsync(s); return 0L; }
+  long n = termWriteForeground(s.master, s.session, s.scope, (long)(s.queue + s.first), count, deadline);
+  if (n == -116L) {
+    // No bytes were published. The next watch consumes the new snapshot
+    // before deciding whether ordinary bytes can be retried.
+    if (guarded && s.imeWrite) termResetIme(s);
+    else if (guarded) termDiscardAsync(s);
+    return 0L;
+  }
+  if (n < 0L) return n == -11L || (deadline > 0L && n == -110L) ? 0L : n;
+  if (n == 0L || n > count) return -67L;
+  memory::repeat((long)s.queue + s.first, 0L, n);
+  s.first += n;
+  if (s.first == s.pasteEnd) {
+    if (s.secretUntil > 0L) termNotice(s, "Pasted - press Enter", hiddenWriteAt + SecretPasteHintTime);
+    s.pasteEnd = 0L; s.imeWrite = false; s.secretUntil = 0L;
+  }
+  return 0L;
+}
+
+private deRfun termLoop(TermSession* s, long child, byte* input, long inputBytes, long display): long {
+  array[long, 512] pty;
+  array[long, 5] inputEvent;
+  s.inputEvent = &inputEvent[0];
+  while (true) {
+    termCompact(s);
+    long tick = 0L;
+    if (s.visible && s.imeMode < SecretInput && s.ime.probeDeferred && !s.ime.manageForwarded && s.ime.loadNext == 0L) {
+      s.imeAcquire = true;
+      s.ime.probeDeferred = false;
+    }
+    boolean driveManagement = s.ime.manageOp != 0L && s.ime.manageBytes == 0L && !s.ime.manageForwarded;
+    boolean driveIme = s.imeAcquire || (s.ime.authorized && (driveManagement
+        || (s.ime.client.pending == 0L && s.ime.client.request >= 0L
+            && (s.ime.switchNext != 0L || s.ime.reset || (termImeEligible(s) && !s.ime.attempted)))));
+    if (driveIme) {
+      tick = termNow();
+      if (tick < 0L) return tick;
+      if (s.imeAcquire) {
+        s.imeAcquire = false;
+        if (s.visible && s.imeMode < SecretInput) termImeAcquire(&s.ime, s.master, tick);
+        else if (s.visible && (s.ime.client.request >= 0L || s.ime.probe.request >= 0L)) {
+          termImeAuthorize(&s.ime, termForegroundUid(s.master));
+        }
+        if (s.ime.authorized && s.ime.probe.request >= 0L && s.ime.probe.pending == 0L
+            && s.ime.probeUntil > tick) termImeProbeReply(&s.ime, s.master, s.visible);
+        if (!s.ime.focused) {
+          termImeLine(s, "");
+          if (s.imeWrite) termDiscardAsync(s);
+        }
+      }
+      termImeDrive(&s.ime, termImeEligible(s), s.scope, s.job, tick);
+      if (s.ime.client.pending >= 17L) {
+        termImeLine(s, "");
+        if (s.imeWrite) termDiscardAsync(s);
+      }
+    }
+    long rc = termPresent(s, display);
+    if (rc != 0L) return rc;
+    array[long, 16] items;
+    array[long, 8] events;
+    for (long i = 0L; i < 8L; i += 1L) events[i] = 0L;
+    items[0] = s.master; items[1] = s.first < s.last ? 7L : 5L;
+    if (s.last > QueueBytes - 8192L) items[1] = 6L;
+    items[2] = s.session; items[3] = 5L;
+    long count = 2L;
+    long screenIndex = -1L;
+    long inputIndex = -1L;
+    long clipIndex = -1L;
+    long imeIndex = -1L;
+    long managementIndex = -1L;
+    long probeIndex = -1L;
+    long watchedDisplay = s.display;
+    long watchedInput = s.input;
+    long watchedClip = termClipHandle(&s.clip);
+    if (watchedDisplay > 0L) {
+      screenIndex = count;
+      items[2L * count] = watchedDisplay; items[2L * count + 1L] = 5L;
+      count += 1L;
+    }
+    if (watchedInput > 0L) {
+      inputIndex = count;
+      items[2L * count] = watchedInput;
+      items[2L * count + 1L] = !s.inputPending && s.last < QueueBytes - BulkReserve ? 5L : 4L;
+      count += 1L;
+    }
+    if (watchedClip > 0L && !s.inputPending && (!s.clip.reading || (s.pasteEnd == 0L && s.displayReady))) {
+      clipIndex = count;
+      items[2L * count] = watchedClip; items[2L * count + 1L] = termClipEvents(&s.clip);
+      count += 1L;
+    }
+    boolean writingIme = s.ime.client.pending != 0L && s.ime.client.sent < obr::ime::HeaderBytes;
+    long watchedIme = writingIme && s.ime.authorized ? s.ime.client.request : s.ime.client.reply;
+    if (watchedIme >= 0L) {
+      imeIndex = count;
+      items[2L * count] = watchedIme;
+      items[2L * count + 1L] = writingIme ? (s.ime.authorized ? 6L : 4L) : (s.ime.client.pending == 0L ? 4L : 5L);
+      count += 1L;
+    }
+    long watchedManagement = s.ime.manageBytes > 0L ? s.ime.manageSend : s.ime.manageReceive;
+    if (watchedManagement >= 0L && (s.ime.manageOp == 0L || s.ime.manageBytes > 0L)) {
+      managementIndex = count;
+      items[2L * count] = watchedManagement; items[2L * count + 1L] = s.ime.manageBytes > 0L ? 6L : 5L;
+      count += 1L;
+    }
+    boolean writingProbe = s.ime.probe.pending != 0L && s.ime.probe.sent < obr::ime::HeaderBytes;
+    long watchedProbe = !s.ime.authorized ? -1L : (writingProbe ? s.ime.probe.request : s.ime.probe.reply);
+    if (watchedProbe >= 0L) {
+      probeIndex = count;
+      items[2L * count] = watchedProbe; items[2L * count + 1L] = writingProbe ? 6L : 5L;
+      count += 1L;
+    }
+    long deadline = obr::keymap::deadline(s.keyState);
+    if (s.clip.expires > 0L && (deadline < 0L || s.clip.expires < deadline)) deadline = s.clip.expires;
+    if (s.secretUntil > 0L && (deadline < 0L || s.secretUntil < deadline)) deadline = s.secretUntil;
+    if (s.noticeUntil > 0L && (deadline < 0L || s.noticeUntil < deadline)) deadline = s.noticeUntil;
+    if (s.ime.until > 0L && (deadline < 0L || s.ime.until < deadline)) deadline = s.ime.until;
+    if (s.ime.manageUntil > 0L && (deadline < 0L || s.ime.manageUntil < deadline)) deadline = s.ime.manageUntil;
+    if (s.ime.probeUntil > 0L && (deadline < 0L || s.ime.probeUntil < deadline)) deadline = s.ime.probeUntil;
+    if (s.ime.probeLimit > 0L && (deadline < 0L || s.ime.probeLimit < deadline)) deadline = s.ime.probeLimit;
+    if (s.cursorDeadline > 0L && (deadline < 0L || s.cursorDeadline < deadline)) deadline = s.cursorDeadline;
+    rc = termWatch(&items[0], count, &events[0], deadline < 0L ? 0L : deadline);
+    if (termLeaseLost(rc) && count > 2L) {
+      // A revoked descriptor can invalidate the whole watch. Shrink the set
+      // before retrying so a queued session update can be read on its own.
+      if (clipIndex >= 0L) {
+        termClipCancel(&s.clip);
+        termNotice(s, "", 0L);
+      } else {
+        long checked = termNow();
+        if (checked < 0L) return checked;
+        long limit = checked + ImeWriteBudget;
+        if (deadline > 0L && deadline < limit) limit = deadline;
+        if (watchedIme >= 0L && !termImePipeLive(s.ime.client.request, s.ime.client.reply, limit)) {
+          termImeDropClient(&s.ime); termResetIme(s); continue;
+        }
+        if (managementIndex >= 0L && !termImePipeLive(s.ime.manageSend, s.ime.manageReceive, limit)) {
+          termImeCloseManagement(&s.ime); continue;
+        }
+        if (watchedProbe >= 0L && !termImePipeLive(s.ime.probe.request, s.ime.probe.reply, limit)) {
+          termImeCloseProbe(&s.ime); continue;
+        }
+        rc = termRenewInteractive(s);
+        if (rc != 0L) return rc;
+      }
+      continue;
+    }
+    if (rc != 0L && rc != -110L) return rc;
+    // Notification first: a single wait can deliver a late clipboard response,
+    // an old input batch and a new foreground scope together.
+    long watchedJob = s.job;
+    if (events[1] != 0L) {
+      rc = termSessionChanged(s, events[1]);
+      if (rc != 0L) return rc;
+    }
+    if (inputIndex >= 0L && s.input == watchedInput && events[inputIndex] >= 4L) {
+      rc = termRenewInteractive(s);
+      if (rc != 0L) return rc;
+    }
+    long now = 0L;
+    if (inputIndex >= 0L || clipIndex >= 0L || imeIndex >= 0L || managementIndex >= 0L || deadline >= 0L) {
+      now = termNow();
+      if (now < 0L) return now;
+      if (s.clip.expires > 0L && s.clip.expires <= now) termClipCancel(&s.clip);
+      if (s.secretUntil > 0L && s.secretUntil <= now) termDiscardAsync(s);
+      if (s.noticeUntil > 0L && s.noticeUntil <= now) termNotice(s, "", 0L);
+    }
+    if (screenIndex >= 0L && s.display == watchedDisplay && events[screenIndex] != 0L) {
+      rc = events[screenIndex] >= 4L ? -116L : termReadDisplay(s, false);
+      if (termLeaseLost(rc) && s.visible && s.input > 0L) {
+        obr::abi::close(s.display);
+        s.displayReady = false;
+        rc = termOpenDisplay(s, false);
+      }
+      if (termLeaseLost(rc)) rc = termDetach(s);
+      if (rc != 0L) return rc;
+    } else if (s.resizePending && s.job != watchedJob && s.displayReady && s.display == watchedDisplay) {
+      rc = termResizePty(s, s.cols, s.rows);
+      if (rc != 0L) return rc;
+    }
+    if (inputIndex >= 0L && s.input == watchedInput && events[inputIndex] % 2L == 1L) {
+      long n = obr::input::readBatch(s.inputState, input, inputBytes);
+      if (n > 0L) s.inputPending = true;
+      rc = n > 0L ? termInputBoundary(s) : n;
+      if (termLeaseLost(rc)) rc = termRenewInteractive(s);
+      if (rc != 0L && rc != -11L) return rc;
+    }
+    if (events[0] % 2L == 1L || events[0] / 4L % 2L == 1L) {
+      long n = obr::abi::read(s.master, (long)&pty[0], 4096L);
+      if (n == 0L) {
+        termCursor(s, now);
+        rc = termPresent(s, display);
+        return rc != 0L ? rc : termWait(child);
+      }
+      if (n < 0L && n != -11L) return n;
+      if (n > 0L) {
+        long fed = 0L;
+        while (fed < n) {
+          rc = gridFeed(&s.grid, (long)&pty[0] + fed, n - fed);
+          if (rc < 0L) return rc;
+          if (rc == 0L || rc > n - fed) return -67L;
+          if (s.controlError != 0L) return s.controlError;
+          fed += rc; // A retryable final byte belongs to the unread suffix.
+          s.activeScreen = gridAlternate(&s.grid);
+        }
+      }
+    }
+    if (s.ime.until > 0L && now >= s.ime.until) {
+      rc = termImeExpire(s);
+      if (rc != 0L) return rc;
+    }
+    if (s.ime.manageUntil > 0L && now >= s.ime.manageUntil) termImeCloseManagement(&s.ime);
+    if ((s.ime.probeUntil > 0L && now >= s.ime.probeUntil)
+        || (s.ime.probeLimit > 0L && now >= s.ime.probeLimit)) termImeCloseProbe(&s.ime);
+    // Start the single write budget at the first authorized pipe write.
+    // PTY work and the foreground credential syscall may have used an entire
+    // slice since watch returned. Never move the watch/transaction deadline.
+    long writeUntil = 0L;
+    if (managementIndex >= 0L && events[managementIndex] != 0L
+        && (watchedManagement == s.ime.manageReceive || watchedManagement == s.ime.manageSend)) {
+      if (!termImeCurrent(s) || watchedManagement != (s.ime.manageBytes > 0L ? s.ime.manageSend : s.ime.manageReceive)) termImeCloseManagement(&s.ime);
+      else if (s.ime.manageBytes > 0L && events[managementIndex] / 2L == 1L) {
+        now = termNow();
+        if (now < 0L) return now;
+        writeUntil = now + ImeWriteBudget;
+        if (deadline > 0L && deadline < writeUntil) writeUntil = deadline;
+        if (writeUntil > now) termImeWriteManagement(&s.ime, writeUntil);
+      }
+      else if (s.ime.manageBytes == 0L && events[managementIndex] % 2L == 1L) termImeReadManagement(&s.ime, now);
+      else termImeCloseManagement(&s.ime);
+    }
+    if (imeIndex >= 0L && (watchedIme == s.ime.client.reply || watchedIme == s.ime.client.request) && events[imeIndex] != 0L) {
+      if (writingIme && watchedIme == s.ime.client.request && events[imeIndex] / 2L == 1L) {
+        if (s.ime.switchNext != 0L && (!termImeEligible(s) || !s.ime.focused || s.ime.reset
+            || s.ime.scope != s.scope || s.ime.job != s.job)) termResetIme(s);
+        if (s.ime.client.pending != 0L && termImeCurrent(s)) {
+          if (s.ime.client.sent == 0L || writeUntil > 0L) now = termNow();
+          if (now < 0L) return now;
+          if (writeUntil == 0L) writeUntil = now + ImeWriteBudget;
+          if (deadline > 0L && deadline < writeUntil) writeUntil = deadline;
+          if (writeUntil > now && obr::ime::sendStep(&s.ime.client, writeUntil) < 0L) {
+            rc = termImeLost(s);
+            if (rc != 0L) return rc;
+          }
+        }
+      } else if (!writingIme && s.ime.client.pending != 0L && events[imeIndex] % 2L == 1L) {
+        rc = termImeReply(s);
+        if (rc != 0L) return rc;
+      } else if (events[imeIndex] >= 4L) {
+        rc = termImeLost(s);
+        if (rc != 0L) return rc;
+      }
+    }
+    if (probeIndex >= 0L && events[probeIndex] != 0L && s.ime.authorized
+        && watchedProbe == (writingProbe ? s.ime.probe.request : s.ime.probe.reply)) {
+      if (writingProbe && events[probeIndex] / 2L == 1L) {
+        if (termImeCurrent(s) && s.ime.probe.request == watchedProbe) {
+          if (s.ime.probe.sent == 0L || writeUntil > 0L) now = termNow();
+          if (now < 0L) return now;
+          if (writeUntil == 0L) writeUntil = now + ImeWriteBudget;
+          if (deadline > 0L && deadline < writeUntil) writeUntil = deadline;
+          if (writeUntil > now && obr::ime::sendStep(&s.ime.probe, writeUntil) < 0L) termImeCloseProbe(&s.ime);
+        }
+      } else if (!writingProbe && events[probeIndex] % 2L == 1L) {
+        if (termImeProbeReply(&s.ime, s.master, s.visible)) {
+          termImeLine(s, "");
+          if (s.imeWrite) termDiscardAsync(s);
+        }
+      } else termImeCloseProbe(&s.ime);
+    }
+    boolean emptyBeforeInput = s.first == s.last;
+    if (s.inputPending) {
+      rc = termInput(s, now);
+      if (termLeaseLost(rc)) rc = termRenewInteractive(s);
+      if (rc != 0L) return rc;
+    }
+    boolean ptyOutputReady = events[0] % 2L == 1L;
+    if (clipIndex >= 0L && watchedClip == termClipHandle(&s.clip) && events[clipIndex] != 0L
+        && (s.imeMode != SecretPaste || !ptyOutputReady)) {
+      termStepClipboard(s, events[clipIndex], now);
+    }
+    if (s.controlError != 0L) return s.controlError;
+    if (deadline >= 0L && now >= deadline) {
+      array[long, 10] result;
+      if (obr::keymap::poll(s.keyState, now, &result[0]) == 3L) {
+        rc = termResolve(s, &result[0], now);
+        if (rc != 0L) return rc;
+      }
+    }
+    if (s.first < s.last && events[0] / 2L % 2L == 1L && (s.secretUntil == 0L || !ptyOutputReady)) {
+      rc = termWritePty(s, 0L);
+      if (rc != 0L) return rc;
+    } else if (emptyBeforeInput && s.first < s.last && s.last - s.first <= 64L && s.pasteEnd == 0L) {
+      // Fresh short interactive input normally fits immediately. Bound a
+      // blocked attempt and leave its bytes queued for the writable watch.
+      long keyUntil = now + KeyWriteBudget;
+      if (deadline > 0L && deadline < keyUntil) keyUntil = deadline;
+      if (keyUntil > now) {
+        rc = termWritePty(s, keyUntil);
+        if (rc != 0L) return rc;
+      }
+    }
+    termCursor(s, now);
+  }
+  return -67L;
+}
+
+private deRfun termRun(TermSession* s, byte* input, long inputBytes, long display, array[string] args): long {
+  if ((long)s.primaryKeys == 0L || (long)s.alternateKeys == 0L || (long)s.layout == 0L
+      || (long)s.bindings == 0L || (long)s.keyState == 0L || (long)s.queue == 0L
+      || (long)s.inputState == 0L || (long)input == 0L || display == 0L) return -12L;
+  obr::input::init(s.inputState);
+  long rc = termClipInit(&s.clip);
+  if (rc != 0L) return rc;
+  obr::term::key::init(s.primaryKeys, 35000000L);
+  obr::term::key::init(s.alternateKeys, 35000000L);
+  obr::input::layout::reset(s.layout, 0L);
+  obr::keymap::init(s.bindings, 256L);
+  obr::keymap::reset(s.keyState, 0L);
+  rc = termLoadBindings(s.bindings);
+  if (rc != 0L) { termReport("invalid or unreadable bindings"); return rc; }
+  s.session = termOpenDevice(8L, 1L);
+  if (s.session < 0L) return s.session;
+  rc = termWaitVisible(s);
+  if (rc == 0L) rc = termAttach(s, true);
+  if (rc != 0L) return rc;
+  rc = gridInit(&s.grid, s.cols, s.rows, 512L);
+  if (rc != 0L) return rc;
+  termLoadCursor(&s.grid);
+  s.grid.cursorLit = false;
+  gridEpoch(&s.grid, s.epoch);
+  termCurrent((long)s);
+  gridControl(&s.grid, &termControl);
+  long slave = 0L;
+  rc = obr::abi::pty(s.cols, s.rows, &s.master, &slave);
+  if (rc == 0L) {
+    long child = termSpawn(slave, args);
+    long closed = obr::abi::close(slave);
+    rc = child < 0L ? child : closed;
+    if (rc == 0L) rc = termLoop(s, child, input, inputBytes, display);
+  }
+  gridDispose(&s.grid);
+  termCurrent(0L);
+  return rc;
+}
+
+deRfun main(array[string] args): long {
+  if (length(args) < 2 || length(args[1]) == 0 || (long)args[1][0] != 47L) {
+    termReport("usage: /bin/term /absolute/program [arg ...]");
+    return 2L;
+  }
+  TermSession s;
+  array[long, 32] heldKeys;
+  s.ime.heldKeys = (long)&heldKeys[0];
+  memory::repeat(s.ime.heldKeys, 0L, 256L);
+  s.input = -1L; s.display = -1L; s.master = -1L;
+  s.session = -1L; s.scope = 0L; s.job = 0L; s.visible = false; s.resizePending = false;
+  s.first = 0L; s.last = 0L; s.pasteEnd = 0L; s.imeWrite = false;
+  s.inputEpoch = 0L; s.displayFocus = 0L; s.focused = false;
+  s.activeScreen = 0L; s.layoutSource = 0L; s.layoutSeat = 0L;
+  s.dragging = false; s.pointer = 0L; s.imeMode = 0L; s.imeAcquire = true; s.inputPending = false; s.inputKind = 0L; s.controlError = 0L;
+  s.textPaste = false; s.secretUnbracketed = false; s.secretGroup = 0L; s.secretUid = -1L; s.secretUntil = 0L;
+  s.imeLine = "";
+  termImeInit(&s.ime);
+  s.notice = ""; s.noticeUntil = 0L;
+  s.cursorDeadline = 0L; s.cursorChange = 0L; s.cursorWake = true;
+  s.clip.request = (long*)0L; s.clip.text = (byte*)0L; s.clip.bytes = 0L;
+  s.inputState = (long*)obr::abi::alloc(obr::input::stateBytes());
+  s.primaryKeys = (long*)obr::abi::alloc(obr::term::key::stateBytes());
+  s.alternateKeys = (long*)obr::abi::alloc(obr::term::key::stateBytes());
+  s.layout = (long*)obr::abi::alloc(obr::input::layout::stateBytes());
+  s.bindings = (long*)obr::abi::alloc(obr::keymap::storageBytes(256L));
+  s.keyState = (long*)obr::abi::alloc(obr::keymap::stateBytes());
+  s.queue = (byte*)obr::abi::alloc(QueueBytes);
+  long inputBytes = obr::input::maxRecordBytes();
+  byte* input = (byte*)obr::abi::alloc(inputBytes);
+  long display = obr::abi::alloc(DisplayBytes);
+  long rc = termRun(&s, input, inputBytes, display, args);
+  termDiscardAsync(&s);
+  termClipDispose(&s.clip);
+  termImeClose(&s.ime);
+  if (s.input > 0L) obr::input::close(s.inputState);
+  if (s.display > 0L) obr::abi::close(s.display);
+  if (s.session > 0L) obr::abi::close(s.session);
+  if (s.master > 0L) obr::abi::close(s.master);
+  // Anonymous buffers belong to this process; the normal exit releases them.
+  if (rc < 0L) { termReport("session failed (" + obr::num::text(rc) + ")"); return 1L; }
+  return rc <= 255L ? rc : 1L;
+}

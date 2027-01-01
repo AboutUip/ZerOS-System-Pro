@@ -1,26 +1,19 @@
-/* ZZAP loader：构造最小映像的测试入口 + NAS 装载/校验入口。
-   真正的用户进程表由 Proc/Sys 接在 loaderInstall 之上。 */
 deRfun loaderImageAt(): long;
 deRfun loaderImageBudget(): long;
 deRfun loaderScratchAt(): long;
-deRfun loaderArena(long core): long;
-deRfun loaderSlot(): long;
 deRfun loaderWindowAlloc(long span): long;
 deRfun loaderWindowFree(long origin, long span): long;
 deRfun loaderWindowCapacity(): long;
 deRfun loaderWindowUsedQuanta(): long;
-deRfun loaderCheckZap(long size): long;
-deRfun loaderCheckZapAt(long base, long size): long;
 deRfun loaderPrepareAt(long core, long size, long origin, long span): long;
-deRfun loaderPrepare(long core, long size): long;
-deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long;
-deRfun loaderCacheSlotOf(long base): long;
-deRfun loaderCacheTouch(long base, long size): void;
+deRfun loaderReadAt(long pathAt, long dest, long* size): long;
+deRfun loaderReadTrusted(long pathAt, long dest, long* size): long;
+deRfun loaderReadModule(long pid, long pathAt, long dest, long* size): long;
+deRfun loaderValidate(long base, long size, long role): long;
+deRfun loaderCacheCommit(long base, long size, long role): void;
 deRfun loaderInstall(long core, long pathAt, long* size): long;
-/* 驱动映像（ZBIN kind=3 或旧链驱动）校验后装入目标核心，使用独立驱动角色。 */
+deRfun loaderInstallTrusted(long core, long pathAt, long* size): long;
 deRfun loaderInstallDriver(long core, long pathAt, long* size): long;
-deRfun loaderBoot(string path, long core, long* size): long;
+deRfun loaderInstallDriverVersion(long core, long pathAt, long expectedObject, long expectedSize, long expectedModifiedNs, long* size): long;
 deRfun loaderReadString(string path, long* size): long;
-deRfun loaderCacheState(long mode, long value): long;
 deRfun loaderStageCheck(): long;
-deRfun loaderTest(): long;

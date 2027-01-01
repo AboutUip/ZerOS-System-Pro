@@ -46,7 +46,7 @@ export namespace ZerOS {
       /** 核心 0 上的固件循环。正文在 Boot/Bios.obr。等待结束就清屏，画面还在时 F12 进入设置。 */
       const Drive: Uint8Array = Uint8Array.from(biosProgram);
 
-      /** 核心 3 上先停着的装入程序。正文在 Boot/Load.obr，按槽 3 编译。倒计时结束才调度。 */
+      /** 先装座的装入程序。正文在 Boot/Load.obr，倒计时结束才调度。 */
       const Loader: Uint8Array = Uint8Array.from(loadProgram);
 
       /**

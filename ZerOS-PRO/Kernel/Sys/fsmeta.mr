@@ -1,15 +1,20 @@
-/* Filesystem metadata, xattr/security context and watch event service (102). */
+/* ZKABI2 metadata. Paths inside this module are byte addresses of the
+   counted UTF-8 name, with needDir in the preceding word. */
 const long FsEventCreate = 1L;
 const long FsEventDelete = 2L;
 const long FsEventModify = 3L;
 const long FsEventAttrib = 4L;
 const long FsEventRename = 5L;
 
-deRfun fsEventPathHash(string path): long;
-deRfun fsEventCountedHash(long counted): long;
-deRfun fsEventHash(long hash, long kind): void;
 deRfun fsEventString(string path, long kind): void;
 deRfun fsEventCounted(long counted, long kind): void;
 deRfun fsEventCurrent(): long;
-deRfun fsEventPoll(long seq, long pathHash): long;
-deRfun fsmetaService(long home, long pid): long;
+deRfun fsEventPoll(long seq, string path): long;
+deRfun fsmetaRequest(long pid, long op, long sq, long input, long room, long buf, long* used): long;
+deRfun fmGuard(long pid, long path, long want, long* node, long* nas): long;
+deRfun fmPath(long pid, long sq, long skip, long bytes, long work): long;
+deRfun fmNas(long op, long data, long bytes, long out, long room, long* used): long;
+deRfun fmStatNas(long handle, long path, long out): long;
+deRfun fmObject(long pid, long op, long sq, long input, long room, long buf, long* used, long work): long;
+deRfun fmAttribute(long pid, long op, long sq, long input, long room, long buf, long* used, long work): long;
+deRfun fmChangePath(long pid, long op, long sq, long input, long buf, long work): long;

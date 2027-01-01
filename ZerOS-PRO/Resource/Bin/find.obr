@@ -7,7 +7,8 @@
    单独一个 - 不是路径。没有路径就从 . 开始。
    表达式从第一个原语、运算符或左括号开始，后面的词都算表达式。
 
-   原语：-name -path -type -perm -user -group -size -inum -print -print0 -prune -depth -delete -exec。
+   原语：-name -path -type -perm -user -group -size -inum -mtime -atime -ctime -newer
+   -print -print0 -prune -depth -delete -exec。三种年龄按 24 小时计，-newer 比较修改时间。
    运算符：! 非，-a 与，-o 或，括号分组。两个原语紧贴也是与。
    优先级是非、然后与、然后或，都左结合。与和或短路。
    表达式里没有 -print、-print0、-delete、-exec 时，先把整段当成已经加了括号，再在外面与上 -print。
@@ -15,12 +16,10 @@
    文本里出现过 -depth，整次都先走内容再看目录；否则先目录再内容。
    -depth 时 -prune 仍为真，但不阻止进入。-prune 只有真的被求值才挡住这一层。
 
-   -inum 比的是 obr.stat.node 交回的那个字，它是节点号加 1，不再减回去。
-   -delete 用 obr.fs.item 的 remove，并先走内容再看目录。删不掉就记下失败，谓词为假。
-   -exec 用 obr.proc.run 的 status。命令写到单独一项 ; 为止。{} 换成当前路径。
+   -inum 比较 stat 的对象标识。-delete 用路径删除，并先走内容再看目录。
+   -exec 启动并等待实用程序；命令写到单独一项 ; 为止，{} 换成当前路径。
    不认 {} + 这种成批。启动失败记下失败；命令自己的非 0 只让谓词为假。
    做不到、这里不假装的：
-   -mtime -atime -ctime -newer。stat 的时间字固定是 0，不是测到的时刻。
    -links。链接字固定写成 1，不数真实链接。
    -xdev -fstype。设备字固定是 0，也没有文件系统类型名。
    -nouser -nogroup。没有帐户库。属主属组仍用服务 4 抄走的那两个字。
@@ -42,25 +41,20 @@
    -size 是十进制，可有前导 + 或 -。缺省按 512 字节向上取整，0 是 0 块。
    后缀 c 按字节。-print 写路径和换行。-print0 写路径和字节 0。-prune 与 -depth 的结果都是真。
 
-   每个起点先 stat。失败按打不开写 find: 路径: No such file or directory，
-   继续下一个起点。目录用 readdir，下标从 0，容量 512。返回 2，或成功但
-   名字长度是 0，都是列完。别的非 0 是 find: 路径: cannot read，不再进入。
-   名字在字节区，长度在 slot 256，先拷走。跳过 . 和 ..，不排序。
-   父路径是 / 或已经以 / 结尾就直接接名字，否则中间加一个 /。
-   不给目录加尾部斜杠。超过 32 层是 find: too deep，不再往下。
-   路径超过 8192 个八位组是 find: path too long，不进入。
-   这些失败最后退出 1。没有错误退出 0。
-
-   stat 成功后立刻把种类、大小、权限、属主、属组从 slot 128/192/256/320/384
-   抄走。标准输出走 obr.sys.print。能解开的路径用 text，写失败立刻
-   find: write error 并退出 1。诊断写描述符 2，偏移每次从 0。
-   遍历用自己的堆栈，最多 32 帧，不用递归。alloc 的单位是位。 */
+   目录列表按服务顺序遍历，跳过 . 和 ..。最多 32 层，路径最多 8192 字节。
+   路径、遍历或操作失败计入退出状态。标准输出和诊断分别写对应的流。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
+import obr.sys.status;
+import obr.fs.directory;
+import obr.abi.core;
+import obr.env.env;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.sys.oct;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.text.text;
 
 /* 参数八位组由 main 先编码进一块缓冲。下标 0 是程序名。
@@ -84,24 +78,15 @@ deRfun argKeep(long op, long a, long b, long c): long {
   return count;
 }
 
-deRfun argPtr(long home, long index): long {
-  if (home == 0L) {
-    return 0L;
-  }
-  return obr::oct::le64(argKeep(2L, 0L, 0L, 0L) + index * 64L);
+deRfun argPtr(long index): long {
+  return obr::oct::le64(argKeep(2L, 0L, 0L, 0L) + index * 8L);
 }
 
-deRfun argLen(long home, long index): long {
-  if (home == 0L) {
-    return 0L;
-  }
-  return obr::oct::le64(argKeep(3L, 0L, 0L, 0L) + index * 64L);
+deRfun argLen(long index): long {
+  return obr::oct::le64(argKeep(3L, 0L, 0L, 0L) + index * 8L);
 }
 
-deRfun argc(long home): long {
-  if (home == 0L) {
-    return 0L;
-  }
+deRfun argc(): long {
   return argKeep(4L, 0L, 0L, 0L);
 }
 
@@ -123,80 +108,48 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-/* 诊断都走描述符 2，偏移固定从 0，不跟标准输出的位置混在一起。 */
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+/* 诊断写到标准错误流。 */
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-/* 路径可能有 8192 个八位组，诊断也按 4096 切开。每一刀的偏移仍是 0。 */
-deRfun writeErrSpan(long home, long addr, long count): void {
-  long done = 0L;
-  while (done < count) {
-    long chunk = count - done;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (done + index) * 8L));
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    done = done + chunk;
-  }
+deRfun writeErrSpan(long addr, long count): void {
+  obr::stream::writeAll(obr::stream::StandardErr, addr, count);
 }
 
-deRfun note(long home, string prefix, long addr, long count, string suffix): void {
-  writeErr(home, prefix);
-  writeErrSpan(home, addr, count);
-  writeErr(home, suffix);
+deRfun note(string prefix, long addr, long count, string suffix): void {
+  writeErr(prefix);
+  writeErrSpan(addr, count);
+  writeErr(suffix);
 }
 
 /* 能解开就用 text。解不开再按八位组交出去，避免把路径裁成一个标量一个八位组。 */
-deRfun emit(long home, long addr, long count, long* place): long {
+deRfun emit(long addr, long count, long* place): long {
   if (count < 1L) {
     return 0L;
   }
   long ok = 0L;
   string text = obr::text::decode(addr, count, &ok);
   if (ok == 1L) {
-    if (obr::print::text(home, text) != 0L) {
+    if (obr::stdout::text(text) != 0L) {
       return 1L;
     }
-  } else if (obr::print::out(home, addr, count) != 0L) {
+  } else if (obr::stdout::out(addr, count) != 0L) {
     return 1L;
   }
   *place = *place + count;
   return 0L;
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun fail(long home, string text): int {
-  writeErr(home, text);
-  return stop(home, 1L);
-}
-
-/* 长度字由 text::put 按内核要的计数字符串写上。解不开或放不下就写成空路径，后面的 stat 会失败。 */
-deRfun plant(long home, long addr, long count): void {
-  long ok = 0L;
-  string path = obr::text::decode(addr, count, &ok);
-  if (ok != 1L || obr::text::put(obr::proc::path(home), path) != 0L) {
-    obr::text::put(obr::proc::path(home), "");
-  }
+deRfun fail(string text): int {
+  writeErr(text);
+  return stop(1L);
 }
 
 deRfun sameWord(long addr, long len, string text): long {
@@ -208,31 +161,12 @@ deRfun sameWord(long addr, long len, string text): long {
   long index = 0L;
   while (index < count) {
     long bit = text[index];
-    if (u8(addr + index * 8L) != bit) {
+    if (u8(addr + index) != bit) {
       return 0L;
     }
     index = index + 1L;
   }
   return 1L;
-}
-
-/* 目录项里的 . 和 .. 不能再进去。起点路径即使是 . 也不在这里丢。 */
-deRfun isDot(long addr, long count): long {
-  if (count == 1L && u8(addr) == 46L) {
-    return 1L;
-  }
-  if (count == 2L && u8(addr) == 46L && u8(addr + 8L) == 46L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-/* 种类 2 是 NAS 目录，4 是设备目录，6 是内存目录。 */
-deRfun isDir(long kind): long {
-  if (kind == 2L || kind == 4L || kind == 6L) {
-    return 1L;
-  }
-  return 0L;
 }
 
 /* 参数分类。0 不认识，1 是 -o，2 是 -a，3 是 !，4 是 (，5 是 )。
@@ -296,24 +230,16 @@ deRfun token(long addr, long len): long {
   if (sameWord(addr, len, "-inum") == 1L) {
     return 19L;
   }
+  if (sameWord(addr, len, "-mtime") == 1L) { return 20L; }
+  if (sameWord(addr, len, "-atime") == 1L) { return 21L; }
+  if (sameWord(addr, len, "-ctime") == 1L) { return 22L; }
+  if (sameWord(addr, len, "-newer") == 1L) { return 23L; }
   return 0L;
 }
 
 /* 这一轮明确不做的谓词。只要参数表里有这个词就拒绝，不当成文件名或模式。 */
 deRfun banned(long addr, long len): long {
   if (sameWord(addr, len, "-fstype") == 1L) {
-    return 1L;
-  }
-  if (sameWord(addr, len, "-mtime") == 1L) {
-    return 1L;
-  }
-  if (sameWord(addr, len, "-atime") == 1L) {
-    return 1L;
-  }
-  if (sameWord(addr, len, "-ctime") == 1L) {
-    return 1L;
-  }
-  if (sameWord(addr, len, "-newer") == 1L) {
     return 1L;
   }
   if (sameWord(addr, len, "-links") == 1L) {
@@ -345,7 +271,7 @@ deRfun bracket(long addr, long len, long index, long ch, long check, long* after
     return -1L;
   }
   long comp = 0L;
-  if (u8(addr + i * 8L) == 33L) {
+  if (u8(addr + i) == 33L) {
     comp = 1L;
     i = i + 1L;
   }
@@ -360,12 +286,12 @@ deRfun bracket(long addr, long len, long index, long ch, long check, long* after
     if (i >= len) {
       return -1L;
     }
-    long raw = u8(addr + i * 8L);
+    long raw = u8(addr + i);
     if (raw == 92L) {
       if (i + 1L >= len) {
         return -1L;
       }
-      long lit = u8(addr + (i + 1L) * 8L);
+      long lit = u8(addr + (i + 1L));
       i = i + 2L;
       if (pending >= 0L && check == 1L && ch == pending) {
         hit = 1L;
@@ -391,7 +317,7 @@ deRfun bracket(long addr, long len, long index, long ch, long check, long* after
         lead = 0L;
       } else if (i + 1L >= len) {
         return -1L;
-      } else if (u8(addr + (i + 1L) * 8L) == 93L) {
+      } else if (u8(addr + (i + 1L)) == 93L) {
         if (check == 1L && ch == pending) {
           hit = 1L;
         }
@@ -404,12 +330,12 @@ deRfun bracket(long addr, long len, long index, long ch, long check, long* after
       } else {
         long hi = 0L;
         long step = i + 1L;
-        long peek = u8(addr + step * 8L);
+        long peek = u8(addr + step);
         if (peek == 92L) {
           if (step + 1L >= len) {
             return -1L;
           }
-          hi = u8(addr + (step + 1L) * 8L);
+          hi = u8(addr + (step + 1L));
           i = step + 2L;
         } else {
           hi = peek;
@@ -450,7 +376,7 @@ deRfun bracket(long addr, long len, long index, long ch, long check, long* after
 deRfun checkPattern(long addr, long len): long {
   long i = 0L;
   while (i < len) {
-    long raw = u8(addr + i * 8L);
+    long raw = u8(addr + i);
     if (raw == 92L) {
       if (i + 1L >= len) {
         return 0L;
@@ -475,12 +401,12 @@ deRfun eat(long addr, long len, long index, long ch, long* next): long {
   if (index >= len) {
     return 0L;
   }
-  long raw = u8(addr + index * 8L);
+  long raw = u8(addr + index);
   if (raw == 92L) {
     if (index + 1L >= len) {
       return -1L;
     }
-    long lit = u8(addr + (index + 1L) * 8L);
+    long lit = u8(addr + (index + 1L));
     if (lit != ch) {
       return 0L;
     }
@@ -524,7 +450,7 @@ deRfun matchGlob(long pat, long patLen, long text, long textLen): long {
   while (ti < textLen) {
     long next = 0L;
     long kind = 0L;
-    long ch = u8(text + ti * 8L);
+    long ch = u8(text + ti);
     if (pi < patLen) {
       kind = eat(pat, patLen, pi, ch, &next);
     }
@@ -553,7 +479,7 @@ deRfun matchGlob(long pat, long patLen, long text, long textLen): long {
     }
   }
   while (pi < patLen) {
-    if (u8(pat + pi * 8L) != 42L) {
+    if (u8(pat + pi) != 42L) {
       break;
     }
     pi = pi + 1L;
@@ -567,7 +493,7 @@ deRfun matchGlob(long pat, long patLen, long text, long textLen): long {
 /* -name 用的最后一段。打印仍用原路径。末尾的斜杠先剥掉，整段都是斜杠时留下一个。 */
 deRfun leaf(long addr, long len, long* outLen): long {
   long end = len;
-  while (end > 1L && u8(addr + (end - 1L) * 8L) == 47L) {
+  while (end > 1L && u8(addr + (end - 1L)) == 47L) {
     end = end - 1L;
   }
   if (end < 1L) {
@@ -575,11 +501,11 @@ deRfun leaf(long addr, long len, long* outLen): long {
     return addr;
   }
   long start = end;
-  while (start > 0L && u8(addr + (start - 1L) * 8L) != 47L) {
+  while (start > 0L && u8(addr + (start - 1L)) != 47L) {
     start = start - 1L;
   }
   *outLen = end - start;
-  return addr + start * 8L;
+  return addr + start;
 }
 
 /* 十进制非负整数。空串、符号、非数字和有符号 64 位装不下都是失败。 */
@@ -590,7 +516,7 @@ deRfun readDec(long addr, long len, long* out): long {
   long value = 0L;
   long index = 0L;
   while (index < len) {
-    long raw = u8(addr + index * 8L);
+    long raw = u8(addr + index);
     if (raw < 48L || raw > 57L) {
       return 0L;
     }
@@ -626,11 +552,11 @@ deRfun readPerm(long addr, long len, long* mode, long* least): long {
   }
   long value = 0L;
   while (index < len) {
-    long raw = u8(addr + index * 8L);
+    long raw = u8(addr + index);
     if (raw < 48L || raw > 55L) {
       return 0L;
     }
-    value = value * 8L + (raw - 48L);
+    value = value + (raw - 48L);
     index = index + 1L;
   }
   if (value > 511L) {
@@ -661,7 +587,7 @@ deRfun readSize(long addr, long len, long* target, long* how, long* scale): long
   }
   long end = len;
   long unit = 0L;
-  long last = u8(addr + (len - 1L) * 8L);
+  long last = u8(addr + (len - 1L));
   if (last == 99L) {
     unit = 1L;
     end = len - 1L;
@@ -670,7 +596,7 @@ deRfun readSize(long addr, long len, long* target, long* how, long* scale): long
     return 0L;
   }
   long value = 0L;
-  if (readDec(addr + index * 8L, end - index, &value) != 1L) {
+  if (readDec(addr + index, end - index, &value) != 1L) {
     return 0L;
   }
   *target = value;
@@ -708,18 +634,18 @@ deRfun rounded(long size): long {
    1 或，2 与，3 非，4 名字，5 路径模式，6 类型，7 权限，
    8 属主，9 属组，10 大小，11 打印，12 剪枝，13 深度。
    运算符栈另用 4 表示左括号，那个 4 不会写成节点。 */
-deRfun make(long home, long nodes, long cap, long* next, long tag, long a, long b, long c): long {
+deRfun make(long nodes, long cap, long* next, long tag, long a, long b, long c): long {
   long id = *next;
   if (id < 1L || id > cap) {
-    fail(home, "find: out of memory\n");
+    fail("find: out of memory\n");
     return 0L;
   }
   *next = id + 1L;
-  long base = nodes + id * 256L;
+  long base = nodes + id * 32L;
   obr::oct::le64(base, tag);
-  obr::oct::le64(base + 64L, a);
-  obr::oct::le64(base + 128L, b);
-  obr::oct::le64(base + 192L, c);
+  obr::oct::le64(base + 8L, a);
+  obr::oct::le64(base + 16L, b);
+  obr::oct::le64(base + 24L, c);
   return id;
 }
 
@@ -736,106 +662,106 @@ deRfun prec(long kind): long {
   return 0L;
 }
 
-deRfun pushOp(long home, long ops, long cap, long* opTop, long kind): void {
+deRfun pushOp(long ops, long cap, long* opTop, long kind): void {
   if (*opTop > cap) {
-    fail(home, "find: out of memory\n");
+    fail("find: out of memory\n");
     return;
   }
-  obr::oct::le64(ops + *opTop * 64L, kind);
+  obr::oct::le64(ops + *opTop * 8L, kind);
   *opTop = *opTop + 1L;
 }
 
-deRfun pushVal(long home, long values, long cap, long* valTop, long id): void {
+deRfun pushVal(long values, long cap, long* valTop, long id): void {
   if (*valTop > cap) {
-    fail(home, "find: out of memory\n");
+    fail("find: out of memory\n");
     return;
   }
-  obr::oct::le64(values + *valTop * 64L, id);
+  obr::oct::le64(values + *valTop * 8L, id);
   *valTop = *valTop + 1L;
 }
 
 /* 弹出一个运算符，配上值栈上的节点。左括号不能被弹成节点。 */
-deRfun apply(long home, long nodes, long cap, long* next, long ops, long* opTop, long values, long* valTop): void {
+deRfun apply(long nodes, long cap, long* next, long ops, long* opTop, long values, long* valTop): void {
   if (*opTop < 1L) {
-    fail(home, "find: invalid expression\n");
+    fail("find: invalid expression\n");
     return;
   }
   *opTop = *opTop - 1L;
-  long kind = obr::oct::le64(ops + *opTop * 64L);
+  long kind = obr::oct::le64(ops + *opTop * 8L);
   if (kind == 3L) {
     if (*valTop < 1L) {
-      fail(home, "find: invalid expression\n");
+      fail("find: invalid expression\n");
       return;
     }
     *valTop = *valTop - 1L;
-    long child = obr::oct::le64(values + *valTop * 64L);
-    long id = make(home, nodes, cap, next, 3L, child, 0L, 0L);
-    pushVal(home, values, cap, valTop, id);
+    long child = obr::oct::le64(values + *valTop * 8L);
+    long id = make(nodes, cap, next, 3L, child, 0L, 0L);
+    pushVal(values, cap, valTop, id);
     return;
   }
   if (kind == 1L || kind == 2L) {
     if (*valTop < 2L) {
-      fail(home, "find: invalid expression\n");
+      fail("find: invalid expression\n");
       return;
     }
     *valTop = *valTop - 1L;
-    long right = obr::oct::le64(values + *valTop * 64L);
+    long right = obr::oct::le64(values + *valTop * 8L);
     *valTop = *valTop - 1L;
-    long left = obr::oct::le64(values + *valTop * 64L);
-    long id = make(home, nodes, cap, next, kind, left, right, 0L);
-    pushVal(home, values, cap, valTop, id);
+    long left = obr::oct::le64(values + *valTop * 8L);
+    long id = make(nodes, cap, next, kind, left, right, 0L);
+    pushVal(values, cap, valTop, id);
     return;
   }
-  fail(home, "find: invalid expression\n");
+  fail("find: invalid expression\n");
 }
 
 /* 把优先级不低于 minPrec 的运算符做成节点。左括号挡住，不弹。左结合用 >=。 */
-deRfun fold(long home, long nodes, long cap, long* next, long ops, long* opTop, long values, long* valTop, long minPrec): void {
+deRfun fold(long nodes, long cap, long* next, long ops, long* opTop, long values, long* valTop, long minPrec): void {
   while (*opTop > 0L) {
-    long kind = obr::oct::le64(ops + (*opTop - 1L) * 64L);
+    long kind = obr::oct::le64(ops + (*opTop - 1L) * 8L);
     if (kind == 4L) {
       return;
     }
     if (prec(kind) < minPrec) {
       return;
     }
-    apply(home, nodes, cap, next, ops, opTop, values, valTop);
+    apply(nodes, cap, next, ops, opTop, values, valTop);
   }
 }
 
 /* 读一个原语。cursor 进来时指着原语自己，出去时已经越过它和它的参数。 */
-deRfun primary(long home, long nodes, long cap, long* next, long* cursor, long end, long* hasPrint, long* depthFirst): long {
-  long at = argPtr(home, *cursor);
-  long len = argLen(home, *cursor);
+deRfun primary(long nodes, long cap, long* next, long* cursor, long end, long* hasPrint, long* depthFirst): long {
+  long at = argPtr(*cursor);
+  long len = argLen(*cursor);
   long kind = token(at, len);
   *cursor = *cursor + 1L;
   if (kind == 13L) {
     *hasPrint = 1L;
-    return make(home, nodes, cap, next, 11L, 0L, 0L, 0L);
+    return make(nodes, cap, next, 11L, 0L, 0L, 0L);
   }
   if (kind == 14L) {
-    return make(home, nodes, cap, next, 12L, 0L, 0L, 0L);
+    return make(nodes, cap, next, 12L, 0L, 0L, 0L);
   }
   if (kind == 15L) {
     *depthFirst = 1L;
-    return make(home, nodes, cap, next, 13L, 0L, 0L, 0L);
+    return make(nodes, cap, next, 13L, 0L, 0L, 0L);
   }
   if (kind == 16L) {
     *hasPrint = 1L;
-    return make(home, nodes, cap, next, 14L, 0L, 0L, 0L);
+    return make(nodes, cap, next, 14L, 0L, 0L, 0L);
   }
   if (kind == 17L) {
     *hasPrint = 1L;
     *depthFirst = 1L;
-    return make(home, nodes, cap, next, 17L, 0L, 0L, 0L);
+    return make(nodes, cap, next, 17L, 0L, 0L, 0L);
   }
   if (kind == 18L) {
     long start = *cursor;
     long got = 0L;
     long closed = 0L;
     while (*cursor < end) {
-      long word = argPtr(home, *cursor);
-      long wordLen = argLen(home, *cursor);
+      long word = argPtr(*cursor);
+      long wordLen = argLen(*cursor);
       if (sameWord(word, wordLen, ";") == 1L) {
         *cursor = *cursor + 1L;
         closed = 1L;
@@ -845,93 +771,113 @@ deRfun primary(long home, long nodes, long cap, long* next, long* cursor, long e
       *cursor = *cursor + 1L;
     }
     if (closed == 0L || got < 1L) {
-      fail(home, "find: invalid expression\n");
+      fail("find: invalid expression\n");
       return 0L;
     }
     *hasPrint = 1L;
-    return make(home, nodes, cap, next, 16L, start, got, 0L);
+    return make(nodes, cap, next, 16L, start, got, 0L);
   }
   if (*cursor >= end) {
-    fail(home, "find: invalid expression\n");
+    fail("find: invalid expression\n");
     return 0L;
   }
-  long arg = argPtr(home, *cursor);
-  long argn = argLen(home, *cursor);
+  long arg = argPtr(*cursor);
+  long argn = argLen(*cursor);
   *cursor = *cursor + 1L;
   if (kind == 6L || kind == 7L) {
     if (checkPattern(arg, argn) != 1L) {
-      fail(home, "find: invalid pattern\n");
+      fail("find: invalid pattern\n");
       return 0L;
     }
     long tag = 4L;
     if (kind == 7L) {
       tag = 5L;
     }
-    return make(home, nodes, cap, next, tag, arg, argn, 0L);
+    return make(nodes, cap, next, tag, arg, argn, 0L);
   }
   if (kind == 8L) {
     if (argn != 1L) {
-      fail(home, "find: invalid type\n");
+      fail("find: invalid type\n");
       return 0L;
     }
     long letter = u8(arg);
     if (letter != 102L && letter != 100L && letter != 99L && letter != 98L && letter != 112L && letter != 108L) {
-      fail(home, "find: invalid type\n");
+      fail("find: invalid type\n");
       return 0L;
     }
-    return make(home, nodes, cap, next, 6L, letter, 0L, 0L);
+    return make(nodes, cap, next, 6L, letter, 0L, 0L);
   }
   if (kind == 9L) {
     long mode = 0L;
     long least = 0L;
     if (readPerm(arg, argn, &mode, &least) != 1L) {
-      fail(home, "find: invalid mode\n");
+      fail("find: invalid mode\n");
       return 0L;
     }
-    return make(home, nodes, cap, next, 7L, mode, least, 0L);
+    return make(nodes, cap, next, 7L, mode, least, 0L);
   }
   if (kind == 10L) {
     long who = 0L;
     if (readDec(arg, argn, &who) != 1L) {
-      fail(home, "find: invalid user\n");
+      fail("find: invalid user\n");
       return 0L;
     }
-    return make(home, nodes, cap, next, 8L, who, 0L, 0L);
+    return make(nodes, cap, next, 8L, who, 0L, 0L);
   }
   if (kind == 11L) {
     long who = 0L;
     if (readDec(arg, argn, &who) != 1L) {
-      fail(home, "find: invalid group\n");
+      fail("find: invalid group\n");
       return 0L;
     }
-    return make(home, nodes, cap, next, 9L, who, 0L, 0L);
+    return make(nodes, cap, next, 9L, who, 0L, 0L);
   }
   if (kind == 12L) {
     long target = 0L;
     long how = 0L;
     long scale = 0L;
     if (readSize(arg, argn, &target, &how, &scale) != 1L) {
-      fail(home, "find: invalid size\n");
+      fail("find: invalid size\n");
       return 0L;
     }
-    return make(home, nodes, cap, next, 10L, target, how, scale);
+    return make(nodes, cap, next, 10L, target, how, scale);
   }
   if (kind == 19L) {
     long who = 0L;
     if (readDec(arg, argn, &who) != 1L) {
-      fail(home, "find: invalid inode\n");
+      fail("find: invalid inode\n");
       return 0L;
     }
-    return make(home, nodes, cap, next, 15L, who, 0L, 0L);
+    return make(nodes, cap, next, 15L, who, 0L, 0L);
   }
-  fail(home, "find: invalid expression\n");
+  if (kind == 23L) {
+    long valid = 0L;
+    string path = obr::text::decode(arg, argn, &valid);
+    obr::abi::Meta reference;
+    if (valid != 1L || obr::abi::statPath(path, &reference) != 0L) {
+      fail("find: cannot stat reference '" + path + "'\n");
+      return 0L;
+    }
+    return make(nodes, cap, next, 23L, reference.modified, 0L, 0L);
+  }
+  if (kind >= 20L && kind <= 22L) {
+    long target = 0L;
+    long how = 0L;
+    long suffix = 0L;
+    if (readSize(arg, argn, &target, &how, &suffix) != 1L || suffix != 0L) {
+      fail("find: invalid timestamp age\n");
+      return 0L;
+    }
+    return make(nodes, cap, next, kind, target, how, 0L);
+  }
+  fail("find: invalid expression\n");
   return 0L;
 }
 
 /* 调度场。ready 为 1 表示左边已经有一个完整的值，紧接着的原语就是隐含的与。
    非的优先级最高，所以在压入与之前会先把它收掉。或更低，不会拆开与。
    没有 -print 时，整棵树先作为一边，再与上打印。这就是先加括号再与。 */
-deRfun compile(long home, long nodes, long cap, long values, long ops, long begin, long end, long* depthFirst): long {
+deRfun compile(long nodes, long cap, long values, long ops, long begin, long end, long* depthFirst): long {
   long next = 1L;
   long opTop = 0L;
   long valTop = 0L;
@@ -940,62 +886,62 @@ deRfun compile(long home, long nodes, long cap, long values, long ops, long begi
   long cursor = begin;
   *depthFirst = 0L;
   while (cursor < end) {
-    long at = argPtr(home, cursor);
-    long len = argLen(home, cursor);
+    long at = argPtr(cursor);
+    long len = argLen(cursor);
     long kind = token(at, len);
     if (kind == 1L) {
       if (ready == 0L) {
-        fail(home, "find: invalid expression\n");
+        fail("find: invalid expression\n");
         return 0L;
       }
-      fold(home, nodes, cap, &next, ops, &opTop, values, &valTop, 1L);
-      pushOp(home, ops, cap, &opTop, 1L);
+      fold(nodes, cap, &next, ops, &opTop, values, &valTop, 1L);
+      pushOp(ops, cap, &opTop, 1L);
       ready = 0L;
       cursor = cursor + 1L;
     } else if (kind == 2L) {
       if (ready == 0L) {
-        fail(home, "find: invalid expression\n");
+        fail("find: invalid expression\n");
         return 0L;
       }
-      fold(home, nodes, cap, &next, ops, &opTop, values, &valTop, 2L);
-      pushOp(home, ops, cap, &opTop, 2L);
+      fold(nodes, cap, &next, ops, &opTop, values, &valTop, 2L);
+      pushOp(ops, cap, &opTop, 2L);
       ready = 0L;
       cursor = cursor + 1L;
     } else if (kind == 3L) {
       if (ready == 1L) {
-        fold(home, nodes, cap, &next, ops, &opTop, values, &valTop, 2L);
-        pushOp(home, ops, cap, &opTop, 2L);
+        fold(nodes, cap, &next, ops, &opTop, values, &valTop, 2L);
+        pushOp(ops, cap, &opTop, 2L);
       }
-      pushOp(home, ops, cap, &opTop, 3L);
+      pushOp(ops, cap, &opTop, 3L);
       ready = 0L;
       cursor = cursor + 1L;
     } else if (kind == 4L) {
       if (ready == 1L) {
-        fold(home, nodes, cap, &next, ops, &opTop, values, &valTop, 2L);
-        pushOp(home, ops, cap, &opTop, 2L);
+        fold(nodes, cap, &next, ops, &opTop, values, &valTop, 2L);
+        pushOp(ops, cap, &opTop, 2L);
       }
-      pushOp(home, ops, cap, &opTop, 4L);
+      pushOp(ops, cap, &opTop, 4L);
       ready = 0L;
       cursor = cursor + 1L;
     } else if (kind == 5L) {
       if (ready == 0L) {
-        fail(home, "find: invalid expression\n");
+        fail("find: invalid expression\n");
         return 0L;
       }
       while (opTop > 0L) {
-        long top = obr::oct::le64(ops + (opTop - 1L) * 64L);
+        long top = obr::oct::le64(ops + (opTop - 1L) * 8L);
         if (top == 4L) {
           break;
         }
-        apply(home, nodes, cap, &next, ops, &opTop, values, &valTop);
+        apply(nodes, cap, &next, ops, &opTop, values, &valTop);
       }
       if (opTop < 1L) {
-        fail(home, "find: invalid expression\n");
+        fail("find: invalid expression\n");
         return 0L;
       }
-      long top = obr::oct::le64(ops + (opTop - 1L) * 64L);
+      long top = obr::oct::le64(ops + (opTop - 1L) * 8L);
       if (top != 4L) {
-        fail(home, "find: invalid expression\n");
+        fail("find: invalid expression\n");
         return 0L;
       }
       opTop = opTop - 1L;
@@ -1003,106 +949,63 @@ deRfun compile(long home, long nodes, long cap, long values, long ops, long begi
       cursor = cursor + 1L;
     } else if (kind >= 6L) {
       if (ready == 1L) {
-        fold(home, nodes, cap, &next, ops, &opTop, values, &valTop, 2L);
-        pushOp(home, ops, cap, &opTop, 2L);
+        fold(nodes, cap, &next, ops, &opTop, values, &valTop, 2L);
+        pushOp(ops, cap, &opTop, 2L);
       }
-      long id = primary(home, nodes, cap, &next, &cursor, end, &hasPrint, depthFirst);
-      pushVal(home, values, cap, &valTop, id);
+      long id = primary(nodes, cap, &next, &cursor, end, &hasPrint, depthFirst);
+      pushVal(values, cap, &valTop, id);
       ready = 1L;
     } else {
-      fail(home, "find: invalid expression\n");
+      fail("find: invalid expression\n");
       return 0L;
     }
   }
   if (ready == 0L) {
-    fail(home, "find: invalid expression\n");
+    fail("find: invalid expression\n");
     return 0L;
   }
   while (opTop > 0L) {
-    long top = obr::oct::le64(ops + (opTop - 1L) * 64L);
+    long top = obr::oct::le64(ops + (opTop - 1L) * 8L);
     if (top == 4L) {
-      fail(home, "find: invalid expression\n");
+      fail("find: invalid expression\n");
       return 0L;
     }
-    apply(home, nodes, cap, &next, ops, &opTop, values, &valTop);
+    apply(nodes, cap, &next, ops, &opTop, values, &valTop);
   }
   if (valTop != 1L) {
-    fail(home, "find: invalid expression\n");
+    fail("find: invalid expression\n");
     return 0L;
   }
   long root = obr::oct::le64(values);
   if (hasPrint == 0L) {
-    long printed = make(home, nodes, cap, &next, 11L, 0L, 0L, 0L);
-    root = make(home, nodes, cap, &next, 2L, root, printed, 0L);
+    long printed = make(nodes, cap, &next, 11L, 0L, 0L, 0L);
+    root = make(nodes, cap, &next, 2L, root, printed, 0L);
   }
   return root;
 }
 
-/* 一帧 16 个字。0 长度，1 阶段，2 目录下标，3 剪枝，4 种类，5 大小，
-   6 权限，7 属主，8 属组，9 深度，10 是不是目录。阶段 0 刚到达，
-   1 正在列孩子，2 是 -depth 时孩子走完再求值。 */
-deRfun boot(long frame, long len, long depth): void {
-  obr::oct::le64(frame, len);
-  obr::oct::le64(frame + 64L, 0L);
-  obr::oct::le64(frame + 128L, 0L);
-  obr::oct::le64(frame + 192L, 0L);
-  obr::oct::le64(frame + 576L, depth);
-  obr::oct::le64(frame + 640L, 0L);
-}
-
-/* 父路径正好是 /，或已经以 / 结尾，就直接接名字。否则中间加一个 /。
-   不在名字后面再加斜杠。拼出来超过 8192 个八位组就失败。 */
-deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest): long {
-  if (nameLen < 1L) {
-    return -1L;
-  }
-  long slash = 1L;
-  if (parentLen > 0L && u8(parent + (parentLen - 1L) * 8L) == 47L) {
-    slash = 0L;
-  }
-  long total = parentLen + slash + nameLen;
-  if (total > 8192L) {
-    return -1L;
-  }
-  obr::oct::copy(parent, dest, parentLen);
-  if (slash == 1L) {
-    obr::oct::put(dest + parentLen * 8L, 0L, 47L);
-  }
-  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
-  return total;
-}
-
-/* -depth 时这一层还要等孩子走完再求值，所以阶段改成 2。否则这一层结束。 */
-deRfun finishDir(long frame, long depthFirst, long* sp): void {
-  if (depthFirst == 1L) {
-    obr::oct::le64(frame + 64L, 2L);
-  } else {
-    *sp = *sp - 1L;
-  }
-}
-
 /* 求值。与和或短路，被跳过的 -prune 不会把剪枝字设上。
    -print 的副作用在它真的被求值时发生。非会先求里面的式子，剪枝已经记下。 */
-deRfun judge(long home, long nodes, long id, long frame, long path, long pathLen, long* outAt): long {
-  long base = nodes + id * 256L;
+deRfun judge(long nodes, long id, long frame, long path, long pathLen, long* outAt): long {
+  long base = nodes + id * 32L;
   long tag = obr::oct::le64(base);
-  long a = obr::oct::le64(base + 64L);
-  long b = obr::oct::le64(base + 128L);
-  long c = obr::oct::le64(base + 192L);
+  long a = obr::oct::le64(base + 8L);
+  long b = obr::oct::le64(base + 16L);
+  long c = obr::oct::le64(base + 24L);
   if (tag == 1L) {
-    if (judge(home, nodes, a, frame, path, pathLen, outAt) != 0L) {
+    if (judge(nodes, a, frame, path, pathLen, outAt) != 0L) {
       return 1L;
     }
-    return judge(home, nodes, b, frame, path, pathLen, outAt);
+    return judge(nodes, b, frame, path, pathLen, outAt);
   }
   if (tag == 2L) {
-    if (judge(home, nodes, a, frame, path, pathLen, outAt) == 0L) {
+    if (judge(nodes, a, frame, path, pathLen, outAt) == 0L) {
       return 0L;
     }
-    return judge(home, nodes, b, frame, path, pathLen, outAt);
+    return judge(nodes, b, frame, path, pathLen, outAt);
   }
   if (tag == 3L) {
-    if (judge(home, nodes, a, frame, path, pathLen, outAt) == 0L) {
+    if (judge(nodes, a, frame, path, pathLen, outAt) == 0L) {
       return 1L;
     }
     return 0L;
@@ -1122,15 +1025,15 @@ deRfun judge(long home, long nodes, long id, long frame, long path, long pathLen
     return 0L;
   }
   if (tag == 6L) {
-    long kind = obr::oct::le64(frame + 256L);
+    long kind = obr::oct::le64(frame + 8L);
     if (a == 102L) {
-      if (kind == 1L || kind == 5L) {
+      if (kind == 1L) {
         return 1L;
       }
       return 0L;
     }
     if (a == 100L) {
-      return isDir(kind);
+      return kind == 2L ? 1L : 0L;
     }
     if (a == 99L) {
       if (kind == 3L) {
@@ -1141,7 +1044,7 @@ deRfun judge(long home, long nodes, long id, long frame, long path, long pathLen
     return 0L;
   }
   if (tag == 7L) {
-    long mode = obr::oct::le64(frame + 384L);
+    long mode = obr::oct::le64(frame + 24L);
     long bits = mode % 512L;
     if (bits < 0L) {
       bits = bits + 512L;
@@ -1158,21 +1061,21 @@ deRfun judge(long home, long nodes, long id, long frame, long path, long pathLen
     return 0L;
   }
   if (tag == 8L) {
-    long uid = obr::oct::le64(frame + 448L);
+    long uid = obr::oct::le64(frame + 32L);
     if (uid == a) {
       return 1L;
     }
     return 0L;
   }
   if (tag == 9L) {
-    long gid = obr::oct::le64(frame + 512L);
+    long gid = obr::oct::le64(frame + 40L);
     if (gid == a) {
       return 1L;
     }
     return 0L;
   }
   if (tag == 10L) {
-    long size = obr::oct::le64(frame + 320L);
+    long size = obr::oct::le64(frame + 16L);
     long value = size;
     if (c == 0L) {
       value = rounded(size);
@@ -1198,13 +1101,13 @@ deRfun judge(long home, long nodes, long id, long frame, long path, long pathLen
   }
   if (tag == 11L) {
     if (pathLen > 0L) {
-      if (emit(home, path, pathLen, outAt) != 0L) {
-        fail(home, "find: write error\n");
+      if (emit(path, pathLen, outAt) != 0L) {
+        fail("find: write error\n");
         return 0L;
       }
     }
-    if (obr::print::text(home, "\n") != 0L) {
-      fail(home, "find: write error\n");
+    if (obr::stdout::text("\n") != 0L) {
+      fail("find: write error\n");
       return 0L;
     }
     *outAt = *outAt + 1L;
@@ -1212,26 +1115,20 @@ deRfun judge(long home, long nodes, long id, long frame, long path, long pathLen
   }
   if (tag == 14L) {
     if (pathLen > 0L) {
-      if (emit(home, path, pathLen, outAt) != 0L) {
-        fail(home, "find: write error\n");
+      if (emit(path, pathLen, outAt) != 0L) {
+        fail("find: write error\n");
         return 0L;
       }
     }
-    if (obr::print::byte(home, 0L) != 0L) {
-      fail(home, "find: write error\n");
+    if (obr::stdout::byte(0L) != 0L) {
+      fail("find: write error\n");
       return 0L;
     }
     *outAt = *outAt + 1L;
     return 1L;
   }
   if (tag == 15L) {
-    long ok = 0L;
-    string text = obr::text::decode(path, pathLen, &ok);
-    if (ok != 1L) {
-      markFail(1L);
-      return 0L;
-    }
-    return 0L;
+    return obr::oct::le64(frame + 48L) == a ? 1L : 0L;
   }
   if (tag == 16L) {
     int n = (int)b;
@@ -1242,11 +1139,12 @@ deRfun judge(long home, long nodes, long id, long frame, long path, long pathLen
     array[string] built = new array[string](n);
     int slot = 0;
     while (slot < n) {
-      long word = argPtr(home, a + (long)slot);
-      long wordLen = argLen(home, a + (long)slot);
+      long word = argPtr(a + (long)slot);
+      long wordLen = argLen(a + (long)slot);
       long ok = 0L;
       string text = obr::text::decode(word, wordLen, &ok);
-      if (ok == 1L && text == "{}") {
+      if (wordLen != 0L && ok != 1L) { markFail(1L); return 0L; }
+      if (text == "{}") {
         long pathOk = 0L;
         text = obr::text::decode(path, pathLen, &pathOk);
         if (pathOk != 1L) {
@@ -1257,14 +1155,14 @@ deRfun judge(long home, long nodes, long id, long frame, long path, long pathLen
       built[slot] = text;
       slot = slot + 1;
     }
-    if (length(built) < 1) {
-      note(home, "find: ", path, pathLen, ": cannot run\n");
+    long pid = launch(built);
+    long code = 0L;
+    if (pid < 0L || obr::abi::wait(pid, &code) < 0L) {
+      note("find: ", path, pathLen, ": cannot run " + built[0] + "\n");
       markFail(1L);
       return 0L;
     }
-    note(home, "find: ", path, pathLen, ": cannot run\n");
-    markFail(1L);
-    return 0L;
+    return code == 0L ? 1L : 0L;
   }
   if (tag == 17L) {
     long ok = 0L;
@@ -1273,162 +1171,152 @@ deRfun judge(long home, long nodes, long id, long frame, long path, long pathLen
       markFail(1L);
       return 0L;
     }
-    long gone = 0L;
-    if (text == "") {
-      gone = 0L;
-    }
-    if (gone == 1L) {
+    if (obr::abi::remove(text) == 0L) {
       return 1L;
     }
-    note(home, "find: ", path, pathLen, ": cannot remove\n");
+    note("find: ", path, pathLen, ": cannot remove\n");
     markFail(1L);
     return 0L;
   }
   if (tag == 12L) {
-    obr::oct::le64(frame + 192L, 1L);
+    obr::oct::le64(frame, 1L);
     return 1L;
   }
   if (tag == 13L) {
     return 1L;
   }
+  if (tag == 23L) { return obr::oct::le64(frame + 56L) > a ? 1L : 0L; }
+  if (tag >= 20L && tag <= 22L) {
+    long stamp = obr::oct::le64(frame + 56L);
+    if (tag != 20L) {
+      long valid = 0L;
+      string name = obr::text::decode(path, pathLen, &valid);
+      obr::abi::ExtendedMeta meta;
+      long status = valid == 1L ? obr::abi::statExtended(-1L, name, &meta) : (long)obr::status::Status::Invalid;
+      if (status == 0L) { stamp = tag == 21L ? meta.accessed : meta.changed; }
+      if (status != 0L || stamp == -1L) {
+        note("find: ", path, pathLen, ": selected timestamp is unavailable\n");
+        markFail(1L);
+        return 0L;
+      }
+    }
+    static boolean haveNow = false;
+    static long now = 0L;
+    if (!haveNow) {
+      long monotonic = 0L;
+      if (obr::abi::clock(&monotonic, &now) != 0L) { return (long)fail("find: cannot read clock\n"); }
+      haveNow = true;
+    }
+    long day = 86400000000000L;
+    long remainder = now % day - stamp % day;
+    long age = now / day - stamp / day + remainder / day;
+    if (remainder % day < 0L) { age = age - 1L; }
+    if (b == 1L) { return age > a ? 1L : 0L; }
+    if (b == 2L) { return age < a ? 1L : 0L; }
+    return age == a ? 1L : 0L;
+  }
   return 0L;
 }
 
-/* 一个起点。路径槽每帧 65536 位，即 8192 个八位组。帧距 1024 位。
-   栈顶从 0 起，最深是下标 31，对应第 32 层。再深的名字不压栈。
-   没有 -depth 时先求值这一层，剪枝字仍是 0 才列孩子。
-   有 -depth 时先把孩子都走完，再求值；那时剪枝已经挡不住。 */
-deRfun visit(long home, long nodes, long root, long depthFirst, long paths, long frames, long names, long addr, long len, long* outAt, long* failed): void {
-  if (len < 0L || len > 8192L) {
-    writeErr(home, "find: path too long\n");
+deRfun launch(array[string] args): long {
+  string name = args[0];
+  for (int at = 0; at < length(name); at = at + 1) {
+    if (name[at] == '/') { return obr::abi::spawn(name, args, null, -1L, -1L, 0L); }
+  }
+  string paths = "/bin:/os:/kernel";
+  try { paths = obr::env::get("PATH")?; } catch (fail bad) {}
+  long status = (long)obr::status::Status::Missing;
+  int start = 0;
+  while (start <= length(paths)) {
+    int end = start;
+    while (end < length(paths) && paths[end] != ':') { end = end + 1; }
+    string dir = paths.sub(start, end - start);
+    if (length(dir) > 0 && dir[length(dir) - 1] != '/') { dir = dir + "/"; }
+    status = obr::abi::spawn(dir + name, args, null, -1L, -1L, 0L);
+    if (status != (long)obr::status::Status::Missing && status != (long)obr::status::Status::NotDirectory) { return status; }
+    start = end + 1;
+  }
+  return status;
+}
+
+/* 用每层独立的字节路径缓冲，保留 -depth 和 -prune 的求值顺序。 */
+deRfun visit(long nodes, long root, long depthFirst, long paths, long frames,
+    string path, long depth, long* outAt, long* failed): void {
+  long addr = paths + (depth - 1L) * 8192L;
+  long len = obr::text::encode(addr, 8192L, path);
+  if (len < 0L) {
+    writeErr("find: path too long\n");
     *failed = 1L;
     return;
   }
-  obr::oct::copy(addr, paths, len);
-  boot(frames, len, 1L);
-  long sp = 0L;
-  while (sp >= 0L) {
-    long frame = frames + sp * 1024L;
-    long path = paths + sp * 65536L;
-    long pathLen = obr::oct::le64(frame);
-    long phase = obr::oct::le64(frame + 64L);
-    long depth = obr::oct::le64(frame + 576L);
-    if (phase == 0L) {
-      plant(home, path, pathLen);
-      if (obr::proc::stat(home) != 0L) {
-        note(home, "find: ", path, pathLen, ": No such file or directory\n");
-        *failed = 1L;
-        sp = sp - 1L;
-      } else {
-        long kind = obr::proc::slot(home, 128L);
-        long size = obr::proc::slot(home, 192L);
-        long mode = obr::proc::slot(home, 256L);
-        long uid = obr::proc::slot(home, 320L);
-        long gid = obr::proc::slot(home, 384L);
-        obr::oct::le64(frame + 256L, kind);
-        obr::oct::le64(frame + 320L, size);
-        obr::oct::le64(frame + 384L, mode);
-        obr::oct::le64(frame + 448L, uid);
-        obr::oct::le64(frame + 512L, gid);
-        long dir = isDir(kind);
-        obr::oct::le64(frame + 640L, dir);
-        obr::oct::le64(frame + 192L, 0L);
-        if (depthFirst == 1L && dir == 1L) {
-          obr::oct::le64(frame + 64L, 1L);
-          obr::oct::le64(frame + 128L, 0L);
-        } else {
-          judge(home, nodes, root, frame, path, pathLen, outAt);
-          long pruned = obr::oct::le64(frame + 192L);
-          if (depthFirst == 0L && dir == 1L && pruned == 0L) {
-            obr::oct::le64(frame + 64L, 1L);
-            obr::oct::le64(frame + 128L, 0L);
-          } else {
-            sp = sp - 1L;
-          }
-        }
-      }
-    } else if (phase == 2L) {
-      obr::oct::le64(frame + 192L, 0L);
-      judge(home, nodes, root, frame, path, pathLen, outAt);
-      sp = sp - 1L;
-    } else if (phase == 1L) {
-      plant(home, path, pathLen);
-      long dent = obr::oct::le64(frame + 128L);
-      long listed = obr::proc::readdir(home, dent, 512L);
-      if (listed == 2L) {
-        finishDir(frame, depthFirst, &sp);
-      } else if (listed != 0L) {
-        note(home, "find: ", path, pathLen, ": cannot read\n");
-        *failed = 1L;
-        finishDir(frame, depthFirst, &sp);
-      } else {
-        long nameLen = obr::proc::slot(home, 256L);
-        if (nameLen == 0L) {
-          finishDir(frame, depthFirst, &sp);
-        } else if (nameLen < 0L || nameLen > 512L) {
-          note(home, "find: ", path, pathLen, ": cannot read\n");
-          *failed = 1L;
-          finishDir(frame, depthFirst, &sp);
-        } else {
-          obr::oct::copy(obr::proc::bytes(home), names, nameLen);
-          obr::oct::le64(frame + 128L, dent + 1L);
-          if (isDot(names, nameLen) == 0L) {
-            if (depth >= 32L) {
-              writeErr(home, "find: too deep\n");
-              *failed = 1L;
-              finishDir(frame, depthFirst, &sp);
-            } else {
-              long child = sp + 1L;
-              long childPath = paths + child * 65536L;
-              long childLen = joinPath(path, pathLen, names, nameLen, childPath);
-              if (childLen < 0L) {
-                writeErr(home, "find: path too long\n");
-                *failed = 1L;
-              } else {
-                boot(frames + child * 1024L, childLen, depth + 1L);
-                sp = child;
-              }
-            }
-          }
-        }
-      }
-    } else {
-      sp = sp - 1L;
-    }
+  obr::abi::Meta meta;
+  long status = obr::abi::statPath(path, &meta);
+  if (status != 0L) {
+    writeErr("find: " + path + ": " + obr::status::reason(status) + "\n");
+    *failed = 1L;
+    return;
   }
+  long frame = frames + (depth - 1L) * 64L;
+  obr::oct::le64(frame, 0L);
+  obr::oct::le64(frame + 8L, meta.kind);
+  obr::oct::le64(frame + 16L, meta.size);
+  obr::oct::le64(frame + 24L, meta.mode);
+  obr::oct::le64(frame + 32L, meta.uid);
+  obr::oct::le64(frame + 40L, meta.gid);
+  obr::oct::le64(frame + 48L, meta.object);
+  obr::oct::le64(frame + 56L, meta.modified);
+  if (depthFirst == 0L || meta.kind != 2L) { judge(nodes, root, frame, addr, len, outAt); }
+  if (meta.kind != 2L || obr::oct::le64(frame) == 1L) { return; }
+  try {
+    list[string] names = obr::directory::names(path)?;
+    string prefix = path;
+    if (length(prefix) > 0 && prefix[length(prefix) - 1] != '/') { prefix = prefix + "/"; }
+    for (string name in names) {
+      if (name == "." || name == "..") { continue; }
+      if (depth == 32L) {
+        writeErr("find: too deep\n");
+        *failed = 1L;
+        break;
+      }
+      visit(nodes, root, depthFirst, paths, frames, prefix + name, depth + 1L, outAt, failed);
+    }
+  } catch (fail bad) {
+    writeErr("find: " + path + ": cannot read: " + obr::status::reason(bad.code) + "\n");
+    *failed = 1L;
+  }
+  if (depthFirst == 1L) { judge(nodes, root, frame, addr, len, outAt); }
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   markFail(2L);
   long count = (long)length(args);
   long room = 8192L;
-  long arena = obr::proc::alloc(home, count * room * 8L);
-  long bases = obr::proc::alloc(home, count * 64L);
-  long lens = obr::proc::alloc(home, count * 64L);
+  long arena = obr::mem::alloc(count * room);
+  long bases = obr::mem::alloc(count * 8L);
+  long lens = obr::mem::alloc(count * 8L);
   if (arena == 0L || bases == 0L || lens == 0L) {
-    return fail(home, "find: out of memory\n");
+    return fail("find: out of memory\n");
   }
   long filled = 0L;
   long slot = 0L;
   while (slot < count) {
     string word = args[(int)slot];
-    long at = arena + filled * 8L;
+    long at = arena + filled;
     long n = obr::text::encode(at, room, word);
     if (n < 0L) {
-      return fail(home, "find: path too long\n");
+      return fail("find: path too long\n");
     }
-    obr::oct::le64(bases + slot * 64L, at);
-    obr::oct::le64(lens + slot * 64L, n);
+    obr::oct::le64(bases + slot * 8L, at);
+    obr::oct::le64(lens + slot * 8L, n);
     filled = filled + n;
     slot = slot + 1L;
   }
   argKeep(1L, bases, lens, count);
-  count = argc(home);
+  count = argc();
   long index = 1L;
   while (index < count) {
-    if (banned(argPtr(home, index), argLen(home, index)) == 1L) {
-      return fail(home, "find: invalid predicate\n");
+    if (banned(argPtr(index), argLen(index)) == 1L) {
+      return fail("find: invalid predicate\n");
     }
     index = index + 1L;
   }
@@ -1440,28 +1328,28 @@ deRfun main(array[string] args): int {
   index = 1L;
   long scanning = 1L;
   while (index < count && scanning == 1L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
+    long at = argPtr(index);
+    long len = argLen(index);
     long kind = token(at, len);
-    if (opt == 1L && len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
+    if (opt == 1L && len == 2L && u8(at) == 45L && u8(at + 1L) == 45L) {
       opt = 0L;
       index = index + 1L;
     } else if (opt == 1L && (sameWord(at, len, "-H") == 1L || sameWord(at, len, "-L") == 1L || sameWord(at, len, "-P") == 1L)) {
       index = index + 1L;
     } else if (opt == 1L && (sameWord(at, len, "-h") == 1L || sameWord(at, len, "--help") == 1L)) {
-      obr::print::text(home, "usage: find [-H] [-L] [-P] [-h|--help] [--] [path...] [expression]\n");
-      obr::print::text(home, "primaries: -name -path -type -perm -user -group -size -inum -print -print0 -prune -depth -delete -exec\n");
-      obr::print::text(home, "operators: ! -a -o ( )\n");
-      return stop(home, 0L);
+      obr::stdout::text("usage: find [-H] [-L] [-P] [-h|--help] [--] [path...] [expression]\n");
+      obr::stdout::text("primaries: -name -path -type -perm -user -group -size -inum -print -print0 -prune -depth -delete -exec\n");
+      obr::stdout::text("operators: ! -a -o ( )\n");
+      return stop(0L);
     } else if (kind != 0L && kind != 5L) {
       exprAt = index;
       scanning = 0L;
     } else if (len == 1L && u8(at) == 45L) {
-      return fail(home, "find: invalid expression\n");
+      return fail("find: invalid expression\n");
     } else if (opt == 1L && len >= 2L && u8(at) == 45L) {
-      return fail(home, "find: invalid option\n");
+      return fail("find: invalid option\n");
     } else if (sameWord(at, len, "-H") == 1L || sameWord(at, len, "-L") == 1L || sameWord(at, len, "-P") == 1L) {
-      return fail(home, "find: invalid option\n");
+      return fail("find: invalid option\n");
     } else {
       if (pathN == 0L) {
         pathAt = index;
@@ -1471,34 +1359,31 @@ deRfun main(array[string] args): int {
       index = index + 1L;
     }
   }
-  /* 节点、值栈、运算符栈按参数个数留出余量。路径 32 帧，名字缓冲 512 个八位组。
-     alloc 的长度是位，不是八位组。 */
+  /* 节点和表达式栈按参数个数留出空间。 */
   long cap = count * 4L + 8L;
   if (cap < 16L) {
     cap = 16L;
   }
-  long nodes = obr::proc::alloc(home, (cap + 1L) * 256L);
-  long values = obr::proc::alloc(home, (cap + 1L) * 64L);
-  long ops = obr::proc::alloc(home, (cap + 1L) * 64L);
-  long paths = obr::proc::alloc(home, 32L * 65536L);
-  long frames = obr::proc::alloc(home, 32L * 1024L);
-  long names = obr::proc::alloc(home, 512L * 8L);
-  if (nodes == 0L || values == 0L || ops == 0L || paths == 0L || frames == 0L || names == 0L) {
-    return fail(home, "find: out of memory\n");
+  long nodes = obr::mem::alloc((cap + 1L) * 32L);
+  long values = obr::mem::alloc((cap + 1L) * 8L);
+  long ops = obr::mem::alloc((cap + 1L) * 8L);
+  long paths = obr::mem::alloc(32L * 8192L);
+  long frames = obr::mem::alloc(32L * 64L);
+  if (nodes == 0L || values == 0L || ops == 0L || paths == 0L || frames == 0L) {
+    return fail("find: out of memory\n");
   }
   long depthFirst = 0L;
   long root = 0L;
   if (exprAt < 0L) {
     long next = 1L;
-    root = make(home, nodes, cap, &next, 11L, 0L, 0L, 0L);
+    root = make(nodes, cap, &next, 11L, 0L, 0L, 0L);
   } else {
-    root = compile(home, nodes, cap, values, ops, exprAt, count, &depthFirst);
+    root = compile(nodes, cap, values, ops, exprAt, count, &depthFirst);
   }
   long outAt = 0L;
   long failed = 0L;
   if (pathN == 0L) {
-    obr::oct::put(names, 0L, 46L);
-    visit(home, nodes, root, depthFirst, paths, frames, names, names, 1L, &outAt, &failed);
+    visit(nodes, root, depthFirst, paths, frames, ".", 1L, &outAt, &failed);
   } else {
     long cursor = pathAt;
     long pathEnd = count;
@@ -1506,7 +1391,7 @@ deRfun main(array[string] args): int {
       pathEnd = exprAt;
     }
     while (cursor < pathEnd) {
-      visit(home, nodes, root, depthFirst, paths, frames, names, argPtr(home, cursor), argLen(home, cursor), &outAt, &failed);
+      visit(nodes, root, depthFirst, paths, frames, args[(int)cursor], 1L, &outAt, &failed);
       cursor = cursor + 1L;
     }
   }
@@ -1514,7 +1399,7 @@ deRfun main(array[string] args): int {
     failed = 1L;
   }
   if (failed != 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

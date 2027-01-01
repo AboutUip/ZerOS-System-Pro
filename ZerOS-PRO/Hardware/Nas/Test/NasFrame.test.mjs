@@ -194,15 +194,15 @@ test("512 MiB 单帧正文", () => {
   assert.equal(decoded.payload[decoded.payload.length - 1], 0xa5);
 });
 
-test("4096 句柄边界", () => {
-  const accepted = parseOfferRequest(head(NasVerbClose, 0, 4096), 0);
+test("Offer u16 句柄编号边界", () => {
+  const accepted = parseOfferRequest(head(NasVerbClose, 0, 65535), 0);
   assert.equal(accepted.status, NasStatusOk);
-  assert.equal(accepted.request.handle, 4096);
-  assert.equal(parseOfferRequest(head(NasVerbClose, 0, 4097), 0).status, NasStatusBadHandle);
-  assert.equal(parseOfferRequest(writeRequest(4096, 0, Buffer.from([1])), 0).status, NasStatusOk);
-  assert.equal(parseOfferRequest(writeRequest(4097, 0, Buffer.from([1])), 0).status, NasStatusBadHandle);
-  assert.equal(encodeOfferReply(NasVerbOpen, { handle: 4096 }).length, 2);
-  rejects(() => encodeOfferReply(NasVerbOpen, { handle: 4097 }), NasStatusIo);
+  assert.equal(accepted.request.handle, 65535);
+  assert.equal(parseOfferRequest(head(NasVerbClose, 0, 65536), 0).status, NasStatusBadHandle);
+  assert.equal(parseOfferRequest(writeRequest(65535, 0, Buffer.from([1])), 0).status, NasStatusOk);
+  assert.equal(parseOfferRequest(writeRequest(0, 0, Buffer.from([1])), 0).status, NasStatusBadHandle);
+  assert.equal(encodeOfferReply(NasVerbOpen, { handle: 65535 }).length, 2);
+  rejects(() => encodeOfferReply(NasVerbOpen, { handle: 65536 }), NasStatusIo);
 });
 
 test("ZNP2 list 快照与 cursor 线格式", () => {

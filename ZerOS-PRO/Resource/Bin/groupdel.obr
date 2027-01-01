@@ -1,22 +1,17 @@
 /* groupdel：由 root 删除组。仍有账户把它当主组时内核拒绝。 */
 #VERSION 2
 #DYN
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.abi.core;
 import userlib;
 
-deRfun stop(long code): int {
-  long got = obr::exit::once(code);
-  return (int)got;
-}
+deRfun stop(long code): int { return (int)code; }
 
-deRfun usage(long home): int {
-  ubSay(home, "usage: groupdel [-h] group\n");
+deRfun usage(): int {
+  ubSay("usage: groupdel [-h] group\n");
   return stop(0L);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -27,13 +22,13 @@ deRfun main(array[string] args): int {
     if (ended == 0 && item == "--") {
       ended = 1;
     } else if (ended == 0 && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0 && length(item) >= 2 && item[0] == '-') {
-      ubErr(home, "groupdel: invalid option\n");
+      ubErr("groupdel: invalid option\n");
       return stop(1L);
     } else {
       if (haveName == 1) {
-        ubErr(home, "groupdel: too many arguments\n");
+        ubErr("groupdel: too many arguments\n");
         return stop(1L);
       }
       haveName = 1;
@@ -42,20 +37,20 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (haveName == 0 || length(name) < 1) {
-    ubErr(home, "groupdel: group name required\n");
+    ubErr("groupdel: group name required\n");
     return stop(1L);
   }
-  long rc = ubDeleteGroup(home, name);
+  long rc = ubDeleteGroup(name);
   if (rc != 0L) {
     if (rc == -2L) {
-      ubErr(home, "groupdel: group '" + name + "' does not exist\n");
+      ubErr("groupdel: group '" + name + "' does not exist\n");
     } else if (rc == -1L) {
-      ubErr(home, "groupdel: cannot remove primary group or root group\n");
+      ubErr("groupdel: cannot remove primary group or root group\n");
     } else {
-      ubErr(home, "groupdel: failed (" + ubDec(rc) + ")\n");
+      ubErr("groupdel: failed (" + ubDec(rc) + ")\n");
     }
     return stop(1L);
   }
-  ubSay(home, "groupdel: group '" + name + "' deleted\n");
+  ubSay("groupdel: group '" + name + "' deleted\n");
   return stop(0L);
 }

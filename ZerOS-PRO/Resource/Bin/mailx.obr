@@ -20,46 +20,31 @@
    -I 交互信头，-N 不列信头。没有交互写信。
    -n 不读 mailrc。没有 mailrc 语言。
    -a 是一行信头，不是 MIME 附件。不写 Date。
-   MAIL、LOGNAME、USER 不读。当前 obrc 对 obr.env.env 和 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 这两个模块。参数规则仍按 obr.env.args。 */
+   MAIL、LOGNAME、USER 不读。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.fs.file;
+import obr.mem.heap;
+import obr.fs.stream;
 import obr.fs.item;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.text.text;
 
-deRfun mailxErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    long chunk = count - index;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    long cursor = 0L;
-    while (cursor < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + cursor * 8L, 0L, text[index + cursor]);
-      cursor = cursor + 1L;
-    }
-    if (obr::proc::write(home, 2L, 0L, chunk) != 0L) {
-      return;
-    }
-    index = index + chunk;
-  }
+deRfun mailxErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun mailxStop(long home, long code): int {
-  obr::print::flush(home);
+deRfun mailxStop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun mailxHelp(long home): int {
-  obr::print::text(home, "usage: mailx [-h|--help] [-a header] [-b addr] [-c addr] [-e] [-E] [-f file] [-H] [-r from] [-s subject] [-u user] [-v] [--] [address...]\n");
-  return mailxStop(home, 0L);
+deRfun mailxHelp(): int {
+  obr::stdout::text("usage: mailx [-h|--help] [-a header] [-b addr] [-c addr] [-e] [-E] [-f file] [-H] [-r from] [-s subject] [-u user] [-v] [--] [address...]\n");
+  return mailxStop(0L);
 }
 
 deRfun mailxNeed(array[string] args, long index, long count, long* next, string* value): long {
@@ -72,36 +57,24 @@ deRfun mailxNeed(array[string] args, long index, long count, long* next, string*
   return 0L;
 }
 
-deRfun mailxBody(long home): string {
-  string body = "";
+deRfun mailxBody(long fd, long* ok): string {
+  long capacity = 16384L;
+  long buffer = obr::mem::alloc(capacity);
+  *ok = 0L;
+  if (buffer == 0L) { return ""; }
   long offset = 0L;
-  while (offset < 16384L) {
-    long ask = 16384L - offset;
-    if (ask > obr::proc::ioOctets()) {
-      ask = obr::proc::ioOctets();
-    }
-    if (obr::proc::read(home, 0L, offset, ask) != 0L) {
-      break;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got <= 0L) {
-      break;
-    }
-    if (got > ask) {
-      got = ask;
-    }
-    long ok = 0L;
-    string chunk = obr::text::decode(obr::proc::bytes(home), got, &ok);
-    if (ok != 1L) {
-      break;
-    }
-    body = body + chunk;
+  long got = 0L;
+  while (offset < capacity) {
+    long count = capacity - offset;
+    if (count > obr::stream::MaxBytes) { count = obr::stream::MaxBytes; }
+    got = obr::stream::read(fd, buffer + offset, count);
+    if (got <= 0L) { break; }
     offset = offset + got;
-    if (got < ask) {
-      break;
-    }
   }
-  return body;
+  string text = "";
+  if (got >= 0L) { text = obr::text::decode(buffer, offset, ok); }
+  obr::mem::free(buffer, capacity);
+  return text;
 }
 
 deRfun mailxEnsure(string path): void {
@@ -122,104 +95,31 @@ deRfun mailxSlice(string text, int start, int count): string {
   return out;
 }
 
-deRfun mailxRead(long home, string path, string* body): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+deRfun mailxRead(string path, string* body): long {
+  try {
+    *body = obr::file::read(path)?;
+    return 0L;
+  } catch (fail bad) {
     return 1L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  string text = "";
-  long offset = 0L;
-  while (offset < 1048576L) {
-    long ask = 1048576L - offset;
-    if (ask > obr::proc::ioOctets()) {
-      ask = obr::proc::ioOctets();
-    }
-    if (obr::proc::read(home, fd, offset, ask) != 0L) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got <= 0L) {
-      break;
-    }
-    if (got > ask) {
-      got = ask;
-    }
-    long ok = 0L;
-    string chunk = obr::text::decode(obr::proc::bytes(home), got, &ok);
-    if (ok != 1L) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    text = text + chunk;
-    offset = offset + got;
-    if (got < ask) {
-      break;
-    }
-  }
-  obr::proc::close(home, fd);
-  *body = text;
-  return 0L;
 }
 
-deRfun mailxAppend(long home, string path, string text): long {
-  long size = 0L;
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1L;
-  }
-  if (obr::proc::stat(home) == 0L) {
-    size = obr::proc::slot(home, 192L);
-  }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1L;
-  }
-  long opened = obr::proc::open(home, 2L);
-  if (opened != 0L) {
-    if (obr::text::put(obr::proc::path(home), path) != 0L) {
-      return 1L;
-    }
-    if (obr::proc::open(home, 1L) != 0L) {
-      return 1L;
-    }
-    size = 0L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  int count = length(text);
-  int index = 0;
-  long pos = size;
-  while (index < count) {
-    int chunk = count - index;
-    if (chunk > 512) {
-      chunk = 512;
-    }
-    string part = mailxSlice(text, index, chunk);
-    long n = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), part);
-    if (n < 0L) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    if (obr::proc::write(home, fd, pos, n) != 0L) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    pos = pos + n;
-    index = index + chunk;
-  }
-  obr::proc::close(home, fd);
-  return 0L;
+deRfun mailxAppend(string path, string text): long {
+  long fd = obr::stream::open(path, obr::stream::OpenAppend);
+  if (fd < 0L) { return 1L; }
+  long wrote = obr::stream::writeText(fd, text);
+  long closed = obr::stream::close(fd);
+  return wrote < 0L || closed < 0L ? 1L : 0L;
 }
 
-deRfun mailxView(long home, string path, long headers): long {
+deRfun mailxView(string path, long headers): long {
   string body = "";
-  if (mailxRead(home, path, &body) != 0L) {
-    mailxErr(home, "mailx: cannot open mailbox\n");
+  if (mailxRead(path, &body) != 0L) {
+    mailxErr("mailx: cannot open mailbox\n");
     return 1L;
   }
   if (headers == 0L) {
-    obr::print::text(home, body);
+    obr::stdout::text(body);
     return 0L;
   }
   int count = length(body);
@@ -232,15 +132,15 @@ deRfun mailxView(long home, string path, long headers): long {
     string line = mailxSlice(body, index, end - index);
     int size = length(line);
     if (size >= 5 && mailxSlice(line, 0, 5) == "From ") {
-      obr::print::text(home, line + "\n---\n");
+      obr::stdout::text(line + "\n---\n");
     } else if (size >= 5 && mailxSlice(line, 0, 5) == "From:") {
-      obr::print::text(home, line + "\n");
+      obr::stdout::text(line + "\n");
     } else if (size >= 8 && mailxSlice(line, 0, 8) == "Subject:") {
-      obr::print::text(home, line + "\n");
+      obr::stdout::text(line + "\n");
     } else if (size >= 3 && mailxSlice(line, 0, 3) == "Cc:") {
-      obr::print::text(home, line + "\n");
+      obr::stdout::text(line + "\n");
     } else if (size >= 4 && mailxSlice(line, 0, 4) == "Bcc:") {
-      obr::print::text(home, line + "\n");
+      obr::stdout::text(line + "\n");
     }
     if (end < count) {
       index = end + 1;
@@ -277,7 +177,6 @@ deRfun mailxProbe(string path): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long count = (long)length(args);
   long index = 1L;
   long ended = 0L;
@@ -296,14 +195,14 @@ deRfun main(array[string] args): int {
       ended = 1L;
     } else if (ended == 0L && length(word) >= 2 && word[0] == '-') {
       if (word == "-h" || word == "--help") {
-        return mailxHelp(home);
+        return mailxHelp();
       }
       string value = "";
       long next = index;
       if (word == "-s" || word == "-c" || word == "-b" || word == "-r" || word == "-a" || word == "-f" || word == "-u") {
         if (mailxNeed(args, index, count, &next, &value) != 0L) {
-          mailxErr(home, "mailx: option requires an argument\n");
-          return mailxStop(home, 1L);
+          mailxErr("mailx: option requires an argument\n");
+          return mailxStop(1L);
         }
         index = next;
       }
@@ -339,8 +238,8 @@ deRfun main(array[string] args): int {
       } else if (word == "-H") {
         headers = 1L;
       } else {
-        mailxErr(home, "mailx: invalid option\n");
-        return mailxStop(home, 1L);
+        mailxErr("mailx: invalid option\n");
+        return mailxStop(1L);
       }
     } else if (addrCount < 32L) {
       addrs[addrCount] = word;
@@ -349,21 +248,26 @@ deRfun main(array[string] args): int {
     index = index + 1L;
   }
   if (probe == 1L) {
-    return mailxStop(home, mailxProbe(mailxBox(file, user)));
+    return mailxStop(mailxProbe(mailxBox(file, user)));
   }
   if (length(file) > 0) {
-    return mailxStop(home, mailxView(home, file, headers));
+    return mailxStop(mailxView(file, headers));
   }
   if (addrCount == 0L && length(user) > 0) {
-    return mailxStop(home, mailxView(home, "/var/mail/" + user, headers));
+    return mailxStop(mailxView("/var/mail/" + user, headers));
   }
   if (addrCount == 0L) {
-    mailxErr(home, "mailx: missing operand\n");
-    return mailxStop(home, 1L);
+    mailxErr("mailx: missing operand\n");
+    return mailxStop(1L);
   }
-  string body = mailxBody(home);
+  long bodyOk = 0L;
+  string body = mailxBody(obr::stream::StandardIn, &bodyOk);
+  if (bodyOk == 0L) {
+    mailxErr("mailx: cannot read message body\n");
+    return mailxStop(1L);
+  }
   if (length(body) < 1 && emptySkip == 1L) {
-    return mailxStop(home, 0L);
+    return mailxStop(0L);
   }
   mailxEnsure("/var");
   mailxEnsure("/var/mail");
@@ -384,24 +288,24 @@ deRfun main(array[string] args): int {
     string addr = addrs[cursor];
     int size = length(addr);
     if (size < 1 || size > 256) {
-      mailxErr(home, "mailx: invalid address\n");
+      mailxErr("mailx: invalid address\n");
       failed = 1L;
     } else {
       string path = "/var/mail/" + addr;
-      if (mailxAppend(home, path, letter) != 0L) {
+      if (mailxAppend(path, letter) != 0L) {
         string msg = "mailx: ";
         msg = msg + addr;
         msg = msg + ": cannot deliver\n";
-        mailxErr(home, msg);
+        mailxErr(msg);
         failed = 1L;
       } else if (verbose == 1L) {
         string msg = "mailx: delivered to ";
         msg = msg + addr;
         msg = msg + "\n";
-        mailxErr(home, msg);
+        mailxErr(msg);
       }
     }
     cursor = cursor + 1L;
   }
-  return mailxStop(home, failed);
+  return mailxStop(failed);
 }

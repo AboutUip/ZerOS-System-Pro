@@ -131,7 +131,7 @@ deRfun formatted(string format, boolean escape, string path, obr::info::Info inf
 }
 
 deRfun stop(long code): int {
-  if (obr::stdout::flush() < 0L) {
+  if (obr::stdout::flush() != 0L) {
     obr::stderr::write("stat: write error\n");
     if (code == ExitOk) {
       code = ExitFailure;

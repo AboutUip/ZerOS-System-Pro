@@ -421,6 +421,14 @@ export namespace ZerOS {
         expectEqual(readAt(device, hole), 0, "hole still zero");
         expectEqual(readAt(device, BarRegister.Error) & BarErrorBit.Unimplemented, BarErrorBit.Unimplemented, "unimplemented write");
         clearBarError(device);
+        for (let queue = 0; queue < QueueCount; queue += 1) {
+          for (const register of [DmaRegister.Head, DmaRegister.Completed, DmaRegister.DmaStatus]) {
+            const offset = reg(queue, register);
+            const before = readAt(device, offset);
+            writeAt(device, offset, 0xffffffff);
+            expectEqual(readAt(device, offset), before, `queue ${String(queue)} read-only register ${String(register)}`);
+          }
+        }
         expectThrow(() => {
           device.write(BarRegister.Magic, MmioBits, -1);
         }, "non word");
@@ -864,10 +872,12 @@ export namespace ZerOS {
         writeAt(device, BarRegister.ResetCtrl, ResetCtrlBit.Trigger);
         expectEqual(readAt(device, BarRegister.Magic), magic, "magic across reset");
         expectEqual(readAt(device, BarRegister.ResetStatus), ResetStatus.Done, "reset done");
-        expectEqual(readAt(device, reg(0, DmaRegister.DmaEnable)), 0, "enable cleared");
-        expectEqual(readAt(device, reg(0, DmaRegister.Head)), 0, "head cleared");
-        expectEqual(readAt(device, reg(0, DmaRegister.Tail)), 0, "tail cleared");
-        expectEqual(readAt(device, reg(0, DmaRegister.Completed)), 0, "completed cleared");
+        for (let queue = 0; queue < QueueCount; queue += 1) {
+          expectEqual(readAt(device, reg(queue, DmaRegister.DmaEnable)), 0, `queue ${String(queue)} enable cleared`);
+          expectEqual(readAt(device, reg(queue, DmaRegister.Head)), 0, `queue ${String(queue)} head cleared`);
+          expectEqual(readAt(device, reg(queue, DmaRegister.Tail)), 0, `queue ${String(queue)} tail cleared`);
+          expectEqual(readAt(device, reg(queue, DmaRegister.Completed)), 0, `queue ${String(queue)} completed cleared`);
+        }
         expectEqual(statusAt(ring, 2), StatusBit.Done, "retired descriptor stays done");
         expectEqual(statusAt(ring, 3), StatusBit.Done | StatusBit.Cancelled, "inflight cancelled");
         expectEqual(lengthAt(ring, 3), 0, "cancelled length");

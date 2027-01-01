@@ -31,8 +31,8 @@ export namespace ZerOS {
         /** ZCP3 核心数上限。超过这个数的声明不符合协议。 */
         export const CoreCountMax = 256;
 
-        /** ZCP3 每个核心的寄存器个数。编号是 0 至 7。 */
-        export const RegisterCount = 8;
+        /** ZCP3 通用寄存器为 r0 至 r63。查询、快照及执行器共用这一计数。 */
+        export const RegisterCount = 64;
 
         /** ZCP3 上下文槽个数下限。实现至少要声明 1 个槽。 */
         export const SlotCountMin = 1;
@@ -55,7 +55,7 @@ export namespace ZerOS {
         /**
          * 官方实现声明的核心数。
          * 由 MachineSpec 的 coreCount 派生。0 是固件画面，1 是沙盒，2 是内核，
-         * 3 至 7 给服务、驱动和用户程序。这不是协议要求的个数。
+         * 用户核集合由 MachineSpec 指定。这不是协议要求的个数。
          */
         export const OfficialCoreCount = MachineLayoutRoot.Hardware.Machine.CoreCount;
 
@@ -67,28 +67,12 @@ export namespace ZerOS {
         export const OfficialSlotCount = MachineLayoutRoot.Hardware.Machine.OfficialSlotCount;
 
         /**
-         * 一槽的位宽。由 MachineSpec 的 slotBits 派生。
-         * 编译器 -slot、内核 kSlot 和窗口布局都必须从这里取，不再各写一份。
+         * 主板物理布局中一槽的位宽。用户任务的映射区间由监督核单独授权。
          */
         export const RelocateSlotBits = MachineLayoutRoot.Hardware.Machine.SlotBits;
 
-        /** 小于这个地址的立即数属于固件格子，-slot 不加。由 MachineSpec 派生。 */
+        /** 主板物理数据区起点。 */
         export const RelocateDataFloor = MachineLayoutRoot.Hardware.Machine.DataFloorBits;
-
-        /**
-         * 映射区的终点。由 MachineSpec 的 RAM 末端减兼容尾区派生。
-         * mmap 和字体文件停在这里，不进入后面的 16 MiB。
-         */
-        export const MapEndBits = MachineLayoutRoot.Hardware.Machine.MapEndBits;
-
-        /** 兼容尾区的位数。由 CompatSpaceBytes × 8 派生，不再单独手写。 */
-        export const CompatTailBits = MachineLayoutRoot.Hardware.Machine.CompatTailBits;
-
-        /** 兼容任务的用户空间，单位是八位组。包含页 0。由 MachineSpec 派生。 */
-        export const CompatSpaceBytes = MachineLayoutRoot.Hardware.Machine.CompatSpaceBytes;
-
-        /** 任务自己能用的最低用户八位组地址。更低的一页是陷入帧。 */
-        export const CompatUserFloor = MachineLayoutRoot.Hardware.Machine.CompatUserFloorBytes;
 
         /**
          * 位元线长度。由 MachineSpec 的 addressBits 派生，是 CPU 地址宽度，

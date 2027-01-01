@@ -23,14 +23,14 @@
 /* -------------------------------------------------------------------------- */
 
 import { ZerOS as WindowRoot } from "../../Clock/Config/ClockWindow";
-import { ZerOS as NativeRoot } from "./NativeRun";
+import { ZerOS as MissRoot } from "./MmioMiss";
 
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Cpu {
       const BarBaseBytes = WindowRoot.Hardware.Clock.BarBaseBytes;
       const BarSizeBytes = WindowRoot.Hardware.Clock.BarSizeBytes;
-      const nativeMiss = NativeRoot.Hardware.Cpu.nativeMiss;
+      const MmioMiss = MissRoot.Hardware.Cpu.MmioMiss;
 
       const barBit = BigInt(BarBaseBytes) * 8n;
       const barEndBit = barBit + BigInt(BarSizeBytes) * 8n;
@@ -167,7 +167,7 @@ export namespace ZerOS {
             this.shot = null;
             return { hit: true, ok: true, value };
           }
-          throw nativeMiss(bit);
+          throw new MmioMiss(bit);
         }
 
         /**
@@ -190,7 +190,7 @@ export namespace ZerOS {
             return { hit: true, ok: true };
           }
           this.pendingWrite = { bit, value };
-          throw nativeMiss(bit);
+          throw new MmioMiss(bit);
         }
 
         /**

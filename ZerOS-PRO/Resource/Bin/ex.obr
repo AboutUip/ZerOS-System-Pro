@@ -5,8 +5,7 @@
    -l -L -V 按编辑器选项收下，不改行为：这里没有 lisp 缩进、列表换行和杂项输出。
    -R 只读：缓冲可改，写文件命令报 ex: file is readonly。
    -t 在 ./tags 里查 tag，改开该文件并落到对应行。找不到写 ex: tag not found，退出 1。
-   -v 在 PATH 里找 vi，只带这一个文件操作数，并以它的退出码退出。run.obr 在这版 obrc 上是「没有函数 obr::sys::home」，所以启动走 obr.proc.proc 的 spawn 和 wait。
-   标准输入没有下一字节时不启动 vi。非壳程序读到空控制台就是文件结束，vi 画完一屏就会退出，这一来一回超过 1 秒。
+   -v 在 PATH 里找 vi，只带这一个文件操作数，并以它的退出码退出。通过进程接口启动并等待 vi。
    -c 在进入命令循环前执行那一条命令。
    -r 写 ex: option -r: no recovery files on this platform，退出 1。没有恢复文件可读。
    -x 写 ex: option -x: no encryption subsystem on this platform，退出 1。没有加密。
@@ -18,34 +17,26 @@
    仅当命令流以错误结束时退出 1。EOF 时缓冲已改则写 ex: no write since last change 并退出 1。
    本文件的用法走 obr.sys.print。命令输出仍由 editlib 写描述符 1，这里不改那份引擎，也不用 obr.sys.io。
    退出走 obr.proc.exit 的 once。
-   参数规则与 obr.env.args 相同。当前 obrc 对 obr.env.args 和 obr.env.env 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 这两个模块。
-   PATH 仍按 obr.env.env 公布的那一截读：条数在参数块 +64，长度从 +8448，八位组从 +82176。 */
+   通过进程环境接口查询 PATH。 */
 #VERSION 2
 #DYN
+import obr.abi.core;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.mem.heap;
+import obr.fs.stream;
 import editlib;
 import obr.proc.exit;
-import obr.sys.atomic;
-import obr.proc.proc;
+import obr.env.env;
 import obr.sys.oct;
-import obr.sys.print;
 import obr.text.text;
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun writeErr(long home, string text): void {
-  long room = obr::text::span(text);
-  if (room < 1L) {
-    return;
-  }
-  if (room > 4096L) {
-    room = 4096L;
-  }
-  long n = obr::text::encode(obr::proc::bytes(home), room, text);
-  if (n > 0L) {
-    obr::proc::write(home, 2L, 0L, n);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
@@ -71,96 +62,35 @@ deRfun tail(array[string] args, int start): array[string] {
   return out;
 }
 
-deRfun wordAt(long addr): long {
-  return obr::atomic::load((volatile long*)addr, obr::atomic::MemoryOrder::SeqCst);
-}
 
-deRfun wordPut(long addr, long value): void {
-  obr::atomic::store((volatile long*)addr, value, obr::atomic::MemoryOrder::SeqCst);
-}
+
+
 
 /* 找到名字返回 1，并写出值。没有返回 0。块读不动返回 -1。 */
-deRfun readEnv(long home, string name, string* value): long {
-  long base = obr::proc::args(home);
-  long entries = wordAt(base + 64L);
-  if (entries < 0L || entries > 128L) {
-    return -1L;
-  }
-  long filled = 0L;
-  long cursor = 0L;
-  int nameN = length(name);
-  while (cursor < entries) {
-    long len = wordAt(base + 8448L + cursor * 64L);
-    if (len < 0L || len > 16384L || filled > 16384L - len) {
-      return -1L;
-    }
-    long ok = 0L;
-    string text = "";
-    if (len == 0L) {
-      ok = 1L;
-    } else {
-      text = obr::text::decode(base + 82176L + filled * 8L, len, &ok);
-    }
-    if (ok == 1L) {
-      int textN = length(text);
-      if (textN >= nameN + 1) {
-        int same = 1;
-        int index = 0;
-        while (index < nameN) {
-          long left = (long)text[index];
-          long right = (long)name[index];
-          if (left != right) {
-            same = 0;
-          }
-          index = index + 1;
-        }
-        long mark = (long)text[nameN];
-        if (same == 1) {
-          if (mark == 61L) {
-            int tail = textN - nameN - 1;
-            array[long] scalars = new array[long](tail);
-            int copy = 0;
-            while (copy < tail) {
-              scalars[copy] = (long)text[nameN + 1 + copy];
-              copy = copy + 1;
-            }
-            *value = obr::text::from(scalars, (long)tail);
-            return 1L;
-          }
-        }
-      }
-    }
-    filled = filled + len;
-    cursor = cursor + 1L;
-  }
-  return 0L;
+deRfun readEnv(string name, string* value): long {
+  return obr::abi::envGet(name, value) == 0L ? 1L : 0L;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: ex [-s|-] [-l] [-L] [-R] [-r] [-t tag] [-v] [-V] [-x] [-c command] [--] [file]\n");
-  obr::print::text(home, "-s, -  silent ex mode\n");
-  obr::print::text(home, "-l  lisp indent option, accepted with no change\n");
-  obr::print::text(home, "-L  list option, accepted with no change\n");
-  obr::print::text(home, "-V  verbose option, accepted with no change\n");
-  obr::print::text(home, "-R  read only\n");
-  obr::print::text(home, "-r  recovery, not supported\n");
-  obr::print::text(home, "-t tag  open the tag\n");
-  obr::print::text(home, "-v  run vi\n");
-  obr::print::text(home, "-x  encryption, not supported\n");
-  obr::print::text(home, "-c command  run one command after load\n");
-  obr::print::text(home, "-h, --help  show this help\n");
-  obr::print::text(home, "--  end of options\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: ex [-s|-] [-l] [-L] [-R] [-r] [-t tag] [-v] [-V] [-x] [-c command] [--] [file]\n");
+  obr::stdout::text("-s, -  silent ex mode\n");
+  obr::stdout::text("-l  lisp indent option, accepted with no change\n");
+  obr::stdout::text("-L  list option, accepted with no change\n");
+  obr::stdout::text("-V  verbose option, accepted with no change\n");
+  obr::stdout::text("-R  read only\n");
+  obr::stdout::text("-r  recovery, not supported\n");
+  obr::stdout::text("-t tag  open the tag\n");
+  obr::stdout::text("-v  run vi\n");
+  obr::stdout::text("-x  encryption, not supported\n");
+  obr::stdout::text("-c command  run one command after load\n");
+  obr::stdout::text("-h, --help  show this help\n");
+  obr::stdout::text("--  end of options\n");
+  obr::stdout::flush();
 }
 
-deRfun fileKind(long home, string path): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return -1L;
-  }
-  if (obr::proc::stat(home) != 0L) {
-    return -1L;
-  }
-  return obr::proc::slot(home, 128L);
+deRfun fileKind(string path): long {
+  obr::abi::Meta meta;
+  return obr::abi::statPath(path, &meta) == 0L ? meta.kind : -1L;
 }
 
 deRfun runnable(long kind): long {
@@ -195,11 +125,11 @@ deRfun glue(string left, string right, long slash): string {
   return obr::text::from(scalars, (long)total);
 }
 
-deRfun resolveVi(long home): string {
+deRfun resolveVi(): string {
   string name = "vi";
   string path = "/bin:/os:/kernel";
   string got = "";
-  if (readEnv(home, "PATH", &got) == 1L) {
+  if (readEnv("PATH", &got) == 1L) {
     path = got;
   }
   int n = length(path);
@@ -235,7 +165,7 @@ deRfun resolveVi(long home): string {
       full = glue(comp, name, slash);
     }
     if (length(full) > 0) {
-      if (runnable(fileKind(home, full)) == 1L) {
+      if (runnable(fileKind(full)) == 1L) {
         return full;
       }
     }
@@ -247,52 +177,16 @@ deRfun resolveVi(long home): string {
   return "";
 }
 
-deRfun plantArgs(long home, array[string] child): long {
-  int n = length(child);
-  if (n < 1 || n > 128) {
-    return 1L;
-  }
-  long total = 0L;
-  int index = 0;
-  while (index < n) {
-    long span = obr::text::span(child[index]);
-    if (span < 0L || span > 8192L || total > 8192L - span) {
-      return 1L;
-    }
-    total = total + span;
-    index = index + 1;
-  }
-  long base = obr::proc::args(home);
-  long filled = 0L;
-  index = 0;
-  while (index < n) {
-    long span = obr::text::span(child[index]);
-    wordPut(base + 256L + (long)index * 64L, span);
-    if (span > 0L) {
-      if (obr::text::encode(base + 16640L + filled * 8L, span, child[index]) != span) {
-        return 1L;
-      }
-    }
-    filled = filled + span;
-    index = index + 1;
-  }
-  while (index < 128) {
-    wordPut(base + 256L + (long)index * 64L, 0L);
-    index = index + 1;
-  }
-  wordPut(base + 128L, total);
-  wordPut(base, (long)n);
-  return 0L;
-}
 
-deRfun encodeTo(long home, string text, long* outLen): long {
-  long buf = obr::proc::alloc(home, 8192L * 8L);
+
+deRfun encodeTo(string text, long* outLen): long {
+  long buf = obr::mem::alloc(8192L);
   if (buf == 0L) {
     return 0L;
   }
   long n = obr::text::encode(buf, 8192L, text);
   if (n < 0L) {
-    obr::proc::free(home, buf, 8192L * 8L);
+    obr::mem::free(buf, 8192L);
     return 0L;
   }
   *outLen = n;
@@ -300,7 +194,6 @@ deRfun encodeTo(long home, string text, long* outLen): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -318,7 +211,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1;
     } else if (item == "-h" || item == "--help") {
-      usage(home);
+      usage();
       return stop(0L);
     } else if (item == "-") {
       index = index + 1;
@@ -328,10 +221,10 @@ deRfun main(array[string] args): int {
       readOnly = 1;
       index = index + 1;
     } else if (item == "-r") {
-      writeErr(home, "ex: option -r: no recovery files on this platform\n");
+      writeErr("ex: option -r: no recovery files on this platform\n");
       return stop(1L);
     } else if (item == "-x") {
-      writeErr(home, "ex: option -x: no encryption subsystem on this platform\n");
+      writeErr("ex: option -x: no encryption subsystem on this platform\n");
       return stop(1L);
     } else if (item == "-v") {
       wantVi = 1;
@@ -343,7 +236,7 @@ deRfun main(array[string] args): int {
       }
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "ex: option requires an argument\n");
+        writeErr("ex: option requires an argument\n");
         return stop(1L);
       }
       if (isTag == 1) {
@@ -357,7 +250,7 @@ deRfun main(array[string] args): int {
     } else if (length(item) >= 1) {
       long lead = (long)item[0];
       if (lead == 45L) {
-        writeErr(home, "ex: invalid option\n");
+        writeErr("ex: invalid option\n");
         return stop(1L);
       }
       ended = 1;
@@ -367,7 +260,7 @@ deRfun main(array[string] args): int {
   }
   array[string] files = tail(args, index);
   if (length(files) > 1) {
-    writeErr(home, "ex: too many operands\n");
+    writeErr("ex: too many operands\n");
     return stop(1L);
   }
   if (length(files) == 1) {
@@ -375,21 +268,13 @@ deRfun main(array[string] args): int {
     haveFile = 1;
   }
   if (wantVi == 1) {
-    if (haveFile == 1 && fileKind(home, file) < 0L) {
-      writeErr(home, "ex: vi: No such file or directory\n");
+    if (haveFile == 1 && fileKind(file) < 0L) {
+      writeErr("ex: vi: No such file or directory\n");
       return stop(127L);
     }
-    long probed = obr::proc::read(home, 0L, 0L, 1L);
-    long pending = 0L;
-    if (probed == 0L) {
-      pending = obr::proc::slot(home, 320L);
-    }
-    if (pending < 1L) {
-      return stop(0L);
-    }
-    string full = resolveVi(home);
+    string full = resolveVi();
     if (length(full) < 1) {
-      writeErr(home, "ex: vi: No such file or directory\n");
+      writeErr("ex: vi: No such file or directory\n");
       return stop(127L);
     }
     array[string] child;
@@ -401,52 +286,37 @@ deRfun main(array[string] args): int {
       child = new array[string](1);
       child[0] = "vi";
     }
-    if (plantArgs(home, child) != 0L) {
-      writeErr(home, "ex: vi: cannot execute\n");
+    long pid = obr::abi::spawn(full, child, null, 0L, 1L, 0L);
+    long code = 0L;
+    if (pid < 0L || obr::abi::wait(pid, &code) < 0L) {
+      writeErr("ex: vi: cannot execute\n");
       return stop(126L);
-    }
-    if (obr::text::put(obr::proc::path(home), full) != 0L) {
-      writeErr(home, "ex: vi: cannot execute\n");
-      return stop(126L);
-    }
-    if (obr::proc::spawn(home, 0L) != 0L) {
-      writeErr(home, "ex: vi: cannot execute\n");
-      return stop(126L);
-    }
-    long pid = obr::proc::slot(home, 192L);
-    obr::proc::wait(home, pid);
-    long code = obr::proc::slot(home, 192L);
-    if (code < 0L) {
-      code = 0L;
-    }
-    if (code > 255L) {
-      code = code % 256L;
     }
     return stop(code);
   }
   Ed ed;
-  if (initEditor(&ed, home, 0L) != 1L) {
-    writeErr(home, "ex: out of memory\n");
+  if (initEditor(&ed, 0L) != 1L) {
+    writeErr("ex: out of memory\n");
     return stop(1L);
   }
   if (haveFile == 1) {
     long fileLen = 0L;
-    long raw = encodeTo(home, file, &fileLen);
+    long raw = encodeTo(file, &fileLen);
     if (raw == 0L || loadFile(&ed, raw, fileLen) != 1L) {
       edErr(&ed, "cannot open");
     }
     if (raw != 0L) {
-      obr::proc::free(home, raw, 8192L * 8L);
+      obr::mem::free(raw, 8192L);
     }
   }
   if (haveTag == 1) {
     long tagLen = 0L;
-    long tagRaw = encodeTo(home, tag, &tagLen);
-    long tagBuf = obr::proc::alloc(home, 65536L);
+    long tagRaw = encodeTo(tag, &tagLen);
+    long tagBuf = obr::mem::alloc(8192L);
     long nameLen = 0L;
     long line = 0L;
-    if (tagRaw == 0L || tagBuf == 0L || findTag(home, tagRaw, tagLen, tagBuf, &nameLen, &line) != 1L) {
-      writeErr(home, "ex: tag not found\n");
+    if (tagRaw == 0L || tagBuf == 0L || findTag(tagRaw, tagLen, tagBuf, &nameLen, &line) != 1L) {
+      writeErr("ex: tag not found\n");
       return stop(1L);
     }
     if (loadFile(&ed, tagBuf, nameLen) != 1L) {
@@ -463,7 +333,7 @@ deRfun main(array[string] args): int {
   }
   if (haveCmd == 1) {
     long cmdLen = 0L;
-    long cmdRaw = encodeTo(home, command, &cmdLen);
+    long cmdRaw = encodeTo(command, &cmdLen);
     if (cmdRaw != 0L && runCmd(&ed, cmdRaw, cmdLen) == 2L) {
       if (ed.hadErr != 0L) {
         return stop(1L);
@@ -471,27 +341,20 @@ deRfun main(array[string] args): int {
       return stop(0L);
     }
   }
-  long cmdBuf = obr::proc::alloc(home, 4096L * 8L);
+  long cmdBuf = obr::mem::alloc(4096L);
   if (cmdBuf == 0L) {
-    writeErr(home, "ex: out of memory\n");
+    writeErr("ex: out of memory\n");
     return stop(1L);
   }
-  long cmdOff = 0L;
-  long eof = 0L;
+    long eof = 0L;
   while (eof == 0L) {
     long got = 0L;
     while (got < 4096L) {
-      if (obr::proc::read(home, 0L, cmdOff, 1L) != 0L) {
-        eof = 1L;
-        break;
-      }
-      long n = obr::proc::slot(home, 320L);
-      if (n < 1L) {
-        eof = 1L;
-        break;
-      }
-      cmdOff = cmdOff + n;
-      long bit = u8(obr::proc::bytes(home));
+      long word = 0L;
+      long n = obr::stream::read(0L, (long)&word, 1L);
+      if (n < 0L) { writeErr("ex: input error\n"); return stop(1L); }
+      if (n == 0L) { eof = 1L; break; }
+      long bit = u8((long)&word);
       if (bit == 10L) {
         break;
       }
@@ -504,7 +367,7 @@ deRfun main(array[string] args): int {
     long at = cmdBuf;
     long len = got;
     if (len >= 1L && u8(at) == 58L) {
-      at = at + 8L;
+      at = at + 1L;
       len = len - 1L;
       if (len >= 1L && u8(at) == 58L) {
         edErr(&ed, "unexpected");
@@ -515,7 +378,7 @@ deRfun main(array[string] args): int {
       edErr(&ed, "file is readonly");
       continue;
     }
-    if (len == 2L && u8(at) == 119L && u8(at + 8L) == 113L) {
+    if (len == 2L && u8(at) == 119L && u8(at + 1L) == 113L) {
       obr::oct::put(cmdBuf, 0L, 119L);
       runCmd(&ed, cmdBuf, 1L);
       obr::oct::put(cmdBuf, 0L, 113L);
@@ -537,7 +400,7 @@ deRfun main(array[string] args): int {
       }
       continue;
     }
-    if (len == 2L && u8(at) == 113L && u8(at + 8L) == 33L) {
+    if (len == 2L && u8(at) == 113L && u8(at + 1L) == 33L) {
       obr::oct::put(cmdBuf, 0L, 81L);
       runCmd(&ed, cmdBuf, 1L);
       break;
@@ -547,7 +410,7 @@ deRfun main(array[string] args): int {
     }
   }
   if (eof == 1L && ed.dirty == 1L) {
-    writeErr(home, "ex: no write since last change\n");
+    writeErr("ex: no write since last change\n");
     return stop(1L);
   }
   if (ed.hadErr != 0L) {

@@ -30,52 +30,27 @@
     "shallowPolicy": "per-unit",
     "deepDimension": 8
   },
-  "compat": {
-    "spaceBytes": 16777216,
-    "userFloorBytes": 4096
-  },
   "vm": {
     "pageBytes": 4096,
-    "userBaseBytes": 268435456,
-    "brkBaseBytes": 536870912
+    "userBaseBytes": 268435456
   },
   "font": {
     "fileOctetsMax": 67108864
   },
   "pool": {
     "mapReserveOctets": 268435456,
-    "legacyRegionOctets": 35651584,
     "largeRegionOctets": 41943040
   },
-  "compiler": {
-    "spAtBits": 68173760,
-    "stackAtBits": 68173824,
-    "frameAtBits": 70729728,
-    "staticAtBits": 71319552,
-    "heapPtrAtBits": 70795264,
-    "heapAtBits": 71843840,
-    "uiAtBits": 70680576,
-    "stackStrideBits": 524288,
-    "heapStrideBits": 67108864,
-    "staticStrideBits": 65536,
-    "imageStageOctets": 67108864,
-    "imageBudgetOctets": 67108864,
-    "taskDataFloorBits": 1048576,
-    "user": {
-      "spAtBits": 5636096,
-      "stackAtBits": 5636160,
-      "frameAtBits": 6356992,
-      "staticAtBits": 6430720,
-      "heapPtrAtBits": 6365184,
-      "heapAtBits": 6496256,
-      "uiAtBits": 6291456,
-      "stackStrideBits": 524288,
-      "heapStrideBits": 524288,
-      "staticStrideBits": 65536,
-      "spanBits": 5971968
-    }
+  "taskWindow": {
+    "entryOffsetBytes": 1048576,
+    "entryLimitBytes": 2097152,
+    "imageOffsetBytes": 4194304,
+    "quantumBytes": 8388608
   },
   "kernel": {
+    "arenaBytes": 7650544,
+    "imageStageOctets": 67108864,
+    "imageBudgetOctets": 67108864,
     "taskCount": 512,
     "procLimit": 4096,
     "threadLimit": 16384,
@@ -109,12 +84,7 @@
     "headerBits": 1024
   },
   "window": {
-    "bits": 4194304,
-    "perCore": 40,
-    "lowCount": 16,
-    "highBaseBits": 167772160,
-    "argBlockBits": 4194304,
-    "heapOffsetBits": 720896
+    "userStackBytes": 65536
   },
   "clock": {
     "source": "host-monotonic-ns",

@@ -1,4 +1,4 @@
-/* 管道读端 poll 夹具。main 返回 0 时 rax 为 0。
+/* 管道读端 poll 夹具。main 成功时 r0 为 0。
    写端还在且没有字节：返回 0，不标记可读。
    单个和多个字节都可读，重复 poll 不消费，读取保持 FIFO。
    最后一个写端关闭后，剩余字节先于 EOF，空管道也标记可读。
@@ -74,7 +74,7 @@ deRfun main(): int {
   if (fdReadUser(table, readFd, PollReadAt, 1L) != 1L) {
     return 13;
   }
-  if (memory::loadOctet(PollReadAt * 8L) != 65L) {
+  if (memory::loadOctet(PollReadAt) != 65L) {
     return 14;
   }
 
@@ -177,15 +177,15 @@ deRfun main(): int {
     return 38;
   }
   if (fdReadUser(table, readC, PollReadAt, 1L) != 1L
-      || memory::loadOctet(PollReadAt * 8L) != 66L) {
+      || memory::loadOctet(PollReadAt) != 66L) {
     return 39;
   }
   if (fdReadUser(table, readC, PollReadAt, 1L) != 1L
-      || memory::loadOctet(PollReadAt * 8L) != 67L) {
+      || memory::loadOctet(PollReadAt) != 67L) {
     return 40;
   }
   if (fdReadUser(table, readC, PollReadAt, 1L) != 1L
-      || memory::loadOctet(PollReadAt * 8L) != 68L) {
+      || memory::loadOctet(PollReadAt) != 68L) {
     return 41;
   }
   mark = 7L;
@@ -196,74 +196,4 @@ deRfun main(): int {
     return 43;
   }
   return 0;
-}
-
-/* fd.obr 里读普通文件、设备和 pty 的路径会点到这些名字。
-   本夹具只打开管道，不会走到这里。留下函数体，夹具才能和 fd.obr 编成同一个 ZNB1。
-   这些函数不是 poll，也不提供设备行为。 */
-deRfun linkMiss(long a, long b, long c, long d): long {
-  if (a == 0L && b == 0L && c == 0L && d == 0L) {
-    return -1L;
-  }
-  return -1L;
-}
-deRfun pttyRelease(long id, long role): long {
-  return linkMiss(id, role, 0L, 0L);
-}
-deRfun pttyMasterRead(long id, long address, long count): long {
-  return linkMiss(id, address, count, 0L);
-}
-deRfun pttySlaveRead(long id, long address, long count): long {
-  return linkMiss(id, address, count, 0L);
-}
-deRfun pttyMasterWrite(long id, long address, long count): long {
-  return linkMiss(id, address, count, 0L);
-}
-deRfun pttySlaveWrite(long id, long address, long count): long {
-  return linkMiss(id, address, count, 0L);
-}
-deRfun vfsSize(long node): long {
-  return linkMiss(node, 0L, 0L, 0L);
-}
-deRfun vfsKind(long node): long {
-  return linkMiss(node, 0L, 0L, 0L);
-}
-deRfun vfsReadUser(long node, long offset, long address, long count): long {
-  return linkMiss(node, offset, address, count);
-}
-deRfun vfsWriteUser(long node, long offset, long address, long count): long {
-  return linkMiss(node, offset, address, count);
-}
-deRfun vfsGetdents(long node, long index, long address, long maxBytes): long {
-  return linkMiss(node, index, address, maxBytes);
-}
-deRfun vfsLookup(string path): long {
-  return linkMiss((long)length(path), 0L, 0L, 0L);
-}
-deRfun sessionRead(long index, long address): long {
-  return linkMiss(index, address, 0L, 0L);
-}
-deRfun wtmpCount(): long {
-  return linkMiss(0L, 0L, 0L, 0L);
-}
-deRfun wtmpRead(long index, long address): long {
-  return linkMiss(index, address, 0L, 0L);
-}
-deRfun consoleInputCount(): long {
-  return linkMiss(0L, 0L, 0L, 0L);
-}
-deRfun consoleCheckReader(): long {
-  return linkMiss(0L, 0L, 0L, 0L);
-}
-deRfun consolePoll(): long {
-  return linkMiss(0L, 0L, 0L, 0L);
-}
-deRfun consoleReadLine(long address, long count): long {
-  return linkMiss(address, count, 0L, 0L);
-}
-deRfun consoleWrite(long value): long {
-  return linkMiss(value, 0L, 0L, 0L);
-}
-deRfun rngBytes(long address, long count): long {
-  return linkMiss(address, count, 0L, 0L);
 }

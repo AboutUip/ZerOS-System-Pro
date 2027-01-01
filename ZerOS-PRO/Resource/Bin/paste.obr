@@ -42,10 +42,11 @@
    诊断写描述符 2。不用移位。long 的比较和初值用 0L。 */
 #VERSION 2
 #DYN
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.sys.print;
 import obr.text.text;
 import memory;
 
@@ -66,7 +67,7 @@ struct Col {
 }
 
 /* 把堆块扩到至少 need 个八位组，保留旧内容并释放旧块。容量以字节计。 */
-deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+deRfun growBytes(long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
   *outCap = oldCap;
   if (need < 0L) {
     return 0L;
@@ -91,15 +92,15 @@ deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long
   if (next > 1152921504606846975L) {
     return 0L;
   }
-  long block = obr::proc::alloc(home, next * 8L);
-  if (block == 0L || block < home) {
+  long block = obr::mem::alloc(next);
+  if (block == 0L) {
     return 0L;
   }
-  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+  if (oldUsed > 0L && ptr != 0L) {
     memory::move(block, ptr, oldUsed);
   }
-  if (ptr != 0L && ptr >= home && oldCap > 0L) {
-    obr::proc::free(home, ptr, oldCap * 8L);
+  if (ptr != 0L && oldCap > 0L) {
+    obr::mem::free(ptr, oldCap);
   }
   *outCap = next;
   return block;
@@ -114,11 +115,8 @@ deRfun u8(long addr): long {
 }
 
 /* 诊断写描述符 2。正文按 UTF-8 放进字节区再写，不走标准输出。 */
-deRfun writeErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun isOpt(string item): long {
@@ -132,7 +130,7 @@ deRfun isOpt(string item): long {
   return 1L;
 }
 
-deRfun lay(long home, string text, long* addr, long* len): long {
+deRfun lay(string text, long* addr, long* len): long {
   long n = obr::text::span(text);
   if (n < 0L) {
     return 0L;
@@ -142,7 +140,7 @@ deRfun lay(long home, string text, long* addr, long* len): long {
     *len = 0L;
     return 1L;
   }
-  long buf = obr::proc::alloc(home, n * 8L);
+  long buf = obr::mem::alloc(n);
   if (buf == 0L) {
     return 0L;
   }
@@ -155,73 +153,60 @@ deRfun lay(long home, string text, long* addr, long* len): long {
 }
 
 /* 路径按八位组抄到描述符 2，不经过字符串。 */
-deRfun writeErrSpan(long home, long addr, long count): void {
+deRfun writeErrSpan(long addr, long count): void {
   long offset = 0L;
-  long block = obr::proc::ioOctets();
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > block) {
-      chunk = block;
-    }
-    memory::move(obr::proc::bytes(home), addr + offset * 8L, chunk);
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
+    if (chunk > obr::stream::chunkOctets()) { chunk = obr::stream::chunkOctets(); }
+    long wrote = obr::stream::write(2L, addr + offset, chunk);
+    if (wrote <= 0L || wrote > chunk) { return; }
+    offset = offset + wrote;
   }
 }
 
-deRfun miss(long home, long addr, long count): void {
-  writeErr(home, "paste: ");
-  writeErrSpan(home, addr, count);
-  writeErr(home, ": No such file or directory\n");
+deRfun miss(long addr, long count): void {
+  writeErr("paste: ");
+  writeErrSpan(addr, count);
+  writeErr(": No such file or directory\n");
 }
 
-/* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  if (count > 0L) {
-    memory::move(obr::proc::path(home) + 64L, addr, count);
-  }
-}
 
 /* 单独一个减号才是标准输入。更长的名字只是路径。 */
-deRfun missName(long home, string name): void {
-  writeErr(home, "paste: ");
-  writeErr(home, name);
-  writeErr(home, ": No such file or directory\n");
+deRfun missName(string name): void {
+  writeErr("paste: ");
+  writeErr(name);
+  writeErr(": No such file or directory\n");
 }
 
-/* 成功时描述符抄进 *fd。必须在下一次读写之前从 slot 192 取走。打不开返回 1。 */
-deRfun openPath(long home, string name, long* fd): long {
-  if (obr::text::put(obr::proc::path(home), name) != 0L) {
-    missName(home, name);
+/* 成功时把描述符写入 *fd 并返回 0；打不开返回 1。 */
+deRfun openPath(string name, long* fd): long {
+  long opened = obr::stream::open(name, obr::stream::OpenRead);
+  if (opened < 0L) {
+    missName(name);
     return 1L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    missName(home, name);
-    return 1L;
-  }
-  *fd = obr::proc::slot(home, 192L);
+  *fd = opened;
   return 0L;
 }
 
 /* 每项两个字：空项标志，以及要写的那个字节。空项不看字节。一项占 128 位。 */
 deRfun putDelim(long base, long index, long empty, long byte): void {
-  long at = base + index * (2L * 64L);
+  long at = base + index * (2L * 8L);
   obr::oct::le64(at, empty);
-  obr::oct::le64(at + 64L, byte);
+  obr::oct::le64(at + 8L, byte);
 }
 
 deRfun delimEmpty(long base, long index): long {
-  return obr::oct::le64(base + index * (2L * 64L));
+  return obr::oct::le64(base + index * (2L * 8L));
 }
 
 deRfun delimByte(long base, long index): long {
-  return obr::oct::le64(base + index * (2L * 64L) + 64L);
+  return obr::oct::le64(base + index * (2L * 8L) + 8L);
 }
 
 /* 把分隔串展开进 *basePtr。成功写成 *outCount 并返回 1。
    末尾落单的反斜杠、展开后一项都没有，返回 0，不改 *outCount；项数按需增长。 */
-deRfun compileDelim(long home, long* basePtr, long* capPtr, long at, long len, long* outCount): long {
+deRfun compileDelim(long* basePtr, long* capPtr, long at, long len, long* outCount): long {
   long items = 0L;
   long i = 0L;
   while (i < len) {
@@ -236,29 +221,29 @@ deRfun compileDelim(long home, long* basePtr, long* capPtr, long at, long len, l
         }
         next = next * 2L;
       }
-      long made = obr::proc::alloc(home, next * 128L);
-      if (made == 0L || made < home) {
+      long made = obr::mem::alloc(next * 16L);
+      if (made == 0L) {
         return 0L;
       }
       if (items > 0L && *basePtr != 0L) {
         if (memory::move(made, *basePtr, items * 16L) != items * 16L) {
-          obr::proc::free(home, made, next * 128L);
+          obr::mem::free(made, next * 16L);
           return 0L;
         }
       }
       if (*basePtr != 0L && *capPtr > 0L) {
-        obr::proc::free(home, *basePtr, (*capPtr) * 128L);
+        obr::mem::free(*basePtr, (*capPtr) * 16L);
       }
       *basePtr = made;
       *capPtr = next;
     }
     long base = *basePtr;
-    long b = u8(at + i * 8L);
+    long b = u8(at + i);
     if (b == 92L) {
       if (i + 1L >= len) {
         return 0L;
       }
-      long n = u8(at + (i + 1L) * 8L);
+      long n = u8(at + (i + 1L));
       /* 48 是 0，110 是 n，116 是 t，92 是反斜杠。只有 \0 变成空项。 */
       if (n == 48L) {
         putDelim(base, items, 1L, 0L);
@@ -286,7 +271,7 @@ deRfun compileDelim(long home, long* basePtr, long* capPtr, long at, long len, l
 }
 
 /* 文件名阶段。第二个 - 立刻拒绝；文件数由并列列数组动态承载。 */
-deRfun screen(long home, array[string] names): long {
+deRfun screen(array[string] names): long {
   int count = length(names);
   long dashes = 0L;
   int scan = 0;
@@ -294,7 +279,7 @@ deRfun screen(long home, array[string] names): long {
     if (names[scan] == "-") {
       dashes = dashes + 1L;
       if (dashes > 1L) {
-        writeErr(home, "paste: standard input used twice\n");
+        writeErr("paste: standard input used twice\n");
         return 1L;
       }
     }
@@ -303,25 +288,25 @@ deRfun screen(long home, array[string] names): long {
   return 0L;
 }
 
-deRfun emitByte(long home, long* outAt, long value): long {
-  if (obr::print::byte(home, value) != 0L) {
-    writeErr(home, "paste: write error\n");
+deRfun emitByte(long* outAt, long value): long {
+  if (obr::stdout::byte(value) != 0L) {
+    writeErr("paste: write error\n");
     return 1L;
   }
   *outAt = *outAt + 1L;
   return 0L;
 }
 
-/* addr 上的八位组相邻隔 8 位，直接交给 print::out 流式写出任意长度。 */
-deRfun emitSpan(long home, long* outAt, long addr, long count): long {
+/* 从字节地址 addr 取连续数据，分块写到标准输出。 */
+deRfun emitSpan(long* outAt, long addr, long count): long {
   if (count < 1L) {
     return 0L;
   }
   if (count <= 64L) {
     long index = 0L;
     while (index < count) {
-      if (obr::print::byte(home, u8(addr + index * 8L)) != 0L) {
-        writeErr(home, "paste: write error\n");
+      if (obr::stdout::byte(u8(addr + index)) != 0L) {
+        writeErr("paste: write error\n");
         return 1L;
       }
       index = index + 1L;
@@ -329,8 +314,8 @@ deRfun emitSpan(long home, long* outAt, long addr, long count): long {
     *outAt = *outAt + count;
     return 0L;
   }
-  if (obr::print::out(home, addr, count) != 0L) {
-    writeErr(home, "paste: write error\n");
+  if (obr::stdout::out(addr, count) != 0L) {
+    writeErr("paste: write error\n");
     return 1L;
   }
   *outAt = *outAt + count;
@@ -338,7 +323,7 @@ deRfun emitSpan(long home, long* outAt, long addr, long count): long {
 }
 
 /* 用掉 *cursor 指向的那一项，然后往下走，到末尾回到 0。空项什么都不写。 */
-deRfun emitDelim(long home, long* outAt, long base, long count, long* cursor): long {
+deRfun emitDelim(long* outAt, long base, long count, long* cursor): long {
   long which = *cursor;
   *cursor = which + 1L;
   if (*cursor >= count) {
@@ -347,7 +332,7 @@ deRfun emitDelim(long home, long* outAt, long base, long count, long* cursor): l
   if (delimEmpty(base, which) != 0L) {
     return 0L;
   }
-  return emitByte(home, outAt, delimByte(base, which));
+  return emitByte(outAt, delimByte(base, which));
 }
 
 deRfun initCol(Col* col): void {
@@ -374,38 +359,31 @@ deRfun prep(Col* col, long fd, long owned): void {
   col.owned = owned;
 }
 
-deRfun shutOwned(long home, Col* col): void {
+deRfun shutOwned(Col* col): void {
   if (col.owned == 1L && col.fd != 0L) {
-    obr::proc::close(home, col.fd);
+    obr::stream::close(col.fd);
   }
 }
 
-/* 从 fileOff 读一个 ioOctets 块，抄进按需增长的暂存。实际个数在 slot 320。0 是结束。
-   偏移按抄走的个数累加，不要每次从 0 读。失败返回 1。 */
-deRfun fillCarry(long home, Col* col): long {
-  long block = obr::proc::ioOctets();
+/* 读到可增长的暂存缓冲，按实际读取的字节数推进偏移。0 字节表示到达末尾；失败返回 1。 */
+deRfun fillCarry(Col* col): long {
+  long block = obr::stream::chunkOctets();
   long nextCap = col.carryCap;
-  long carry = growBytes(home, col.carry, col.carryCap, 0L, block, &nextCap);
+  long carry = growBytes(col.carry, col.carryCap, 0L, block, &nextCap);
   if (carry == 0L) {
-    writeErr(home, "paste: out of memory\n");
+    writeErr("paste: out of memory\n");
     return 1L;
   }
   col.carry = carry;
   col.carryCap = nextCap;
-  if (obr::proc::read(home, col.fd, col.fileOff, block) != 0L) {
-    writeErr(home, "paste: read error\n");
-    return 1L;
-  }
-  long n = obr::proc::slot(home, 320L);
+  long n = col.fd == 0L ? obr::stream::read(col.fd, col.carry, block)
+        : obr::stream::readInto(col.fd, col.fileOff, col.carry, block);
   if (n < 0L) {
-    writeErr(home, "paste: read error\n");
+    writeErr("paste: read error\n");
     return 1L;
   }
   if (n > block) {
     n = block;
-  }
-  if (n > 0L) {
-    memory::move(col.carry, obr::proc::bytes(home), n);
   }
   col.fileOff = col.fileOff + n;
   col.carryPos = 0L;
@@ -415,7 +393,7 @@ deRfun fillCarry(long home, Col* col): long {
 
 /* 读一行进正文，换行本身不收。返回 0 是有这一行（可以是空行）。
    返回 1 是这一列已经到尾，没有新行。返回 2 是读失败或行太长，诊断已经写过。 */
-deRfun takeLine(long home, Col* col): long {
+deRfun takeLine(Col* col): long {
   col.lineLen = 0L;
   if (col.eof == 1L) {
     return 1L;
@@ -423,7 +401,7 @@ deRfun takeLine(long home, Col* col): long {
   long pulling = 1L;
   while (pulling == 1L) {
     if (col.carryPos >= col.carryLen) {
-      if (fillCarry(home, col) != 0L) {
+      if (fillCarry(col) != 0L) {
         return 2L;
       }
       if (col.carryLen == 0L) {
@@ -434,22 +412,22 @@ deRfun takeLine(long home, Col* col): long {
         return 0L;
       }
     }
-    long bit = u8(col.carry + col.carryPos * 8L);
+    long bit = u8(col.carry + col.carryPos);
     col.carryPos = col.carryPos + 1L;
     if (bit == 10L) {
       return 0L;
     }
     if (col.lineLen >= col.lineCap) {
       long nextCap = col.lineCap;
-      long grown = growBytes(home, col.buf, col.lineCap, col.lineLen, col.lineLen + 1L, &nextCap);
+      long grown = growBytes(col.buf, col.lineCap, col.lineLen, col.lineLen + 1L, &nextCap);
       if (grown == 0L) {
-        writeErr(home, "paste: out of memory\n");
+        writeErr("paste: out of memory\n");
         return 2L;
       }
       col.buf = grown;
       col.lineCap = nextCap;
     }
-    memory::storeOctet(bit, col.buf + col.lineLen * 8L);
+    memory::storeOctet(bit, col.buf + col.lineLen);
     col.lineLen = col.lineLen + 1L;
   }
   return 2L;
@@ -457,9 +435,9 @@ deRfun takeLine(long home, Col* col): long {
 
 /* 一个文件内部把各行接起来。下标从 0 起，由调用方每换一个文件重新进来。
    空文件直接返回。最后一行后面写字节 10，不再放分隔项。失败返回 1。 */
-deRfun serialOne(long home, Col* col, long delim, long delimCount, long* outAt): long {
+deRfun serialOne(Col* col, long delim, long delimCount, long* outAt): long {
   long mark = 0L;
-  long status = takeLine(home, col);
+  long status = takeLine(col);
   if (status == 2L) {
     return 1L;
   }
@@ -467,20 +445,20 @@ deRfun serialOne(long home, Col* col, long delim, long delimCount, long* outAt):
     return 0L;
   }
   while (status == 0L) {
-    if (emitSpan(home, outAt, col.buf, col.lineLen) != 0L) {
+    if (emitSpan(outAt, col.buf, col.lineLen) != 0L) {
       return 1L;
     }
-    status = takeLine(home, col);
+    status = takeLine(col);
     if (status == 2L) {
       return 1L;
     }
     if (status == 1L) {
-      if (emitByte(home, outAt, 10L) != 0L) {
+      if (emitByte(outAt, 10L) != 0L) {
         return 1L;
       }
       return 0L;
     }
-    if (emitDelim(home, outAt, delim, delimCount, &mark) != 0L) {
+    if (emitDelim(outAt, delim, delimCount, &mark) != 0L) {
       return 1L;
     }
   }
@@ -488,14 +466,14 @@ deRfun serialOne(long home, Col* col, long delim, long delimCount, long* outAt):
 }
 
 /* 没有文件就串标准输入。有文件就开一个、接完、关上，再开下一个。 */
-deRfun runSerial(long home, array[string] names, long delim, long delimCount): long {
+deRfun runSerial(array[string] names, long delim, long delimCount): long {
   Col col;
   initCol(&col);
   long outAt = 0L;
   int count = length(names);
   if (count == 0) {
     prep(&col, 0L, 0L);
-    if (serialOne(home, &col, delim, delimCount, &outAt) != 0L) {
+    if (serialOne(&col, delim, delimCount, &outAt) != 0L) {
       return 1L;
     }
     return 0L;
@@ -507,15 +485,15 @@ deRfun runSerial(long home, array[string] names, long delim, long delimCount): l
       prep(&col, 0L, 0L);
     } else {
       long fd = 0L;
-      if (openPath(home, name, &fd) != 0L) {
+      if (openPath(name, &fd) != 0L) {
         return 1L;
       }
       prep(&col, fd, 1L);
     }
-    if (serialOne(home, &col, delim, delimCount, &outAt) != 0L) {
+    if (serialOne(&col, delim, delimCount, &outAt) != 0L) {
       return 1L;
     }
-    shutOwned(home, &col);
+    shutOwned(&col);
     index = index + 1;
   }
   return 0L;
@@ -523,7 +501,7 @@ deRfun runSerial(long home, array[string] names, long delim, long delimCount): l
 
 /* 列记录放进 list[Col] 按文件数动态增长；先占好每一列，再打开路径。
    打开失败时结果还没写。列下标跨轮保留。 */
-deRfun runParallel(long home, array[string] names, long delim, long delimCount): long {
+deRfun runParallel(array[string] names, long delim, long delimCount): long {
   int count = length(names);
   long cols = 1L;
   long bare = 1L;
@@ -548,7 +526,7 @@ deRfun runParallel(long home, array[string] names, long delim, long delimCount):
       string name = names[cursor];
       if (name != "-") {
         long fd = 0L;
-        if (openPath(home, name, &fd) != 0L) {
+        if (openPath(name, &fd) != 0L) {
           return 1L;
         }
         prep(&col, fd, 1L);
@@ -566,7 +544,7 @@ deRfun runParallel(long home, array[string] names, long delim, long delimCount):
     n = 0L;
     while (n < cols) {
       Col col = columns[(int)n];
-      long status = takeLine(home, &col);
+      long status = takeLine(&col);
       columns[(int)n] = col;
       if (status == 2L) {
         return 1L;
@@ -582,14 +560,14 @@ deRfun runParallel(long home, array[string] names, long delim, long delimCount):
       n = 0L;
       while (n < cols) {
         Col col = columns[(int)n];
-        if (emitSpan(home, &outAt, col.buf, col.lineLen) != 0L) {
+        if (emitSpan(&outAt, col.buf, col.lineLen) != 0L) {
           return 1L;
         }
         if (n + 1L < cols) {
-          if (emitDelim(home, &outAt, delim, delimCount, &mark) != 0L) {
+          if (emitDelim(&outAt, delim, delimCount, &mark) != 0L) {
             return 1L;
           }
-        } else if (emitByte(home, &outAt, 10L) != 0L) {
+        } else if (emitByte(&outAt, 10L) != 0L) {
           return 1L;
         }
         n = n + 1L;
@@ -599,32 +577,30 @@ deRfun runParallel(long home, array[string] names, long delim, long delimCount):
   n = 0L;
   while (n < cols) {
     Col col = columns[(int)n];
-    shutOwned(home, &col);
+    shutOwned(&col);
     columns[(int)n] = col;
     n = n + 1L;
   }
   return 0L;
 }
 
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
+deRfun finish(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
+  return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: paste [-s] [-d list] [file...]\n");
-  return finish(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: paste [-s] [-d list] [file...]\n");
+  return finish(0L);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   /* 每项两个字，先放一个制表，遇到更长的 -d 按需增长。 */
   long delimCap = 8L;
-  long delim = obr::proc::alloc(home, delimCap * 128L);
+  long delim = obr::mem::alloc(delimCap * 16L);
   if (delim == 0L) {
-    writeErr(home, "paste: out of memory\n");
-    return finish(home, 1L);
+    writeErr("paste: out of memory\n");
+    return finish(1L);
   }
   putDelim(delim, 0L, 0L, 9L);
   long delimCount = 1L;
@@ -638,7 +614,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1;
     } else if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     } else if (isOpt(item) == 1L) {
       if (item == "-s") {
         serial = 1L;
@@ -646,24 +622,24 @@ deRfun main(array[string] args): int {
       } else if (item == "-d") {
         index = index + 1;
         if (index >= count) {
-          writeErr(home, "paste: missing operand\n");
-          return finish(home, 1L);
+          writeErr("paste: missing operand\n");
+          return finish(1L);
         }
         string list = args[index];
         index = index + 1;
         long at = 0L;
         long len = 0L;
-        if (lay(home, list, &at, &len) == 0L) {
-          writeErr(home, "paste: out of memory\n");
-          return finish(home, 1L);
+        if (lay(list, &at, &len) == 0L) {
+          writeErr("paste: out of memory\n");
+          return finish(1L);
         }
-        if (len == 0L || compileDelim(home, &delim, &delimCap, at, len, &delimCount) == 0L) {
-          writeErr(home, "paste: invalid delimiter\n");
-          return finish(home, 1L);
+        if (len == 0L || compileDelim(&delim, &delimCap, at, len, &delimCount) == 0L) {
+          writeErr("paste: invalid delimiter\n");
+          return finish(1L);
         }
       } else {
-        writeErr(home, "paste: invalid option\n");
-        return finish(home, 1L);
+        writeErr("paste: invalid option\n");
+        return finish(1L);
       }
     } else {
       ended = 1;
@@ -676,17 +652,17 @@ deRfun main(array[string] args): int {
     names[nameAt] = args[index + nameAt];
     nameAt = nameAt + 1;
   }
-  if (screen(home, names) != 0L) {
-    return finish(home, 1L);
+  if (screen(names) != 0L) {
+    return finish(1L);
   }
   long status = 0L;
   if (serial == 1L) {
-    status = runSerial(home, names, delim, delimCount);
+    status = runSerial(names, delim, delimCount);
   } else {
-    status = runParallel(home, names, delim, delimCount);
+    status = runParallel(names, delim, delimCount);
   }
   if (status != 0L) {
-    return finish(home, 1L);
+    return finish(1L);
   }
-  return finish(home, 0L);
+  return finish(0L);
 }

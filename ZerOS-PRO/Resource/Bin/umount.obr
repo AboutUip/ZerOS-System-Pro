@@ -4,33 +4,33 @@
    这里不拆插头。主板没有给客程序的卸载口。 */
 #VERSION 2
 #DYN
-import board;
+import obr.abi.core;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.text.text;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.text.num;
 
-deRfun err(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) {
+    err("umount: write error\n");
+    code = 1L;
+  }
   obr::exit::once(code);
   return 0;
 }
 
-deRfun busy(long home, string name): long {
-  err(home, "umount: " + name + ": device is busy\n");
+deRfun busy(string name): long {
+  err("umount: " + name + ": device is busy\n");
   return 1L;
 }
 
-deRfun one(long home, string name): long {
+deRfun one(string name): long {
   if (name == "cpu" || name == "memory" || name == "gpu" || name == "panel") {
-    return busy(home, name);
+    return busy(name);
   }
   long port = -1L;
   if (name == "port0") {
@@ -43,32 +43,43 @@ deRfun one(long home, string name): long {
     port = 3L;
   }
   if (port < 0L) {
-    err(home, "umount: " + name + ": not a mount point\n");
+    err("umount: " + name + ": not a mount point\n");
     return 1L;
   }
-  long state = query(5L, 0L, port);
+  long state = 0L;
+  long status = obr::abi::hardwareInfo(5L, 0L, port, &state);
+  if (status != 0L) {
+    err("umount: " + name + ": cannot query port (status " + obr::num::text(status) + ")\n");
+    return 1L;
+  }
+  if (state < 0L || state > 2L) {
+    err("umount: " + name + ": invalid port state\n");
+    return 1L;
+  }
   if (state == 0L) {
-    err(home, "umount: " + name + ": not mounted\n");
+    err("umount: " + name + ": not mounted\n");
     return 1L;
   }
-  return busy(home, name);
+  return busy(name);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   if (count < 2) {
-    err(home, "umount: missing operand\n");
-    return stop(home, 1L);
+    err("umount: missing operand\n");
+    return stop(1L);
   }
   string item = args[1];
   if (item == "-h" || item == "--help") {
-    obr::print::text(home, "usage: umount [-h|--help] name\n");
-    return stop(home, 0L);
+    if (obr::stdout::text("usage: umount [-h|--help] name\n") != 0L) {
+      err("umount: write error\n");
+      return stop(1L);
+    }
+    return stop(0L);
   }
   if (count > 2) {
-    err(home, "umount: too many arguments\n");
-    return stop(home, 1L);
+    err("umount: too many arguments\n");
+    return stop(1L);
   }
-  return stop(home, one(home, item));
+  return stop(one(item));
 }

@@ -1,0 +1,3 @@
+/* kabi.mr declares the dispatch entry. The caller owns and wipes the result. */
+const long PrivateFieldMax = 4096L;
+const long PrivateInputMax = 8216L;

@@ -1,0 +1,341 @@
+#DYN
+import Input.input;
+import obr.abi.core;
+import obr.term.key;
+import obr.keymap;
+import obr.text.line;
+import memory;
+import Layout.span;
+import script;
+import complete;
+import draw;
+import work;
+import bstate;
+
+deRfun editPasteLimit(): long { return 65536L; }
+deRfun editEscapeNs(): long { return 40000000L; }
+deRfun editReadSize(): long { return 256L; }
+const long EditSpecial = 1000L;
+
+struct ShInput {
+  long* decoder;
+  long* map;
+  long* mapState;
+  byte* input;
+  byte* paste;
+  long start;
+  long end;
+  long readTime;
+  long pasteBytes;
+  long pasteTail;
+  boolean pasting;
+  boolean invalidPaste;
+  boolean consumedKey;
+  boolean redraw;
+  boolean redrawNow;
+  boolean textInput;
+  boolean probed;
+  boolean kitty;
+}
+
+deRfun setEditTextInput(ShInput* s, boolean enabled, boolean publish): boolean {
+  if (!publish && ((s.textInput && enabled) || (!s.textInput && !enabled))) { return true; }
+  static string text = (char)27 + "]1337;TextInput=text" + (char)7;
+  static string off = (char)27 + "]1337;TextInput=off" + (char)7;
+  string frame = enabled ? text : off;
+  if (obr::abi::writeText(2L, frame) != (long)length(frame)) { return false; }
+  s.textInput = enabled;
+  return true;
+}
+
+deRfun startKitty(ShInput* s): void {
+  array[byte, 32] frame;
+  // The editor treats repeats as presses and never acts on release. Omit
+  // ReportEvents: a read ending mid-Enter-release would leave its suffix
+  // in the PTY when the submitted command takes the foreground.
+  long bytes = obr::term::key::enable(s.decoder, 29L, &frame[0], 32L);
+  if (bytes <= 0L) { return; }
+  s.kitty = obr::abi::writeAll(2L, (long)&frame[0], bytes) == bytes;
+  if (!s.kitty) { obr::term::key::disable(s.decoder, &frame[0], 32L); }
+}
+
+deRfun inputNow(): long {
+  long now = 0L; long wall = 0L;
+  obr::abi::clock(&now, &wall);
+  return now;
+}
+
+deRfun editBind(long* map, long key, long mods, long action): boolean {
+  long event = obr::keymap::event(key, mods, 1L);
+  return obr::keymap::bind(map, 0L, &event, 1L, action) == 0L;
+}
+
+deRfun shEditStart(long work): boolean {
+  EditSurface* ui = surface(work);
+  if (ui.inputState == 0L) {
+    ShInput* s = (ShInput*)shAlloc(sizeof(ShInput));
+    if (s == null) { return false; }
+    s.decoder = (long*)shAlloc(obr::term::key::stateBytes());
+    s.map = (long*)shAlloc(obr::keymap::storageBytes(64L));
+    s.mapState = (long*)shAlloc(obr::keymap::stateBytes());
+    s.input = (byte*)shAlloc(editReadSize());
+    s.paste = (byte*)shAlloc(editPasteLimit());
+    if (s.decoder == null || s.map == null || s.mapState == null || s.input == null || s.paste == null) { return false; }
+    obr::keymap::init(s.map, 64L);
+    long i = 0L;
+    string chords = "abdefhjklnpruwy";
+    while (i < (long)length(chords)) {
+      long key = (long)chords[(int)i];
+      if (!editBind(s.map, key, 4L, key - 96L)) { return false; }
+      i++;
+    }
+    if (!editBind(s.map, 99L, 4L, 3L) || !editBind(s.map, 13L, 0L, 13L) || !editBind(s.map, 57414L, 0L, 13L)
+        || !editBind(s.map, 9L, 0L, 9L) || !editBind(s.map, 127L, 0L, 127L)
+        || !editBind(s.map, 57352L, 0L, EditSpecial + 1L) || !editBind(s.map, 57353L, 0L, EditSpecial + 2L)
+        || !editBind(s.map, 57351L, 0L, EditSpecial + 3L) || !editBind(s.map, 57350L, 0L, EditSpecial + 4L)
+        || !editBind(s.map, 57356L, 0L, EditSpecial + 5L) || !editBind(s.map, 57357L, 0L, EditSpecial + 6L)
+        || !editBind(s.map, 57349L, 0L, EditSpecial + 7L) || !editBind(s.map, 27L, 0L, EditSpecial + 8L)
+        || !editBind(s.map, 98L, 2L, EditSpecial + 9L) || !editBind(s.map, 102L, 2L, EditSpecial + 10L)
+        || !editBind(s.map, 100L, 2L, EditSpecial + 11L)
+        || !editBind(s.map, 57417L, 0L, EditSpecial + 4L) || !editBind(s.map, 57418L, 0L, EditSpecial + 3L)
+        || !editBind(s.map, 57419L, 0L, EditSpecial + 1L) || !editBind(s.map, 57420L, 0L, EditSpecial + 2L)
+        || !editBind(s.map, 57423L, 0L, EditSpecial + 5L) || !editBind(s.map, 57424L, 0L, EditSpecial + 6L)
+        || !editBind(s.map, 57426L, 0L, EditSpecial + 7L)) { return false; }
+    obr::keymap::reset(s.mapState, 0L);
+    obr::term::key::init(s.decoder, editEscapeNs());
+    obr::term::key::setPaste(s.decoder, 1L);
+    ui.inputState = (long)s;
+  }
+  ShInput* s = (ShInput*)ui.inputState;
+  static string pasteOn = (char)27 + "[?2004h";
+  if (obr::abi::writeText(2L, pasteOn) != 8L) { return false; }
+  if (s.kitty) { startKitty(s); }
+  else if (!s.probed) {
+    s.probed = true;
+    array[byte, 32] probe;
+    long bytes = obr::term::key::probe(s.decoder, inputNow(), 150000000L, &probe[0], 32L);
+    if (bytes > 0L) { obr::abi::writeAll(2L, (long)&probe[0], bytes); }
+  }
+  return setEditTextInput(s, !obr::line::commandMode(ui.state), true);
+}
+
+deRfun shEditStop(long work): void {
+  ShInput* s = (ShInput*)surface(work).inputState;
+  if (s == null) { return; }
+  array[byte, 32] frame;
+  long sent = obr::term::key::disable(s.decoder, &frame[0], 32L);
+  if (sent > 0L) { obr::abi::writeAll(2L, (long)&frame[0], sent); }
+  static string pasteOff = (char)27 + "[?2004l";
+  echoText(0L, work, pasteOff);
+  setEditTextInput(s, false, false);
+}
+
+deRfun editAction(long streams, long state, long work, long env, long gathering, long action): long {
+  Script* session = (Script*)surface(work).script;
+  if (action == 3L && bsTrapState(surface(work).bs, 2L) == 1L) { return 0L; }
+  ShInput* s = (ShInput*)surface(work).inputState;
+  if ((action == 9L || action == 3L) && s.redraw) { paintEdit(streams, state, work); }
+  s.redraw = true;
+  s.redrawNow = action != 127L && action != 8L;
+  if (action != 9L) { completeReset(work); }
+  // Printable vi commands are ASCII; special actions must never overlap them.
+  boolean special = action > EditSpecial;
+  if (gathering == 0L && (action == 18L || session.searching)
+      && historySearch(session, special ? 27L : action)) { return 0L; }
+  long status = special ? obr::line::editKey(state, action - EditSpecial) : obr::line::editFeed(state, action);
+  if (status == 4L) {
+    echoText(streams, work, ((char)27) + "[H" + ((char)27) + "[2J");
+    surface(work).anchor = 0L;
+  }
+  if (status == 5L && gathering == 0L) { completeLine(streams, state, work, env); }
+  return status >= 1L && status <= 3L ? status : 0L;
+}
+
+deRfun editorEvent(long streams, long state, long work, long env, long gathering,
+                   ShInput* s, long kind, long value, long aux): long {
+  if (kind == 1L) {
+    long phase = value / 536870912L;
+    long key = value % 2097152L;
+    long mods = value / 2097152L % 64L;
+    s.consumedKey = phase == 3L;
+    if (phase == 3L) { return 0L; }
+    array[long, 10] result;
+    long token = obr::keymap::event(key, mods, 1L);
+    // All Shell bindings are single keys, so the keymap cannot start a timed prefix.
+    if (obr::keymap::dispatch(s.map, s.mapState, token, 0L, 1L, &result[0]) == 2L) {
+      s.consumedKey = true;
+      return editAction(streams, state, work, env, gathering, result[0]);
+    }
+    if (mods / 2L % 2L != 0L && obr::term::key::legacyAlt(s.decoder)) {
+      long status = editAction(streams, state, work, env, gathering, EditSpecial + 8L);
+      if (status != 0L) { return status; }
+      mods -= 2L;
+      token = obr::keymap::event(key, mods, 1L);
+      if (obr::keymap::dispatch(s.map, s.mapState, token, 0L, 1L, &result[0]) == 2L) {
+        return editAction(streams, state, work, env, gathering, result[0]);
+      }
+      if (mods <= 1L && key >= 32L && (key < 127L || key >= 160L)) {
+        if (mods == 1L && key >= 97L && key <= 122L) { key -= 32L; }
+        return editorEvent(streams, state, work, env, gathering, s, 2L, key, 0L);
+      }
+      return 0L;
+    }
+    if (mods / 2L % 2L != 0L) { s.consumedKey = true; return 0L; }
+    if (obr::line::commandMode(state) && key >= 32L && key < 127L && (mods == 0L || mods == 1L)) {
+      array[long, 2] alt;
+      obr::term::key::alternates(s.decoder, &alt[0]);
+      s.consumedKey = true;
+      if (alt[0] > 0L) { key = alt[0]; }
+      else if (mods == 1L && key >= 97L && key <= 122L) { key -= 32L; }
+      return editAction(streams, state, work, env, gathering, key);
+    }
+    return 0L;
+  }
+  if (kind == 3L) {
+    s.pasting = true; s.invalidPaste = false; s.pasteBytes = 0L; s.pasteTail = 0L;
+    return 0L;
+  }
+  if (kind == 5L) {
+    if (s.pasting && !s.invalidPaste && s.pasteBytes > 0L) {
+      completeReset(work);
+      long before = obr::line::editLen(state);
+      obr::line::editSplice(state, obr::line::editCursor(state), 0L, (long)s.paste, s.pasteBytes);
+      if (obr::line::editLen(state) != before + s.pasteBytes) { s.invalidPaste = true; }
+    }
+    if (s.invalidPaste) { echoText(streams, work, "\r\nsh: paste discarded\r\n"); surface(work).anchor = 0L; }
+    s.pasting = false;
+    s.redraw = true;
+    return 0L;
+  }
+  if (kind != 2L && kind != 4L) { return 0L; }
+  boolean safe = value >= 32L && (value < 127L || value >= 160L);
+  if (kind == 4L) {
+    if (!s.pasting || s.invalidPaste) { return 0L; }
+    if (value == 9L || value == 10L) {
+      if (s.pasteBytes == editPasteLimit()) { s.invalidPaste = true; }
+      else { s.paste[s.pasteBytes] = (byte)value; s.pasteBytes++; }
+      return 0L;
+    }
+    // U+FFFD is also the decoder's error sentinel. Keep an actual encoded U+FFFD.
+    if (!safe || (value == 65533L && s.pasteTail != 0xEFBFBDL)) { s.invalidPaste = true; return 0L; }
+    long bytes = obr::term::key::encodeText(value, s.paste + s.pasteBytes, editPasteLimit() - s.pasteBytes);
+    if (bytes <= 0L) { s.invalidPaste = true; } else { s.pasteBytes += bytes; }
+    return 0L;
+  }
+  if (!safe || (aux != 0L && s.consumedKey)) { return 0L; }
+  if (obr::line::commandMode(state)) {
+    return aux == 0L && value < 127L ? editAction(streams, state, work, env, gathering, value) : 0L;
+  }
+  s.redraw = true;
+  Script* session = (Script*)surface(work).script;
+  if (session != null && session.searching) {
+    historySearch(session, value);
+    return 0L;
+  }
+  completeReset(work);
+  array[byte, 4] text;
+  long bytes = obr::term::key::encodeText(value, &text[0], 4L);
+  if (bytes > 0L) { obr::line::editSplice(state, obr::line::editCursor(state), 0L, (long)&text[0], bytes); }
+  return 0L;
+}
+
+// Keep short reads and the unconsumed suffix of a frame across prompt changes.
+deRfun nextEditorEvent(ShInput* s, long* event, long streams, long state, long work): long {
+  while (true) {
+    long used = 0L;
+    long available = s.end - s.start;
+    boolean timed = obr::term::key::deadline(s.decoder) >= 0L
+      || (!s.pasting && available > 0L && (long)s.input[s.start] == 27L);
+    // Bytes from one successful read arrived together. Poll only the decoder's
+    // probe/legacy Esc timers; an in-flight CSI/SS3 does not arm a PTY deadline.
+    if (timed && (s.readTime == 0L || available == 0L)) { s.readTime = inputNow(); }
+    long kind = obr::term::key::read(s.decoder, s.input + s.start, available, timed ? s.readTime : 0L, &used, event);
+    if (s.pasting) {
+      for (long i = 0L; i < used; i++) {
+        s.pasteTail = (s.pasteTail * 256L + (long)s.input[s.start + i]) & 0xFFFFFFL;
+      }
+    }
+    s.start += used;
+    if (kind == 7L) { startKitty(s); continue; }
+    if (kind != 0L) { return kind; }
+    if (s.start != s.end) { continue; }
+    // Coalesce buffered edits, then publish before a potentially blocking read.
+    if (state != 0L && s.redraw && !s.pasting) {
+      paintEdit(streams, state, work);
+      s.redraw = false;
+    }
+    long deadline = obr::term::key::deadline(s.decoder);
+    long got = obr::abi::readUntil(0L, (long)s.input, editReadSize(), deadline < 0L ? 0L : deadline);
+    if (got == -110L || got == -11L) { continue; }
+    if (got <= 0L) { return got; }
+    s.start = 0L;
+    s.end = got;
+    s.readTime = 0L;
+  }
+  return -1L;
+}
+
+deRfun shPagerStart(long work): boolean {
+  // Pager choices are committed text, including in vi command mode. The
+  // editor restores its TextInput mode after completion returns.
+  return setEditTextInput((ShInput*)surface(work).inputState, true, false);
+}
+
+deRfun shPagerKey(long work): long {
+  ShInput* s = (ShInput*)surface(work).inputState;
+  array[long, 3] event;
+  while (true) {
+    long kind = nextEditorEvent(s, &event[0], 0L, 0L, work);
+    if (kind <= 0L) { return 27L; }
+    if (kind == 1L) {
+      s.consumedKey = event[1] / 536870912L == 3L;
+      if (s.consumedKey) { continue; }
+      long key = event[1] % 2097152L;
+      long mods = event[1] / 2097152L % 64L;
+      if (key == 99L && mods == 4L) { s.consumedKey = true; return 3L; }
+      if (key == 13L || key == 57414L) { s.consumedKey = true; return 13L; }
+      if (key == 27L) { s.consumedKey = true; return 27L; }
+      // ReportAll can send a printable Key and a separate Text commit. Only
+      // the commit answers the pager; a Key alone must not advance a page.
+    } else if (kind == 2L && (event[2] == 0L || !s.consumedKey)) {
+      long value = event[1];
+      while (event[2] == 1L) {
+        // More associated scalars of this same key are already in the decoder.
+        nextEditorEvent(s, &event[0], 0L, 0L, work);
+      }
+      return value;
+    }
+  }
+  return 27L;
+}
+
+deRfun shEditRead(long streams, long state, long work, long env, long gathering): long {
+  ShInput* s = (ShInput*)surface(work).inputState;
+  defer completeFinish(work);
+  array[long, 3] event;
+  boolean interruptedPaste = false;
+  while (true) {
+    long kind = nextEditorEvent(s, &event[0], streams, state, work);
+    if (kind == -4L || kind == -125L) {
+      if (s.pasting) { s.invalidPaste = true; interruptedPaste = true; continue; }
+      return 7L;
+    }
+    if (kind <= 0L) { return kind; }
+    s.redrawNow = false;
+    long action = editorEvent(streams, state, work, env, gathering, s, kind, event[1], event[2]);
+    if (s.redraw && !setEditTextInput(s, !obr::line::commandMode(state), false)) { return -1L; }
+    if (action != 0L) {
+      if (action == 1L) { obr::line::editKey(state, 6L); paintEditorLine(streams, state, work, true); }
+      s.redraw = false;
+      return action;
+    }
+    // Keep cursor movement, completion and clear-screen visible at their
+    // original boundaries, even if another command arrives in the same read.
+    if (s.redrawNow && !s.pasting) {
+      paintEdit(streams, state, work);
+      s.redraw = false;
+    }
+    if (kind == 5L && interruptedPaste) { paintEdit(streams, state, work); s.redraw = false; return 7L; }
+  }
+  return -1L;
+}

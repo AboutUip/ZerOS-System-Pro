@@ -14,10 +14,10 @@
    terminfo 只装入一条、只转这一种源形式。obr.fs 列得出目录，但条目格式不在那里。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.mem.heap;
 import obr.env.args;
-import obr.sys.print;
-import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 
 deRfun argCount(array[string] args): long {
@@ -48,35 +48,18 @@ deRfun dashed(string token): long {
   return 1L;
 }
 
-deRfun sayErr(long home, string text): void {
-  long total = (long)length(text);
-  long offset = 0L;
-  while (offset < total) {
-    long chunk = total - offset;
-    if (chunk > 512L) {
-      chunk = 512L;
-    }
-    string part = text.sub((int)offset, (int)chunk);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote < 0L) {
-      return;
-    }
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    offset = offset + chunk;
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
+  return (int)code;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: infocmp [-1] [-a] [-c] [-e] [-F] [-L] [-n] [-r] [-u] [-V] [-B] [-C] [-A dir] [-I dir] [-T type] [-h] [--help] [type...]\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: infocmp [-1] [-a] [-c] [-e] [-F] [-L] [-n] [-r] [-u] [-V] [-B] [-C] [-A dir] [-I dir] [-T type] [-h] [--help] [type...]\n");
+  obr::stdout::flush();
 }
 
 deRfun plainFlag(string token): long {
@@ -92,34 +75,30 @@ deRfun plainFlag(string token): long {
   return 0L;
 }
 
-deRfun reportOne(long home, long buf, long out, long scratch, string name): long {
+deRfun reportOne(long buf, long out, long scratch, string name): long {
   /* 内建条目直接印出。terminfo 的 entry 会去调八位组库，这条命令没把那份库接上时调用不返回。 */
   if (buf == buf && out == out && scratch == scratch && (name == "zeros" || name == "console")) {
-    obr::print::text(home, "zeros|console|ZerOS console grid,\n");
-    obr::print::text(home, "\tcols#80,\n");
-    obr::print::text(home, "\tlines#24,\n");
+    obr::stdout::text("zeros|console|ZerOS console grid,\n");
+    obr::stdout::text("\tcols#80,\n");
+    obr::stdout::text("\tlines#24,\n");
     return 0L;
   }
-  sayErr(home, "infocmp: unknown terminal: " + name + "\n");
+  sayErr("infocmp: unknown terminal: " + name + "\n");
   return 1L;
 }
 
-deRfun fallbackName(long home, long scratch): string {
+deRfun fallbackName(long scratch): string {
   /* 不读 TERM。那条路要另外装入 arg，客程序没有这份库，装入会失败。 */
-  if (home == home && scratch == scratch) {
-    return "zeros";
-  }
   return "zeros";
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long buf = obr::proc::alloc(home, 65536L);
-  long out = obr::proc::alloc(home, 65536L);
-  long scratch = obr::proc::alloc(home, 4096L * 8L);
+  long buf = obr::mem::alloc(65536L);
+  long out = obr::mem::alloc(65536L);
+  long scratch = obr::mem::alloc(4096L);
   if (buf == 0L || out == 0L || scratch == 0L) {
-    sayErr(home, "infocmp: out of memory\n");
-    return stop(home, 1L);
+    sayErr("infocmp: out of memory\n");
+    return stop(1L);
   }
   long count = argCount(args);
   long index = 1L;
@@ -131,27 +110,27 @@ deRfun main(array[string] args): int {
     long ok = 0L;
     string token = nth(args, index, &ok);
     if (ok == 0L) {
-      sayErr(home, "infocmp: invalid option\n");
-      return stop(home, 1L);
+      sayErr("infocmp: invalid option\n");
+      return stop(1L);
     }
     if (ended == 0L && token == "--") {
       ended = 1L;
     } else if (ended == 0L && (token == "-h" || token == "--help")) {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (ended == 0L && token == "-V") {
       flagV = 1L;
     } else if (ended == 0L && (token == "-T" || token == "-A" || token == "-I")) {
       string which = token;
       index = index + 1L;
       if (index >= count) {
-        sayErr(home, "infocmp: option requires an argument\n");
-        return stop(home, 1L);
+        sayErr("infocmp: option requires an argument\n");
+        return stop(1L);
       }
       string value = nth(args, index, &ok);
       if (ok == 0L) {
-        sayErr(home, "infocmp: option requires an argument\n");
-        return stop(home, 1L);
+        sayErr("infocmp: option requires an argument\n");
+        return stop(1L);
       }
       if (which == "-T") {
         termName = value;
@@ -159,16 +138,16 @@ deRfun main(array[string] args): int {
     } else if (ended == 0L && plainFlag(token) == 1L) {
       index = index;
     } else if (ended == 0L && dashed(token) == 1L) {
-      sayErr(home, "infocmp: invalid option\n");
-      return stop(home, 1L);
+      sayErr("infocmp: invalid option\n");
+      return stop(1L);
     } else {
       operands = operands + 1L;
     }
     index = index + 1L;
   }
   if (flagV == 1L) {
-    obr::print::text(home, "infocmp 1\n");
-    return stop(home, 0L);
+    obr::stdout::text("infocmp 1\n");
+    return stop(0L);
   }
   long failed = 0L;
   index = 1L;
@@ -177,7 +156,7 @@ deRfun main(array[string] args): int {
     long ok = 0L;
     string token = nth(args, index, &ok);
     if (ok == 0L) {
-      return stop(home, 1L);
+      return stop(1L);
     }
     if (ended == 0L && token == "--") {
       ended = 1L;
@@ -186,19 +165,19 @@ deRfun main(array[string] args): int {
     } else if (ended == 0L && dashed(token) == 1L) {
       index = index;
     } else {
-      failed = failed + reportOne(home, buf, out, scratch, token);
+      failed = failed + reportOne(buf, out, scratch, token);
     }
     index = index + 1L;
   }
   if (operands == 0L) {
     string name = termName;
     if (length(name) < 1) {
-      name = fallbackName(home, scratch);
+      name = fallbackName(scratch);
     }
-    failed = failed + reportOne(home, buf, out, scratch, name);
+    failed = failed + reportOne(buf, out, scratch, name);
   }
   if (failed > 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

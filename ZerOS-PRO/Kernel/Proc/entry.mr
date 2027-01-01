@@ -1,0 +1,25 @@
+/* A positive handle owns a validated kernel snapshot; the caller must release it.
+   Physical spans here are byte-addressed. Wire spans are the unpacked bodies of
+   args:bytes and env:bytes, each containing consecutive little-endian text items. */
+deRfun procEntryFromWire(long args, long argBytes, long env, long envBytes): long;
+deRfun procEntryFromLines(string path, string lines): long;
+/* Borrowed slices of a flattened spawn/exec input. The caller retains the buffer. */
+struct ProcLaunchInput {
+  long path;
+  long pathBytes;
+  long args;
+  long argBytes;
+  long env;
+  long envBytes;
+  long inherit;
+  long inheritBytes;
+}
+deRfun procLaunchInput(long op, long buffer, long bytes, ProcLaunchInput* result): long;
+deRfun procEntryRelease(long plan): void;
+deRfun procEntryTextOk(long address, long bytes): long;
+deRfun procEntryCommandBytes(long plan): long;
+deRfun procEntryArgBytes(long plan): long;
+deRfun procEntryCopyArgs(long plan, long dest, long capacity): long;
+deRfun procEntryBlockBytes(long plan): long;
+/* core is only the hardware target for a prepared, unscheduled installation. */
+deRfun procEntryPublish(long plan, long core, long origin, long span): long;

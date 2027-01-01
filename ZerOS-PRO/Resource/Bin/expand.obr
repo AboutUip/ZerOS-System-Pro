@@ -10,33 +10,23 @@
    其它字节原样写出。换行后列号回到 1。多个文件之间列号不重置。
    打开失败写 expand: 路径: No such file or directory，继续后面的文件，最终退出 1。
    读失败写 expand: read error，继续。写失败写 expand: write error，立刻退出 1。
-   做不到：obr.fs.file 的 read 和 line 把正文收成 UTF-8 字符串，制表和任意八位组仍走 proc 的读。
+   正文通过 obr.fs.stream 按字节读取，不要求合法 UTF-8。
    标准输出走 obr.sys.print。退出走 obr.proc.exit 的 once。
-   参数规则与 obr.env.args 相同。当前 obrc 对它的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。 */
+ */
 #VERSION 2
 #DYN
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.sys.print;
 import obr.text.text;
 
-deRfun writeErr(long home, string text): void {
-  long room = obr::text::span(text);
-  if (room < 1L) {
-    return;
-  }
-  if (room > obr::proc::ioOctets()) {
-    room = obr::proc::ioOctets();
-  }
-  long n = obr::text::encode(obr::proc::bytes(home), room, text);
-  if (n > 0L) {
-    obr::proc::write(home, 2L, 0L, n);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  obr::exit::once(code);
   return (int)code;
 }
 
@@ -58,19 +48,19 @@ deRfun tail(array[string] args, int start): array[string] {
   return out;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: expand [-i] [-t tablist] [file...]\n");
-  obr::print::text(home, "-i, --initial  expand tabs only before the first non-blank\n");
-  obr::print::text(home, "-t, --tabs tablist  comma-separated tab stops\n");
-  obr::print::text(home, "-h, --help  show this help\n");
-  obr::print::text(home, "--  end of options\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: expand [-i] [-t tablist] [file...]\n");
+  obr::stdout::text("-i, --initial  expand tabs only before the first non-blank\n");
+  obr::stdout::text("-t, --tabs tablist  comma-separated tab stops\n");
+  obr::stdout::text("-h, --help  show this help\n");
+  obr::stdout::text("--  end of options\n");
+  obr::stdout::flush();
 }
 
-deRfun miss(long home, string path): void {
-  writeErr(home, "expand: ");
-  writeErr(home, path);
-  writeErr(home, ": No such file or directory\n");
+deRfun miss(string path): void {
+  writeErr("expand: ");
+  writeErr(path);
+  writeErr(": No such file or directory\n");
 }
 
 deRfun allDigits(string text): long {
@@ -165,61 +155,61 @@ deRfun nextStop(long repeat, array[long] stops, long count, long* index, long co
   return column + 1L;
 }
 
-deRfun emitByte(long home, long value): long {
-  if (obr::print::byte(home, value) != 0L) {
-    writeErr(home, "expand: write error\n");
+deRfun emitByte(long value): long {
+  if (obr::stdout::byte(value) != 0L) {
+    writeErr("expand: write error\n");
     return 2L;
   }
   return 0L;
 }
 
-deRfun emitSpaces(long home, long count): long {
+deRfun emitSpaces(long count): long {
   if (count < 1L) {
     return 0L;
   }
-  if (obr::print::fill(home, 32L, count) != 0L) {
-    writeErr(home, "expand: write error\n");
+  if (obr::stdout::fill(32L, count) != 0L) {
+    writeErr("expand: write error\n");
     return 2L;
   }
   return 0L;
 }
 
-deRfun runInput(long home, long fd, long initial, long repeat, array[long] stops, long count, long* column, long* tabIndex, long* lead): long {
+deRfun runInput(long fd, long initial, long repeat, array[long] stops, long count, long* column, long* tabIndex, long* lead): long {
+  long inputBuffer = obr::mem::alloc(obr::stream::chunkOctets());
+  if (inputBuffer <= 0L) { return 1L; }
+  defer obr::mem::free(inputBuffer, obr::stream::chunkOctets());
   long offset = 0L;
   while (1L == 1L) {
-    if (obr::proc::read(home, fd, offset, obr::proc::ioOctets()) != 0L) {
-      writeErr(home, "expand: read error\n");
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
+    long n = fd == 0L ? obr::stream::read(fd, inputBuffer, obr::stream::chunkOctets())
+        : obr::stream::readInto(fd, offset, inputBuffer, obr::stream::chunkOctets());
     if (n < 0L) {
-      writeErr(home, "expand: read error\n");
+      writeErr("expand: read error\n");
       return 1L;
     }
     if (n == 0L) {
       return 0L;
     }
-    if (n > obr::proc::ioOctets()) {
-      n = obr::proc::ioOctets();
+    if (n > obr::stream::chunkOctets()) {
+      n = obr::stream::chunkOctets();
     }
     long index = 0L;
     while (index < n) {
-      long bit = obr::oct::get(obr::proc::bytes(home) + index * 8L);
+      long bit = obr::oct::get(inputBuffer + index);
       if (bit == 9L) {
         if (initial == 1L && *lead == 0L) {
-          if (emitByte(home, bit) != 0L) {
+          if (emitByte(bit) != 0L) {
             return 2L;
           }
           *column = *column + 1L;
         } else {
           long target = nextStop(repeat, stops, count, tabIndex, *column);
-          if (emitSpaces(home, target - *column) != 0L) {
+          if (emitSpaces(target - *column) != 0L) {
             return 2L;
           }
           *column = target;
         }
       } else {
-        if (emitByte(home, bit) != 0L) {
+        if (emitByte(bit) != 0L) {
           return 2L;
         }
         if (bit == 10L) {
@@ -240,25 +230,20 @@ deRfun runInput(long home, long fd, long initial, long repeat, array[long] stops
   return 0L;
 }
 
-deRfun pourFile(long home, string path, long initial, long repeat, array[long] stops, long count, long* column, long* tabIndex, long* lead): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    miss(home, path);
+deRfun pourFile(string path, long initial, long repeat, array[long] stops, long count, long* column, long* tabIndex, long* lead): long {
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
+    miss(path);
     return 1L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    miss(home, path);
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long status = runInput(home, fd, initial, repeat, stops, count, column, tabIndex, lead);
+  long status = runInput(fd, initial, repeat, stops, count, column, tabIndex, lead);
   if (fd != 0L) {
-    obr::proc::close(home, fd);
+    obr::stream::close(fd);
   }
   return status;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -271,7 +256,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1;
     } else if (item == "-h" || item == "--help") {
-      usage(home);
+      usage();
       return stop(0L);
     } else if (item == "-i" || item == "--initial") {
       initial = 1;
@@ -279,14 +264,14 @@ deRfun main(array[string] args): int {
     } else if (item == "-t" || item == "--tabs") {
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "expand: invalid tab stop\n");
+        writeErr("expand: invalid tab stop\n");
         return stop(1L);
       }
       tabText = args[index];
       hasTab = 1;
       index = index + 1;
     } else if (length(item) >= 2 && item[0] == '-') {
-      writeErr(home, "expand: invalid option\n");
+      writeErr("expand: invalid option\n");
       return stop(1L);
     } else {
       ended = 1;
@@ -298,7 +283,7 @@ deRfun main(array[string] args): int {
   stops[0] = 9L;
   if (hasTab == 1) {
     if (parseTabs(tabText, stops, &tabCount, &repeat) != 0L) {
-      writeErr(home, "expand: invalid tab stop\n");
+      writeErr("expand: invalid tab stop\n");
       return stop(1L);
     }
   }
@@ -309,7 +294,7 @@ deRfun main(array[string] args): int {
   array[string] files = tail(args, index);
   int filesN = length(files);
   if (filesN < 1) {
-    long status = runInput(home, 0L, (long)initial, repeat, stops, tabCount, &column, &tabIndex, &lead);
+    long status = runInput(0L, (long)initial, repeat, stops, tabCount, &column, &tabIndex, &lead);
     if (status == 2L) {
       return stop(1L);
     }
@@ -322,9 +307,9 @@ deRfun main(array[string] args): int {
     string path = files[cursor];
     long status = 0L;
     if (path == "-") {
-      status = runInput(home, 0L, (long)initial, repeat, stops, tabCount, &column, &tabIndex, &lead);
+      status = runInput(0L, (long)initial, repeat, stops, tabCount, &column, &tabIndex, &lead);
     } else {
-      status = pourFile(home, path, (long)initial, repeat, stops, tabCount, &column, &tabIndex, &lead);
+      status = pourFile(path, (long)initial, repeat, stops, tabCount, &column, &tabIndex, &lead);
     }
     if (status == 2L) {
       return stop(1L);
@@ -334,8 +319,8 @@ deRfun main(array[string] args): int {
     }
     cursor = cursor + 1;
   }
-  if (obr::print::flush(home) != 0L) {
-    writeErr(home, "expand: write error\n");
+  if (obr::stdout::flush() != 0L) {
+    writeErr("expand: write error\n");
     return stop(1L);
   }
   if (failed != 0L) {

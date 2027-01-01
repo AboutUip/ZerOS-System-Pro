@@ -3,48 +3,43 @@
    请求由 http::encodeRequest 起头，再写上 keyName/keyValue，以及 header 事先排好的头。
    不在这里保存密钥，也不解析证书链，也不为某一个主机写死 User-Agent。
    read 按块交出已经解开的正文。对端还没关，或这次再等会超时，也不把这些字节丢掉。
-   窗口地址都是位地址。 */
+   窗口地址都是字节地址。 */
 import https;
 import tls;
 import tcp;
 import http;
 import net;
-import nic;
 import dns;
 import dhcp;
 import memory;
-import obr.sys.os;
+import obr.abi.core;
 
 deRfun httpsNow(long home): long {
-  long status = obr::os::svc(30L);
-  if (status != 0L) {
-    return 0L;
-  }
-  return memory::load64(home + 128L);
+  return obr::abi::monotonicMs();
 }
 
-const long Meta = 2490624L;
+const long Meta = 311328L;
 const long StoreAt = 32768L;
 /* 响应明文放在 HttpAt 前部。RawMax 取 TLS 1.3 单条记录明文上限，scratch 从
    16384 起给一次 recv 和滑动挪动，不碰到 45056 处的 TLS 应用明文。 */
 const long ScratchOff = 16384L;
 const long RawMax = 16384L;
 /* 排队的请求头。在 StatusAt 之后、tls 状态之前，握手改不到这里。 */
-const long ExtraAt = 860160L;
+const long ExtraAt = 107520L;
 const long ExtraMax = 1024L;
 /* request 把多次 read 的正文先接在这里，再抄回 BodyAt。躲开正文区和 tls 区。 */
-const long GatherAt = 3211264L;
+const long GatherAt = 401408L;
 
 deRfun httpsPut(long base, long index, long value): void {
   long octet = value % 256L;
   if (octet < 0L) {
     octet = octet + 256L;
   }
-  memory::storeOctet(octet, base + index * 8L);
+  memory::storeOctet(octet, base + index);
 }
 
 deRfun httpsGet(long base, long index): long {
-  long value = memory::loadOctet(base + index * 8L);
+  long value = memory::loadOctet(base + index);
   if (value < 0L) {
     value = value + 256L;
   }
@@ -52,11 +47,11 @@ deRfun httpsGet(long base, long index): long {
 }
 
 deRfun httpsMeta(long home, long index, long value): void {
-  memory::store64(value, home + Meta + index * 64L);
+  memory::store64(value, home + Meta + index * 8L);
 }
 
 deRfun httpsMetaGet(long home, long index): long {
-  return memory::load64(home + Meta + index * 64L);
+  return memory::load64(home + Meta + index * 8L);
 }
 
 deRfun httpsResult(long home, long code, long count): void {
@@ -85,72 +80,28 @@ deRfun httpsPrefix(long mask): long {
 
 /* 读类型 4（radio:link）拿 station MAC。只给旧的兼容 https::request 入口用；
    netlib 走 openWith/requestWith，自带运行配置。 */
-deRfun httpsStation(long home, long* mac): long {
-  if (nic::configureText("radio:link") != 0L) {
-    return -7L;
-  }
-  long frame = home + 262144L;
-  long spins = 0L;
-  while (spins < 256L) {
-    long got = nic::recv(frame, 512L);
-    if (got == 8L && httpsGet(frame, 0L) == 4L && httpsGet(frame, 1L) == 0L) {
-      long value = 0L;
-      long index = 0L;
-      while (index < 6L) {
-        value = value * 256L + httpsGet(frame, 2L + index);
-        index = index + 1L;
-      }
-      if (value <= 0L || value >= 281474976710655L) {
-        return -7L;
-      }
-      *mac = value;
-      return 0L;
-    }
-    if (got < 0L && got != -1L) {
-      return got;
-    }
-    spins = spins + 1L;
-  }
-  return -4L;
-}
-
-deRfun httpsBring(long home): NetConfig {
-  NetConfig cfg = net::load(home, "/etc/network.conf");
-  /* 配置里已经有静态地址就用这份；ip=dhcp 时走 station + DHCP，
-     并把选项 6 的 DNS 写进 cfg.dns 供 resolveEx 使用。 */
-  if (cfg.ok != 0L && cfg.ip != 0L) {
-    return cfg;
-  }
+deRfun httpsBring(long home, long deadline, long* status): NetConfig {
+  NetConfig cfg = net::load("/etc/network.conf");
+  *status = tls::FailArg;
+  if (cfg.ok == 0L) return cfg;
+  long left = deadline - httpsNow(home);
+  if (left <= 0L) { *status = -4L; return cfg; }
   long mac = 0L;
-  long station = httpsStation(home, &mac);
-  if (station != 0L) {
-    return cfg;
-  }
+  *status = net::attach(cfg, left, &mac);
+  if (*status != 0L) return cfg;
+  cfg.mac = mac;
+  if (cfg.dhcp == 0L) return cfg;
+  left = deadline - httpsNow(home);
+  if (left <= 0L) { *status = -4L; return cfg; }
   long ip = 0L;
   long mask = 0L;
   long gateway = 0L;
   long dns = 0L;
-  long leased = dhcp::lease(home, mac, 8000L, &ip, &mask, &gateway, &dns);
-  if (leased != 0L) {
-    ip = 0L;
-    mask = 0L;
-    gateway = 0L;
-    dns = 0L;
-    leased = dhcp::lease(home, mac, 8000L, &ip, &mask, &gateway, &dns);
-  }
-  if (leased != 0L) {
-    return cfg;
-  }
-  cfg.ok = 1L;
-  cfg.mac = mac;
+  *status = dhcp::lease(home, mac, left, &ip, &mask, &gateway, &dns);
+  if (*status != 0L) return cfg;
   cfg.ip = ip;
   cfg.prefix = httpsPrefix(mask);
   cfg.gateway = gateway;
-  cfg.wire = net::WireRadio;
-  cfg.host = 0L;
-  cfg.port = 0L;
-  cfg.wireText = "";
-  cfg.dhcp = 1L;
   if (cfg.dns <= 0L) {
     cfg.dns = dns;
   }
@@ -356,9 +307,9 @@ deRfun httpsShift(long base, long count, long drop): long {
     return 0L;
   }
   long rest = count - drop;
-  long scratch = base + ScratchOff * 8L;
-  memory::move(scratch, base + drop * 8L, rest);
-  memory::move(base, scratch, rest);
+  long scratch = base + ScratchOff;
+  memory::moveBytes(scratch, base + drop, rest);
+  memory::moveBytes(base, scratch, rest);
   return rest;
 }
 
@@ -368,7 +319,7 @@ deRfun httpsShift(long base, long count, long drop): long {
 deRfun httpsTakeChunk(long home): void {
   long raw = home + tls::HttpAt;
   long count = httpsMetaGet(home, 9L);
-  long dest = raw + StoreAt * 8L;
+  long dest = raw + StoreAt;
   long unread = httpsMetaGet(home, 4L);
   long left = httpsMetaGet(home, 11L);
   long skip = httpsMetaGet(home, 12L);
@@ -408,7 +359,7 @@ deRfun httpsTakeChunk(long home): void {
       if (take <= 0L) {
         guard = 64L;
       } else {
-        memory::move(dest + unread * 8L, raw + pos * 8L, take);
+        memory::moveBytes(dest + unread, raw + pos, take);
         unread = unread + take;
         pos = pos + take;
         left = left - take;
@@ -514,7 +465,7 @@ deRfun httpsTake(long home): void {
     take = room;
   }
   if (take > 0L) {
-    memory::move(raw + StoreAt * 8L + unread * 8L, raw, take);
+    memory::moveBytes(raw + StoreAt + unread, raw, take);
     unread = unread + take;
     httpsMeta(home, 4L, unread);
     if (mode == 1L) {
@@ -538,8 +489,8 @@ deRfun httpsGive(long home): long {
   if (take <= 0L) {
     return 0L;
   }
-  long store = home + tls::HttpAt + StoreAt * 8L;
-  memory::move(home + https::BodyAt, store, take);
+  long store = home + tls::HttpAt + StoreAt;
+  memory::moveBytes(home + https::BodyAt, store, take);
   httpsMeta(home, 4L, 0L);
   memory::store64(take, home + https::BodyLenAt);
   return take;
@@ -571,7 +522,7 @@ deRfun httpsFill(long home, long conn, long timeoutMs): long {
     return tls::FailRecord;
   }
   long room = RawMax - rawLen;
-  long scratch = home + tls::HttpAt + ScratchOff * 8L;
+  long scratch = home + tls::HttpAt + ScratchOff;
   long n = tls::recv(home, conn, scratch, room, timeoutMs);
   if (n < 0L) {
     return n;
@@ -582,7 +533,7 @@ deRfun httpsFill(long home, long conn, long timeoutMs): long {
     return 0L;
   }
   long raw = home + tls::HttpAt;
-  memory::move(raw + rawLen * 8L, scratch, n);
+  memory::moveBytes(raw + rawLen, scratch, n);
   httpsMeta(home, 9L, rawLen + n);
   httpsTake(home);
   return 0L;
@@ -596,7 +547,7 @@ deRfun httpsHeaders(long home, long conn, long timeoutMs): long {
   long deadline = httpsNow(home) + timeoutMs;
   while (blank < 0L && got < RawMax) {
     long room = RawMax - got;
-    long scratch = raw + ScratchOff * 8L;
+    long scratch = raw + ScratchOff;
     long remaining = deadline - httpsNow(home);
     if (remaining < 0L) {
       remaining = 0L;
@@ -608,7 +559,7 @@ deRfun httpsHeaders(long home, long conn, long timeoutMs): long {
     if (n == 0L) {
       return tls::FailRecord;
     }
-    memory::move(raw + got * 8L, scratch, n);
+    memory::moveBytes(raw + got, scratch, n);
     got = got + n;
     blank = httpsBlank(raw, got);
   }
@@ -646,9 +597,9 @@ deRfun httpsHeaders(long home, long conn, long timeoutMs): long {
     body = 0L;
   }
   if (body > 0L) {
-    long scratch = raw + ScratchOff * 8L;
-    memory::move(scratch, raw + header * 8L, body);
-    memory::move(raw, scratch, body);
+    long scratch = raw + ScratchOff;
+    memory::moveBytes(scratch, raw + header, body);
+    memory::moveBytes(raw, scratch, body);
   }
   httpsMeta(home, 9L, body);
   httpsMeta(home, 11L, 0L);
@@ -673,7 +624,7 @@ deRfun httpsSend(long home, long conn, string method, string path, string host, 
     return tls::FailRecord;
   }
   long dest = home + tls::HttpAt;
-  memory::move(dest, src, blank + 2L);
+  memory::moveBytes(dest, src, blank + 2L);
   long at = blank + 2L;
   if (bodyLen > 0L) {
     at = httpsLine(dest, at, "Content-Type: application/json");
@@ -700,22 +651,22 @@ deRfun httpsSend(long home, long conn, string method, string path, string host, 
     extraLen = 0L;
   }
   if (extraLen > 0L) {
-    memory::move(dest + at * 8L, home + ExtraAt, extraLen);
+    memory::moveBytes(dest + at, home + ExtraAt, extraLen);
     at = at + extraLen;
   }
   httpsMeta(home, 8L, 0L);
   long tail = wrote - (blank + 2L);
   if (tail > 0L) {
-    memory::move(dest + at * 8L, src + (blank + 2L) * 8L, tail);
+    memory::moveBytes(dest + at, src + (blank + 2L), tail);
     at = at + tail;
   }
   /* TCP 随后会占用 RequestAt，所以短请求另外留一份在 GatherAt。13 号字是这份的长度。 */
   if (at > 0L && at <= 1024L) {
-    memory::move(home + GatherAt, dest, at);
+    memory::moveBytes(home + GatherAt, dest, at);
     httpsMeta(home, 13L, at);
   }
   if (at > 0L && at <= 4096L) {
-    memory::move(home + http::RequestAt, dest, at);
+    memory::moveBytes(home + http::RequestAt, dest, at);
   }
   return tls::sendTimeout(home, conn, dest, at, timeoutMs);
 }
@@ -780,17 +731,11 @@ deRfun https::open(long home, string method, string url, string keyName, string 
   if (cursor < total) {
     path = url.sub(cursor, total - cursor);
   }
-  NetConfig cfg = httpsBring(home);
-  memory::store64(31L, home + tls::StageAt);
-  if (cfg.ok == 0L) {
-    return tls::FailArg;
-  }
   long deadline = httpsNow(home) + timeoutMs;
-  /* 先按配置切到虚拟段，再问域名。否则 ARP 还留在默认段，对端在另一段上看不见。 */
-  long ready = net::ready(home, cfg);
-  if (ready != net::StatusOk) {
-    return 0L - ready;
-  }
+  long ready = 0L;
+  NetConfig cfg = httpsBring(home, deadline, &ready);
+  memory::store64(31L, home + tls::StageAt);
+  if (ready != 0L) return ready;
   long ip = 0L;
   long left = deadline - httpsNow(home);
   if (left < 0L) {
@@ -811,7 +756,7 @@ deRfun https::open(long home, string method, string url, string keyName, string 
   if (left < 0L) {
     left = 0L;
   }
-  long conn = tcp::connect(home, cfg, ip, 443L, left);
+  long conn = tcp::connect(cfg, ip, 443L, left);
   if (conn < 0L) {
     return conn;
   }
@@ -821,7 +766,7 @@ deRfun https::open(long home, string method, string url, string keyName, string 
   }
   long shook = tls::handshake(home, conn, host, left);
   if (shook != 0L) {
-    tcp::closeTimeout(home, conn, 0L);
+    tcp::closeTimeout(conn, 0L);
     return shook;
   }
   left = deadline - httpsNow(home);
@@ -830,7 +775,7 @@ deRfun https::open(long home, string method, string url, string keyName, string 
   }
   long sent = httpsSend(home, conn, method, path, host, keyName, keyValue, body, bodyLen, left);
   if (sent != 0L) {
-    tcp::closeTimeout(home, conn, 0L);
+    tcp::closeTimeout(conn, 0L);
     return sent;
   }
   left = deadline - httpsNow(home);
@@ -839,7 +784,7 @@ deRfun https::open(long home, string method, string url, string keyName, string 
   }
   long collected = httpsHeaders(home, conn, left);
   if (collected != 0L) {
-    tcp::closeTimeout(home, conn, 0L);
+    tcp::closeTimeout(conn, 0L);
     return collected;
   }
   httpsMeta(home, 6L, conn + 1L);
@@ -967,7 +912,7 @@ deRfun https::openWith(long home, NetConfig cfg, long dnsServer, string method, 
   if (left < 0L) {
     left = 0L;
   }
-  long conn = tcp::connect(home, cfg, ip, 443L, left);
+  long conn = tcp::connect(cfg, ip, 443L, left);
   if (conn < 0L) {
     return conn;
   }
@@ -977,7 +922,7 @@ deRfun https::openWith(long home, NetConfig cfg, long dnsServer, string method, 
   }
   long shook = tls::handshake(home, conn, host, left);
   if (shook != 0L) {
-    tcp::closeTimeout(home, conn, 0L);
+    tcp::closeTimeout(conn, 0L);
     return shook;
   }
   left = deadline - httpsNow(home);
@@ -986,7 +931,7 @@ deRfun https::openWith(long home, NetConfig cfg, long dnsServer, string method, 
   }
   long sent = httpsSend(home, conn, method, path, host, keyName, keyValue, body, bodyLen, left);
   if (sent != 0L) {
-    tcp::closeTimeout(home, conn, 0L);
+    tcp::closeTimeout(conn, 0L);
     return sent;
   }
   left = deadline - httpsNow(home);
@@ -995,7 +940,7 @@ deRfun https::openWith(long home, NetConfig cfg, long dnsServer, string method, 
   }
   long collected = httpsHeaders(home, conn, left);
   if (collected != 0L) {
-    tcp::closeTimeout(home, conn, 0L);
+    tcp::closeTimeout(conn, 0L);
     return collected;
   }
   httpsMeta(home, 6L, conn + 1L);
@@ -1028,7 +973,7 @@ deRfun https::requestWith(long home, NetConfig cfg, long dnsServer, string metho
     } else if (count < 0L) {
       https::close(home, conn);
       if (count == -4L && total > 0L) {
-        memory::move(home + https::BodyAt, home + GatherAt, total);
+        memory::moveBytes(home + https::BodyAt, home + GatherAt, total);
         long status = httpsMetaGet(home, 0L);
         httpsResult(home, status, total);
         return status;
@@ -1042,14 +987,14 @@ deRfun https::requestWith(long home, NetConfig cfg, long dnsServer, string metho
         take = room;
       }
       if (take > 0L) {
-        memory::move(home + GatherAt + total * 8L, home + https::BodyAt, take);
+        memory::moveBytes(home + GatherAt + total, home + https::BodyAt, take);
         total = total + take;
       }
     }
   }
   https::close(home, conn);
   if (total > 0L) {
-    memory::move(home + https::BodyAt, home + GatherAt, total);
+    memory::moveBytes(home + https::BodyAt, home + GatherAt, total);
   }
   long status = httpsMetaGet(home, 0L);
   httpsResult(home, status, total);
@@ -1061,7 +1006,7 @@ deRfun https::close(long home, long conn): long {
     return tls::FailArg;
   }
   tls::shutdown(home, conn);
-  long code = tcp::close(home, conn);
+  long code = tcp::close(conn);
   if (httpsMetaGet(home, 6L) == conn + 1L) {
     httpsMeta(home, 6L, 0L);
   }
@@ -1095,7 +1040,7 @@ deRfun https::request(long home, string method, string url, string keyName, stri
     } else if (count < 0L) {
       https::close(home, conn);
       if (count == -4L && total > 0L) {
-        memory::move(home + https::BodyAt, home + GatherAt, total);
+        memory::moveBytes(home + https::BodyAt, home + GatherAt, total);
         long status = httpsMetaGet(home, 0L);
         httpsResult(home, status, total);
         return status;
@@ -1109,14 +1054,14 @@ deRfun https::request(long home, string method, string url, string keyName, stri
         take = room;
       }
       if (take > 0L) {
-        memory::move(home + GatherAt + total * 8L, home + https::BodyAt, take);
+        memory::moveBytes(home + GatherAt + total, home + https::BodyAt, take);
         total = total + take;
       }
     }
   }
   https::close(home, conn);
   if (total > 0L) {
-    memory::move(home + https::BodyAt, home + GatherAt, total);
+    memory::moveBytes(home + https::BodyAt, home + GatherAt, total);
   }
   long status = httpsMetaGet(home, 0L);
   httpsResult(home, status, total);

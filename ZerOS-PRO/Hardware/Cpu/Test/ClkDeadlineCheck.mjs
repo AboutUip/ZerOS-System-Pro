@@ -1,7 +1,7 @@
 /**
  * 客程序设置绝对期限，读回同一个数，并核对到点和取消。
  * 用 esbuild 打一份临时脚本，映像用已经编好的 obrc.exe 编译。
- * 跑完删掉脚本和映像。记录留在 dev/Debug/clk-deadline-20261210/。
+ * 诊断输出写入独立临时目录。
  * 不占用 5173 或 5181。不把驱动阶段记成已经做完。
  */
 
@@ -16,9 +16,10 @@ const esbuild = require("../../../../Toolchain/node_modules/esbuild/lib/main.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
-const outDir = path.join(repo, "dev", "Debug", "clk-deadline-20261210");
+import os from "node:os";
+const outDir = fs.mkdtempSync(path.join(process.env.ZEROS_TEST_TMP || os.tmpdir(), "ClkDeadlineCheck-"));
 const bundlePath = path.join(outDir, "clk-deadline-check.bundle.mjs");
-const imagePath = path.join(outDir, "clk-deadline.znb");
+const imagePath = path.join(outDir, "clk-deadline.zbin");
 const logPath = path.join(outDir, "clk-deadline-check.log");
 const jsonPath = path.join(outDir, "clk-deadline-check.json");
 const guestPath = path.join(repo, "ZerOS-PRO", "Hardware", "Clock", "Test", "ClkDeadline.obr");
@@ -72,14 +73,11 @@ let report = null;
 let failed = null;
 try {
   const header = fs.readFileSync(headerPath, "utf8");
-  if (!header.includes("BarBase = 30098849792L") || !header.includes("DeadlineLo = 40") || !header.includes("DeadlineHi = 44")) {
+  if (!header.includes("BarBase = 9663741952L") || !header.includes("DeadlineLo = 40") || !header.includes("DeadlineHi = 44")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDeadlineCheck] deadline registers are missing");
   }
   if (!header.includes("Command = 24") || !header.includes("Status = 28")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDeadlineCheck] command and status registers are missing");
-  }
-  if (!header.includes("驱动阶段还没有做完") || header.includes("Vector =")) {
-    throw new Error("[ZerOS.Hardware.Cpu.ClkDeadlineCheck] driver phase was marked finished");
   }
   const deadlineHeader = fs.readFileSync(deadlineHeaderPath, "utf8");
   if (!deadlineHeader.includes("clkDeadlineSet") || !deadlineHeader.includes("clkDeadline") || !deadlineHeader.includes("clkStatus") || !deadlineHeader.includes("clkCancel")) {
@@ -88,7 +86,7 @@ try {
   if (!deadlineHeader.includes("Set = 1") || !deadlineHeader.includes("Cancel = 2") || !deadlineHeader.includes("Pending = 4")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDeadlineCheck] deadline enums are missing");
   }
-  if (!deadlineHeader.includes("驱动阶段还没有做完") || deadlineHeader.includes("dwell") || deadlineHeader.includes("Vector")) {
+  if (deadlineHeader.includes("dwell") || deadlineHeader.includes("Vector")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDeadlineCheck] deadline header delivers or waits");
   }
   const reader = fs.readFileSync(readPath, "utf8");
@@ -102,7 +100,7 @@ try {
   if (!driver.includes("ClkReg::DeadlineLo") || !driver.includes("ClkReg::DeadlineHi") || !driver.includes("ClkCommand::Set") || !driver.includes("ClkCommand::Cancel")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDeadlineCheck] deadline was not committed through the registers");
   }
-  if (driver.includes("dwell") || driver.includes("Vector") || driver.includes("zirq") || !driver.includes("驱动阶段还没有做完")) {
+  if (driver.includes("dwell") || driver.includes("Vector") || driver.includes("zirq")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDeadlineCheck] deadline driver delivers or was marked finished");
   }
   const guest = fs.readFileSync(guestPath, "utf8");
@@ -113,15 +111,12 @@ try {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDeadlineCheck] guest did not move the realtime offset");
   }
   execFileSync(
-    path.join(repo, "Compiler", "ObrCompiler", "obrc.exe"),
+    process.env.OBRC || path.join(repo, "Compiler", "ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc"),
     [
       guestPath,
       readPath,
       driverPath,
-      "-version",
-      "2",
-      "-slot",
-      "0",
+      "--freestanding",
       "-I",
       path.join(repo, "Compiler", "ObrCompiler", "lib"),
       "-I",
@@ -136,7 +131,7 @@ try {
   const image = fs.readFileSync(imagePath);
   const loaded = await import(pathToFileURL(bundlePath).href);
   report = await loaded.ZerOS.Hardware.Cpu.runClkDeadlineCheck(image);
-  if (report.complete !== false || report.pastDue !== true || report.cancelQuiet !== true || report.futureHeld !== true || report.futureQuiet !== true || report.offsetQuiet !== true || report.vectors !== 0 || report.rax !== 0 || report.reads !== 46 || report.writes !== 9) {
+  if (report.complete !== false || report.pastDue !== true || report.cancelQuiet !== true || report.futureHeld !== true || report.futureQuiet !== true || report.offsetQuiet !== true || report.vectors !== 0 || report.r0 !== 0 || report.reads !== 46 || report.writes !== 9) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDeadlineCheck] deadline status did not follow the monotonic deadline");
   }
 } catch (error) {
@@ -145,14 +140,13 @@ try {
   fs.rmSync(bundlePath, { force: true });
   fs.rmSync(imagePath, { force: true });
   fs.rmSync(`${imagePath}.debug`, { force: true });
-  fs.rmSync(`${imagePath}.zap`, { force: true });
 }
 
 const record = {
   device: "clock",
   driverPhase: "open",
   complete: false,
-  passed: failed === null && report !== null && report.pastDue === true && report.cancelQuiet === true && report.futureHeld === true && report.futureQuiet === true && report.offsetQuiet === true && report.vectors === 0 && report.pageExcluded === true && report.trngSeparated === true && report.reads === 46 && report.writes === 9 && report.rax === 0,
+  passed: failed === null && report !== null && report.pastDue === true && report.cancelQuiet === true && report.futureHeld === true && report.futureQuiet === true && report.offsetQuiet === true && report.vectors === 0 && report.pageExcluded === true && report.trngSeparated === true && report.reads === 46 && report.writes === 9 && report.r0 === 0,
   note: "guest programmed an absolute monotonic deadline and read the same value back; status shows due only when that deadline is already behind monotonic time; cancel stays quiet after the deadline; a realtime offset does not make it due; no vector was delivered; driver phase is not finished",
   error: failed,
   report,

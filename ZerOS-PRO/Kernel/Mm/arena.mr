@@ -1,4 +1,6 @@
 /* Kernel shared dynamic arena in the resident arbitration region. */
-deRfun kernelArenaAlign(long bits): long;
-deRfun kernelArenaAlloc(long needBits): long;
-deRfun kernelArenaFree(long base, long bitsIn): void;
+deRfun kernelArenaAlign(long bytes): long;
+deRfun kernelArenaAlloc(long needBytes): long;
+/* Return the aligned range to the arena. The owner scrubs sensitive bytes
+   before release; returning a range does not modify its contents. */
+deRfun kernelArenaFree(long base, long bytesIn): void;

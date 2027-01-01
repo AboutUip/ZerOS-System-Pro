@@ -44,6 +44,8 @@ export namespace ZerOS {
          * 不传就只把电平留在设备上。这不是客机寄存器，也不另做一台中断控制器。
          */
         readonly onLevel?: (high: boolean) => void;
+        /** Publish the visible high half on latch changes, including core selection. */
+        readonly onLatch?: (realtime: boolean, high: number | null) => void;
       }
 
       /**
@@ -66,6 +68,7 @@ export namespace ZerOS {
         lineAsserted(): boolean;
         /** 现有 ZIRQ2 上这一只钟使用的线号。 */
         irqLine(): number;
+        powerOff(): void;
       }
     }
   }

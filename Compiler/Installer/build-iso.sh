@@ -5,147 +5,43 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-WORK="$HERE/work"
-OUT="$HERE/out"
 LOGO="$HERE/assets/zeros-pro.png"
 LOGO_GRUB="$HERE/assets/zeros-pro-grub.png"
-NETINST_NAME="debian-13.7.0-amd64-netinst.iso"
-NETINST_URLS=(
-  "https://deb.debian.org/debian-cd/current/amd64/iso-cd/$NETINST_NAME"
-  "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/$NETINST_NAME"
-  "https://mirrors.tuna.tsinghua.edu.cn/debian-cd/current/amd64/iso-cd/$NETINST_NAME"
-)
-SHA_URLS=(
-  "https://deb.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS"
-  "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS"
-  "https://mirrors.tuna.tsinghua.edu.cn/debian-cd/current/amd64/iso-cd/SHA256SUMS"
-)
-NETINST="$WORK/$NETINST_NAME"
-SHA_FILE="$WORK/SHA256SUMS"
-ISO="$OUT/zeros-standard-amd64.iso"
 TARGET="$HERE/target-install.sh"
 PRESEED_SRC="$HERE/preseed.cfg"
-SRC_TAR="$WORK/zeros/src.tar.gz"
 
 die() {
   echo "error: $*" >&2
   exit 1
 }
 
-need() {
-  command -v "$1" >/dev/null 2>&1 || die "missing command: $1"
-}
+source "$HERE/media-build.sh"
+preflight standard "$@"
 
-need xorriso
-need curl
-need openssl
-need tar
-need gzip
-need sha256sum
-need stat
-need awk
-need grep
-
-mkdir -p "$WORK/zeros" "$OUT"
-
-fetch_sha() {
-  if [[ -s "$SHA_FILE" ]]; then
-    return 0
-  fi
-  echo "Fetching SHA256SUMS ..."
-  local url
-  for url in "${SHA_URLS[@]}"; do
-    rm -f "$SHA_FILE"
-    if curl -L --fail --retry 2 --connect-timeout 20 --max-time 120 -o "$SHA_FILE" "$url"; then
-      return 0
-    fi
-  done
-  return 0
-}
-
-verify_netinst() {
-  local expected actual size
-  [[ -s "$NETINST" ]] || return 1
-  size="$(stat -c%s "$NETINST" 2>/dev/null || echo 0)"
-  [[ "$size" -gt 500000000 ]] || return 1
-  [[ -s "$SHA_FILE" ]] || {
-    echo "warning: SHA256SUMS unavailable; checked size only" >&2
-    return 0
-  }
-  expected="$(awk -v n="$NETINST_NAME" '$2 == n { print $1; exit }' "$SHA_FILE")"
-  if [[ -z "$expected" ]]; then
-    echo "warning: $NETINST_NAME not listed in SHA256SUMS" >&2
-    return 0
-  fi
-  actual="$(sha256sum "$NETINST" | awk '{ print $1 }')"
-  [[ "$expected" == "$actual" ]]
-}
-
-download_netinst() {
-  local url
-  for url in "${NETINST_URLS[@]}"; do
-    echo "Downloading $url"
-    rm -f "$NETINST"
-    if curl -L --fail --retry 3 --connect-timeout 20 --max-time 1800 \
-        -o "$NETINST" "$url"; then
-      if verify_netinst; then
-        echo "netinst verified"
-        return 0
-      fi
-      echo "verification failed: $url" >&2
-    fi
-  done
-  return 1
-}
-
-fetch_sha
-if [[ -s "$NETINST" ]] && ! verify_netinst; then
-  echo "Existing netinst failed verification; removing it." >&2
-  rm -f "$NETINST"
-fi
-if [[ ! -s "$NETINST" ]]; then
-  download_netinst || die "could not download a verified Debian netinst"
-fi
+prepare_medium standard
+mkdir "$WORK/zeros"
+SRC_TAR="$WORK/zeros/src.tar.gz"
 
 echo "Building source archive ..."
-build_source() {
-  rm -rf "$WORK/zeros"
-  mkdir -p "$WORK/zeros"
-  tar -C "$REPO" \
-    --exclude='./.git' \
-    --exclude='./.cursor' \
-    --exclude='./Compiler/Installer/work' \
-    --exclude='./Compiler/Installer/out' \
-    --exclude='./Toolchain/node_modules' \
-    --exclude='./Toolchain/Dist' \
-    --exclude='./Toolchain/Zap' \
-    --exclude='./ZerOS-PRO/Hardware/Nas/Root' \
-    --exclude='./Compiler/ObrCompiler/build' \
-    --exclude='./Compiler/ObrCompiler/out' \
-    --exclude='./Compiler/ObrCompiler/obrc' \
-    --exclude='*.exe' \
-    --exclude='*.o' \
-    --exclude='*.obj' \
-    --exclude='*.zap' \
-    --exclude='*.pdb' \
-    --exclude='*.ilk' \
-    --exclude='*.exp' \
-    --exclude='*.vsix' \
-    -czf "$SRC_TAR" .
-}
-if ! build_source; then
-  echo "tar failed; retrying source archive once" >&2
-  build_source || die "could not build source archive"
-fi
+BUILD="$(mktemp -d "$WORK/standard.XXXXXX")"
+trap 'rm -rf "$BUILD"' EXIT
+make_source "$BUILD/source"
+pack_language_tools "$BUILD/source" "$BUILD"
+cp "$VSIX" "$WORK/zeros/obr-tools.vsix"
+tar -czf "$SRC_TAR" -C "$BUILD/source" .
 
 SRC_LIST="$WORK/src-list.txt"
 tar -tzf "$SRC_TAR" > "$SRC_LIST" || die "could not list source archive"
 
 for path in \
   ./Compiler/Installer/target-install.sh \
+  ./Compiler/Installer/kiosk-session.mjs \
+  ./Toolchain/nas-kiosk.mjs \
   ./Compiler/ObrCompiler/build.sh \
   ./Compiler/ObrCompiler/src/obrc.cpp \
   ./ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs \
+  ./ZerOS-PRO/Hardware/Nas/Server/nas-private.mjs \
+  ./ZerOS-PRO/Kernel/Sys/kabiprivate.obr \
   ./ZerOS-PRO/Resource/Bin/pwd.obr \
   ./ZerOS-PRO/Resource/Font/sarasa-mono-sc.ttf \
   ./Toolchain/package-lock.json \
@@ -242,7 +138,8 @@ remaster() {
   xorriso -indev "$NETINST" -outdev "$ISO" \
     -volid ZEROS_PRO \
     -map "$WORK/preseed.cfg" /preseed.cfg \
-    -map "$WORK/zeros" /zeros \
+    -map "$SRC_TAR" /zeros/src.tar.gz \
+    -map "$WORK/zeros/obr-tools.vsix" /zeros/obr-tools.vsix \
     -map "$WORK/isolinux.cfg" /isolinux/isolinux.cfg \
     -map "$WORK/grub.cfg" /boot/grub/grub.cfg \
     -map "$LOGO" /isolinux/splash.png \
@@ -274,7 +171,10 @@ xorriso -osirrox on -indev "$ISO" \
   -extract /preseed.cfg "$WORK/verify-preseed.cfg" \
   -extract /isolinux/isolinux.cfg "$WORK/verify-isolinux.cfg" \
   -extract /boot/grub/grub.cfg "$WORK/verify-grub.cfg" \
-  -extract /zeros/src.tar.gz "$WORK/verify-src.tar.gz" >/dev/null
+  -extract /zeros/src.tar.gz "$WORK/verify-src.tar.gz" \
+  -extract /zeros/obr-tools.vsix "$BUILD/verify-obr-tools.vsix" >/dev/null
+cmp -s "$BUILD/verify-obr-tools.vsix" "$VSIX" || die "ISO VSIX differs from the source-built extension"
+cmp -s "$WORK/verify-src.tar.gz" "$SRC_TAR" || die "ISO source differs from the clean snapshot"
 
 grep -q 'Compiler/Installer/target-install.sh' "$WORK/verify-preseed.cfg" \
   || die "ISO preseed points at the wrong target script"
@@ -292,8 +192,8 @@ echo "Self-check OK; writing checksum ..."
 sha256sum "$ISO" > "$ISO.sha256"
 
 echo
-echo "ISO: out/$(basename "$ISO")"
+echo "ISO: $ISO"
 echo "SHA256: $(awk '{ print $1 }' "$ISO.sha256")"
-echo "Source archive: work/zeros/src.tar.gz"
-echo "Preseed: work/preseed.cfg"
+echo "Source archive: $SRC_TAR"
+echo "Preseed: $WORK/preseed.cfg"
 ls -lh "$ISO" "$ISO.sha256" "$SRC_TAR"

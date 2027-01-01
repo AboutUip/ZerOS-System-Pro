@@ -26,8 +26,6 @@ import { ZerOS as PageCoreStopRoot } from "../../Cpu/Host/PageCoreStop";
 import { type ZerOS as StopRoot } from "../../Cpu/Structure/CoreStop";
 import { ZerOS as QueuedWorkerRoot } from "../Host/QueuedWorker";
 import { ZerOS as DebugLogRoot } from "../../Debug/Host/DebugLog";
-import { ZerOS as DebugRunRoot } from "../../Debug/Host/DebugRun";
-import { ZerOS as FlagRoot } from "../../Debug/Config/DebugFlag";
 import { ZerOS as FaultRecordRoot } from "../../Cpu/Structure/FaultRecord";
 import { ZerOS as SevereRoot } from "../../Debug/Host/SevereConsole";
 import { ZerOS as BootTraceRoot } from "../../Debug/Host/BootTrace";
@@ -43,8 +41,6 @@ export namespace ZerOS {
       const readFaults = DebugLogRoot.Hardware.Debug.readFaults;
       const lastFault = DebugLogRoot.Hardware.Debug.lastFault;
       const faultFromWire = FaultRecordRoot.Hardware.Cpu.faultFromWire;
-      const debugRunDecision = DebugRunRoot.Hardware.Debug.debugRunDecision;
-      const debugEnabled = FlagRoot.Hardware.Debug.debugEnabled;
       const reportSevere = SevereRoot.Hardware.Debug.reportSevere;
       const acceptBootMark = BootTraceRoot.Hardware.Debug.acceptBootMark;
       const traceHostReject = WorkerTraceRoot.Hardware.Diagnostics.traceHostReject;
@@ -95,18 +91,16 @@ export namespace ZerOS {
       let exchangeFail: ((error: Error) => void) | null = null;
 
       /** 引导开始时画出 logo 的指令。 */
-      let logoLines: readonly string[] | Uint8Array | null = null;
+      let logoLines: Uint8Array | null = null;
 
       /** 收尾之后交给 CPU 的指令。用来把入站整数转给扩展口，并在 F12 时进入设置画面。 */
-      let driveLines: readonly string[] | Uint8Array | null = null;
+      let driveLines: Uint8Array | null = null;
       /** 核心 3 的装入程序。上电时只装入，不启动。 */
       let loaderLines: Uint8Array | null = null;
       /** 三份程序的源位置。没有对照表时是空数组，失败帧上的源位置就是 `-`。 */
       let logoSites: readonly (readonly [number, number, string, number, string])[] = [];
       let driveSites: readonly (readonly [number, number, string, number, string])[] = [];
       let loaderSites: readonly (readonly [number, number, string, number, string])[] = [];
-      /** 一次调试运行的结果。同时只允许一路。 */
-      let debugWait: ((text: string) => void) | null = null;
 
       /** 调试：等待主板线程读回内核窗口字节。 */
       let kernelWait: ((bytes: Uint8Array) => void) | null = null;
@@ -179,18 +173,15 @@ export namespace ZerOS {
       /**
        * 页面到主板线程的唯一发送口。
        * 同步失败时先清掉对应的等待状态，再记一条拒绝并抛回调用方；
-       * 不能留下已经置位的 powerAccepted/debugWait/exchangeWait 让下一次永远被拒。
+       * 不能留下已经置位的 powerAccepted/exchangeWait 让下一次永远被拒。
        */
-      function sendBoard(message: Record<string, unknown>): void {
+      function sendBoard(message: Record<string, unknown>, transfer: Transferable[] = []): void {
         try {
-          ensureBoard().postMessage(message);
+          ensureBoard().postMessage(message, transfer);
         } catch (error: unknown) {
           const kind = message["kind"];
           if (kind === MailMessage.Power) {
             powerAccepted = false;
-          }
-          if (kind === MailMessage.DebugRun) {
-            debugWait = null;
           }
           if (kind === MailMessage.KernelRead) {
             kernelWait = null;
@@ -216,9 +207,6 @@ export namespace ZerOS {
         exchangeWait = null;
         exchangeFail = null;
         rejectExchange?.(new Error("[ZerOS.Hardware.Motherboard.Motherboard] 主板线程停了"));
-        const finishDebug = debugWait;
-        debugWait = null;
-        finishDebug?.("debug run was interrupted");
         const pendingIrqTest = irqTestWait;
         irqTestWait = null;
         pendingIrqTest?.reject(new Error("[ZerOS.Hardware.Motherboard.Motherboard] 主板线程停了"));
@@ -398,12 +386,6 @@ export namespace ZerOS {
           pending.resolve(record["data"] ?? null);
           return;
         }
-        if (kind === MailMessage.DebugResult && typeof message === "string") {
-          const wait = debugWait;
-          debugWait = null;
-          wait?.(message);
-          return;
-        }
         if (kind !== MailMessage.Fault || typeof message !== "string") {
           return;
         }
@@ -483,6 +465,10 @@ export namespace ZerOS {
             kind: MailMessage.KeyboardWire,
             bytes: frame.slice(),
           });
+        },
+
+        AttachClipboardDevice(port: MessagePort, focus: SharedArrayBuffer): void {
+          sendBoard({ kind: MailMessage.ClipboardDevice, port, focus }, [port]);
         },
 
         /** 把一条序列化的 ZPP2 指针事件交给主板输入环。 */
@@ -565,17 +551,15 @@ export namespace ZerOS {
 
         /**
          * 登记引导开始时的程序。必须在 Power 之前调用。
-         * 字符串数组是 ZAP。Uint8Array 是无扩展名二进制，CPU 不再解析助记符。
          */
-        SetLogo(lines: readonly string[] | Uint8Array): void {
+        SetLogo(lines: Uint8Array): void {
           logoLines = lines;
         },
 
         /**
          * 登记收尾之后继续执行的程序。必须在 Power 之前调用。
-         * 两种形态和 SetLogo 相同。
          */
-        SetDrive(lines: readonly string[] | Uint8Array): void {
+        SetDrive(lines: Uint8Array): void {
           driveLines = lines;
         },
 
@@ -609,30 +593,6 @@ export namespace ZerOS {
         /** 最近一条失败。还没有时是 null。 */
         LastFault(): FaultRecord | null {
           return lastFault();
-        },
-
-        /**
-         * 在已经停止的 0 号核心上跑一段短 ZAP。
-         * 开关关闭、文本不合法时立刻拒绝，不把消息送进机器。
-         */
-        DebugRun(lines: readonly string[]): Promise<string> {
-          const on = debugEnabled();
-          const decision = debugRunDecision(on, lines, true);
-          if (decision !== "") {
-            return Promise.resolve(decision);
-          }
-          return new Promise((resolve): void => {
-            if (debugWait !== null) {
-              resolve("debug run was refused");
-              return;
-            }
-            debugWait = resolve;
-            sendBoard({
-              kind: MailMessage.DebugRun,
-              lines,
-              enabled: on,
-            });
-          });
         },
 
         /** 调试：读客机内核窗口的一段字节。只给页面诊断用。 */

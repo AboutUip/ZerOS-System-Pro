@@ -7,6 +7,7 @@ deRfun readReg(Vim* v, int reg): string {
   if (reg == 37) { return v.doc.path; }
   if (reg == 35 && v.alternate != null) { return v.alternate.path; }
   if (reg == 47) { return v.pattern; }
+  if (reg == 43 || reg == 42) { return clipRead(v); }
   if (reg < 0 || reg >= 128 || !v.registers[lower(reg)]) { return ""; }
   return v.registers[lower(reg)];
 }
@@ -17,6 +18,7 @@ deRfun regKind(Vim* v, int reg): int {
 deRfun storeReg(Vim* v, int reg, string s, int kind): void {
   if (reg < 0 || reg >= 128 || reg == 95) { return; }
   if (reg == 0) { reg = 34; }
+  if (reg == 43 || reg == 42) { clipWrite(v, kind == VisualLine ? s + "\n" : s); return; }
   if (reg >= 65 && reg <= 90) {
     string prev = readReg(v, reg);
     if (regKind(v, reg) == VisualLine && prev != "") { prev = prev + "\n"; }
@@ -46,7 +48,8 @@ deRfun saveRegion(Vim* v, Region r, int op): void {
     for (int j = a; j < b && j < length(s); j++) { data[at] = s[j]; at++; }
   }
   string text = obr::text::from(data, at);
-  if (v.reg != 0 && v.reg != 34) { storeReg(v, v.reg, text, r.kind); text = readReg(v, v.reg); }
+  if (v.reg == 43 || v.reg == 42) { storeReg(v, v.reg, text, r.kind); }
+  else if (v.reg != 0 && v.reg != 34) { storeReg(v, v.reg, text, r.kind); text = readReg(v, v.reg); }
   else if (op == 121) { storeReg(v, 48, text, r.kind); }
   else if (r.kind == Visual && r.y == r.endY) { storeReg(v, 45, text, r.kind); }
   else {

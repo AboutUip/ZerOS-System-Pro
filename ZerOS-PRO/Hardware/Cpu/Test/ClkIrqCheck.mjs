@@ -1,7 +1,7 @@
 /**
  * 比较器到点后，电平进入现有 ZIRQ2。
  * 用 esbuild 打一份临时脚本，跑完立刻删掉。
- * 记录留在 dev/Debug/clk-irq-20261210/。不占用 5173 或 5181。
+ * 诊断输出写入独立临时目录。
  * 不把驱动阶段记成已经做完。
  */
 
@@ -14,8 +14,8 @@ const require = createRequire(import.meta.url);
 const esbuild = require("../../../../Toolchain/node_modules/esbuild/lib/main.js");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "../../../..");
-const outDir = path.join(repo, "dev", "Debug", "clk-irq-20261210");
+import os from "node:os";
+const outDir = fs.mkdtempSync(path.join(process.env.ZEROS_TEST_TMP || os.tmpdir(), "ClkIrqCheck-"));
 const bundlePath = path.join(outDir, "clk-irq-check.bundle.mjs");
 const logPath = path.join(outDir, "clk-irq-check.log");
 const jsonPath = path.join(outDir, "clk-irq-check.json");
@@ -68,7 +68,7 @@ try {
   if (report.pastStatus !== 5 || report.clearedStatus !== 0 || report.futureStatus !== 1 || report.offsetStatus !== 1) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkIrqCheck] deadline status changed");
   }
-  if (report.deviceVector !== 0x11 || report.irqLine === 20 || report.baseBytes !== 3762356224 || report.barBytes !== 64) {
+  if (report.deviceVector !== 0x11 || report.irqLine === 20 || report.baseBytes !== 9663741952 || report.barBytes !== 64) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkIrqCheck] clock window or vector changed");
   }
 } catch (error) {

@@ -4,14 +4,14 @@
  */
 
 import { ZerOS as WindowRoot } from "../../Expansion/Config/Zxd2Window";
-import { ZerOS as NativeRoot } from "./NativeRun";
+import { ZerOS as MissRoot } from "./MmioMiss";
 
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Cpu {
       const BarBaseBytes = WindowRoot.Hardware.Expansion.BarBaseBytes;
       const BarSizeBytes = WindowRoot.Hardware.Expansion.BarSizeBytes;
-      const nativeMiss = NativeRoot.Hardware.Cpu.nativeMiss;
+      const MmioMiss = MissRoot.Hardware.Cpu.MmioMiss;
 
       const barBit = BigInt(BarBaseBytes) * 8n;
       const barEndBit = barBit + BigInt(BarSizeBytes) * 8n;
@@ -132,7 +132,7 @@ export namespace ZerOS {
             return { hit: true, ok: true, value };
           }
           this.pendingReadCount = count;
-          throw nativeMiss(bit);
+          throw new MmioMiss(bit);
         }
 
         public storeWide(
@@ -151,7 +151,7 @@ export namespace ZerOS {
             return { hit: true, ok: true };
           }
           this.pendingWrite = { bit, count, value };
-          throw nativeMiss(bit);
+          throw new MmioMiss(bit);
         }
 
         public async finish(

@@ -7,10 +7,11 @@
    所以旗标只在 -- 之前用 at 逐项看。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.mem.heap;
 import obr.env.args;
-import obr.sys.print;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 import sccslib;
 
@@ -25,37 +26,34 @@ deRfun take(array[string] args, int index): string {
   }
 }
 
-deRfun sayErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: rmdel -r SID [--] file...\n");
-  obr::print::text(home, "-h, --help  print this help\n");
-  obr::print::text(home, "-r SID      remove the newest delta\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: rmdel -r SID [--] file...\n");
+  obr::stdout::text("-h, --help  print this help\n");
+  obr::stdout::text("-r SID      remove the newest delta\n");
+  return stop(0L);
 }
 
-/* 把字符串写成隔 8 位的八位组，供 sccslib 按字节读。 */
-deRfun encodeAt(long home, string text, long* addr, long* count): long {
+/* 把字符串编码成连续字节，供 sccslib 按字节读。 */
+deRfun encodeAt(string text, long* addr, long* count): long {
   long room = obr::text::span(text);
   if (room < 0L || room > 8192L) {
     return 1L;
   }
-  long bits = 8L;
+  long bits = 1L;
   if (room > 0L) {
-    bits = room * 8L;
+    bits = room;
   }
-  long buf = obr::proc::alloc(home, bits);
+  long buf = obr::mem::alloc(bits);
   if (buf == 0L) {
     return 1L;
   }
@@ -72,12 +70,11 @@ deRfun encodeAt(long home, string text, long* addr, long* count): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
+  long st = obr::mem::alloc(16384L);
+  long buf = obr::mem::alloc(65536L);
   if (st == 0L || buf == 0L) {
-    sayErr(home, "rmdel: out of memory\n");
-    return stop(home, 1L);
+    sayErr("rmdel: out of memory\n");
+    return stop(1L);
   }
   int count = length(args);
   int index = 1;
@@ -92,65 +89,65 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0L && item == "-r") {
       index = index + 1;
       if (index >= count) {
-        sayErr(home, "rmdel: missing operand\n");
-        return stop(home, 1L);
+        sayErr("rmdel: missing operand\n");
+        return stop(1L);
       }
       sid = take(args, index);
-      if (encodeAt(home, sid, &sidAt, &sidLen) != 0L) {
-        sayErr(home, "rmdel: out of memory\n");
-        return stop(home, 1L);
+      if (encodeAt(sid, &sidAt, &sidLen) != 0L) {
+        sayErr("rmdel: out of memory\n");
+        return stop(1L);
       }
     } else if (ended == 0L && length(item) >= 2 && item[0] == '-') {
-      sayErr(home, "rmdel: invalid option\n");
-      return stop(home, 1L);
+      sayErr("rmdel: invalid option\n");
+      return stop(1L);
     } else {
       operands = operands + 1L;
       if (sidLen == 0L) {
-        sayErr(home, "rmdel: missing operand\n");
-        return stop(home, 1L);
+        sayErr("rmdel: missing operand\n");
+        return stop(1L);
       }
       long at = 0L;
       long len = 0L;
-      if (encodeAt(home, item, &at, &len) != 0L) {
-        sayErr(home, "rmdel: out of memory\n");
-        return stop(home, 1L);
+      if (encodeAt(item, &at, &len) != 0L) {
+        sayErr("rmdel: out of memory\n");
+        return stop(1L);
       }
-      if (sccsLoad(home, st, buf, at, len) != 0L) {
-        sayErr(home, "rmdel: " + item + ": invalid SCCS file\n");
+      if (sccsLoad(st, buf, at, len) != 0L) {
+        sayErr("rmdel: " + item + ": invalid SCCS file\n");
         failed = 1L;
         index = index + 1;
         continue;
       }
       long idx = sccsFind(st, sidAt, sidLen);
       if (idx < 0L) {
-        sayErr(home, "rmdel: " + sid + ": nonexistent sid\n");
+        sayErr("rmdel: " + sid + ": nonexistent sid\n");
         failed = 1L;
         index = index + 1;
         continue;
       }
-      long* deltas = (long*)(st + 64L);
+      long* deltas = (long*)(st + 8L);
       long n = *deltas;
       if (idx != n - 1L) {
-        sayErr(home, "rmdel: " + sid + ": not the newest\n");
+        sayErr("rmdel: " + sid + ": not the newest\n");
         failed = 1L;
         index = index + 1;
         continue;
       }
       *deltas = n - 1L;
-      if (sccsSave(home, st, buf, at, len) != 0L) {
-        sayErr(home, "rmdel: cannot write SCCS file\n");
+      if (sccsSave(st, buf, at, len) != 0L) {
+        sayErr("rmdel: cannot write SCCS file\n");
         failed = 1L;
       }
     }
     index = index + 1;
   }
   if (operands == 0L) {
-    sayErr(home, "rmdel: missing operand\n");
-    return stop(home, 1L);
+    sayErr("rmdel: missing operand\n");
+    return stop(1L);
   }
-  return stop(home, failed);
+  return stop(failed);
 }

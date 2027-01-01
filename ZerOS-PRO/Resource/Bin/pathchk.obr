@@ -9,21 +9,19 @@
    全部有效退出 0。标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.fs.stream;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.sys.print;
 import obr.text.text;
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun writeErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun isOpt(string item): long {
@@ -37,7 +35,7 @@ deRfun isOpt(string item): long {
   return 1L;
 }
 
-deRfun lay(long home, string text, long* addr, long* len): long {
+deRfun lay(string text, long* addr, long* len): long {
   long n = obr::text::span(text);
   if (n < 0L) {
     return 0L;
@@ -47,7 +45,7 @@ deRfun lay(long home, string text, long* addr, long* len): long {
     *len = 0L;
     return 1L;
   }
-  long buf = obr::proc::alloc(home, n * 8L);
+  long buf = obr::mem::alloc(n);
   if (buf == 0L) {
     return 0L;
   }
@@ -75,40 +73,33 @@ deRfun portableChar(long bit): long {
   return 0L;
 }
 
-deRfun writeSpan(long home, long addr, long count): void {
+deRfun writeSpan(long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
+    if (chunk > obr::stream::chunkOctets()) { chunk = obr::stream::chunkOctets(); }
+    long wrote = obr::stream::write(2L, addr + offset, chunk);
+    if (wrote <= 0L || wrote > chunk) { return; }
+    offset = offset + wrote;
   }
 }
 
-deRfun complain(long home, long addr, long count, string why): void {
-  writeErr(home, "pathchk: ");
-  writeSpan(home, addr, count);
-  writeErr(home, ": ");
-  writeErr(home, why);
-  writeErr(home, "\n");
+deRfun complain(long addr, long count, string why): void {
+  writeErr("pathchk: ");
+  writeSpan(addr, count);
+  writeErr(": ");
+  writeErr(why);
+  writeErr("\n");
 }
 
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
+deRfun finish(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
+  return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: pathchk [-p] [-P] pathname...\n");
-  return finish(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: pathchk [-p] [-P] pathname...\n");
+  return finish(0L);
 }
 
 /* 返回 0 有效，否则返回要写的诊断句（不含前缀路径）。 */
@@ -128,7 +119,7 @@ deRfun checkOne(long addr, long count, long portable, long hyphen): long {
   long index = 0L;
   long compLen = 0L;
   while (index < count) {
-    long bit = u8(addr + index * 8L);
+    long bit = u8(addr + index);
     if (bit == 0L) {
       return 3L;
     }
@@ -178,7 +169,6 @@ deRfun whyText(long code): string {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long portable = 0L;
   long hyphen = 0L;
   int index = 1;
@@ -190,7 +180,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1;
     } else if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     } else if (isOpt(item) == 1L) {
       if (item == "-p") {
         portable = 1L;
@@ -199,8 +189,8 @@ deRfun main(array[string] args): int {
         hyphen = 1L;
         index = index + 1;
       } else {
-        writeErr(home, "pathchk: invalid option\n");
-        return finish(home, 1L);
+        writeErr("pathchk: invalid option\n");
+        return finish(1L);
       }
     } else {
       ended = 1;
@@ -215,28 +205,28 @@ deRfun main(array[string] args): int {
   }
   int nameCount = length(names);
   if (nameCount == 0) {
-    writeErr(home, "pathchk: missing operand\n");
-    return finish(home, 1L);
+    writeErr("pathchk: missing operand\n");
+    return finish(1L);
   }
   long failed = 0L;
   int cursor = 0;
   while (cursor < nameCount) {
     long at = 0L;
     long len = 0L;
-    if (lay(home, names[cursor], &at, &len) == 0L) {
-      writeErr(home, "pathchk: invalid pathname\n");
+    if (lay(names[cursor], &at, &len) == 0L) {
+      writeErr("pathchk: invalid pathname\n");
       failed = 1L;
     } else {
       long code = checkOne(at, len, portable, hyphen);
       if (code != 0L) {
-        complain(home, at, len, whyText(code));
+        complain(at, len, whyText(code));
         failed = 1L;
       }
     }
     cursor = cursor + 1;
   }
   if (failed == 1L) {
-    return finish(home, 1L);
+    return finish(1L);
   }
-  return finish(home, 0L);
+  return finish(0L);
 }

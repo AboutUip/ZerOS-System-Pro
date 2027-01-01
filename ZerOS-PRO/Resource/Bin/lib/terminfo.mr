@@ -3,7 +3,7 @@
    内建 zeros（console）条目 cols#80 lines#24。
    缓冲与名字都按隔 8 位八位组跨度传入；调用方自备缓冲（建议 8192 八位组以上）。 */
 /* 装入 [termAt,termLen] 的条目到 buf，返回八位组数；找不到 -1。 */
-deRfun entry(long home, long buf, long cap, long termAt, long termLen): long;
+deRfun entry(long buf, long cap, long termAt, long termLen): long;
 /* 在条目内容里找能力。1 找到：*kind 0 开关/1 数值/2 字符串，数值在 *num，
    字符串值（转义文本）偏移与长度在 *textAt、*textLen。0 没有。 */
 deRfun find(long buf, long count, long capAt, long capLen, long* kind, long* num, long* textAt, long* textLen): long;
@@ -18,4 +18,4 @@ deRfun compile(long src, long srcLen, long out, long cap): long;
 /* 规范形式转源形式（缩进加尾逗号）。返回八位组数；放不下 -1。 */
 deRfun sourceForm(long buf, long count, long out, long cap): long;
 /* TERM 环境值写进 buf，返回长度；没有 TERM 时是 zeros。 */
-deRfun defaultTerm(long home, long buf): long;
+deRfun defaultTerm(long buf): long;

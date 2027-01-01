@@ -1,38 +1,28 @@
-/* 通用 DeviceBus 共享区与设备句柄服务（服务 170）。
-   共享区按位地址寻址：每个八位组相距 8 位；u64 小端。
-   布局固定在监督核尾部，紧接旧 InputRingEndBits。 */
-const long DeviceBusBaseBits = 704646784L;
-const long DeviceBusRegionBits = 2097152L;
+/* 通用 DeviceBus 共享区与受限设备通道。
+   共享区按字节寻址；u64 小端，字段间距 8 B。
+   布局固定在监督核尾部，紧接旧 InputRingEndBytes。 */
+const long DeviceBusBaseBytes = 88080848L;
+const long DeviceBusRegionBytes = 262144L;
 const long DeviceBusMagic = 0x32534244L;
 const long DeviceBusVersion = 1L;
-const long DeviceBusHeaderVersion = 64L;
-const long DeviceBusHeaderSlotCount = 128L;
-const long DeviceBusHeaderHotplugSeq = 192L;
-const long DeviceBusSlotsBase = 1024L;
-const long DeviceBusSlotStride = 4096L;
+const long DeviceBusHeaderVersion = 8L;
+const long DeviceBusHeaderSlotCount = 16L;
+const long DeviceBusHeaderHotplugSeq = 24L;
+const long DeviceBusSlotsBase = 128L;
+const long DeviceBusSlotStride = 512L;
 const long DeviceBusMaxSlots = 16L;
-const long DeviceBusMailboxBase = 131072L;
-const long DeviceBusMailboxStride = 98304L;
+const long DeviceBusMailboxBase = 16384L;
+const long DeviceBusMailboxStride = 12288L;
 const long DeviceBusRingProducer = 0L;
-const long DeviceBusRingConsumer = 64L;
-const long DeviceBusRingGeneration = 128L;
-const long DeviceBusRingOverflow = 192L;
-const long DeviceBusRingData = 1024L;
+const long DeviceBusRingConsumer = 8L;
+const long DeviceBusRingGeneration = 16L;
+const long DeviceBusRingOverflow = 24L;
+const long DeviceBusRingData = 128L;
 const long DeviceBusRingBytes = 4096L;
-/* 2026-12 对齐：H2G 头 1024 + 数据 4096*8 = 33792 位，G2H 紧接其后。 */
-const long DeviceBusG2HOffset = 33792L;
-
-/* 服务 170 操作号。 */
-const long DeviceBusOpSlotCount = 0L;
-const long DeviceBusOpSlotGet = 1L;
-const long DeviceBusOpClaim = 2L;
-const long DeviceBusOpRelease = 3L;
-const long DeviceBusOpCurrent = 4L;
-const long DeviceBusOpRecv = 5L;
-const long DeviceBusOpSend = 6L;
+/* 2026-12 对齐：H2G 头 128 + 数据 4096 = 4224 B，G2H 紧接其后。 */
+const long DeviceBusG2HOffset = 4224L;
 
 deRfun deviceBusInit(): void;
-deRfun deviceBusService(long home, long pid): long;
 deRfun deviceBusSlotCount(): long;
 deRfun deviceBusHotplugSeq(): long;
 deRfun deviceBusSlotGeneration(long slot): long;
@@ -41,12 +31,30 @@ deRfun deviceBusSlotResourceMask(long slot): long;
 /* field: 0=class 1=vendor 2=device 3=protocol；index 0..63。 */
 deRfun deviceBusSlotFieldByte(long slot, long field, long index): long;
 deRfun deviceBusSlotLive(long slot, long generation): long;
-deRfun deviceBusClaimValid(long pid, long slot, long generation): long;
+/* Supervisor-only lookup and validation of an exclusive mailbox incarnation. */
+deRfun deviceBusInputClaim(long pid, long slot, long generation): long;
+deRfun dbClaimCheck(long pid, long handle): long;
 deRfun deviceBusRefreshClaims(): void;
 deRfun deviceBusRevokePid(long pid): void;
 deRfun deviceBusRevokeSlot(long slot): void;
-/* 驱动管理器在任务首次运行前预分配绑定；op4 current 优先返回它。
-   claim 对同一 slot/generation 的 mailbox 独占：同 pid 重复请求返回原句柄，
-   其它 pid 返回 -16；stale 句柄表项可回收复用。 */
 deRfun deviceBusBindTask(long pid, long slot, long generation): long;
+deRfun deviceBusBindingValid(long pid, long slot, long generation): long;
 deRfun deviceBusUnbindTask(long pid): void;
+
+/* ZKABI2: internal, supervisor-only grants. I/O uses consecutive kernel bytes. */
+deRfun deviceBusGrant(long pid, long rights, long publishKind): long;
+deRfun deviceBusRestricted(long pid): long;
+deRfun deviceChannelHandle(long fd): long;
+deRfun deviceChannelLimit(long pid, long fd, boolean writing): long;
+deRfun deviceChannelReady(long pid, long fd, long mask): long;
+deRfun deviceChannelFocusChanged(long slot, boolean visibilityChanged): void;
+deRfun deviceChannelOwnerChanged(long slot): void;
+deRfun deviceChannelPtyChanged(long id): void;
+/* Recheck immediately before PTY master writes and after every blocked retry. */
+deRfun deviceChannelCurrent(long pid, long subscription, long serial, long pty): boolean;
+deRfun deviceChannelNotify(long owner): void;
+deRfun deviceChannelPump(): void;
+deRfun deviceChannelOpen(long pid, long endpoint, long rights): long;
+deRfun deviceChannelClose(long pid, long fd): long;
+deRfun deviceChannelRead(long pid, long fd, long address, long count): long;
+deRfun deviceChannelWrite(long pid, long fd, long address, long count): long;

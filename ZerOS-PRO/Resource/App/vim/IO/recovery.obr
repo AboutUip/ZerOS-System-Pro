@@ -1,18 +1,24 @@
 /* 显式恢复点是独立的 UTF-8 文件，不冒充上游 Vim 的二进制 swap。
    恢复只改变内存，并作为一个完整撤销组，不覆盖原文件或自动删除恢复点。 */
 import editor;
-import obr.proc.proc;
-import obr.fs.ops;
+import obr.abi.core;
 
 /* 自动检查点和用户手动 :preserve 的文件分开管理。只删除本次会话实际写出的版本。 */
 deRfun checkRecovery(Vim* v, Document* d): void {
   if (!d.swapfile || d.path == "" || d.closed) { return; }
-  d.recoveryPath = d.path + ".vim-swap";
-  d.recoveryConflict = inspectPath(v.home, d.recoveryPath) == 0L;
+  string swap = d.path + ".vim-swap";
+  string delta = d.path + ".vim-delta";
+  if (d.recoveryPath == swap || d.recoveryPath == delta) { return; }
+  d.ownsRecovery = false;
+  d.recoveryChanged = false;
+  d.recoveryUnconfirmed = false;
+  d.keepRecovery = false;
+  d.recoveredHead = 0;
+  d.recoveryPath = swap;
+  d.recoveryConflict = inspectPath(d.recoveryPath) == 0L;
   d.deltaRecovery = false;
   if (!d.recoveryConflict) {
-    string delta = d.path + ".vim-delta";
-    d.recoveryConflict = inspectPath(v.home, delta) == 0L;
+    d.recoveryConflict = inspectPath(delta) == 0L;
     if (d.recoveryConflict || (d.file > 0L && d.size > 0L && (d.size / 1024L >= 1024L || d.blocks[0] == 0))) {
       d.deltaRecovery = true;
       d.recoveryPath = delta;
@@ -21,18 +27,25 @@ deRfun checkRecovery(Vim* v, Document* d): void {
   if (d.recoveryConflict) { tell(v, "E325: Recovery file exists. :recover to inspect"); }
 }
 
-deRfun sameRecovery(Vim* v, Document* d): boolean {
-  return d.ownsRecovery && inspectPath(v.home, d.recoveryPath) == 0L
-    && d.recoveryDevice == obr::proc::slot(v.home, 704L) && d.recoverySize == obr::proc::slot(v.home, 192L)
-    && d.recoveryId == obr::proc::slot(v.home, 768L) && d.recoveryStamp == obr::proc::slot(v.home, 576L);
-}
 deRfun removeRecovery(Vim* v, Document* d): void {
-  if (!d.ownsRecovery) { return; }
-  if (sameRecovery(v, d)) {
-    try { obr::ops::remove(d.recoveryPath); } catch (fail ignored) { return; }
+  if (!d.ownsRecovery || d.keepRecovery || d.recoveryConflict || d.recoveryUnconfirmed) { return; }
+  obr::abi::ExtendedMeta meta;
+  long status = obr::abi::statExtended(-1L, d.recoveryPath, &meta);
+  if (status == 0L) {
+    if (sameFile(&d.recoveryMeta, &meta)) {
+      status = obr::abi::removeChecked(d.recoveryPath, 13L, meta.basic.object, meta.basic.modified);
+    } else { status = -116L; }
   }
   d.ownsRecovery = false;
   d.recoveredHead = 0;
+  if (status == -116L || status == -20L || status == -21L) {
+    d.recoveryConflict = true;
+    d.recoveryChanged = true;
+  } else if (status != 0L && status != -2L) {
+    // A failed or lost completion does not grant permission to retry or
+    // publish over this path. Leave cleanup to an explicit user decision.
+    d.recoveryUnconfirmed = true;
+  }
 }
 deRfun checkpoint(Vim* v, boolean force): void {
   if (v.batchMode || v.quit) { return; }
@@ -40,28 +53,31 @@ deRfun checkpoint(Vim* v, boolean force): void {
   v.changedKeys = 0;
   flushTyping(v);
   for (Document* d in v.docs) {
-    if (d.closed || !d.swapfile || d.path == "" || d.readonly || d.recoveryConflict) { continue; }
+    if (d.closed || !d.swapfile || d.path == "" || d.readonly) { continue; }
+    if (d.recoveryConflict) {
+      if (d.recoveryChanged && !v.error) { tell(v, "E325: Recovery file changed"); }
+      continue;
+    }
+    if (d.recoveryUnconfirmed) {
+      if (!v.error && v.message == "") { tell(v, "W10: Recovery publication could not be verified"); }
+      continue;
+    }
     if (!dirty(d)) { removeRecovery(v, d); continue; }
     if (d.recoveredHead == d.head && d.ownsRecovery && d.recoveredFormat == formatBits(d)) { continue; }
     if (d.recoveryPath == "") { checkRecovery(v, d); }
-    if (d.recoveryConflict || (d.ownsRecovery && !sameRecovery(v, d))) {
-      d.recoveryConflict = true; tell(v, "E325: Recovery file changed"); continue;
-    }
+    if (d.recoveryConflict) { continue; }
     string message = v.message;
     boolean error = v.error;
     int end = d.deltaRecovery ? 0 : lineCount(d) - 1;
     if (writeTarget(v, d, d.recoveryPath, 0, end, d.ownsRecovery, false, d.deltaRecovery)) {
-      d.ownsRecovery = true;
       d.recoveredHead = d.head;
       d.recoveredFormat = formatBits(d);
-      d.recoveryDevice = obr::proc::slot(v.home, 704L);
-      d.recoverySize = obr::proc::slot(v.home, 192L);
-      d.recoveryId = obr::proc::slot(v.home, 768L);
-      d.recoveryStamp = obr::proc::slot(v.home, 576L);
       v.message = message;
       v.error = error;
     } else {
-      if (error) { v.message = message; }
+      if (d.recoveryChanged) { v.message = "E325: Recovery file changed"; }
+      else if (error) { v.message = message; }
+      else if (d.recoveryUnconfirmed) { v.message = "W10: " + v.message; }
       else { v.message = "W10: Cannot create recovery file"; }
       v.error = error;
     }
@@ -77,10 +93,16 @@ deRfun recover(Vim* v, boolean force): void {
   if (v.doc.path == "") { problem(v, "E32: No file name"); return; }
   if (dirty(v.doc) && !force) { problem(v, "E37: No write since last change"); return; }
   string path = v.doc.path + ".vim-recover";
-  if (v.doc.recoveryConflict && inspectPath(v.home, v.doc.recoveryPath) == 0L) {
-    path = v.doc.recoveryPath;
-    if (v.doc.deltaRecovery) { loadDelta(v, path); return; }
+  if (v.doc.recoveryConflict && inspectPath(v.doc.recoveryPath) == 0L) { path = v.doc.recoveryPath; }
+  else if (!v.doc.ownsRecovery) {
+    // Explicit recovery remains available with -n and -es, which disable
+    // creation of new checkpoints but do not invalidate existing ones.
+    string swap = v.doc.path + ".vim-swap";
+    string delta = v.doc.path + ".vim-delta";
+    if (inspectPath(swap) == 0L) { path = swap; }
+    else if (inspectPath(delta) == 0L) { path = delta; }
   }
+  if (path == v.doc.path + ".vim-delta") { loadDelta(v, path); return; }
   Document* saved = readDoc(v, path, false);
   if (saved == null) { return; }
   defer releaseSource(saved);

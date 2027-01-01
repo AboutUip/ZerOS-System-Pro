@@ -1,65 +1,49 @@
-/* POSIX nm，并带上这里能做的排序旗标。用法见 usage。
-   接受的旗标：-h、--help、-A、-P、-e、-f、-g、-n、-o、-p、-r、-t、-u、-v、-x。
-   单独一项 -- 之后都是操作数。短旗标不粘连。-t 的格式是下一项，只认 d、o、x。
-   -e 只列外部，-f 列全量：本映像符号都是外部，没有多余的段符号，这两项不改变结果。
-   -g 只列导出。-u 只列导入。后写的那一项生效。
-   -o 八进制，-x 十六进制，-t 指定数制。缺省十进制。-P 且没有指定数制时用十六进制。
-   -v 和 -n 按值排序，同值再按名字。-r 反转。-p 不排序。缺省按名字。
-   做不到、因此不接受：-C 反修饰（obr.text 没有反修饰）、-a 调试符号、
-   -l 行号、-S 尺寸（映像记录里没有尺寸）、-D 单独的动态符号表。
-   可读 ZPB1 链接映像和 ZNB1 原生映像。导出类型 T，导入类型 U、值 0。
-   超过 512 KiB 的部分不读。符号多于 512 个时只留下前 512 个。
-   ar 归档只写出 文件[成员]:，成员符号不解析：有映像魔数写
-   symbols omitted for archive members，否则写 no symbols。
-   无符号表写 nm: 文件: no symbols，这一项不算失败。
-   非映像写 nm: 文件: file format not recognized。打不开写
-   nm: 文件: No such file or directory。没有文件写 nm: missing operand。
-   -t 缺值写 nm: option requires an argument。格式不对写 nm: invalid format。
-   诊断英文 ASCII，描述符 2。退出用 obr.proc.exit 的 once。 */
+/* ZBIN v1 and System V ar. Values are section-relative byte offsets.
+   Local definitions use lower-case marks; -g selects exports, -u imports.
+   -P prints the stored symbol size in the requested radix. */
 #VERSION 2
 #DYN
+import lib.zbininfo;
+import memory;
+import obr.abi.core;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.env.args;
-import obr.fs.fd;
-import obr.proc.exit;
-import obr.proc.proc;
 import obr.sys.oct;
-import obr.sys.print;
 import obr.text.fmt;
 import obr.text.num;
 import obr.text.text;
 
 deRfun halt(long code): int {
-  obr::exit::once(code);
   return (int)code;
 }
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-  }
+  obr::stderr::write(text);
 }
 
-deRfun say(long home, string text): void {
-  obr::print::text(home, text);
-  obr::print::flush(home);
+deRfun say(string text): void {
+  obr::stdout::text(text);
+  obr::stdout::flush();
 }
 
-deRfun usage(long home): int {
-  say(home, "usage: nm [-A] [-P] [-e] [-f] [-g] [-n] [-o] [-p] [-r] [-u] [-v] [-x] [-t format] [--] file...\n");
-  say(home, "  -h, --help    print this help and exit\n");
-  say(home, "  -A            prefix each line with the file name\n");
-  say(home, "  -P            portable output: name type value size\n");
-  say(home, "  -e            external symbols only; every symbol here is external\n");
-  say(home, "  -f            full output; this image has no extra section symbols\n");
-  say(home, "  -g            global symbols only\n");
-  say(home, "  -n, -v        sort by value\n");
-  say(home, "  -o            octal values\n");
-  say(home, "  -p            do not sort\n");
-  say(home, "  -r            reverse the sort\n");
-  say(home, "  -t format     d, o, or x; the format is the next item\n");
-  say(home, "  -u            undefined symbols only\n");
-  say(home, "  -x            hexadecimal values\n");
+deRfun usage(): int {
+  say("usage: nm [-A] [-P] [-e] [-f] [-g] [-n] [-o] [-p] [-r] [-u] [-v] [-x] [-t format] [--] file...\n");
+  say("  -h, --help    print this help and exit\n");
+  say("  -A            prefix each line with the file name\n");
+  say("  -P            portable output: name type value size\n");
+  say("  -e            external symbols only\n");
+  say("  -f            full output\n");
+  say("  -g            exported symbols only\n");
+  say("  -n, -v        sort by value\n");
+  say("  -o            octal values\n");
+  say("  -p            do not sort\n");
+  say("  -r            reverse the sort\n");
+  say("  -t format     d, o, or x; the format is the next item\n");
+  say("  -u            undefined symbols only\n");
+  say("  -x            hexadecimal values\n");
   return halt(0L);
 }
 
@@ -74,12 +58,9 @@ deRfun isOpt(string item): long {
   return 0L;
 }
 
-deRfun plant(long home, string path): long {
-  return obr::text::put(obr::proc::path(home), path);
-}
 
 deRfun b(long buf, long index): long {
-  return obr::oct::get(buf + index * 8L);
+  return obr::oct::get(buf + index);
 }
 
 deRfun cmpName(string left, string right): long {
@@ -119,222 +100,169 @@ deRfun valText(long value, long radix): string {
   return obr::num::text(value);
 }
 
-deRfun loadFile(long home, string path, long buf, long* size): long {
-  if (plant(home, path) != 0L) {
-    return 1L;
-  }
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 2L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long filled = 0L;
-  long cap = 64L * 8192L;
-  while (filled < cap) {
-    long want = 4096L;
-    if (obr::proc::read(home, fd, filled, want) != 0L) {
-      break;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got <= 0L) {
-      break;
-    }
-    if (got > want) {
-      got = want;
-    }
-    obr::oct::copy(obr::proc::bytes(home), buf + filled * 8L, got);
-    filled = filled + got;
-    if (got < want) {
-      break;
-    }
-  }
-  obr::proc::close(home, fd);
-  *size = filled;
-  return 0L;
-}
-
 deRfun nameAt(long buf, long at, long n): string {
   if (n < 1L) {
     return "";
   }
   long ok = 0L;
-  string text = obr::text::decode(buf + at * 8L, n, &ok);
+  string text = obr::text::decode(buf + at, n, &ok);
   if (ok == 0L) {
     return "";
   }
   return text;
 }
 
-deRfun push(array[string] names, array[long] kinds, array[long] values, long* count, long kind, long value, string name): void {
-  long n = *count;
-  if (n >= 512L) {
-    return;
+/* A name reference must point at a length word, not an arbitrary STR byte.
+   Validate each counted string once and mark its start in the private index. */
+deRfun indexStrings(long data, long size, long starts): boolean {
+  memory::repeat(starts, 0L, size);
+  long pos = 0L;
+  while (pos < size) {
+    if (size - pos < 8L) { return false; }
+    long n = memory::load64(data + pos);
+    if (n <= 0L || n > size - pos - 8L) { return false; }
+    if (memory::span(data + pos + 8L, n, 1L, 255L) != n) { return false; }
+    long scalar = 0L;
+    long j = 0L;
+    while (j < n) {
+      j = obr::text::next(data + pos + 8L, n, j, &scalar);
+      if (j < 0L) { return false; }
+    }
+    memory::storeOctet(1L, starts + pos);
+    pos += n + 8L;
   }
-  names[n] = name;
-  kinds[n] = kind;
-  values[n] = value;
-  *count = n + 1L;
+  return true;
 }
 
-deRfun parseImage(long buf, long size, long sel, array[string] names, array[long] kinds, array[long] values, long* count): long {
-  if (size < 8L) {
-    return 1L;
-  }
-  long zpb = 0L;
-  long znb = 0L;
-  if (b(buf, 0L) == 90L && b(buf, 1L) == 80L && b(buf, 2L) == 66L && b(buf, 3L) == 49L) {
-    zpb = 1L;
-  }
-  if (b(buf, 0L) == 90L && b(buf, 1L) == 78L && b(buf, 2L) == 66L && b(buf, 3L) == 49L) {
-    znb = 1L;
-  }
-  if (zpb == 0L && znb == 0L) {
-    return 1L;
-  }
-  if (zpb == 1L) {
-    long ver = b(buf, 4L) + b(buf, 5L) * 256L;
-    if (ver != 3L || size < 12L) {
-      return 0L;
-    }
-    long payload = obr::oct::le32(buf + 64L);
-    long link = 12L + payload;
-    if (link + 16L > size) {
-      return 0L;
-    }
-    long nExp = obr::oct::le32(buf + (link + 8L) * 8L);
-    long nImp = obr::oct::le32(buf + (link + 12L) * 8L);
-    long cur = link + 16L;
-    long i = 0L;
-    while (i < nExp) {
-      if (cur >= size) {
-        return 0L;
-      }
-      long nl = b(buf, cur);
-      if (cur + 1L + nl + 4L > size) {
-        return 0L;
-      }
-      if (sel != 2L) {
-        push(names, kinds, values, count, 84L, obr::oct::le32(buf + (cur + 1L + nl) * 8L), nameAt(buf, cur + 1L, nl));
-      }
-      cur = cur + 1L + nl + 4L;
-      i = i + 1L;
-    }
-    i = 0L;
-    while (i < nImp) {
-      if (cur >= size) {
-        return 0L;
-      }
-      long nl = b(buf, cur);
-      if (cur + 1L + nl >= size) {
-        return 0L;
-      }
-      long ml = b(buf, cur + 1L + nl);
-      if (cur + 1L + nl + 1L + ml + 4L > size) {
-        return 0L;
-      }
-      if (sel != 1L) {
-        push(names, kinds, values, count, 85L, 0L, nameAt(buf, cur + 1L, nl));
-      }
-      cur = cur + 1L + nl + 1L + ml + 4L;
-      i = i + 1L;
-    }
-    return 0L;
-  }
-  long codeSize = obr::oct::le32(buf + 64L);
-  long cur = 8L + codeSize;
-  if (cur + 4L > size) {
-    return 0L;
-  }
-  long nSym = obr::oct::le32(buf + cur * 8L);
-  cur = cur + 4L;
-  long i = 0L;
-  while (i < nSym) {
-    if (cur >= size) {
-      return 0L;
-    }
-    long nl = b(buf, cur);
-    if (cur + 1L + nl + 4L > size) {
-      return 0L;
-    }
-    if (sel != 2L) {
-      push(names, kinds, values, count, 84L, obr::oct::le32(buf + (cur + 1L + nl) * 8L), nameAt(buf, cur + 1L, nl));
-    }
-    cur = cur + 1L + nl + 4L;
-    i = i + 1L;
-  }
-  return 0L;
+deRfun symName(long strings, long record): string {
+  long addr = strings + memory::load64(record);
+  return nameAt(addr, 8L, memory::load64(addr));
 }
 
-deRfun worse(array[string] names, array[long] values, long byVal, long rev, long left, long right): long {
+deRfun validProvider(long at): boolean {
+  long n = memory::load64(at);
+  boolean first = true;
+  for (long i = 0L; i < n; i++) {
+    long ch = memory::loadOctet(at + 8L + i);
+    if (ch == 46L && !first) { first = true; continue; }
+    if (ch != 95L && !(ch >= 65L && ch <= 90L) && !(ch >= 97L && ch <= 122L)
+        && (first || ch < 48L || ch > 57L)) { return false; }
+    first = false;
+  }
+  return !first;
+}
+
+deRfun validSymbol(long buf, long sections, long kind, long strings, long starts, long stringBytes, long record): boolean {
+  long name = memory::load64(record);
+  long section = memory::load64(record + 8L);
+  long value = memory::load64(record + 16L);
+  long bytes = memory::load64(record + 24L);
+  long binding = memory::load64(record + 32L);
+  long provider = memory::load64(record + 40L);
+  if (name < 0L || name >= stringBytes || memory::loadOctet(starts + name) != 1L) { return false; }
+  if (binding == 2L) {
+    if (section != 0L || value != 0L || bytes != 0L) { return false; }
+    if (provider == 0L) { return kind == 4L; }
+    return provider > 0L && provider <= stringBytes && memory::loadOctet(starts + provider - 1L) == 1L
+      && validProvider(strings + provider - 1L);
+  }
+  if (binding < 0L || binding > 1L || provider != 0L || section < 0L || section >= sections) { return false; }
+  long row = buf + 64L + section * 48L;
+  long type = memory::load64(row);
+  long extent = memory::load64(row + 24L);
+  if (type < 1L || type > 3L || value < 0L || bytes <= 0L || value > extent || bytes > extent - value) { return false; }
+  return type != 1L || (value % 16L == 0L && bytes % 16L == 0L);
+}
+
+deRfun typeChar(long buf, long record): string {
+  long binding = memory::load64(record + 32L);
+  if (binding == 2L) { return "U"; }
+  long type = memory::load64(buf + 64L + memory::load64(record + 8L) * 48L);
+  if (type == 1L) { return binding == 1L ? "T" : "t"; }
+  if (type == 2L) { return binding == 1L ? "R" : "r"; }
+  return binding == 1L ? "D" : "d";
+}
+
+/* Sort record indices, never the image or the name bytes. */
+deRfun worse(array[string] names, array[long] records, long byVal, long rev, long left, long right): boolean {
   long order = 0L;
   if (byVal == 1L) {
-    if (values[left] < values[right]) {
-      order = -1L;
-    } else if (values[left] > values[right]) {
-      order = 1L;
-    }
+    long a = memory::load64(records[left] + 16L);
+    long bval = memory::load64(records[right] + 16L);
+    if (a < bval) { order = -1L; } else if (a > bval) { order = 1L; }
   }
-  if (order == 0L) {
-    order = cmpName(names[left], names[right]);
-  }
-  if (rev == 1L) {
-    order = -order;
-  }
-  if (order > 0L) {
-    return 1L;
-  }
-  return 0L;
+  if (order == 0L) { order = cmpName(names[left], names[right]); }
+  if (rev == 1L) { return order < 0L; }
+  return order > 0L;
 }
 
-deRfun sortAt(array[string] names, array[long] kinds, array[long] values, long count, long byVal, long rev): void {
-  long a = 0L;
-  while (a < count - 1L) {
-    long best = a;
-    long j = a + 1L;
-    while (j < count) {
-      if (worse(names, values, byVal, rev, best, j) == 1L) {
-        best = j;
+deRfun sortAt(array[string] names, array[long] records, long count, long byVal, long rev): void {
+  long gap = count / 2L;
+  while (gap > 0L) {
+    for (long i = gap; i < count; i++) {
+      long j = i;
+      while (j >= gap && worse(names, records, byVal, rev, j - gap, j)) {
+        string tmp = names[j]; long rec = records[j];
+        names[j] = names[j - gap]; records[j] = records[j - gap];
+        names[j - gap] = tmp; records[j - gap] = rec;
+        j -= gap;
       }
-      j = j + 1L;
     }
-    if (best != a) {
-      string ns = names[a];
-      long ks = kinds[a];
-      long vs = values[a];
-      names[a] = names[best];
-      kinds[a] = kinds[best];
-      values[a] = values[best];
-      names[best] = ns;
-      kinds[best] = ks;
-      values[best] = vs;
-    }
-    a = a + 1L;
+    gap = gap / 2L;
   }
 }
 
-deRfun typeChar(long kind): string {
-  if (kind == 85L) {
-    return "U";
-  }
-  return "T";
-}
+struct NmOptions { long pre; long portable; long sel; long radix; long byVal; long rev; long nosort; }
 
-deRfun show(long home, string file, long pre, long portable, long radix, array[string] names, array[long] kinds, array[long] values, long count): void {
-  long i = 0L;
-  while (i < count) {
-    string line = "";
-    if (pre == 1L) {
-      line = file + ": ";
-    }
-    string num = valText(values[i], radix);
-    string mark = typeChar(kinds[i]);
-    if (portable == 1L) {
-      line = line + names[i] + " " + mark + " " + num + " 0\n";
-    } else {
-      line = line + num + " " + mark + " " + names[i] + "\n";
-    }
-    obr::print::text(home, line);
-    i = i + 1L;
+deRfun showImage(string file, long buf, long size, NmOptions opt): long {
+  long kind = zbinKind(buf, size, size);
+  if (kind == 0L || kind == 5L) { return 1L; }
+  long sections = memory::load64(buf + 32L);
+  long strings = 0L; long stringBytes = 0L;
+  long symbols = 0L; long count = 0L;
+  for (long i = 0L; i < sections; i++) {
+    long row = buf + 64L + i * 48L;
+    long type = memory::load64(row);
+    if (type == 4L) { strings = buf + memory::load64(row + 8L); stringBytes = memory::load64(row + 16L); }
+    if (type == 5L) { symbols = buf + memory::load64(row + 8L); count = memory::load64(row + 16L) / 48L; }
   }
+  if (kind == 2L && count == 0L) { return 1L; }
+  if (count > 0L) {
+    long starts = obr::mem::alloc(stringBytes);
+    if (starts == 0L) { return 1L; }
+    defer obr::mem::free(starts, stringBytes);
+    if (!indexStrings(strings, stringBytes, starts)) { return 1L; }
+    long selected = 0L; long exported = 0L;
+    for (long i = 0L; i < count; i++) {
+      long rec = symbols + i * 48L;
+      if (!validSymbol(buf, sections, kind, strings, starts, stringBytes, rec)) { return 1L; }
+      if (memory::load64(rec + 32L) == 1L) { exported++; }
+    }
+    if (kind == 2L && exported == 0L) { return 1L; }
+    array[string] names = new array[string](count);
+    array[long] records = new array[long](count);
+    for (long i = 0L; i < count; i++) {
+      long rec = symbols + i * 48L;
+      long binding = memory::load64(rec + 32L);
+      if ((opt.sel == 1L && binding != 1L) || (opt.sel == 2L && binding != 2L) || (opt.sel == 3L && binding == 0L)) { continue; }
+      names[selected] = symName(strings, rec); records[selected] = rec; selected++;
+    }
+    if (opt.nosort == 0L) { sortAt(names, records, selected, opt.byVal, opt.rev); }
+    for (long i = 0L; i < selected; i++) {
+      long rec = records[i];
+      string line = "";
+      if (opt.pre == 1L) { line = file + ": "; }
+      string num = valText(memory::load64(rec + 16L), opt.radix);
+      string mark = typeChar(buf, rec);
+      if (opt.portable == 1L) {
+        line = line + names[i] + " " + mark + " " + num + " " + valText(memory::load64(rec + 24L), opt.radix);
+      } else { line = line + num + " " + mark + " " + names[i]; }
+      obr::stdout::text(line + "\n");
+    }
+    if (selected > 0L) { return 0L; }
+  }
+  err("nm: " + file + ": no symbols\n");
+  return 0L;
 }
 
 deRfun memberName(long buf, long off): string {
@@ -345,87 +273,78 @@ deRfun memberName(long buf, long off): string {
   return nameAt(buf, off, n);
 }
 
-deRfun memberSize(long buf, long off, long size): long {
-  long value = 0L;
-  long d = 48L;
-  while (d < 58L && off + d < size) {
-    long bit = b(buf, off + d);
-    if (bit < 48L || bit > 57L) {
-      d = 58L;
-    } else {
-      value = value * 10L + bit - 48L;
-      d = d + 1L;
-    }
-  }
-  return value;
-}
-
-deRfun showArchive(long home, string file, long buf, long size): void {
-  long off = 8L;
-  while (off + 60L <= size) {
-    long msize = memberSize(buf, off, size);
-    string name = memberName(buf, off);
-    obr::print::text(home, file + "[" + name + "]:\n");
-    long base = off + 60L;
-    long known = 0L;
-    if (base + 4L <= size) {
-      if (b(buf, base) == 90L && (b(buf, base + 1L) == 80L || b(buf, base + 1L) == 78L)) {
-        known = 1L;
+deRfun showArchive(string file, long buf, long size, NmOptions opt, boolean zbin): long {
+  long at = 8L;
+  if (zbin) { at = memory::load64(buf + 72L); }
+  while (at < size) {
+    string name = ""; long bytes = 0L;
+    if (zbin) {
+      if (size - at < 16L) { return 1L; }
+      long n = memory::load64(buf + at);
+      if (n <= 0L || n > size - at - 16L) { return 1L; }
+      name = nameAt(buf, at + 8L, n);
+      if (length(name) == 0) { return 1L; }
+      for (long j = 0L; j < n; j++) {
+        long ch = b(buf, at + 8L + j);
+        if (ch == 0L || ch == 47L) { return 1L; }
       }
-    }
-    if (known == 1L) {
-      obr::print::text(home, "symbols omitted for archive members\n");
+      at += n + 8L; bytes = memory::load64(buf + at); at += 8L;
     } else {
-      obr::print::text(home, "no symbols\n");
+      if (size - at < 60L || b(buf, at + 58L) != 96L || b(buf, at + 59L) != 10L) { return 1L; }
+      name = memberName(buf, at);
+      long pos = 48L;
+      while (pos < 58L && b(buf, at + pos) == 32L) { pos++; }
+      long first = pos;
+      while (pos < 58L) {
+        long digit = b(buf, at + pos);
+        if (digit < 48L || digit > 57L) { break; }
+        bytes = bytes * 10L + digit - 48L; pos++;
+      }
+      if (pos == first) { return 1L; }
+      while (pos < 58L) { if (b(buf, at + pos) != 32L) { return 1L; } pos++; }
+      at += 60L;
     }
-    off = off + 60L + msize;
-    if ((msize % 2L) == 1L) {
-      off = off + 1L;
+    if (bytes < 0L || bytes > size - at) { return 1L; }
+    long kind = zbinKind(buf + at, bytes, bytes);
+    if (zbin && kind != 4L) { return 1L; }
+    string label = file + "[" + name + "]";
+    if (opt.pre == 0L || kind == 0L) { obr::stdout::text(label + ":\n"); }
+    if (kind == 0L) { obr::stdout::text("no symbols\n"); }
+    else if (showImage(label, buf + at, bytes, opt) != 0L) { return 1L; }
+    at += bytes;
+    if (!zbin && bytes % 2L != 0L) {
+      if (at >= size || b(buf, at) != 10L) { return 1L; }
+      at++;
     }
   }
-}
-
-deRfun oneFile(long home, string file, long pre, long portable, long sel, long radix, long byVal, long rev, long nosort): long {
-  long buf = obr::proc::alloc(home, 64L * 65536L);
-  if (buf == 0L) {
-    err("nm: out of memory\n");
-    return 1L;
-  }
-  long size = 0L;
-  long opened = loadFile(home, file, buf, &size);
-  if (opened == 2L) {
-    err("nm: " + file + ": No such file or directory\n");
-    return 1L;
-  }
-  if (opened != 0L) {
-    err("nm: " + file + ": No such file or directory\n");
-    return 1L;
-  }
-  if (size >= 2L && b(buf, 0L) == 33L && b(buf, 1L) == 60L) {
-    showArchive(home, file, buf, size);
-    return 0L;
-  }
-  array[string] names = new array[string](512);
-  array[long] kinds = new array[long](512);
-  array[long] values = new array[long](512);
-  long count = 0L;
-  if (parseImage(buf, size, sel, names, kinds, values, &count) != 0L) {
-    err("nm: " + file + ": file format not recognized\n");
-    return 1L;
-  }
-  if (count == 0L) {
-    err("nm: " + file + ": no symbols\n");
-    return 0L;
-  }
-  if (nosort == 0L && count > 1L) {
-    sortAt(names, kinds, values, count, byVal, rev);
-  }
-  show(home, file, pre, portable, radix, names, kinds, values, count);
   return 0L;
 }
 
+deRfun oneFile(string file, long pre, long portable, long sel, long radix, long byVal, long rev, long nosort): long {
+  long fd = obr::stream::open(file, obr::stream::OpenRead);
+  if (fd < 0L) { err("nm: " + file + ": No such file or directory\n"); return 1L; }
+  obr::abi::Meta meta;
+  if (obr::abi::statHandle(fd, &meta) != 0L || meta.kind != 1L || meta.size < 8L) {
+    obr::stream::close(fd); err("nm: " + file + ": file format not recognized\n"); return 1L;
+  }
+  long size = meta.size;
+  long buf = obr::mem::alloc(size);
+  if (buf == 0L) { obr::stream::close(fd); err("nm: out of memory\n"); return 1L; }
+  defer obr::mem::free(buf, size);
+  long read = zbinRead(fd, 0L, buf, size);
+  if (obr::stream::close(fd) != 0L || read != 0L) { err("nm: " + file + ": read error\n"); return 1L; }
+  NmOptions opt;
+  opt.pre = pre; opt.portable = portable; opt.sel = sel; opt.radix = radix;
+  opt.byVal = byVal; opt.rev = rev; opt.nosort = nosort;
+  long result = 1L;
+  if (memory::load64(buf) == 0x0a3e686372613c21L) { result = showArchive(file, buf, size, opt, false); }
+  else if (zbinKind(buf, size, size) == 5L) { result = showArchive(file, buf, size, opt, true); }
+  else { result = showImage(file, buf, size, opt); }
+  if (result != 0L) { err("nm: " + file + ": file format not recognized\n"); }
+  return result;
+}
+
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int raw = length(args);
   long n = raw;
   long index = 1L;
@@ -455,7 +374,7 @@ deRfun main(array[string] args): int {
         continue;
       }
       if (item == "-h" || item == "--help") {
-        return usage(home);
+        return usage();
       }
       if (item == "-A") {
         pre = 1L;
@@ -468,6 +387,7 @@ deRfun main(array[string] args): int {
         continue;
       }
       if (item == "-e" || item == "-f") {
+        sel = item == "-e" ? 3L : 0L;
         index = index + 1L;
         continue;
       }
@@ -552,7 +472,7 @@ deRfun main(array[string] args): int {
     if (portable == 1L && radixSet == 0L) {
       use = 16L;
     }
-    if (oneFile(home, file, pre, portable, sel, use, byVal, rev, nosort) != 0L) {
+    if (oneFile(file, pre, portable, sel, use, byVal, rev, nosort) != 0L) {
       failed = 1L;
     }
     index = index + 1L;
@@ -561,6 +481,6 @@ deRfun main(array[string] args): int {
     err("nm: missing operand\n");
     return halt(1L);
   }
-  obr::print::flush(home);
+  if (obr::stdout::flush() != 0L) { return halt(1L); }
   return halt(failed);
 }

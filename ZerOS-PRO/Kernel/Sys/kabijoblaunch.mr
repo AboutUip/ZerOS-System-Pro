@@ -1,0 +1,2 @@
+deRfun kabiLaunchJob(long core, long pid, long sq, long input, long room, long buf, long* used): long;
+deRfun spawnJobStage(long parent, long core, long body, long bytes, long group, long* caps): long;

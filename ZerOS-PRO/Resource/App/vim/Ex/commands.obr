@@ -151,9 +151,11 @@ deRfun exCommand(Vim* v, string s): void {
     }
   }
   boolean range = pos > begin;
-  if (a < -1 || b < a || b >= indexedRows(v.doc, high(0, b))) { problem(v, "E16: Invalid range"); return; }
   while (white(code(s, pos))) { pos++; }
-  if (pos == length(s)) { remember(v); locate(v, high(0, b), firstColumn(v.doc, high(0, b))); return; }
+  if (pos == length(s)) {
+    if (a < -1 || b < a || b >= indexedRows(v.doc, high(0, b))) { problem(v, "E16: Invalid range"); return; }
+    remember(v); locate(v, high(0, b), firstColumn(v.doc, high(0, b))); return;
+  }
   int start = pos;
   while (word(code(s, pos)) && !digit(code(s, pos))) { pos++; }
   if (start == pos) { pos++; }
@@ -162,7 +164,10 @@ deRfun exCommand(Vim* v, string s): void {
   if (force) { pos++; }
   while (white(code(s, pos))) { pos++; }
   string args = tail(s, pos);
-  if (a < 0 && cmd != "r" && cmd != "read") { problem(v, "E16: Invalid range"); return; }
+  boolean copyingDiff = cmd == "diffget" || cmd == "diffg" || cmd == "diffpu" || cmd == "diffput";
+  int limit = indexedRows(v.doc, high(0, b));
+  if (a < -1 || b < a || b > limit || (b == limit && !copyingDiff)
+      || (a < 0 && !copyingDiff && cmd != "r" && cmd != "read")) { problem(v, "E16: Invalid range"); return; }
   if (cmd == "!") { shellFilter(v, force ? "!" : args, a, b, range, range); return; }
   if ((cmd == "r" || cmd == "read") && code(args, 0) == 33) { shellFilter(v, trim(tail(args, 1)), a, b, false, true); return; }
   if ((cmd == "w" || cmd == "write") && code(args, 0) == 33) { shellFilter(v, trim(tail(args, 1)), range ? a : 0, range ? b : last(v), true, false); return; }
@@ -278,9 +283,12 @@ deRfun exCommand(Vim* v, string s): void {
       int value = decimal(args, relative ? 1 : 0);
       resizeView(v, wide, code(args, 0) == 45 ? -value : value, relative);
     case "syntax": case "syn": v.opt.syntax = args != "off";
-    case "diffthis": v.opt.diff = true;
-    case "diffoff": v.opt.diff = false;
-    case "diffget": case "diffput": case "diffg": case "diffpu": transferDiff(v, a, b, cmd == "diffput" || cmd == "diffpu");
+    case "diffthis": v.win.diff = true;
+    case "diffoff":
+      v.win.diff = false;
+      if (force) { for (View* w in v.views) { if (w.tab == v.win.tab) { w.diff = false; } } }
+    case "diffget": case "diffput": case "diffg": case "diffpu":
+      transferDiff(v, a, b, range, cmd == "diffput" || cmd == "diffpu", args);
     case "diffupdate": v.diffA = null; updateDiff(v);
     case "noh": case "nohlsearch": v.opt.highlight = false;
     case "s": case "substitute": case "&": substitute(v, a, b, args);

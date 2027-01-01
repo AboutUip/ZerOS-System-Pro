@@ -1,0 +1,6 @@
+/* The dispatcher declares kabiManaged and managedPermit in kabi.mr. */
+deRfun spawnManaged(long core, long owner, long body, long bytes, long cwd, long paths, long count, long sq): long;
+/* Existing loader primitives used to bind execution to the opened version. */
+deRfun loaderOpen(long path, long* handle): long;
+deRfun loaderReadAll(long handle, long dest, long* read): long;
+deRfun loaderReserve(long count, long* span): long;

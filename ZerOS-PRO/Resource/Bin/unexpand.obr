@@ -13,42 +13,33 @@
    多个文件各自按行从列 1 起。成功 0，失败 1。
    还没有：列号按八位组，不是按显示宽度。obr.text 没有显示列宽。
    非 UTF-8 的路径名 obr.text.text 的 put 放不进请求路径。
-   标准输出的正文走 obr.sys.print 的 out，因为那是隔 8 位的八位组，不是一份 Unicode 字符串。
-   用法走 text。诊断在描述符 2，经 obr.fs.fd 的 write。 */
+   正文以连续字节写到标准输出，不先解码成 Unicode 字符串。诊断走标准错误。 */
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.env.args;
-import obr.sys.print;
 import obr.sys.oct;
-import obr.proc.exit;
-import obr.proc.proc;
-import obr.fs.fd;
 import obr.text.text;
 import obr.text.cut;
 import obr.text.num;
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail bad) {
-    long code = bad.code;
-    if (code == 0L) {
-      return;
-    }
-  }
+  obr::stderr::write(text);
 }
 
-deRfun finish(long home, long code): int {
-  if (obr::print::flush(home) != 0L && code == 0L) {
+deRfun finish(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) {
     err("unexpand: write error\n");
     code = 1L;
   }
-  obr::exit::once(code);
-  return 0;
+  return (int)code;
 }
 
-deRfun help(long home): int {
-  obr::print::text(home, "usage: unexpand [-a] [--first-only] [-t tablist] [--all] [--tabs tablist] [file...]\n");
-  return finish(home, 0L);
+deRfun help(): int {
+  obr::stdout::text("usage: unexpand [-a] [--first-only] [-t tablist] [--all] [--tabs tablist] [file...]\n");
+  return finish(0L);
 }
 
 deRfun u8(long addr): long {
@@ -72,11 +63,11 @@ deRfun tabMax(): long {
 }
 
 deRfun tabSlot(long buf, long slot): long {
-  return buf + (slot + 1L) * 64L;
+  return buf + (slot + 1L) * 8L;
 }
 
-deRfun tabBits(): long {
-  return (tabMax() + 2L) * 64L;
+deRfun tabBytes(): long {
+  return (tabMax() + 2L) * 8L;
 }
 
 deRfun lineMax(): long {
@@ -179,11 +170,11 @@ deRfun nextStop(Tabs* tabs, long buf, long column): long {
   return column + 1L;
 }
 
-deRfun emitAt(long home, long addr, long count): long {
+deRfun emitAt(long addr, long count): long {
   if (count < 1L) {
     return 0L;
   }
-  if (obr::print::out(home, addr, count) != 0L) {
+  if (obr::stdout::out(addr, count) != 0L) {
     err("unexpand: write error\n");
     return 2L;
   }
@@ -201,7 +192,7 @@ deRfun isBlank(long bit): long {
 deRfun tabifyRun(long line, long len, long pos, long col, Tabs* tabs, long buf, long out, long* outLen): long {
   long start = pos;
   long cursor = pos;
-  while (cursor < len && isBlank(u8(line + cursor * 8L)) == 1L) {
+  while (cursor < len && isBlank(u8(line + cursor)) == 1L) {
     cursor = cursor + 1L;
   }
   long runLen = cursor - start;
@@ -213,9 +204,9 @@ deRfun tabifyRun(long line, long len, long pos, long col, Tabs* tabs, long buf, 
   long index = start;
   long column = col;
   while (index < cursor) {
-    long bit = u8(line + index * 8L);
+    long bit = u8(line + index);
     if (bit == 9L) {
-      put8(out + filled * 8L, 9L);
+      put8(out + filled, 9L);
       filled = filled + 1L;
       column = nextStop(tabs, buf, column);
       index = index + 1L;
@@ -224,17 +215,17 @@ deRfun tabifyRun(long line, long len, long pos, long col, Tabs* tabs, long buf, 
       long need = target - column;
       long avail = 0L;
       long scan = index;
-      while (scan < cursor && u8(line + scan * 8L) == 32L) {
+      while (scan < cursor && u8(line + scan) == 32L) {
         avail = avail + 1L;
         scan = scan + 1L;
       }
       if (avail >= need && need > 0L) {
-        put8(out + filled * 8L, 9L);
+        put8(out + filled, 9L);
         filled = filled + 1L;
         column = target;
         index = index + need;
       } else {
-        put8(out + filled * 8L, 32L);
+        put8(out + filled, 32L);
         filled = filled + 1L;
         column = column + 1L;
         index = index + 1L;
@@ -246,7 +237,7 @@ deRfun tabifyRun(long line, long len, long pos, long col, Tabs* tabs, long buf, 
 }
 
 deRfun transformLine(Tabs* tabs, long buf, long line, long len, long all, long* newLen): long {
-  long out = buf + tabBits();
+  long out = buf + tabBytes();
   long pos = 0L;
   long col = 1L;
   long filled = 0L;
@@ -256,8 +247,8 @@ deRfun transformLine(Tabs* tabs, long buf, long line, long len, long all, long* 
     filled = chunk;
     col = 1L;
     long k = 0L;
-    while (k < pos) {
-      long bit = u8(out + k * 8L);
+    while (k < filled) {
+      long bit = u8(out + k);
       if (bit == 9L) {
         col = nextStop(tabs, buf, col);
       } else {
@@ -267,21 +258,21 @@ deRfun transformLine(Tabs* tabs, long buf, long line, long len, long all, long* 
     }
   }
   while (pos < len) {
-    if (all == 1L && isBlank(u8(line + pos * 8L)) == 1L) {
+    if (all == 1L && isBlank(u8(line + pos)) == 1L) {
       long runStart = pos;
       long runEnd = pos;
-      while (runEnd < len && isBlank(u8(line + runEnd * 8L)) == 1L) {
+      while (runEnd < len && isBlank(u8(line + runEnd)) == 1L) {
         runEnd = runEnd + 1L;
       }
       if (runEnd - runStart >= 2L) {
         long chunk = 0L;
-        runEnd = tabifyRun(line, len, runStart, col, tabs, buf, out + filled * 8L, &chunk);
+        runEnd = tabifyRun(line, len, runStart, col, tabs, buf, out + filled, &chunk);
         filled = filled + chunk;
         pos = runEnd;
         col = 1L;
         long k = runStart;
         while (k < pos) {
-          long bit = u8(line + k * 8L);
+          long bit = u8(line + k);
           if (bit == 10L) {
             col = 1L;
           } else if (bit == 9L) {
@@ -294,8 +285,8 @@ deRfun transformLine(Tabs* tabs, long buf, long line, long len, long all, long* 
         continue;
       }
     }
-    put8(out + filled * 8L, u8(line + pos * 8L));
-    long bit = u8(line + pos * 8L);
+    put8(out + filled, u8(line + pos));
+    long bit = u8(line + pos);
     if (bit == 10L) {
       col = 1L;
     } else if (bit == 9L) {
@@ -307,120 +298,56 @@ deRfun transformLine(Tabs* tabs, long buf, long line, long len, long all, long* 
     pos = pos + 1L;
   }
   *newLen = filled;
-  obr::oct::copy(out, line, filled);
   return 0L;
 }
 
-deRfun pour(long home, Tabs* tabs, long buf, long work, long fd, long all): long {
+deRfun pour(Tabs* tabs, long buf, long work, long fd, long all): long {
   long readOff = 0L;
   long carryLen = 0L;
-  long carryAt = work + lineMax() * 8L;
-  while (1L == 1L) {
-    if (obr::proc::read(home, fd, readOff, obr::proc::ioOctets()) != 0L) {
-      err("unexpand: read error\n");
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 0L) {
-      err("unexpand: read error\n");
-      return 1L;
-    }
-    if (n == 0L && carryLen == 0L) {
-      return 0L;
-    }
+  long carryAt = work + lineMax() + 1L;
+  while (true) {
+    long n = fd == 0L ? obr::stream::read(fd, carryAt + carryLen, obr::stream::chunkOctets())
+        : obr::stream::readInto(fd, readOff, carryAt + carryLen, obr::stream::chunkOctets());
+    if (n < 0L) { err("unexpand: read error\n"); return 1L; }
     long pool = carryLen + n;
-    if (n > 0L) {
-      obr::oct::copy(obr::proc::bytes(home), carryAt + carryLen * 8L, n);
-      readOff = readOff + n;
-    }
     long scan = 0L;
     while (scan < pool) {
-      long nl = scan;
-      while (nl < pool && u8(carryAt + nl * 8L) != 10L) {
-        nl = nl + 1L;
-      }
-      long lineLen = nl - scan;
-      if (lineLen > lineMax()) {
-        err("unexpand: line too long\n");
-        return 2L;
-      }
-      if (nl >= pool && n != 0L) {
-        obr::oct::copy(carryAt + scan * 8L, carryAt, pool - scan);
-        carryLen = pool - scan;
-        break;
-      }
-      long bodyLen = lineLen;
-      long hasNl = 0L;
-      if (nl < pool && u8(carryAt + nl * 8L) == 10L) {
-        hasNl = 1L;
-      }
-      obr::oct::copy(carryAt + scan * 8L, work, bodyLen);
-      if (hasNl == 1L) {
-        put8(work + bodyLen * 8L, 10L);
-        bodyLen = bodyLen + 1L;
-      }
+      long endAt = scan;
+      while (endAt < pool && u8(carryAt + endAt) != 10L) { endAt = endAt + 1L; }
+      if (endAt - scan > lineMax()) { err("unexpand: line too long\n"); return 2L; }
+      if (endAt == pool && n != 0L) { break; }
+      if (endAt < pool) { endAt = endAt + 1L; }
       long outLen = 0L;
-      if (transformLine(tabs, buf, work, bodyLen, all, &outLen) != 0L) {
-        return 2L;
-      }
-      if (emitAt(home, work, outLen) != 0L) {
-        return 2L;
-      }
-      scan = nl + 1L;
-      if (nl >= pool) {
-        carryLen = 0L;
-        if (n == 0L) {
-          return 0L;
-        }
-        break;
-      }
+      if (transformLine(tabs, buf, carryAt + scan, endAt - scan, all, &outLen) != 0L) { return 2L; }
+      if (emitAt(work, outLen) != 0L) { return 2L; }
+      scan = endAt;
     }
-    if (n == 0L) {
-      if (carryLen > 0L) {
-        if (carryLen > lineMax()) {
-          err("unexpand: line too long\n");
-          return 2L;
-        }
-        long outLen = 0L;
-        if (transformLine(tabs, buf, carryAt, carryLen, all, &outLen) != 0L) {
-          return 2L;
-        }
-        if (emitAt(home, carryAt, outLen) != 0L) {
-          return 2L;
-        }
-      }
-      return 0L;
-    }
-    if (scan >= pool) {
-      carryLen = 0L;
-    }
+    if (n == 0L) { return 0L; }
+    carryLen = pool - scan;
+    obr::oct::copy(carryAt + scan, carryAt, carryLen);
+    readOff = readOff + n;
   }
-  return 0L;
+  return 1L;
 }
 
-deRfun workBits(): long {
-  return (lineMax() * 2L + obr::proc::ioOctets()) * 8L;
+deRfun workBytes(): long {
+  return lineMax() * 2L + 1L + obr::stream::chunkOctets();
 }
 
-deRfun pourFile(long home, Tabs* tabs, long buf, long work, long all, string path): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+deRfun pourFile(Tabs* tabs, long buf, long work, long all, string path): long {
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
     err("unexpand: " + path + ": No such file or directory\n");
     return 1L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    err("unexpand: " + path + ": No such file or directory\n");
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long status = pour(home, tabs, buf, work, fd, all);
+  long status = pour(tabs, buf, work, fd, all);
   if (fd != 0L) {
-    obr::proc::close(home, fd);
+    obr::stream::close(fd);
   }
   return status;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -435,7 +362,7 @@ deRfun main(array[string] args): int {
       ended = 1;
     } else if (n >= 2 && (long)item[0] == 45L) {
       if (item == "-h" || item == "--help") {
-        return help(home);
+        return help();
       } else if (item == "-a" || item == "--all") {
         all = 1L;
         index = index + 1;
@@ -446,14 +373,14 @@ deRfun main(array[string] args): int {
         index = index + 1;
         if (index >= count) {
           err("unexpand: invalid tab stop\n");
-          return finish(home, 1L);
+          return finish(1L);
         }
         tabText = args[index];
         hasTab = 1L;
         index = index + 1;
       } else {
         err("unexpand: invalid option\n");
-        return finish(home, 1L);
+        return finish(1L);
       }
     } else {
       ended = 1;
@@ -466,20 +393,21 @@ deRfun main(array[string] args): int {
     long code = bad.code;
     if (code == (long)obr::args::Status::Missing || code != 0L) {
       err("unexpand: invalid option\n");
-      return finish(home, 1L);
+      return finish(1L);
     }
   }
-  long buf = obr::proc::alloc(home, tabBits() + workBits());
+  long buf = obr::mem::alloc(tabBytes() + workBytes());
   if (buf == 0L) {
     err("unexpand: out of memory\n");
-    return finish(home, 1L);
+    return finish(1L);
   }
-  long work = buf + tabBits();
+  defer obr::mem::free(buf, tabBytes() + workBytes());
+  long work = buf + tabBytes();
   Tabs tabs;
   tabs.outAt = 0L;
   if (hasTab == 1L) {
     if (parseTablist(tabText, &tabs, buf) != 0L) {
-      return finish(home, 1L);
+      return finish(1L);
     }
   } else {
     initDefaultTabs(&tabs, buf);
@@ -487,9 +415,9 @@ deRfun main(array[string] args): int {
   long failed = 0L;
   int fileCount = length(files);
   if (fileCount == 0) {
-    long status = pour(home, &tabs, buf, work, 0L, all);
+    long status = pour(&tabs, buf, work, 0L, all);
     if (status == 2L) {
-      return finish(home, 1L);
+      return finish(1L);
     }
     if (status != 0L) {
       failed = 1L;
@@ -500,12 +428,12 @@ deRfun main(array[string] args): int {
     string path = files[fileIndex];
     long status = 0L;
     if (path == "-") {
-      status = pour(home, &tabs, buf, work, 0L, all);
+      status = pour(&tabs, buf, work, 0L, all);
     } else {
-      status = pourFile(home, &tabs, buf, work, all, path);
+      status = pourFile(&tabs, buf, work, all, path);
     }
     if (status == 2L) {
-      return finish(home, 1L);
+      return finish(1L);
     }
     if (status != 0L) {
       failed = 1L;
@@ -513,7 +441,7 @@ deRfun main(array[string] args): int {
     fileIndex = fileIndex + 1;
   }
   if (failed != 0L) {
-    return finish(home, 1L);
+    return finish(1L);
   }
-  return finish(home, 0L);
+  return finish(0L);
 }

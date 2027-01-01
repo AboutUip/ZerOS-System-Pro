@@ -1,0 +1,21 @@
+struct ImeRecord {
+    string alias; string source; string table; string directory; string generation;
+}
+struct ImeCatalog {
+    string directory; string active; string scheme;
+    long pageSize; long rows; long payloadMiB;
+    string toggleKey; string dictKey; string schemeKey;
+    array[ImeRecord] items;
+    long count;
+    long published; long scratch;
+    long previousExists; long previousObject; long previousModified;
+}
+deRfun imeCatalogRead(ImeCatalog* cat, string directory, long scratch): long;
+deRfun imeCatalogFind(ImeCatalog* cat, string alias): long;
+deRfun imeCatalogLock(string directory): long;
+deRfun imeCatalogUnlock(string directory): long;
+deRfun imeCatalogSave(ImeCatalog* cat): long;
+deRfun imeIndexDir(ImeRecord record): string;
+deRfun imeIndexFile(ImeRecord record): string;
+deRfun imeConfigGet(ImeCatalog* cat, string key): string;
+deRfun imeConfigSet(ImeCatalog* cat, string key, string value): long;

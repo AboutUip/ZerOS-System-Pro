@@ -1,73 +1,91 @@
-/* lsof。按游标分页取出所有还开着的描述符，逐页写到标准输出。
-   不再限制 PID、FD 槽、行数或路径长度；列是 PID FD NODE NAS PATH。
-   客根上打开、节点表里没有路径的，路径写 (nas)，匿名对象写 (anon)。
-   -h 和 --help 把用法写到标准输出，退出 0。 */
+/* 逐页显示内核授权公开的描述符。 */
 #VERSION 2
 #DYN
-import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.text.text;
+import obr.sys.stderr;
+import obr.abi.core;
+import obr.fs.opens;
+import obr.sys.stdout;
+import obr.sys.status;
+import memory;
 
-const long LsofPageBytes = 32768L;
-
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L) { code = 1L; }
+  obr::abi::exit(code);
   return 0;
 }
 
-deRfun fail(long home, long code): int {
-  long n = obr::text::encode(obr::proc::bytes(home), 64L, "lsof: cannot read\n");
-  if (n > 0L) {
-    obr::proc::write(home, 2L, 0L, n);
+deRfun appendNumber(long to, ulong value): long {
+  array[long, 3] digits;
+  long end = (long)&digits[0] + 24L;
+  long start = end;
+  while (true) {
+    start = start - 1L;
+    memory::storeOctet(48L + (long)(value % (ulong)10L), start);
+    value = value / (ulong)10L;
+    if (value == (ulong)0L) { break; }
   }
-  return stop(home, code);
+  memory::move(to, start, end - start);
+  long next = to + end - start;
+  memory::storeOctet(32L, next);
+  return next + 1L;
+}
+
+deRfun show(obr::opens::Entry* entry): long {
+  array[long, 14] prefix;
+  long base = (long)&prefix[0];
+  long end = appendNumber(base, (ulong)entry.pid);
+  end = appendNumber(end, (ulong)entry.fd);
+  end = appendNumber(end, (ulong)entry.device);
+  end = appendNumber(end, (ulong)entry.object);
+  end = appendNumber(end, (ulong)entry.kind);
+  long status = obr::stdout::out(base, end - base);
+  if (status != 0L) { return status; }
+  if (entry.pathBytes == 0L) { return obr::stdout::text("-\n"); }
+  long start = 0L;
+  for (long at = 0L; at < entry.pathBytes; at = at + 1L) {
+    long byte = (long)(memory::loadOctet(entry.path + at) & 255L);
+    if (byte >= 32L && byte != 127L && byte != 92L) { continue; }
+    status = obr::stdout::out(entry.path + start, at - start);
+    if (status != 0L) { return status; }
+    array[long, 1] escaped;
+    long dest = (long)&escaped[0];
+    string hex = "0123456789abcdef";
+    memory::storeOctet(92L, dest);
+    memory::storeOctet(120L, dest + 1L);
+    memory::storeOctet((long)hex[(int)(byte / 16L)], dest + 2L);
+    memory::storeOctet((long)hex[(int)(byte % 16L)], dest + 3L);
+    status = obr::stdout::out(dest, 4L);
+    if (status != 0L) { return status; }
+    start = at + 1L;
+  }
+  status = obr::stdout::out(entry.path + start, entry.pathBytes - start);
+  return status == 0L ? obr::stdout::byte(10L) : status;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   if (count > 1) {
     string item = args[1];
     if (item == "-h" || item == "--help") {
-      obr::print::text(home, "usage: lsof [-h|--help]\n");
-      return stop(home, 0L);
+      obr::stdout::text("usage: lsof [-h|--help]\n");
+      return stop(0L);
     }
-    long n = obr::text::encode(obr::proc::bytes(home), 64L, "lsof: invalid option\n");
-    if (n > 0L) {
-      obr::proc::write(home, 2L, 0L, n);
-    }
-    return stop(home, 1L);
+    obr::stderr::write("lsof: invalid option\n");
+    return stop(1L);
   }
-  long cursor = 0L;
-  while (1) {
-    if (obr::proc::lsofPage(home, cursor, LsofPageBytes) != 0L) {
-      return fail(home, 1L);
-    }
-    long bytes = obr::proc::slot(home, 128L);
-    long next = obr::proc::slot(home, 320L);
-    if (bytes < 0L || bytes > LsofPageBytes) {
-      return fail(home, 1L);
-    }
-    long sent = 0L;
-    while (sent < bytes) {
-      if (obr::proc::writeFrom(home, 1L, 0L, home + 131072L + sent * 8L, bytes - sent) != 0L) {
-        return stop(home, 1L);
-      }
-      long wrote = obr::proc::slot(home, 320L);
-      if (wrote <= 0L) {
-        return stop(home, 1L);
-      }
-      sent = sent + wrote;
-    }
-    if (next == 0L) {
-      break;
-    }
-    if (next == cursor) {
-      return fail(home, 1L);
-    }
-    cursor = next;
+  obr::opens::Scan scan;
+  long status = obr::opens::page(&scan);
+  if (status == 0L) { status = obr::stdout::text("PID FD DEVICE OBJECT KIND PATH\n"); }
+  while (status == 0L) {
+    obr::opens::Entry entry;
+    while (status == 0L && obr::opens::next(&scan, &entry)) { status = show(&entry); }
+    if (status != 0L || scan.end == 1L) { break; }
+    status = obr::opens::page(&scan);
   }
-  return stop(home, 0L);
+  obr::opens::close(&scan);
+  if (status != 0L) {
+    string reason = status == -116L ? "open-file enumeration became stale" : obr::status::reason(status);
+    obr::stderr::write("lsof: " + reason + "\n");
+  }
+  return stop(status == 0L ? 0L : 1L);
 }

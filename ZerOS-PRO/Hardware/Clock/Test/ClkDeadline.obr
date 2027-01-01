@@ -7,20 +7,20 @@ import clk;
 import clkdeadline;
 import memory;
 
-/* 位地址。和自检读回的字是同一处，不放在设备窗口里。相邻隔 64 位。 */
+/* 字节地址。和自检读回的字是同一处，不放在设备窗口里。相邻隔 64 位。 */
 enum ClkMark: long {
-  MonoFirst = 630096000L,
-  PastDeadline = 630096064L,
-  PastStatus = 630096128L,
-  DueDeadline = 630096192L,
-  ClearedStatus = 630096256L,
-  KeptDeadline = 630096320L,
-  MonoSample = 630096384L,
-  FutureDeadline = 630096448L,
-  FutureRead = 630096512L,
-  FutureStatus = 630096576L,
-  OffsetStatus = 630096640L,
-  MonoAfter = 630096704L
+  MonoFirst = 78762000L,
+  PastDeadline = 78762008L,
+  PastStatus = 78762016L,
+  DueDeadline = 78762024L,
+  ClearedStatus = 78762032L,
+  KeptDeadline = 78762040L,
+  MonoSample = 78762048L,
+  FutureDeadline = 78762056L,
+  FutureRead = 78762064L,
+  FutureStatus = 78762072L,
+  OffsetStatus = 78762080L,
+  MonoAfter = 78762088L
 }
 
 /* 六十秒的纳秒。比这一小段客程序里时钟自己往前走的量大，所以到期前状态不该到点。
@@ -59,8 +59,8 @@ deRfun halvesMatch(): int {
 
 /* 一次写下 32 位。偏移的两个半字各写一次，不按字节空等。 */
 deRfun putHalf(long byteOffset, long value): void {
-  long bit = (long)ClkMmio::BarBase + byteOffset * (long)ClkMmio::Octet;
-  volatile int* cell = (volatile int*)bit;
+  long address = (long)ClkMmio::BarBase + byteOffset;
+  volatile int* cell = (volatile int*)address;
   *cell = (int)value;
 }
 

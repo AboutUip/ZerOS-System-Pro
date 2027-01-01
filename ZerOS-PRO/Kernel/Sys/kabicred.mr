@@ -1,0 +1,1 @@
+deRfun kabiCred(long pid, long op, long buf, long input, long room, long* used): long;

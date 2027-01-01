@@ -1,7 +1,7 @@
 /* TLS 1.3 客户端。函数体在 tls.obr。
    只做一件事：在已经用 tcp::connect 建立的连接上完成握手，并收发应用数据。
    不解析域名，不调用 tcp::connect，不组 HTTP。handshakeEx 的证书检查交给客机 x509。
-   地址都是 ZMP2 位地址，相邻八位组隔 8 位。
+   地址都是 字节地址。
    密码套件只认 TLS_AES_128_GCM_SHA256，密钥交换只认 x25519。
    握手密钥由 Finished 核对；对不上就失败。启用验证时必须通过证书链、主机名和 CertificateVerify 检查。
 
@@ -18,27 +18,27 @@ const long FailAlert = -11L;
 const long FailVerify = -13L;
 
 /* 自检或握手写到这里的两个字：阶段，以及最近一次对照失败的字节下标。不影响返回值。 */
-const long StageAt = 2490368L;
+const long StageAt = 311296L;
 
-/* 下面的位偏移都相对调用者窗口。一个连接的状态 1024 个八位组，最多 4 条。
+/* 下面的字节偏移都相对调用者窗口。一个连接的状态 1024 个八位组，最多 4 条。
    应用记录按 TLS 1.3 的 2^14 字节上限切分；握手拼装和抄本从客堆按需增长，
    Rx 流在消费后前移，长连接不再累计收满固定小窗就失败。 */
-const long StateAt = 917504L;
+const long StateAt = 114688L;
 const long StateBytes = 1024L;
 /* 收上来的 TLS 记录流窗口，48 KiB；消费后压缩复用。 */
-const long RxAt = 950272L;
+const long RxAt = 118784L;
 const long RxBytes = 49152L;
 /* ClientHello 与暂存记录区，20 KiB；单条应用加密记录按需在堆上生成。 */
-const long TxAt = 1343488L;
+const long TxAt = 167936L;
 const long TxBytes = 20480L;
 /* HTTP 侧做明文/握手解密结果区，64 KiB。 */
-const long HttpAt = 1507328L;
+const long HttpAt = 188416L;
 const long HttpBytes = 65536L;
 /* ZCR1 临时帧，完成后清零；握手抄本由每连接动态堆块保存。 */
-const long TransAt = 2031616L;
+const long TransAt = 253952L;
 const long TransBytes = 49152L;
 /* HMAC、AEAD 和随机数的临时八位组。 */
-const long ScratchAt = 2424832L;
+const long ScratchAt = 303104L;
 const long ScratchBytes = 8192L;
 
 /* 用已知向量核对 SHA-256、HMAC、AES-128、GCM 和 X25519。0 是通过。

@@ -15,22 +15,23 @@
    打开/读失败写标准错误并继续，最终状态按 GNU 的 ok 累积。
    -f 按 GNU 轮询语义：迭代每个文件、stat 变化、名称跟随时周期重开检测替换、截断提示、
    描述符跟随、--retry 缺文件重试、--pid 进程死亡后多读一轮再退出；标题按“上次写出
-   的文件下标”切换。本文件保留内核 watchSeq/watchPoll 作为轮询等待中的提前唤醒提示，
-   不改变无事件时的轮询结果。
+   的文件下标”切换。
    本文件公开的选项字面量："-c" "--bytes" "-n" "--lines" "-q" "--quiet" "--silent"
    "-v" "--verbose" "-z" "--zero-terminated" "-f" "--follow" "-F" "--retry"
    "--pid" "--max-unchanged-stats" "-s" "--sleep-interval" "--help" "--version"。 */
 
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.sys.status;
+import obr.mem.heap;
+import obr.fs.stream;
 import obr.abi.core;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.proc.process;
 import obr.proc.rest;
 import obr.proc.yield;
-import obr.sys.print;
-import obr.text.text;
+import obr.sys.stdout;
+import obr.text.num;
 import memory;
 
 const long TailChunkOctets = 262144L;
@@ -50,10 +51,9 @@ struct TailFile {
   long errnum;
   long unchanged;
   long isStdin;
-  long watchSeq;
 }
 
-/* 只用来窥探 double 的位型，避免依赖 legacy 后端没有的浮点关系运算。 */
+/* 重解释 double 的 binary64 位模式，供解析休眠间隔时检查。 */
 union TailDblBits {
   double value;
   long bits;
@@ -68,61 +68,31 @@ deRfun yieldOnce(): void {
   }
 }
 
-deRfun err(long home, string text): void {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long n = obr::text::encode(obr::proc::bytes(home), 8192L, part);
-    if (n > 0L) {
-      obr::proc::write(home, 2L, 0L, n);
-    }
-    at = at + room;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun sayText(long home, string text): long {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long n = obr::text::encode(obr::proc::bytes(home), 8192L, part);
-    if (n < 0L) { return 1L; }
-    if (n > 0L) {
-      if (obr::print::out(home, obr::proc::bytes(home), n) != 0L) {
-        return 1L;
-      }
-    }
-    at = at + room;
-  }
-  return 0L;
+deRfun sayText(string text): long {
+  return obr::stdout::text(text);
 }
 
-deRfun say(long home, string text): long {
-  if (sayText(home, text) != 0L) {
-    err(home, "tail: error writing 'standard output': Input/output error\n");
+deRfun say(string text): long {
+  if (sayText(text) != 0L) {
+    err("tail: error writing 'standard output': Input/output error\n");
     return 2L;
   }
   return 0L;
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun optionError(long home, string text): int {
-  err(home, "tail: " + text + "\nTry 'tail --help' for more information.\n");
-  return stop(home, 1L);
+deRfun optionError(string text): int {
+  err("tail: " + text + "\nTry 'tail --help' for more information.\n");
+  return stop(1L);
 }
 
 deRfun helpText(): string {
@@ -155,17 +125,6 @@ deRfun reason(long status): string {
   return "Input/output error";
 }
 
-deRfun plantPath(long home, string path): long {
-  long span = obr::text::span(path);
-  if (span < 0L || span > 8192L) {
-    return -36L;
-  }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return -36L;
-  }
-  return 0L;
-}
-
 deRfun lowOctet(long addr): long {
   long value = memory::loadOctet(addr);
   if (value < 0L) {
@@ -175,7 +134,7 @@ deRfun lowOctet(long addr): long {
 }
 
 /* 堆块按需倍增，容量和旧内容按八位组计；保留旧内容并释放旧块。 */
-deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+deRfun growBytes(long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
   *outCap = oldCap;
   if (need < 0L) {
     return 0L;
@@ -184,8 +143,8 @@ deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long
     return ptr;
   }
   long next = oldCap;
-  if (next < obr::proc::ioOctets()) {
-    next = obr::proc::ioOctets();
+  if (next < obr::stream::MaxBytes) {
+    next = obr::stream::MaxBytes;
   }
   while (next < need) {
     if (next > 1152921504606846975L / 2L) {
@@ -200,23 +159,23 @@ deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long
   if (next > 1152921504606846975L) {
     return 0L;
   }
-  long block = obr::proc::alloc(home, next * 8L);
-  if (block == 0L || block < home) {
+  long block = obr::mem::alloc(next);
+  if (block == 0L) {
     return 0L;
   }
-  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+  if (oldUsed > 0L && ptr != 0L) {
     memory::move(block, ptr, oldUsed);
   }
-  if (ptr != 0L && ptr >= home && oldCap > 0L) {
-    obr::proc::free(home, ptr, oldCap * 8L);
+  if (ptr != 0L && oldCap > 0L) {
+    obr::mem::free(ptr, oldCap);
   }
   *outCap = next;
   return block;
 }
 
-deRfun freeOptional(long home, long block, long bytes): void {
-  if (block != 0L && block >= home && bytes > 0L) {
-    obr::proc::free(home, block, bytes * 8L);
+deRfun freeOptional(long block, long bytes): void {
+  if (block != 0L && bytes > 0L) {
+    obr::mem::free(block, bytes);
   }
 }
 
@@ -240,43 +199,27 @@ deRfun findMarkAfter(long buf, long count, long target, long mark): long {
   return packed % 4294967296L;
 }
 
-/* 通过服务 78 直读调用方堆块。返回 0 或负 errno；阻塞等待由内核负责。 */
-deRfun readSome(long home, long fd, long offset, long buf, long want, long* got): long {
-  *got = 0L;
-  /* 普通文件显式定位，倒读扫描后可回到更早偏移；管道/PTY 的 -29 忽略。 */
-  long moved = obr::proc::seek(home, fd, offset, 0L);
-  if (moved < 0L && moved != -29L) {
-    return moved;
-  }
-  long status = obr::proc::readInto(home, fd, offset, buf, want);
-  if (status != 0L) {
-    return status;
-  }
-  long n = obr::proc::slot(home, 320L);
-  if (n < 0L) {
-    return -5L;
-  }
-  if (n > want) {
-    n = want;
-  }
-  *got = n;
-  return 0L;
+/* 普通文件可以按偏移读取，管道和终端只使用游标。 */
+deRfun readSome(long fd, long offset, long buf, long want, long* got): long {
+  long n = offset < 0L ? obr::stream::read(fd, buf, want) : obr::stream::readInto(fd, offset, buf, want);
+  *got = n < 0L ? 0L : n;
+  return n < 0L ? n : 0L;
 }
 
 /* 写出正文；0 成功，2 写失败（已报错）。 */
-deRfun emitBuf(long home, long buf, long count): long {
+deRfun emitBuf(long buf, long count): long {
   if (count < 1L) {
     return 0L;
   }
-  if (obr::print::out(home, buf, count) != 0L) {
-    err(home, "tail: error writing 'standard output': Input/output error\n");
+  if (obr::stdout::out(buf, count) != 0L) {
+    err("tail: error writing 'standard output': Input/output error\n");
     return 2L;
   }
   return 0L;
 }
 
 /* 正向流式写出 [start, end)。返回 0 成功，2 写失败，负数为读 errno。 */
-deRfun copyRange(long home, long fd, long buf, long start, long end): long {
+deRfun copyRange(long fd, long buf, long start, long end): long {
   long pos = start;
   while (pos < end) {
     long ask = end - pos;
@@ -284,27 +227,24 @@ deRfun copyRange(long home, long fd, long buf, long start, long end): long {
       ask = TailChunkOctets;
     }
     long got = 0L;
-    long readStatus = readSome(home, fd, pos, buf, ask, &got);
+    long readStatus = readSome(fd, pos, buf, ask, &got);
     if (readStatus != 0L) {
       return readStatus;
     }
     if (got == 0L) {
       return 0L;
     }
-    long writeStatus = emitBuf(home, buf, got);
+    long writeStatus = emitBuf(buf, got);
     if (writeStatus != 0L) {
       return writeStatus;
     }
     pos = pos + got;
-    if (got < ask) {
-      return 0L;
-    }
   }
   return 0L;
 }
 
 /* 可定位普通文件从末尾数行：倒读 256 KiB 块找起始偏移，不在内存保留整份文件。 */
-deRfun findTailStart(long home, long fd, long buf, long size, long count, long mark, long* start): long {
+deRfun findTailStart(long fd, long buf, long size, long count, long mark, long* start): long {
   *start = 0L;
   if (size <= 0L || count < 1L || count >= size) {
     return 0L;
@@ -320,12 +260,11 @@ deRfun findTailStart(long home, long fd, long buf, long size, long count, long m
     }
     long base = pos - ask;
     long got = 0L;
-    long status = readSome(home, fd, base, buf, ask, &got);
-    if (status != 0L) {
-      return status;
-    }
-    if (got != ask) {
-      return -5L;
+    while (got < ask) {
+      long piece = obr::stream::readInto(fd, base + got, buf + got, ask - got);
+      if (piece < 0L) { return piece; }
+      if (piece == 0L) { return (long)obr::status::Status::Io; }
+      got = got + piece;
     }
     if (first == 1L) {
       first = 0L;
@@ -349,7 +288,7 @@ deRfun findTailStart(long home, long fd, long buf, long size, long count, long m
 }
 
 /* 管道/不可定位流从末尾数：按需倍增尾环保留最后 magnitude 字节或最后 magnitude 行。 */
-deRfun emitTailStream(long home, long fd, long buf, long byLine, long magnitude, long mark, long* cursor): long {
+deRfun emitTailStream(long fd, long buf, long byLine, long magnitude, long mark, long* cursor): long {
   long ring = 0L;
   long ringCap = 0L;
   long ringUsed = 0L;
@@ -358,18 +297,18 @@ deRfun emitTailStream(long home, long fd, long buf, long byLine, long magnitude,
   long failed = 0L;
   while (failed == 0L) {
     long got = 0L;
-    long readStatus = readSome(home, fd, pos, buf, TailChunkOctets, &got);
+    long readStatus = readSome(fd, -1L, buf, TailChunkOctets, &got);
     if (readStatus != 0L) {
-      freeOptional(home, ring, ringCap);
+      freeOptional(ring, ringCap);
       return readStatus;
     } else if (got == 0L) {
       break;
     } else {
       long nextCap = ringCap;
-      long grown = growBytes(home, ring, ringCap, ringUsed, ringUsed + got, &nextCap);
+      long grown = growBytes(ring, ringCap, ringUsed, ringUsed + got, &nextCap);
       if (grown == 0L) {
-        freeOptional(home, ring, ringCap);
-        err(home, "tail: memory exhausted\n");
+        freeOptional(ring, ringCap);
+        err("tail: memory exhausted\n");
         return -9999L;
       }
       ring = grown;
@@ -406,19 +345,19 @@ deRfun emitTailStream(long home, long fd, long buf, long byLine, long magnitude,
     }
   }
   *cursor = pos;
-  long status = emitBuf(home, ring, ringUsed);
-  freeOptional(home, ring, ringCap);
+  long status = emitBuf(ring, ringUsed);
+  freeOptional(ring, ringCap);
   return status;
 }
 
 /* 从开头第 magnitude 行/字节起流式写出剩余正文；文件和不可定位流都适用。 */
-deRfun streamFromStart(long home, long fd, long buf, long byLine, long magnitude, long mark, long* cursor): long {
+deRfun streamFromStart(long fd, long buf, long byLine, long magnitude, long mark, long* cursor): long {
   long skip = magnitude;
   long emitting = 0L;
   long pos = *cursor;
   while (1L) {
     long got = 0L;
-    long readStatus = readSome(home, fd, pos, buf, TailChunkOctets, &got);
+    long readStatus = readSome(fd, -1L, buf, TailChunkOctets, &got);
     if (readStatus != 0L) {
       return readStatus;
     }
@@ -428,13 +367,13 @@ deRfun streamFromStart(long home, long fd, long buf, long byLine, long magnitude
     pos = pos + got;
     *cursor = pos;
     if (emitting == 1L) {
-      long writeStatus = emitBuf(home, buf, got);
+      long writeStatus = emitBuf(buf, got);
       if (writeStatus != 0L) { return writeStatus; }
     } else if (byLine == 0L) {
       if (skip >= got) {
         skip = skip - got;
       } else {
-        long writeStatus = emitBuf(home, buf + skip, got - skip);
+        long writeStatus = emitBuf(buf + skip, got - skip);
         if (writeStatus != 0L) { return writeStatus; }
         skip = 0L;
         emitting = 1L;
@@ -447,14 +386,14 @@ deRfun streamFromStart(long home, long fd, long buf, long byLine, long magnitude
         } else {
           long prefix = findMarkAfter(buf, got, skip, mark);
           if (prefix < got) {
-            long writeStatus = emitBuf(home, buf + prefix, got - prefix);
+            long writeStatus = emitBuf(buf + prefix, got - prefix);
             if (writeStatus != 0L) { return writeStatus; }
           }
           skip = 0L;
           emitting = 1L;
         }
       } else {
-        long writeStatus = emitBuf(home, buf, got);
+        long writeStatus = emitBuf(buf, got);
         if (writeStatus != 0L) { return writeStatus; }
         emitting = 1L;
       }
@@ -496,13 +435,13 @@ deRfun quoteIfNeeded(string text): string {
   return "'" + text + "'";
 }
 
-/* 兼容旧调用名：标题统一由静态首文件标志决定空行。 */
-deRfun writeHeader(long home, string label): long {
+/* 只在第二个及后续标题前插入空行。 */
+deRfun writeHeader(string label): long {
   static long first = 1L;
   if (first == 0L) {
-    if (say(home, "\n") != 0L) { return 2L; }
+    if (say("\n") != 0L) { return 2L; }
   }
-  if (say(home, "==> " + label + " <==\n") != 0L) { return 2L; }
+  if (say("==> " + label + " <==\n") != 0L) { return 2L; }
   first = 0L;
   return 0L;
 }
@@ -676,11 +615,6 @@ deRfun parseUnsigned(string text, string suffixSet, long* outMagnitude): long {
   }
   *outMagnitude = magnitude;
   return 1L;
-}
-
-/* 旧式选项的纯数字解析，只用于已经验证过边界的数字串。 */
-deRfun parseOldNumber(string text, long* outMagnitude): long {
-  return parseUnsigned(text, "", outMagnitude);
 }
 
 deRfun matchWord(string text, long at, string word): long {
@@ -920,13 +854,13 @@ deRfun longMatch(string name): long {
   return 0L;
 }
 
-deRfun followArgError(long home, string arg, long ambiguous): int {
+deRfun followArgError(string arg, long ambiguous): int {
   if (ambiguous == 1L) {
-    err(home, "tail: ambiguous argument '" + arg + "' for '--follow'\nValid arguments are:\n  - 'descriptor'\n  - 'name'\nTry 'tail --help' for more information.\n");
+    err("tail: ambiguous argument '" + arg + "' for '--follow'\nValid arguments are:\n  - 'descriptor'\n  - 'name'\nTry 'tail --help' for more information.\n");
   } else {
-    err(home, "tail: invalid argument '" + arg + "' for '--follow'\nValid arguments are:\n  - 'descriptor'\n  - 'name'\nTry 'tail --help' for more information.\n");
+    err("tail: invalid argument '" + arg + "' for '--follow'\nValid arguments are:\n  - 'descriptor'\n  - 'name'\nTry 'tail --help' for more information.\n");
   }
-  return stop(home, 1L);
+  return stop(1L);
 }
 
 /* 1 descriptor，2 name，0 无效；*ambiguous 标记空前缀这种同时匹配两者的输入。 */
@@ -958,28 +892,20 @@ deRfun isTailableMode(long mode): long {
   return 0L;
 }
 
-/* fstat 服务 23 的 128 字段布局；mtime 秒/纳秒在 640/704 字节偏移。
-   旧路径 stat 入口 obr::proc::stat(home) 把 dev/ino 放在
-   obr::proc::slot(home, 704L) 与 obr::proc::slot(home, 768L)；
-   本实现改用 fstat 的同名语义字段，避免被替换后按路径跟踪错文件。 */
-deRfun fstatFd(long home, long fd, long* outSize, long* outMode, long* outMtime, long* outDev, long* outIno): long {
-  long dev = 0L; long ino = 0L; long mode = 0L; long nlink = 0L; long uid = 0L; long gid = 0L;
-  long rdev = 0L; long size = 0L; long blockSize = 0L; long blocks = 0L;
-  long status = obr::abi::fstat(fd, &dev, &ino, &mode, &nlink, &uid, &gid, &rdev, &size, &blockSize, &blocks);
+deRfun fstatFd(long fd, long* outSize, long* outMode, long* outMtime, long* outDev, long* outIno): long {
+  obr::abi::Meta meta;
+  long status = obr::abi::statHandle(fd, &meta);
   if (status != 0L) { return status; }
-  long bits = obr::proc::bytes(home);
-  long sec = memory::load64(bits + 640L);
-  long nsec = memory::load64(bits + 704L);
-  *outSize = size;
-  *outMode = mode;
-  *outMtime = sec * 1000L + nsec / 1000000L;
-  *outDev = dev;
-  *outIno = ino;
+  *outSize = meta.size;
+  *outMode = meta.kind == 1L ? 32768L : meta.kind == 2L ? 16384L : 4096L;
+  *outMtime = meta.modified;
+  *outDev = 0L;
+  *outIno = meta.object;
   return 0L;
 }
 
 /* 初始尾部输出；0 成功，2 写失败，负数为读 errno，-9999 为内存耗尽（已报错）。 */
-deRfun outputInitial(long home, long buf, long fd, long byLine, long fromEnd, long magnitude, long mark, long seekable, long size, long* outPos): long {
+deRfun outputInitial(long buf, long fd, long byLine, long fromEnd, long magnitude, long mark, long seekable, long size, long* outPos): long {
   *outPos = 0L;
   if (fromEnd == 1L && magnitude == 0L) {
     if (seekable == 1L) {
@@ -987,13 +913,13 @@ deRfun outputInitial(long home, long buf, long fd, long byLine, long fromEnd, lo
       return 0L;
     }
     long cursor0 = 0L;
-    long status0 = emitTailStream(home, fd, buf, byLine, 0L, mark, &cursor0);
+    long status0 = emitTailStream(fd, buf, byLine, 0L, mark, &cursor0);
     *outPos = cursor0;
     return status0;
   }
   if (fromEnd == 0L) {
     long cursor = 0L;
-    long status = streamFromStart(home, fd, buf, byLine, magnitude, mark, &cursor);
+    long status = streamFromStart(fd, buf, byLine, magnitude, mark, &cursor);
     *outPos = cursor;
     return status;
   }
@@ -1003,20 +929,20 @@ deRfun outputInitial(long home, long buf, long fd, long byLine, long fromEnd, lo
       if (magnitude < size) {
         start = size - magnitude;
       }
-      long status = copyRange(home, fd, buf, start, size);
+      long status = copyRange(fd, buf, start, size);
       *outPos = size;
       return status;
     }
     long start = 0L;
-    long status = findTailStart(home, fd, buf, size, magnitude, mark, &start);
+    long status = findTailStart(fd, buf, size, magnitude, mark, &start);
     if (status == 0L) {
-      status = copyRange(home, fd, buf, start, size);
+      status = copyRange(fd, buf, start, size);
     }
     *outPos = size;
     return status;
   }
   long cursor = 0L;
-  long status = emitTailStream(home, fd, buf, byLine, magnitude, mark, &cursor);
+  long status = emitTailStream(fd, buf, byLine, magnitude, mark, &cursor);
   *outPos = cursor;
   return status;
 }
@@ -1024,28 +950,51 @@ deRfun outputInitial(long home, long buf, long fd, long byLine, long fromEnd, lo
 /* ---------- 进程与跟随 ---------- */
 
 deRfun pidAlive(long target): long {
-  try {
-    if (obr::process::isAlive(target)) { return 1L; }
-  } catch (fail ignored) {
-    return 0L;
-  }
-  return 0L;
-}
-
-deRfun anyPidAlive(list[long] pids): long {
-  int count = length(pids);
-  int i = 0;
-  while (i < count) {
-    if (pidAlive(pids[i]) == 1L) {
-      return 1L;
+  array[long, 512] page;
+  long cursor = 0L;
+  long address = (long)&page[0];
+  array[long, 2] input;
+  input[0] = (long)&cursor;
+  input[1] = 8L;
+  array[long, 2] output;
+  output[0] = address;
+  output[1] = 4096L;
+  long retries = 0L;
+  while (true) {
+    long used = 0L;
+    long detail = 0L;
+    long status = obr::abi::request(52L, (long)&input[0], 1L, (long)&output[0], 1L, 0L, &used, &detail);
+    if (status == 9L && retries < 3L) {
+      cursor = 0L;
+      retries = retries + 1L;
+      continue;
     }
-    i = i + 1;
+    if (status != 0L) { return obr::abi::requestStatus(status); }
+    if (used < 16L || used > 4096L) { return (long)obr::status::Status::Io; }
+    long next = page[0];
+    long end = page[1];
+    if (end < 0L || end > 1L || (end == 0L && (next <= 0L || next == cursor))) {
+      return (long)obr::status::Status::Io;
+    }
+    long at = 16L;
+    while (at < used) {
+      if (used - at < 56L) { return (long)obr::status::Status::Io; }
+      long record = address + at;
+      long bytes = memory::load64(record + 48L);
+      if (bytes < 0L || bytes > used - at - 56L) { return (long)obr::status::Status::Io; }
+      if (memory::load64(record) == target) {
+        /* The exited entry can remain visible until reaping, but has no threads. */
+        return memory::load64(record + 40L) > 0L ? 1L : 0L;
+      }
+      at = at + 56L + bytes;
+    }
+    if (end == 1L) { return 0L; }
+    cursor = next;
   }
-  return 0L;
 }
 
 /* 等待一个轮询周期；watch 只用于提前唤醒，不改变无事件时的轮询结果。 */
-deRfun sleepInterval(long home, list[TailFile] states, list[long] fsSeq, int stateCount, long sleepSec, long sleepNanos): void {
+deRfun sleepInterval(long sleepSec, long sleepNanos): void {
   long waitMillis = 0L;
   if (sleepSec > 1000000000L) {
     waitMillis = 1000000000L;
@@ -1055,41 +1004,15 @@ deRfun sleepInterval(long home, list[TailFile] states, list[long] fsSeq, int sta
     waitMillis = sleepSec * 1000L + (sleepNanos + 999999L) / 1000000L;
   }
   if (waitMillis < 0L) { waitMillis = 0L; }
-  obr::proc::clock(home);
-  long deadline = obr::proc::slot(home, 128L) + waitMillis;
-  while (1L) {
-    long fired = 0L;
-    int w = 0;
-    while (w < stateCount) {
-      TailFile f = states[w];
-      string wp = f.name;
-      if (f.fd >= 0L && f.isStdin == 0L && f.ignored == 0L) {
-        if (fsSeq[w] == 0L) {
-          fsSeq[w] = obr::proc::watchSeq(home);
-        } else {
-          if (obr::proc::watchPoll(home, fsSeq[w], wp) != 0L) {
-            fired = 1L;
-            w = stateCount;
-            continue;
-          }
-        }
-      }
-      w = w + 1;
-    }
-    if (fired == 1L) { break; }
-    obr::proc::clock(home);
-    long now = obr::proc::slot(home, 128L);
-    if (waitMillis <= 0L || now >= deadline) { break; }
-    try {
-      obr::rest::span(0L, 2000000L);
-    } catch (fail ignored) {
-      yieldOnce();
-    }
+  try {
+    obr::rest::span(waitMillis / 1000L, (waitMillis % 1000L) * 1000000L);
+  } catch (fail ignored) {
+    yieldOnce();
   }
 }
 
 /* 重新按名字打开并处理缺失、重现、替换、类型变化；与 GNU recheck 对齐。 */
-deRfun recheckFile(long home, list[TailFile] states, long index, long followByName, long retry): void {
+deRfun recheckFile(list[TailFile] states, long index, long followByName, long retry): void {
   TailFile f = states[index];
   string label = prettyName(f.name);
   long wasTailable = f.tailable;
@@ -1105,17 +1028,9 @@ deRfun recheckFile(long home, list[TailFile] states, long index, long followByNa
   if (f.isStdin == 1L) {
     fd = 0L;
   } else {
-    long planted = plantPath(home, f.name);
-    if (planted != 0L) {
-      openErr = planted;
-    } else {
-      long opened = obr::proc::open(home, 0L);
-      if (opened != 0L) {
-        openErr = opened;
-      } else {
-        fd = obr::proc::slot(home, 192L);
-      }
-    }
+    long opened = obr::stream::open(f.name, obr::stream::OpenRead);
+    if (opened < 0L) { openErr = opened; }
+    else { fd = opened; }
   }
   f.tailable = ((retry == 1L && fd == -1L) ? 0L : 1L);
   long fst = 0L;
@@ -1124,10 +1039,10 @@ deRfun recheckFile(long home, list[TailFile] states, long index, long followByNa
     f.errnum = openErr;
     if (f.tailable == 0L) {
       if (wasTailable == 1L) {
-        err(home, "tail: " + quoteAlways(label) + " has become inaccessible: " + reason(openErr) + "\n");
+        err("tail: " + quoteAlways(label) + " has become inaccessible: " + reason(openErr) + "\n");
       }
     } else if (prevErrnum != openErr) {
-      err(home, "tail: " + quoteIfNeeded(label) + ": " + reason(openErr) + "\n");
+      err("tail: " + quoteIfNeeded(label) + ": " + reason(openErr) + "\n");
     }
   } else {
     if (f.isStdin == 1L) {
@@ -1137,17 +1052,17 @@ deRfun recheckFile(long home, list[TailFile] states, long index, long followByNa
       newDev = 2L;
       newIno = 1L;
     } else {
-      fst = fstatFd(home, fd, &newSize, &newMode, &newMtime, &newDev, &newIno);
+      fst = fstatFd(fd, &newSize, &newMode, &newMtime, &newDev, &newIno);
     }
     if (fst != 0L) {
       ok = 0L;
       f.errnum = fst;
       if (f.tailable == 0L) {
         if (wasTailable == 1L) {
-          err(home, "tail: " + quoteAlways(label) + " has become inaccessible: " + reason(fst) + "\n");
+          err("tail: " + quoteAlways(label) + " has become inaccessible: " + reason(fst) + "\n");
         }
       } else if (prevErrnum != fst) {
-        err(home, "tail: " + quoteIfNeeded(label) + ": " + reason(fst) + "\n");
+        err("tail: " + quoteIfNeeded(label) + ": " + reason(fst) + "\n");
       }
     } else if (isTailableMode(newMode) == 0L) {
       ok = 0L;
@@ -1157,9 +1072,9 @@ deRfun recheckFile(long home, list[TailFile] states, long index, long followByNa
       f.ignored = ign;
       if (wasTailable == 1L || prevErrnum != -1L) {
         if (ign == 1L) {
-          err(home, "tail: " + quoteIfNeeded(label) + ": cannot follow end of this type of file; giving up on this name\n");
+          err("tail: " + quoteIfNeeded(label) + ": cannot follow end of this type of file; giving up on this name\n");
         } else {
-          err(home, "tail: " + quoteIfNeeded(label) + ": cannot follow end of this type of file\n");
+          err("tail: " + quoteIfNeeded(label) + ": cannot follow end of this type of file\n");
         }
       }
     } else {
@@ -1169,27 +1084,27 @@ deRfun recheckFile(long home, list[TailFile] states, long index, long followByNa
   long newFile = 0L;
   if (ok == 0L) {
     if (fd != -1L && fd != 0L) {
-      obr::proc::close(home, fd);
+      obr::stream::close(fd);
     }
     if (f.fd != -1L && f.fd != 0L) {
-      obr::proc::close(home, f.fd);
+      obr::stream::close(f.fd);
     }
     f.fd = -1L;
   } else if (prevErrnum != 0L && prevErrnum != -2L) {
     newFile = 1L;
-    err(home, "tail: " + quoteAlways(label) + " has become accessible\n");
+    err("tail: " + quoteAlways(label) + " has become accessible\n");
   } else if (f.fd == -1L) {
     newFile = 1L;
-    err(home, "tail: " + quoteAlways(label) + " has appeared;  following new file\n");
+    err("tail: " + quoteAlways(label) + " has appeared;  following new file\n");
   } else if (f.ino != newIno || f.dev != newDev) {
     newFile = 1L;
-    err(home, "tail: " + quoteAlways(label) + " has been replaced;  following new file\n");
+    err("tail: " + quoteAlways(label) + " has been replaced;  following new file\n");
     if (f.fd != 0L && f.fd != -1L) {
-      obr::proc::close(home, f.fd);
+      obr::stream::close(f.fd);
     }
   } else {
     if (fd != 0L && fd != -1L) {
-      obr::proc::close(home, fd);
+      obr::stream::close(fd);
     }
   }
   if (newFile == 1L) {
@@ -1202,14 +1117,12 @@ deRfun recheckFile(long home, list[TailFile] states, long index, long followByNa
     f.mode = newMode;
     f.unchanged = 0L;
     f.ignored = 0L;
-    f.watchSeq = 0L;
-    obr::proc::seek(home, fd, 0L, 0L);
+
   }
   states[index] = f;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int argc = length(args);
   long byLine = 1L;
   long fromStart = 0L;
@@ -1233,7 +1146,7 @@ deRfun main(array[string] args): int {
     canObsolete = 1L;
   } else if (argc == 3) {
     string second = args[2];
-    if (!(length(second) >= 2 && second[0] == '-')) {
+    if (second == "--" || !(length(second) >= 2 && second[0] == '-')) {
       canObsolete = 1L;
     }
   } else if (argc >= 3 && argc <= 4) {
@@ -1263,10 +1176,12 @@ deRfun main(array[string] args): int {
       long defaultCount = 10L;
       long oldLines = 1L;
       long oldForever = 0L;
+      long oldBlocks = 0L;
       if (p < tl) {
         char suffix = token[(int)p];
         if (suffix == 'b') {
           defaultCount = 5120L;
+          oldBlocks = 1L;
           oldLines = 0L;
           p = p + 1L;
         } else if (suffix == 'c') {
@@ -1284,14 +1199,15 @@ deRfun main(array[string] args): int {
         long oldMagnitude = defaultCount;
         if (digitEnd > digitStart) {
           string digits = token.sub((int)digitStart, (int)(digitEnd - digitStart));
-          long parsed = parseOldNumber(digits, &oldMagnitude);
+          long parsed = oldBlocks == 1L ? parseUnsigned(digits + "b", "b", &oldMagnitude)
+              : parseUnsigned(digits, "", &oldMagnitude);
           if (parsed == 0L) {
-            err(home, "tail: invalid number: " + quoteAlways(token) + "\n");
-            return stop(home, 1L);
+            err("tail: invalid number: " + quoteAlways(token) + "\n");
+            return stop(1L);
           }
           if (parsed == 2L) {
-            err(home, "tail: invalid number: " + quoteAlways(token) + ": Value too large for defined data type\n");
-            return stop(home, 1L);
+            err("tail: invalid number: " + quoteAlways(token) + ": Value too large for defined data type\n");
+            return stop(1L);
           }
         }
         magnitude = oldMagnitude;
@@ -1328,45 +1244,45 @@ deRfun main(array[string] args): int {
         hasAttached = 1L;
       }
       long which = longMatch(name);
-      if (which < 0L) {
-        return optionError(home, "ambiguous option -- " + name);
+      if (which < 0L || length(name) == 0) {
+        return optionError("ambiguous option -- " + name);
       }
       if (which == 0L) {
-        return optionError(home, "unknown option -- " + item.sub(2, length(item) - 2));
+        return optionError("unknown option -- " + item.sub(2, length(item) - 2));
       }
       if (which == 12L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option doesn't take an argument -- " + name);
+          return optionError("option doesn't take an argument -- " + name);
         }
-        sayText(home, helpText());
-        return stop(home, 0L);
+        sayText(helpText());
+        return stop(0L);
       }
       if (which == 13L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option doesn't take an argument -- " + name);
+          return optionError("option doesn't take an argument -- " + name);
         }
-        sayText(home, versionText());
-        return stop(home, 0L);
+        sayText(versionText());
+        return stop(0L);
       }
       long step = 1L;
       if (which == 3L || which == 4L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option doesn't take an argument -- " + name);
+          return optionError("option doesn't take an argument -- " + name);
         }
         headerMode = 2L;
       } else if (which == 5L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option doesn't take an argument -- " + name);
+          return optionError("option doesn't take an argument -- " + name);
         }
         headerMode = 1L;
       } else if (which == 6L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option doesn't take an argument -- " + name);
+          return optionError("option doesn't take an argument -- " + name);
         }
         mark = 0L;
       } else if (which == 8L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option doesn't take an argument -- " + name);
+          return optionError("option doesn't take an argument -- " + name);
         }
         retry = 1L;
       } else if (which == 7L) {
@@ -1375,7 +1291,7 @@ deRfun main(array[string] args): int {
           long ambiguous = 0L;
           long mode = followModeArg(attached, &ambiguous);
           if (mode == 0L) {
-            return followArgError(home, attached, ambiguous);
+            return followArgError(attached, ambiguous);
           }
           followName = (mode == 2L) ? 1L : 0L;
         } else {
@@ -1385,11 +1301,11 @@ deRfun main(array[string] args): int {
         string value = attached;
         if (hasAttached == 0L) {
           if (index + 1 >= argc) {
-            if (which == 1L) { return optionError(home, "option requires an argument -- " + name); }
-            if (which == 2L) { return optionError(home, "option requires an argument -- " + name); }
-            if (which == 9L) { return optionError(home, "option requires an argument -- " + name); }
-            if (which == 10L) { return optionError(home, "option requires an argument -- " + name); }
-            return optionError(home, "option requires an argument -- " + name);
+            if (which == 1L) { return optionError("option requires an argument -- " + name); }
+            if (which == 2L) { return optionError("option requires an argument -- " + name); }
+            if (which == 9L) { return optionError("option requires an argument -- " + name); }
+            if (which == 10L) { return optionError("option requires an argument -- " + name); }
+            return optionError("option requires an argument -- " + name);
           }
           value = args[index + 1];
           step = 2L;
@@ -1406,11 +1322,11 @@ deRfun main(array[string] args): int {
           if (parsed != 1L) {
             string kind = (which == 2L) ? "lines" : "bytes";
             if (parsed == 2L) {
-              err(home, "tail: invalid number of " + kind + ": " + quoteAlways(numberText) + ": Value too large for defined data type\n");
+              err("tail: invalid number of " + kind + ": " + quoteAlways(numberText) + ": Value too large for defined data type\n");
             } else {
-              err(home, "tail: invalid number of " + kind + ": " + quoteAlways(numberText) + "\n");
+              err("tail: invalid number of " + kind + ": " + quoteAlways(numberText) + "\n");
             }
-            return stop(home, 1L);
+            return stop(1L);
           }
           magnitude = parsedMagnitude;
           byLine = (which == 2L) ? 1L : 0L;
@@ -1418,12 +1334,12 @@ deRfun main(array[string] args): int {
           long parsedPid = 0L;
           long parsed = parseUnsigned(value, "", &parsedPid);
           if (parsed != 1L || parsedPid > 2147483647L) {
-            if (parsed == 1L) {
-              err(home, "tail: invalid PID: " + quoteAlways(value) + ": Value too large for defined data type\n");
+            if (parsed != 0L) {
+              err("tail: invalid PID: " + quoteAlways(value) + ": Value too large for defined data type\n");
             } else {
-              err(home, "tail: invalid PID: " + quoteAlways(value) + "\n");
+              err("tail: invalid PID: " + quoteAlways(value) + "\n");
             }
-            return stop(home, 1L);
+            return stop(1L);
           }
           pid = parsedPid;
         } else if (which == 10L) {
@@ -1431,19 +1347,19 @@ deRfun main(array[string] args): int {
           long parsed = parseUnsigned(value, "", &parsedMax);
           if (parsed != 1L) {
             if (parsed == 2L) {
-              err(home, "tail: invalid maximum number of unchanged stats between opens: " + quoteAlways(value) + ": Value too large for defined data type\n");
+              err("tail: invalid maximum number of unchanged stats between opens: " + quoteAlways(value) + ": Value too large for defined data type\n");
             } else {
-              err(home, "tail: invalid maximum number of unchanged stats between opens: " + quoteAlways(value) + "\n");
+              err("tail: invalid maximum number of unchanged stats between opens: " + quoteAlways(value) + "\n");
             }
-            return stop(home, 1L);
+            return stop(1L);
           }
           maxUnchanged = parsedMax;
         } else {
           long parsedSec = 0L;
           long parsedNanos = 0L;
           if (parseSeconds(value, &parsedSec, &parsedNanos) == 0L) {
-            err(home, "tail: invalid number of seconds: " + quoteAlways(value) + "\n");
-            return stop(home, 1L);
+            err("tail: invalid number of seconds: " + quoteAlways(value) + "\n");
+            return stop(1L);
           }
           sleepSec = parsedSec;
           sleepNanos = parsedNanos;
@@ -1462,7 +1378,7 @@ deRfun main(array[string] args): int {
             value = item.sub(pos + 1, length(item) - (pos + 1));
           } else {
             if (index + 1 >= argc) {
-              return optionError(home, "option requires an argument -- " + ch);
+              return optionError("option requires an argument -- " + ch);
             }
             value = args[index + 1];
             step = 2L;
@@ -1471,8 +1387,8 @@ deRfun main(array[string] args): int {
             long parsedSec = 0L;
             long parsedNanos = 0L;
             if (parseSeconds(value, &parsedSec, &parsedNanos) == 0L) {
-              err(home, "tail: invalid number of seconds: " + quoteAlways(value) + "\n");
-              return stop(home, 1L);
+              err("tail: invalid number of seconds: " + quoteAlways(value) + "\n");
+              return stop(1L);
             }
             sleepSec = parsedSec;
             sleepNanos = parsedNanos;
@@ -1488,11 +1404,11 @@ deRfun main(array[string] args): int {
             if (parsed != 1L) {
               string kind = (ch == 'n') ? "lines" : "bytes";
               if (parsed == 2L) {
-                err(home, "tail: invalid number of " + kind + ": " + quoteAlways(numberText) + ": Value too large for defined data type\n");
+                err("tail: invalid number of " + kind + ": " + quoteAlways(numberText) + ": Value too large for defined data type\n");
               } else {
-                err(home, "tail: invalid number of " + kind + ": " + quoteAlways(numberText) + "\n");
+                err("tail: invalid number of " + kind + ": " + quoteAlways(numberText) + "\n");
               }
-              return stop(home, 1L);
+              return stop(1L);
             }
             magnitude = parsedMagnitude;
             byLine = (ch == 'n') ? 1L : 0L;
@@ -1517,10 +1433,10 @@ deRfun main(array[string] args): int {
           mark = 0L;
           pos = pos + 1;
         } else if (ch >= '0' && ch <= '9') {
-          err(home, "tail: option used in invalid context -- " + ch + "\n");
-          return stop(home, 1L);
+          err("tail: option used in invalid context -- " + ch + "\n");
+          return stop(1L);
         } else {
-          return optionError(home, "unknown option -- " + ch);
+          return optionError("unknown option -- " + ch);
         }
       }
       index = index + (int)step;
@@ -1536,13 +1452,13 @@ deRfun main(array[string] args): int {
   if (retry == 1L) {
     if (forever == 0L) {
       retry = 0L;
-      err(home, "tail: warning: --retry ignored; --retry is useful only when following\n");
+      err("tail: warning: --retry ignored; --retry is useful only when following\n");
     } else if (followName == 0L) {
-      err(home, "tail: warning: --retry only effective for the initial open\n");
+      err("tail: warning: --retry only effective for the initial open\n");
     }
   }
   if (pid != 0L && forever == 0L) {
-    err(home, "tail: warning: PID ignored; --pid=PID is useful only when following\n");
+    err("tail: warning: PID ignored; --pid=PID is useful only when following\n");
   }
 
   list[string] files = new list[string]();
@@ -1564,26 +1480,25 @@ deRfun main(array[string] args): int {
     hi = hi + 1;
   }
   if (foundHyphen == 1L && followName == 1L) {
-    err(home, "tail: cannot follow '-' by name\n");
-    return stop(home, 1L);
+    err("tail: cannot follow '-' by name\n");
+    return stop(1L);
   }
   /* GNU：不输出任何东西时在打开任何文件之前就成功返回；警告已经打印。 */
   if (magnitude == 0L && forever == 0L && fromStart == 0L) {
-    return stop(home, 0L);
+    return stop(0L);
   }
   long printHeaders = 0L;
   if (headerMode == 1L || (headerMode == 0L && fileCount > 1)) {
     printHeaders = 1L;
   }
-  long buf = obr::proc::alloc(home, TailChunkOctets * 8L);
-  if (buf == 0L || buf < home) {
-    err(home, "tail: memory exhausted\n");
-    return stop(home, 1L);
+  long buf = obr::mem::alloc(TailChunkOctets);
+  if (buf == 0L) {
+    err("tail: memory exhausted\n");
+    return stop(1L);
   }
 
   long ok = 1L;
   list[TailFile] states = new list[TailFile]();
-  list[long] fsSeq = new list[long]();
   int stateCount = 0;
   int fi = 0;
   while (fi < fileCount) {
@@ -1595,20 +1510,12 @@ deRfun main(array[string] args): int {
     if (isStdin == 1L) {
       fd = 0L;
     } else {
-      long planted = plantPath(home, name);
-      if (planted != 0L) {
-        openErr = planted;
-      } else {
-        long opened = obr::proc::open(home, 0L);
-        if (opened != 0L) {
-          openErr = opened;
-        } else {
-          fd = obr::proc::slot(home, 192L);
-        }
-      }
+      long opened = obr::stream::open(name, obr::stream::OpenRead);
+      if (opened < 0L) { openErr = opened; }
+      else { fd = opened; }
     }
     if (openErr != 0L) {
-      err(home, "tail: cannot open " + quoteAlways(label) + " for reading: " + reason(openErr) + "\n");
+      err("tail: cannot open " + quoteAlways(label) + " for reading: " + reason(openErr) + "\n");
       if (forever == 1L) {
         TailFile f;
         f.name = name;
@@ -1624,9 +1531,7 @@ deRfun main(array[string] args): int {
         f.errnum = openErr;
         f.unchanged = 0L;
         f.isStdin = isStdin;
-        f.watchSeq = 0L;
         states.push(f);
-        fsSeq.push(0L);
         stateCount = stateCount + 1;
       }
       ok = 0L;
@@ -1634,9 +1539,9 @@ deRfun main(array[string] args): int {
       continue;
     }
     if (printHeaders == 1L) {
-      if (writeHeader(home, label) != 0L) {
-        if (fd != 0L) { obr::proc::close(home, fd); }
-        return stop(home, 1L);
+      if (writeHeader(label) != 0L) {
+        if (fd != 0L) { obr::stream::close(fd); }
+        return stop(1L);
       }
     }
     long seekable = 0L;
@@ -1647,7 +1552,7 @@ deRfun main(array[string] args): int {
     long fileIno = 0L;
     long preStat = 0L;
     if (isStdin == 0L) {
-      preStat = fstatFd(home, fd, &fileSize, &fileMode, &fileMtime, &fileDev, &fileIno);
+      preStat = fstatFd(fd, &fileSize, &fileMode, &fileMtime, &fileDev, &fileIno);
       if (preStat == 0L && isRegularMode(fileMode) == 1L) {
         seekable = 1L;
       }
@@ -1655,21 +1560,24 @@ deRfun main(array[string] args): int {
     long pos = 0L;
     long status = 0L;
     if (preStat != 0L) {
-      err(home, "tail: cannot fstat " + quoteAlways(label) + ": " + reason(preStat) + "\n");
+      err("tail: cannot fstat " + quoteAlways(label) + ": " + reason(preStat) + "\n");
       status = preStat;
+    } else if (fileMode == 16384L && fromStart == 0L && magnitude == 0L && forever == 0L) {
+      // A non-following zero-count request does not read the directory.
+      status = 0L;
     } else {
-      status = outputInitial(home, buf, fd, byLine, (fromStart == 1L) ? 0L : 1L, magnitude, mark, seekable, fileSize, &pos);
+      status = outputInitial(buf, fd, byLine, (fromStart == 1L) ? 0L : 1L, magnitude, mark, seekable, fileSize, &pos);
     }
     if (status == 2L) {
-      if (fd != 0L) { obr::proc::close(home, fd); }
-      return stop(home, 1L);
+      if (fd != 0L) { obr::stream::close(fd); }
+      return stop(1L);
     }
     if (status == -9999L) {
-      if (fd != 0L) { obr::proc::close(home, fd); }
-      return stop(home, 1L);
+      if (fd != 0L) { obr::stream::close(fd); }
+      return stop(1L);
     }
     if (status < 0L) {
-      err(home, "tail: error reading " + quoteAlways(label) + ": " + reason(status) + "\n");
+      err("tail: error reading " + quoteAlways(label) + ": " + reason(status) + "\n");
       ok = 0L;
     }
     if (forever == 1L) {
@@ -1687,7 +1595,6 @@ deRfun main(array[string] args): int {
       f.errnum = (ok == 1L) ? 0L : -1L;
       f.unchanged = 0L;
       f.isStdin = isStdin;
-      f.watchSeq = 0L;
       if (isStdin == 1L) {
         f.mode = 4096L;
         f.dev = 2L;
@@ -1699,23 +1606,22 @@ deRfun main(array[string] args): int {
         f.ignored = ign;
         ok = 0L;
         if (ign == 1L) {
-          err(home, "tail: " + quoteIfNeeded(label) + ": cannot follow end of this type of file; giving up on this name\n");
+          err("tail: " + quoteIfNeeded(label) + ": cannot follow end of this type of file; giving up on this name\n");
         } else {
-          err(home, "tail: " + quoteIfNeeded(label) + ": cannot follow end of this type of file\n");
+          err("tail: " + quoteIfNeeded(label) + ": cannot follow end of this type of file\n");
         }
       }
       if (ok == 0L) {
         f.ignored = (retry == 1L) ? 0L : 1L;
-        if (fd != 0L) { obr::proc::close(home, fd); }
+        if (fd != 0L) { obr::stream::close(fd); }
         f.fd = -1L;
         f.pos = 0L;
         f.size = 0L;
       }
       states.push(f);
-      fsSeq.push(0L);
       stateCount = stateCount + 1;
     } else if (fd != 0L) {
-      obr::proc::close(home, fd);
+      obr::stream::close(fd);
     }
     fi = fi + 1;
   }
@@ -1747,7 +1653,7 @@ deRfun main(array[string] args): int {
             continue;
           }
           if (f.fd < 0L) {
-            recheckFile(home, states, i, followName, retry);
+            recheckFile(states, i, followName, retry);
             i = i + 1;
             continue;
           }
@@ -1762,14 +1668,14 @@ deRfun main(array[string] args): int {
             newDev = 2L;
             newIno = 1L;
           } else {
-            fst = fstatFd(home, f.fd, &newSize, &newMode, &newMtime, &newDev, &newIno);
+            fst = fstatFd(f.fd, &newSize, &newMode, &newMtime, &newDev, &newIno);
           }
           if (fst != 0L) {
             long oldFd = f.fd;
             f.fd = -1L;
             f.errnum = fst;
-            err(home, "tail: " + quoteIfNeeded(prettyName(f.name)) + ": " + reason(fst) + "\n");
-            if (oldFd != 0L) { obr::proc::close(home, oldFd); }
+            err("tail: " + quoteIfNeeded(prettyName(f.name)) + ": " + reason(fst) + "\n");
+            if (oldFd != 0L) { obr::stream::close(oldFd); }
             states[i] = f;
             i = i + 1;
             continue;
@@ -1784,7 +1690,7 @@ deRfun main(array[string] args): int {
               f.unchanged = f.unchanged + 1L;
               if (followName == 1L) {
                 states[i] = f;
-                recheckFile(home, states, i, followName, retry);
+                recheckFile(states, i, followName, retry);
                 f = states[i];
                 f.unchanged = 0L;
               }
@@ -1799,16 +1705,16 @@ deRfun main(array[string] args): int {
           f.mode = newMode;
           f.unchanged = 0L;
           if (isRegularMode(oldMode) == 1L && newSize < f.size) {
-            err(home, "tail: " + quoteIfNeeded(prettyName(f.name)) + ": file truncated\n");
+            err("tail: " + quoteIfNeeded(prettyName(f.name)) + ": file truncated\n");
             f.pos = 0L;
             f.size = 0L;
-            obr::proc::seek(home, f.fd, 0L, 0L);
+
           }
           if (i != last) {
             if (printHeaders == 1L) {
-              if (writeHeader(home, prettyName(f.name)) != 0L) {
+              if (writeHeader(prettyName(f.name)) != 0L) {
                 states[i] = f;
-                return stop(home, 1L);
+                return stop(1L);
               }
             }
             last = i;
@@ -1816,18 +1722,18 @@ deRfun main(array[string] args): int {
           long reading = 1L;
           while (reading == 1L) {
             long got = 0L;
-            long readStatus = readSome(home, f.fd, f.pos, buf, TailChunkOctets, &got);
+            long readStatus = readSome(f.fd, isRegularMode(f.mode) == 1L ? f.pos : -1L, buf, TailChunkOctets, &got);
             if (readStatus != 0L) {
-              err(home, "tail: error reading " + quoteAlways(prettyName(f.name)) + ": " + reason(readStatus) + "\n");
+              err("tail: error reading " + quoteAlways(prettyName(f.name)) + ": " + reason(readStatus) + "\n");
               states[i] = f;
-              return stop(home, 1L);
+              return stop(1L);
             }
             if (got == 0L) {
               reading = 0L;
             } else {
-              if (emitBuf(home, buf, got) != 0L) {
+              if (emitBuf(buf, got) != 0L) {
                 states[i] = f;
-                return stop(home, 1L);
+                return stop(1L);
               }
               anyInput = 1L;
               f.pos = f.pos + got;
@@ -1861,27 +1767,34 @@ deRfun main(array[string] args): int {
           }
         }
         if (anyLive == 0L) {
-          err(home, "tail: no files remaining\n");
+          err("tail: no files remaining\n");
           break;
         }
-        if (obr::print::flush(home) != 0L) {
-          err(home, "tail: error writing 'standard output': Input/output error\n");
-          return stop(home, 1L);
+        if (obr::stdout::flush() != 0L) {
+          err("tail: error writing 'standard output': Input/output error\n");
+          return stop(1L);
         }
         if (anyInput == 0L) {
           if (writerDead == 1L) {
             break;
           }
-          writerDead = (pid != 0L && pidAlive(pid) == 0L) ? 1L : 0L;
+          if (pid != 0L) {
+            long alive = pidAlive(pid);
+            if (alive < 0L) {
+              err("tail: cannot check PID " + obr::num::text(pid) + ": " + reason(alive) + "\n");
+              return stop(1L);
+            }
+            writerDead = alive == 0L ? 1L : 0L;
+          }
           if (writerDead == 0L) {
-            sleepInterval(home, states, fsSeq, stateCount, sleepSec, sleepNanos);
+            sleepInterval( sleepSec, sleepNanos);
           }
         }
       }
     }
   }
   if (ok == 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

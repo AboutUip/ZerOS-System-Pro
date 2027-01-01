@@ -18,8 +18,8 @@ export const ZBIN_CACHE_SCHEMA = "zeros.zbin.cache/1";
 export const ZBIN_FORMAT_IDENTITY = Object.freeze({
   container: "ZBIN",
   formatVersion: 1,
-  abi: "ZCP3-1",
-  isa: "ZCP3-1",
+  abi: "ZKABI2",
+  isa: "ZCP3",
   endian: "little",
   instructionBytes: 16,
   registerCount: 64,
@@ -236,16 +236,6 @@ function normalizeArtifacts(artifacts) {
   return normalized;
 }
 
-async function replaceFile(temp, target) {
-  try {
-    await fsp.rename(temp, target);
-  } catch (error) {
-    if (error?.code !== "EEXIST" && error?.code !== "EPERM") throw error;
-    await fsp.rm(target, { force: true });
-    await fsp.rename(temp, target);
-  }
-}
-
 export async function removeZbinCacheEntry(cacheDir, key) {
   const paths = zbinCachePaths(cacheDir, key);
   await fsp.rm(paths.manifest, { force: true });
@@ -256,7 +246,9 @@ export async function removeZbinCacheEntry(cacheDir, key) {
     return;
   }
   for (const name of names) {
-    if (name.startsWith(`${key}.`)) await fsp.rm(path.join(paths.dir, name), { force: true });
+    if (name.startsWith(`${key}.`) && /^\d+\.bin$/u.test(name.slice(key.length + 1))) {
+      await fsp.rm(path.join(paths.dir, name), { force: true });
+    }
   }
 }
 
@@ -283,7 +275,7 @@ export async function commitZbinCache(cacheDir, key, input, artifacts) {
       });
     }
     for (let index = 0; index < normalizedArtifacts.length; index += 1) {
-      await replaceFile(temps[index], paths.blob(index));
+      await fsp.rename(temps[index], paths.blob(index));
     }
     temps.length = 0;
     const manifest = {
@@ -294,8 +286,9 @@ export async function commitZbinCache(cacheDir, key, input, artifacts) {
     };
     const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
     const manifestTemp = `${paths.manifest}.tmp-${suffix}`;
+    temps.push(manifestTemp);
     await fsp.writeFile(manifestTemp, manifestText, "utf8");
-    await replaceFile(manifestTemp, paths.manifest);
+    await fsp.rename(manifestTemp, paths.manifest);
     return { key, manifest, artifacts: records };
   } finally {
     for (const temp of temps) await fsp.rm(temp, { force: true });
@@ -413,9 +406,14 @@ export async function pruneZbinCache(cacheDir, maxBytes) {
         await walk(full);
         continue;
       }
-      const stat = await fsp.stat(full);
-      const match = /^[0-9a-f]{64}/.exec(entry.name);
-      const key = match ? match[0] : `file:${full}`;
+      const match = /^([0-9a-f]{64})\.(?:json|\d+\.bin)$/u.exec(entry.name);
+      if (!match) continue;
+      const stat = await fsp.stat(full).catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+        return null;
+      });
+      if (stat === null) continue;
+      const key = match[1];
       let group = groups.get(key);
       if (!group) {
         group = { key, files: [], size: 0, at: 0 };
@@ -434,6 +432,7 @@ export async function pruneZbinCache(cacheDir, maxBytes) {
   let bytes = 0;
   for (const entry of entries) {
     if (total <= maxBytes) break;
+    entry.files.sort((left, right) => Number(right.full.endsWith(".json")) - Number(left.full.endsWith(".json")));
     for (const file of entry.files) {
       await fsp.rm(file.full, { force: true });
       total -= file.size;

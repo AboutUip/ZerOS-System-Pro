@@ -2,28 +2,26 @@
 #VERSION 2
 #DYN
 import obr.fs.file;
-import obr.proc.proc;
 import obr.proc.exit;
 import obr.proc.id;
-import obr.sys.print;
-import obr.text.text;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.text.num;
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun sayErr(long home, string text): void {
-  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (n > 0L) { obr::proc::write(home, 2L, 0L, n); }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: groups [user...]\n");
-  obr::print::text(home, "  -h, --help  print this help and exit\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: groups [user...]\n");
+  obr::stdout::text("  -h, --help  print this help and exit\n");
+  return stop(0L);
 }
 
 deRfun loadText(string path): string {
@@ -168,7 +166,7 @@ deRfun groupName(string groups, long gid): string {
   return "";
 }
 
-deRfun showGroups(long home, string passwd, string groupText, string user, long primary, long egid): void {
+deRfun showGroups(string passwd, string groupText, string user, long primary, long egid): void {
   array[long] list = new array[long](48);
   long count = 0L;
   if (primary > 0L || length(user) > 0) {
@@ -231,13 +229,12 @@ deRfun showGroups(long home, string passwd, string groupText, string user, long 
     }
     i = i + 1L;
   }
-  obr::print::text(home, line);
-  obr::print::text(home, "\n");
-  obr::print::flush(home);
+  obr::stdout::text(line);
+  obr::stdout::text("\n");
+  obr::stdout::flush();
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -247,31 +244,33 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1;
     } else if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     } else if (length(item) >= 1 && item[0] == '-' && item != "-") {
-      sayErr(home, "groups: invalid option\n");
-      return stop(home, 1L);
+      sayErr("groups: invalid option\n");
+      return stop(1L);
     } else {
       ended = 1;
     }
   }
-  long euid = obr::id::euid();
-  long egid = obr::id::egid();
-  if (euid < 0L || egid < 0L) {
-    sayErr(home, "groups: cannot read identity\n");
-    return stop(home, 1L);
-  }
-  string passwd = loadText("/etc/passwd");
-  string groupText = loadText("/etc/group");
   if (index >= count) {
+    long euid = obr::id::euid();
+    long egid = obr::id::egid();
+    if (euid < 0L || egid < 0L) {
+      sayErr("groups: cannot read identity\n");
+      return stop(1L);
+    }
+    string passwd = loadText("/etc/passwd");
+    string groupText = loadText("/etc/group");
     string name = "";
     long primary = 0L;
     if (passwdByUid(passwd, euid, &name, &primary) == 0L) {
       primary = egid;
     }
-    showGroups(home, passwd, groupText, name, primary, egid);
-    return stop(home, 0L);
+    showGroups(passwd, groupText, name, primary, egid);
+    return stop(0L);
   }
+  string passwd = loadText("/etc/passwd");
+  string groupText = loadText("/etc/group");
   long failed = 0L;
   while (index < count) {
     string operand = args[index];
@@ -291,13 +290,13 @@ deRfun main(array[string] args): int {
       }
     }
     if (found == 0L) {
-      sayErr(home, "groups: unknown user\n");
+      sayErr("groups: unknown user\n");
       failed = 1L;
     } else {
-      showGroups(home, passwd, groupText, name, primary, primary);
+      showGroups(passwd, groupText, name, primary, primary);
     }
     index = index + 1;
   }
-  if (failed == 1L) { return stop(home, 1L); }
-  return stop(home, 0L);
+  if (failed == 1L) { return stop(1L); }
+  return stop(0L);
 }

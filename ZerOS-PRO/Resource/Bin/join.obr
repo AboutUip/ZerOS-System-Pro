@@ -17,10 +17,11 @@
    写失败 join: write error。行太长 join: line too long。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.env.args;
-import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
 import obr.sys.oct;
 
 deRfun lineMax(): long { return 8192L; }
@@ -30,45 +31,25 @@ deRfun groupMax(): long { return 128L; }
 
 deRfun u8(long addr): long { return obr::oct::get(addr); }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  int index = 0;
-  long dest = obr::proc::bytes(home);
-  while (index < raw) {
-    long at = index;
-    obr::oct::put(dest, at, text[index]);
-    index = index + 1;
-  }
-  if (raw > 0) {
-    long count = raw;
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun writeErrSpan(long home, long addr, long count): void {
+deRfun writeErrSpan(long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > chunkMax()) { chunk = chunkMax(); }
-    long index = 0L;
-    while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
+    if (chunk > obr::stream::chunkOctets()) { chunk = obr::stream::chunkOctets(); }
+    long wrote = obr::stream::write(2L, addr + offset, chunk);
+    if (wrote <= 0L || wrote > chunk) { return; }
+    offset = offset + wrote;
   }
 }
 
-deRfun plant(long home, long addr, long count): void {
-  obr::oct::le64(obr::proc::path(home), count);
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
 
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
+deRfun finish(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
+  return (int)code;
 }
 
 deRfun isDash(long addr, long count): long {
@@ -117,24 +98,24 @@ deRfun oPush(long meta, Join* cfg, long file, long field): long {
   return 0L;
 }
 
-deRfun emitSpan(long home, long* place, long addr, long count): long {
+deRfun emitSpan(long* place, long addr, long count): long {
   long keep = *place;
   *place = keep;
   if (count < 1L) {
     return 0L;
   }
-  if (obr::print::out(home, addr, count) != 0L) {
-    writeErr(home, "join: write error\n");
+  if (obr::stdout::out(addr, count) != 0L) {
+    writeErr("join: write error\n");
     return 1L;
   }
   return 0L;
 }
 
-deRfun emitByte(long home, long* place, long value): long {
+deRfun emitByte(long* place, long value): long {
   long keep = *place;
   *place = keep;
-  if (obr::print::byte(home, value) != 0L) {
-    writeErr(home, "join: write error\n");
+  if (obr::stdout::byte(value) != 0L) {
+    writeErr("join: write error\n");
     return 1L;
   }
   return 0L;
@@ -145,8 +126,8 @@ deRfun order(long a, long aLen, long b, long bLen): long {
   if (bLen < aLen) { n = bLen; }
   long index = 0L;
   while (index < n) {
-    long av = u8(a + index * 8L);
-    long bv = u8(b + index * 8L);
+    long av = u8(a + index);
+    long bv = u8(b + index);
     if (av < bv) { return -1L; }
     if (av > bv) { return 1L; }
     index = index + 1L;
@@ -162,7 +143,7 @@ deRfun countFields(long line, long len, Join* cfg): long {
     long count = 1L;
     long index = 0L;
     while (index < len) {
-      if (u8(line + index * 8L) == cfg.sep) { count = count + 1L; }
+      if (u8(line + index) == cfg.sep) { count = count + 1L; }
       index = index + 1L;
     }
     return count;
@@ -171,10 +152,10 @@ deRfun countFields(long line, long len, Join* cfg): long {
   long count = 0L;
   long index = 0L;
   while (index < len) {
-    while (index < len && isBlank(u8(line + index * 8L)) == 1L) { index = index + 1L; }
+    while (index < len && isBlank(u8(line + index)) == 1L) { index = index + 1L; }
     if (index >= len) { break; }
     count = count + 1L;
-    while (index < len && isBlank(u8(line + index * 8L)) == 0L) { index = index + 1L; }
+    while (index < len && isBlank(u8(line + index)) == 0L) { index = index + 1L; }
   }
   if (count < 1L) { count = 1L; }
   return count;
@@ -187,7 +168,7 @@ deRfun fieldSpan(long line, long len, long field, Join* cfg, long* start, long* 
     long index = 0L;
     long s = 0L;
     while (index <= len) {
-      if (index == len || u8(line + index * 8L) == cfg.sep) {
+      if (index == len || u8(line + index) == cfg.sep) {
         if (cur == field) {
           *start = s;
           *end = index;
@@ -203,10 +184,10 @@ deRfun fieldSpan(long line, long len, long field, Join* cfg, long* start, long* 
   long cur = 1L;
   long index = 0L;
   while (index < len) {
-    while (index < len && isBlank(u8(line + index * 8L)) == 1L) { index = index + 1L; }
+    while (index < len && isBlank(u8(line + index)) == 1L) { index = index + 1L; }
     if (index >= len) { break; }
     long s = index;
-    while (index < len && isBlank(u8(line + index * 8L)) == 0L) { index = index + 1L; }
+    while (index < len && isBlank(u8(line + index)) == 0L) { index = index + 1L; }
     if (cur == field) {
       *start = s;
       *end = index;
@@ -225,16 +206,16 @@ deRfun extractKey(long line, long len, long field, Join* cfg, long keyBuf): long
     return 0L;
   }
   long kLen = e - s;
-  obr::oct::copy(line + s * 8L, keyBuf + 64L, kLen);
+  obr::oct::copy(line + s, keyBuf + 8L, kLen);
   obr::oct::le64(keyBuf, kLen);
   return kLen;
 }
 
 deRfun keyMatch(long line, long len, long field, Join* cfg, long keyBuf): long {
-  long k2 = keyBuf + 128L;
+  long k2 = keyBuf + 8L + lineMax();
   long l1 = obr::oct::le64(keyBuf);
   long l2 = extractKey(line, len, field, cfg, k2);
-  return order(keyBuf + 64L, l1, k2 + 64L, l2);
+  return order(keyBuf + 8L, l1, k2 + 8L, l2);
 }
 
 deRfun encodeOctets(long addr, string text, long room, long* used): long {
@@ -272,51 +253,37 @@ deRfun encodeOctets(long addr, string text, long room, long* used): long {
   return 0L;
 }
 
-deRfun openRead(long home, string path, long* fd): long {
+deRfun openRead(string path, long* fd): long {
   if (path == "-") { *fd = 0L; return 0L; }
-  long at = obr::proc::path(home);
-  long used = 0L;
-  if (encodeOctets(at + 64L, path, 8192L, &used) != 0L) {
-    writeErr(home, "join: ");
-    writeErr(home, path);
-    writeErr(home, ": No such file or directory\n");
+  long opened = obr::stream::open(path, obr::stream::OpenRead);
+  if (opened < 0L) {
+    writeErr("join: " + path + ": No such file or directory\n");
     return 1L;
   }
-  obr::oct::le64(at, used);
-  if (obr::proc::open(home, 0L) != 0L) {
-    writeErr(home, "join: ");
-    writeErrSpan(home, at + 64L, used);
-    writeErr(home, ": No such file or directory\n");
-    return 1L;
-  }
-  *fd = obr::proc::slot(home, 192L);
+  *fd = opened;
   return 0L;
 }
 
-deRfun readChunk(long home, long fd, long stage, long* fileOff, long* got): long {
-  if (obr::proc::read(home, fd, *fileOff, chunkMax()) != 0L) {
-    writeErr(home, "join: read error\n");
-    return 1L;
-  }
-  long n = obr::proc::slot(home, 320L);
+deRfun readChunk(long fd, long stage, long* fileOff, long* got): long {
+  long n = fd == 0L ? obr::stream::read(fd, stage, chunkMax())
+        : obr::stream::readInto(fd, *fileOff, stage, chunkMax());
   if (n < 0L) {
-    writeErr(home, "join: read error\n");
+    writeErr("join: read error\n");
     return 1L;
   }
   if (n > chunkMax()) { n = chunkMax(); }
-  obr::oct::copy(obr::proc::bytes(home), stage, n);
   *fileOff = *fileOff + n;
   *got = n;
   return 0L;
 }
 
-deRfun nextLine(long home, long fd, long buf, long* fileOff, long* hold, long* cursor, long* lineLen, long* has): long {
-  long stage = buf + lineMax() * 8L;
+deRfun nextLine(long fd, long buf, long* fileOff, long* hold, long* cursor, long* lineLen, long* has): long {
+  long stage = buf + lineMax();
   *lineLen = 0L;
   while (1L == 1L) {
     if (*cursor >= *hold) {
       long got = 0L;
-      if (readChunk(home, fd, stage, fileOff, &got) != 0L) { return 1L; }
+      if (readChunk(fd, stage, fileOff, &got) != 0L) { return 1L; }
       *hold = got;
       *cursor = 0L;
       if (got == 0L) {
@@ -324,14 +291,14 @@ deRfun nextLine(long home, long fd, long buf, long* fileOff, long* hold, long* c
         return 0L;
       }
     }
-    long bit = u8(stage + *cursor * 8L);
+    long bit = u8(stage + *cursor);
     *cursor = *cursor + 1L;
     if (bit == 10L) { *has = 1L; return 0L; }
     if (*lineLen >= lineMax()) {
-      writeErr(home, "join: line too long\n");
+      writeErr("join: line too long\n");
       return 1L;
     }
-    obr::oct::put(buf + *lineLen * 8L, 0L, bit);
+    obr::oct::put(buf + *lineLen, 0L, bit);
     *lineLen = *lineLen + 1L;
   }
   return 0L;
@@ -342,7 +309,7 @@ deRfun parseFieldNum(long at, long len, long* out): long {
   long value = 0L;
   long cursor = 0L;
   while (cursor < len) {
-    long bit = u8(at + cursor * 8L);
+    long bit = u8(at + cursor);
     if (bit < 48L || bit > 57L) { return 0L; }
     value = value * 10L + bit - 48L;
     cursor = cursor + 1L;
@@ -352,14 +319,14 @@ deRfun parseFieldNum(long at, long len, long* out): long {
   return 1L;
 }
 
-deRfun parseOItem(long home, long at, long len, long meta, Join* cfg): long {
+deRfun parseOItem(long at, long len, long meta, Join* cfg): long {
   if (len < 1L) {
-    writeErr(home, "join: invalid list\n");
+    writeErr("join: invalid list\n");
     return 1L;
   }
   if (len == 1L && u8(at) == 48L) {
     if (oPush(meta, cfg, 0L, 0L) != 0L) {
-      writeErr(home, "join: invalid list\n");
+      writeErr("join: invalid list\n");
       return 1L;
     }
     return 0L;
@@ -367,48 +334,48 @@ deRfun parseOItem(long home, long at, long len, long meta, Join* cfg): long {
   long dot = -1L;
   long cursor = 0L;
   while (cursor < len) {
-    if (u8(at + cursor * 8L) == 46L) {
+    if (u8(at + cursor) == 46L) {
       dot = cursor;
       break;
     }
     cursor = cursor + 1L;
   }
   if (dot < 1L || dot + 1L >= len) {
-    writeErr(home, "join: invalid list\n");
+    writeErr("join: invalid list\n");
     return 1L;
   }
   long fileNum = 0L;
   if (parseFieldNum(at, dot, &fileNum) == 0L || (fileNum != 1L && fileNum != 2L)) {
-    writeErr(home, "join: invalid list\n");
+    writeErr("join: invalid list\n");
     return 1L;
   }
   long fld = 0L;
-  if (parseFieldNum(at + (dot + 1L) * 8L, len - dot - 1L, &fld) == 0L) {
-    writeErr(home, "join: invalid list\n");
+  if (parseFieldNum(at + (dot + 1L), len - dot - 1L, &fld) == 0L) {
+    writeErr("join: invalid list\n");
     return 1L;
   }
   if (oPush(meta, cfg, fileNum, fld) != 0L) {
-    writeErr(home, "join: invalid list\n");
+    writeErr("join: invalid list\n");
     return 1L;
   }
   return 0L;
 }
 
-deRfun parseOlist(long home, long at, long len, long meta, Join* cfg): long {
+deRfun parseOlist(long at, long len, long meta, Join* cfg): long {
   long start = 0L;
   long cursor = 0L;
   while (cursor <= len) {
     long bit = 44L;
     if (cursor < len) {
-      bit = u8(at + cursor * 8L);
+      bit = u8(at + cursor);
     }
     if (cursor == len || bit == 44L) {
       long piece = cursor - start;
       if (piece < 1L) {
-        writeErr(home, "join: invalid list\n");
+        writeErr("join: invalid list\n");
         return 1L;
       }
-      if (parseOItem(home, at + start * 8L, piece, meta, cfg) != 0L) {
+      if (parseOItem(at + start, piece, meta, cfg) != 0L) {
         return 1L;
       }
       start = cursor + 1L;
@@ -418,37 +385,37 @@ deRfun parseOlist(long home, long at, long len, long meta, Join* cfg): long {
   return 0L;
 }
 
-deRfun emitSep(long home, long* place, Join* cfg, long* first): long {
+deRfun emitSep(long* place, Join* cfg, long* first): long {
   if (*first == 0L) {
-    if (emitByte(home, place, cfg.outSep) != 0L) { return 1L; }
+    if (emitByte(place, cfg.outSep) != 0L) { return 1L; }
   }
   *first = 0L;
   return 0L;
 }
 
-deRfun emitEmpty(long home, long* place, Join* cfg, long* first): long {
-  if (emitSep(home, place, cfg, first) != 0L) { return 1L; }
+deRfun emitEmpty(long* place, Join* cfg, long* first): long {
+  if (emitSep(place, cfg, first) != 0L) { return 1L; }
   if (cfg.hasE == 1L && cfg.emptyLen > 0L) {
-    if (emitSpan(home, place, cfg.emptyAt, cfg.emptyLen) != 0L) { return 1L; }
+    if (emitSpan(place, cfg.emptyAt, cfg.emptyLen) != 0L) { return 1L; }
   }
   return 0L;
 }
 
-deRfun emitFieldBytes(long home, long* place, Join* cfg, long* first, long line, long len, long field, long fillE): long {
+deRfun emitFieldBytes(long* place, Join* cfg, long* first, long line, long len, long field, long fillE): long {
   long s = 0L;
   long e = 0L;
   if (fieldSpan(line, len, field, cfg, &s, &e) != 0L) {
     if (fillE == 1L) {
-      return emitEmpty(home, place, cfg, first);
+      return emitEmpty(place, cfg, first);
     }
-    return emitSep(home, place, cfg, first);
+    return emitSep(place, cfg, first);
   }
-  if (emitSep(home, place, cfg, first) != 0L) { return 1L; }
-  if (emitSpan(home, place, line + s * 8L, e - s) != 0L) { return 1L; }
+  if (emitSep(place, cfg, first) != 0L) { return 1L; }
+  if (emitSpan(place, line + s, e - s) != 0L) { return 1L; }
   return 0L;
 }
 
-deRfun emitOlist(long home, long* place, long line1, long len1, long line2, long len2, Join* cfg, long meta): long {
+deRfun emitOlist(long* place, long line1, long len1, long line2, long len2, Join* cfg, long meta): long {
   long first = 1L;
   long slot = 0L;
   while (slot < cfg.oCount) {
@@ -456,33 +423,33 @@ deRfun emitOlist(long home, long* place, long line1, long len1, long line2, long
     long fld = oField(meta, slot);
     if (file == 0L) {
       if (len1 < 1L) {
-        if (emitEmpty(home, place, cfg, &first) != 0L) { return 1L; }
+        if (emitEmpty(place, cfg, &first) != 0L) { return 1L; }
       } else {
-        if (emitFieldBytes(home, place, cfg, &first, line1, len1, cfg.field1, 1L) != 0L) { return 1L; }
+        if (emitFieldBytes(place, cfg, &first, line1, len1, cfg.field1, 1L) != 0L) { return 1L; }
       }
     } else if (file == 1L) {
       if (len1 < 1L) {
-        if (emitEmpty(home, place, cfg, &first) != 0L) { return 1L; }
+        if (emitEmpty(place, cfg, &first) != 0L) { return 1L; }
       } else {
-        if (emitFieldBytes(home, place, cfg, &first, line1, len1, fld, 1L) != 0L) { return 1L; }
+        if (emitFieldBytes(place, cfg, &first, line1, len1, fld, 1L) != 0L) { return 1L; }
       }
     } else if (file == 2L) {
       if (len2 < 1L) {
-        if (emitEmpty(home, place, cfg, &first) != 0L) { return 1L; }
+        if (emitEmpty(place, cfg, &first) != 0L) { return 1L; }
       } else {
-        if (emitFieldBytes(home, place, cfg, &first, line2, len2, fld, 1L) != 0L) { return 1L; }
+        if (emitFieldBytes(place, cfg, &first, line2, len2, fld, 1L) != 0L) { return 1L; }
       }
     } else {
-      writeErr(home, "join: invalid option\n");
+      writeErr("join: invalid option\n");
       return 1L;
     }
     slot = slot + 1L;
   }
-  if (emitByte(home, place, 10L) != 0L) { return 1L; }
+  if (emitByte(place, 10L) != 0L) { return 1L; }
   return 0L;
 }
 
-deRfun emitDefault(long home, long* place, long line1, long len1, long line2, long len2, Join* cfg): long {
+deRfun emitDefault(long* place, long line1, long len1, long line2, long len2, Join* cfg): long {
   long first = 1L;
   long total1 = 0L;
   long total2 = 0L;
@@ -496,81 +463,81 @@ deRfun emitDefault(long home, long* place, long line1, long len1, long line2, lo
     long s = 0L;
     long e = 0L;
     if (fieldSpan(line1, len1, cfg.field1, cfg, &s, &e) == 0L) {
-      if (emitSpan(home, place, line1 + s * 8L, e - s) != 0L) { return 1L; }
+      if (emitSpan(place, line1 + s, e - s) != 0L) { return 1L; }
       first = 0L;
     }
   }
   long index = 1L;
   while (index <= total1) {
     if (index != cfg.field1) {
-      if (emitFieldBytes(home, place, cfg, &first, line1, len1, index, 0L) != 0L) { return 1L; }
+      if (emitFieldBytes(place, cfg, &first, line1, len1, index, 0L) != 0L) { return 1L; }
     }
     index = index + 1L;
   }
   index = 1L;
   while (index <= total2) {
     if (index != cfg.field2) {
-      if (emitFieldBytes(home, place, cfg, &first, line2, len2, index, 0L) != 0L) { return 1L; }
+      if (emitFieldBytes(place, cfg, &first, line2, len2, index, 0L) != 0L) { return 1L; }
     }
     index = index + 1L;
   }
-  if (emitByte(home, place, 10L) != 0L) { return 1L; }
+  if (emitByte(place, 10L) != 0L) { return 1L; }
   return 0L;
 }
 
-deRfun emitMatched(long home, long* place, long line1, long len1, long line2, long len2, Join* cfg, long meta): long {
+deRfun emitMatched(long* place, long line1, long len1, long line2, long len2, Join* cfg, long meta): long {
   if (cfg.useO == 1L) {
-    return emitOlist(home, place, line1, len1, line2, len2, cfg, meta);
+    return emitOlist(place, line1, len1, line2, len2, cfg, meta);
   }
-  return emitDefault(home, place, line1, len1, line2, len2, cfg);
+  return emitDefault(place, line1, len1, line2, len2, cfg);
 }
 
-deRfun emitWhole(long home, long* place, long line, long len, Join* cfg): long {
+deRfun emitWhole(long* place, long line, long len, Join* cfg): long {
   if (cfg.useSep == 1L) {
-    if (emitSpan(home, place, line, len) != 0L) { return 1L; }
-    if (emitByte(home, place, 10L) != 0L) { return 1L; }
+    if (emitSpan(place, line, len) != 0L) { return 1L; }
+    if (emitByte(place, 10L) != 0L) { return 1L; }
     return 0L;
   }
   long first = 1L;
   long total = countFields(line, len, cfg);
   long index = 1L;
   while (index <= total) {
-    if (emitFieldBytes(home, place, cfg, &first, line, len, index, 0L) != 0L) { return 1L; }
+    if (emitFieldBytes(place, cfg, &first, line, len, index, 0L) != 0L) { return 1L; }
     index = index + 1L;
   }
-  if (emitByte(home, place, 10L) != 0L) { return 1L; }
+  if (emitByte(place, 10L) != 0L) { return 1L; }
   return 0L;
 }
 
-deRfun emitSide(long home, long* place, long line, long len, Join* cfg, long meta, long only): long {
+deRfun emitSide(long* place, long line, long len, Join* cfg, long meta, long only): long {
   if (only == 1L) {
-    return emitWhole(home, place, line, len, cfg);
+    return emitWhole(place, line, len, cfg);
   }
-  return emitMatched(home, place, line, len, 0L, 0L, cfg, meta);
+  return emitMatched(place, line, len, 0L, 0L, cfg, meta);
 }
 
 deRfun keysEqual(long line1, long len1, long line2, long len2, Join* cfg, long keyStore): long {
   long k1 = keyStore;
-  long k2 = keyStore + 128L;
+  long k2 = keyStore + 8L + lineMax();
   long l1 = extractKey(line1, len1, cfg.field1, cfg, k1);
   long l2 = extractKey(line2, len2, cfg.field2, cfg, k2);
-  return order(k1 + 64L, l1, k2 + 64L, l2);
+  return order(k1 + 8L, l1, k2 + 8L, l2);
 }
 
 deRfun groupLineAt(long pool, long index): long {
-  return pool + index * lineMax() * 8L;
+  return pool + index * lineMax();
 }
 
 deRfun groupLenAt(long lens, long index): long {
-  return obr::oct::le64(lens + index * 64L);
+  return obr::oct::le64(lens + index * 8L);
 }
 
 deRfun storeGroupLine(long pool, long lens, long index, long line, long len): void {
   obr::oct::copy(line, groupLineAt(pool, index), len);
-  obr::oct::le64(lens + index * 64L, len);
+  obr::oct::le64(lens + index * 8L, len);
 }
 
-deRfun collectGroup(long home, long fd, long buf, long* off, long* hold, long* cur, long* len, long* has, long field, Join* cfg, long keyStore, long pool, long lens, long* count): long {
+deRfun collectGroup(long fd, long buf, long* off, long* hold, long* cur, long* len, long* has, long field, Join* cfg, long keyStore, long pool, long lens, long* count): long {
   *count = 0L;
   if (*has == 0L) {
     return 0L;
@@ -583,25 +550,25 @@ deRfun collectGroup(long home, long fd, long buf, long* off, long* hold, long* c
       }
     }
     if (*count >= groupMax()) {
-      writeErr(home, "join: line too long\n");
+      writeErr("join: line too long\n");
       return 1L;
     }
     storeGroupLine(pool, lens, *count, buf, *len);
     *count = *count + 1L;
-    if (nextLine(home, fd, buf, off, hold, cur, len, has) != 0L) {
+    if (nextLine(fd, buf, off, hold, cur, len, has) != 0L) {
       return 1L;
     }
   }
   return 0L;
 }
 
-deRfun emitCartesian(long home, long* place, long pool1, long lens1, long n1, long pool2, long lens2, long n2, Join* cfg, long meta): long {
+deRfun emitCartesian(long* place, long pool1, long lens1, long n1, long pool2, long lens2, long n2, Join* cfg, long meta): long {
   long i = 0L;
   while (i < n1) {
     long j = 0L;
     while (j < n2) {
       if (cfg.v1 == 0L && cfg.v2 == 0L) {
-        if (emitMatched(home, place, groupLineAt(pool1, i), groupLenAt(lens1, i), groupLineAt(pool2, j), groupLenAt(lens2, j), cfg, meta) != 0L) {
+        if (emitMatched(place, groupLineAt(pool1, i), groupLenAt(lens1, i), groupLineAt(pool2, j), groupLenAt(lens2, j), cfg, meta) != 0L) {
           return 1L;
         }
       }
@@ -612,55 +579,55 @@ deRfun emitCartesian(long home, long* place, long pool1, long lens1, long n1, lo
   return 0L;
 }
 
-deRfun runJoin(long home, long fd1, long buf1, long fd2, long buf2, Join* cfg, long meta, long pool1, long lens1, long pool2, long lens2): long {
+deRfun runJoin(long fd1, long buf1, long fd2, long buf2, Join* cfg, long meta, long pool1, long lens1, long pool2, long lens2): long {
   long off1 = 0L; long hold1 = 0L; long cur1 = 0L; long len1 = 0L; long has1 = 0L;
   long off2 = 0L; long hold2 = 0L; long cur2 = 0L; long len2 = 0L; long has2 = 0L;
   long place = 0L;
-  long keyStore = buf1 + (lineMax() + 2048L) * 8L;
-  if (nextLine(home, fd1, buf1, &off1, &hold1, &cur1, &len1, &has1) != 0L) { return 1L; }
-  if (nextLine(home, fd2, buf2, &off2, &hold2, &cur2, &len2, &has2) != 0L) { return 1L; }
+  long keyStore = buf1 + lineMax() + chunkMax();
+  if (nextLine(fd1, buf1, &off1, &hold1, &cur1, &len1, &has1) != 0L) { return 1L; }
+  if (nextLine(fd2, buf2, &off2, &hold2, &cur2, &len2, &has2) != 0L) { return 1L; }
   if (cfg.header == 1L && has1 == 1L && has2 == 1L) {
-    if (emitMatched(home, &place, buf1, len1, buf2, len2, cfg, meta) != 0L) { return 1L; }
-    if (nextLine(home, fd1, buf1, &off1, &hold1, &cur1, &len1, &has1) != 0L) { return 1L; }
-    if (nextLine(home, fd2, buf2, &off2, &hold2, &cur2, &len2, &has2) != 0L) { return 1L; }
+    if (emitMatched(&place, buf1, len1, buf2, len2, cfg, meta) != 0L) { return 1L; }
+    if (nextLine(fd1, buf1, &off1, &hold1, &cur1, &len1, &has1) != 0L) { return 1L; }
+    if (nextLine(fd2, buf2, &off2, &hold2, &cur2, &len2, &has2) != 0L) { return 1L; }
   }
   while (has1 == 1L && has2 == 1L) {
     long rel = keysEqual(buf1, len1, buf2, len2, cfg, keyStore);
     if (rel == 0L) {
       long n1 = 0L;
       long n2 = 0L;
-      if (collectGroup(home, fd1, buf1, &off1, &hold1, &cur1, &len1, &has1, cfg.field1, cfg, keyStore, pool1, lens1, &n1) != 0L) {
+      if (collectGroup(fd1, buf1, &off1, &hold1, &cur1, &len1, &has1, cfg.field1, cfg, keyStore, pool1, lens1, &n1) != 0L) {
         return 1L;
       }
-      if (collectGroup(home, fd2, buf2, &off2, &hold2, &cur2, &len2, &has2, cfg.field2, cfg, keyStore, pool2, lens2, &n2) != 0L) {
+      if (collectGroup(fd2, buf2, &off2, &hold2, &cur2, &len2, &has2, cfg.field2, cfg, keyStore, pool2, lens2, &n2) != 0L) {
         return 1L;
       }
-      if (emitCartesian(home, &place, pool1, lens1, n1, pool2, lens2, n2, cfg, meta) != 0L) {
+      if (emitCartesian(&place, pool1, lens1, n1, pool2, lens2, n2, cfg, meta) != 0L) {
         return 1L;
       }
     } else if (rel < 0L) {
       if (cfg.a1 == 1L || cfg.v1 == 1L) {
-        if (emitSide(home, &place, buf1, len1, cfg, meta, cfg.v1) != 0L) { return 1L; }
+        if (emitSide(&place, buf1, len1, cfg, meta, cfg.v1) != 0L) { return 1L; }
       }
-      if (nextLine(home, fd1, buf1, &off1, &hold1, &cur1, &len1, &has1) != 0L) { return 1L; }
+      if (nextLine(fd1, buf1, &off1, &hold1, &cur1, &len1, &has1) != 0L) { return 1L; }
     } else {
       if (cfg.a2 == 1L || cfg.v2 == 1L) {
-        if (emitSide(home, &place, buf2, len2, cfg, meta, cfg.v2) != 0L) { return 1L; }
+        if (emitSide(&place, buf2, len2, cfg, meta, cfg.v2) != 0L) { return 1L; }
       }
-      if (nextLine(home, fd2, buf2, &off2, &hold2, &cur2, &len2, &has2) != 0L) { return 1L; }
+      if (nextLine(fd2, buf2, &off2, &hold2, &cur2, &len2, &has2) != 0L) { return 1L; }
     }
   }
   while (has1 == 1L) {
     if (cfg.a1 == 1L || cfg.v1 == 1L) {
-      if (emitSide(home, &place, buf1, len1, cfg, meta, cfg.v1) != 0L) { return 1L; }
+      if (emitSide(&place, buf1, len1, cfg, meta, cfg.v1) != 0L) { return 1L; }
     }
-    if (nextLine(home, fd1, buf1, &off1, &hold1, &cur1, &len1, &has1) != 0L) { return 1L; }
+    if (nextLine(fd1, buf1, &off1, &hold1, &cur1, &len1, &has1) != 0L) { return 1L; }
   }
   while (has2 == 1L) {
     if (cfg.a2 == 1L || cfg.v2 == 1L) {
-      if (emitSide(home, &place, buf2, len2, cfg, meta, cfg.v2) != 0L) { return 1L; }
+      if (emitSide(&place, buf2, len2, cfg, meta, cfg.v2) != 0L) { return 1L; }
     }
-    if (nextLine(home, fd2, buf2, &off2, &hold2, &cur2, &len2, &has2) != 0L) { return 1L; }
+    if (nextLine(fd2, buf2, &off2, &hold2, &cur2, &len2, &has2) != 0L) { return 1L; }
   }
   return 0L;
 }
@@ -676,20 +643,20 @@ deRfun argAt(array[string] args, long index): string {
   }
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: join [-a number] [-e string] [-o list] [-t char] [-v number] [-1 field] [-2 field] [-j field] [--header] file1 file2\n");
-  obr::print::text(home, "       join -h\n");
-  obr::print::text(home, "       join --help\n");
-  obr::print::text(home, "-a number  also write unpairable lines from file 1 or 2\n");
-  obr::print::text(home, "-v number  write only unpairable lines from file 1 or 2\n");
-  obr::print::text(home, "-e string  replacement for a missing -o field; the value is the next argument\n");
-  obr::print::text(home, "-o list  output items, comma-separated; the value is the next argument\n");
-  obr::print::text(home, "-t char  one-octet field separator; the value is the next argument\n");
-  obr::print::text(home, "-1 field  join field of file 1; the value is the next argument\n");
-  obr::print::text(home, "-2 field  join field of file 2; the value is the next argument\n");
-  obr::print::text(home, "-j field  join field of both files; the value is the next argument\n");
-  obr::print::text(home, "--header  join the first line of each file, then join the rest\n");
-  obr::print::text(home, "-h, --help  write this help to standard output and exit\n");
+deRfun usage(): void {
+  obr::stdout::text("usage: join [-a number] [-e string] [-o list] [-t char] [-v number] [-1 field] [-2 field] [-j field] [--header] file1 file2\n");
+  obr::stdout::text("       join -h\n");
+  obr::stdout::text("       join --help\n");
+  obr::stdout::text("-a number  also write unpairable lines from file 1 or 2\n");
+  obr::stdout::text("-v number  write only unpairable lines from file 1 or 2\n");
+  obr::stdout::text("-e string  replacement for a missing -o field; the value is the next argument\n");
+  obr::stdout::text("-o list  output items, comma-separated; the value is the next argument\n");
+  obr::stdout::text("-t char  one-octet field separator; the value is the next argument\n");
+  obr::stdout::text("-1 field  join field of file 1; the value is the next argument\n");
+  obr::stdout::text("-2 field  join field of file 2; the value is the next argument\n");
+  obr::stdout::text("-j field  join field of both files; the value is the next argument\n");
+  obr::stdout::text("--header  join the first line of each file, then join the rest\n");
+  obr::stdout::text("-h, --help  write this help to standard output and exit\n");
 }
 
 deRfun parseFieldString(string text, long* out): long {
@@ -715,7 +682,6 @@ deRfun parseFieldString(string text, long* out): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   Join cfg;
   cfg.field1 = 1L;
   cfg.field2 = 1L;
@@ -746,8 +712,8 @@ deRfun main(array[string] args): int {
       index = index + 1L;
       ended = 1L;
     } else if (item == "-h" || item == "--help") {
-      usage(home);
-      return finish(home, 0L);
+      usage();
+      return finish(0L);
     } else if (item == "--header") {
       cfg.header = 1L;
       index = index + 1L;
@@ -755,11 +721,11 @@ deRfun main(array[string] args): int {
       index = index + 1L;
       if (index >= count) {
         if (item == "-1" || item == "-2" || item == "-j") {
-          writeErr(home, "join: invalid field number\n");
+          writeErr("join: invalid field number\n");
         } else {
-          writeErr(home, "join: invalid option\n");
+          writeErr("join: invalid option\n");
         }
-        return finish(home, 1L);
+        return finish(1L);
       }
       string val = argAt(args, index);
       if (item == "-a" || item == "-v") {
@@ -775,14 +741,14 @@ deRfun main(array[string] args): int {
           if (item == "-a") { cfg.a2 = 1L; }
           else { cfg.v2 = 1L; cfg.a2 = 0L; }
         } else {
-          writeErr(home, "join: invalid option\n");
-          return finish(home, 1L);
+          writeErr("join: invalid option\n");
+          return finish(1L);
         }
       } else if (item == "-1" || item == "-2" || item == "-j") {
         long value = 0L;
         if (parseFieldString(val, &value) == 0L) {
-          writeErr(home, "join: invalid field number\n");
-          return finish(home, 1L);
+          writeErr("join: invalid field number\n");
+          return finish(1L);
         }
         if (item == "-1" || item == "-j") { cfg.field1 = value; }
         if (item == "-2" || item == "-j") { cfg.field2 = value; }
@@ -793,101 +759,101 @@ deRfun main(array[string] args): int {
           sep = val[0];
         }
         if (tn != 1 || sep < 0L || sep > 255L) {
-          writeErr(home, "join: invalid option\n");
-          return finish(home, 1L);
+          writeErr("join: invalid option\n");
+          return finish(1L);
         }
         cfg.useSep = 1L;
         cfg.sep = sep;
         cfg.outSep = sep;
       } else if (item == "-e") {
         if (emptyHold == 0L) {
-          emptyHold = obr::proc::alloc(home, 8192L * 8L);
+          emptyHold = obr::mem::alloc(8192L);
           if (emptyHold == 0L) {
-            writeErr(home, "join: out of memory\n");
-            return finish(home, 1L);
+            writeErr("join: out of memory\n");
+            return finish(1L);
           }
         }
         long used = 0L;
         if (encodeOctets(emptyHold + 64L, val, 8192L, &used) != 0L) {
-          writeErr(home, "join: invalid option\n");
-          return finish(home, 1L);
+          writeErr("join: invalid option\n");
+          return finish(1L);
         }
         cfg.emptyAt = emptyHold + 64L;
         cfg.emptyLen = used;
         cfg.hasE = 1L;
       } else {
         if (listHold == 0L) {
-          listHold = obr::proc::alloc(home, 8192L * 8L);
+          listHold = obr::mem::alloc(8192L);
           if (listHold == 0L) {
-            writeErr(home, "join: out of memory\n");
-            return finish(home, 1L);
+            writeErr("join: out of memory\n");
+            return finish(1L);
           }
         }
         long used = 0L;
         if (encodeOctets(listHold, val, 8192L, &used) != 0L) {
-          writeErr(home, "join: invalid option\n");
-          return finish(home, 1L);
+          writeErr("join: invalid option\n");
+          return finish(1L);
         }
         if (meta == 0L) {
-          meta = obr::proc::alloc(home, oMax() * 16L);
+          meta = obr::mem::alloc(oMax() * 16L);
           if (meta == 0L) {
-            writeErr(home, "join: out of memory\n");
-            return finish(home, 1L);
+            writeErr("join: out of memory\n");
+            return finish(1L);
           }
         }
         cfg.useO = 1L;
-        if (parseOlist(home, listHold, used, meta, &cfg) != 0L) {
-          return finish(home, 1L);
+        if (parseOlist(listHold, used, meta, &cfg) != 0L) {
+          return finish(1L);
         }
       }
       index = index + 1L;
     } else if (lead == 45L && n > 1) {
-      writeErr(home, "join: invalid option\n");
-      return finish(home, 1L);
+      writeErr("join: invalid option\n");
+      return finish(1L);
     } else {
       ended = 1L;
     }
   }
   long files = count - index;
   if (files < 2L) {
-    writeErr(home, "join: missing operand\n");
-    return finish(home, 1L);
+    writeErr("join: missing operand\n");
+    return finish(1L);
   }
   if (files > 2L) {
-    writeErr(home, "join: too many arguments\n");
-    return finish(home, 1L);
+    writeErr("join: too many arguments\n");
+    return finish(1L);
   }
   string file1 = argAt(args, index);
   string file2 = argAt(args, index + 1L);
   if (file1 == "-" && file2 == "-") {
-    writeErr(home, "join: standard input used twice\n");
-    return finish(home, 1L);
+    writeErr("join: standard input used twice\n");
+    return finish(1L);
   }
-  long bits = (lineMax() + chunkMax() + 4096L) * 8L;
-  long buf1 = obr::proc::alloc(home, bits);
-  long buf2 = obr::proc::alloc(home, bits);
-  long pool1 = obr::proc::alloc(home, groupMax() * lineMax() * 8L);
-  long pool2 = obr::proc::alloc(home, groupMax() * lineMax() * 8L);
-  long lens1 = obr::proc::alloc(home, groupMax() * 64L);
-  long lens2 = obr::proc::alloc(home, groupMax() * 64L);
+  long bytes = lineMax() + chunkMax();
+  long buf1 = obr::mem::alloc(bytes + 2L * (lineMax() + 8L));
+  long buf2 = obr::mem::alloc(bytes);
+  long pool1 = obr::mem::alloc(groupMax() * lineMax());
+  long pool2 = obr::mem::alloc(groupMax() * lineMax());
+  long lens1 = obr::mem::alloc(groupMax() * 8L);
+  long lens2 = obr::mem::alloc(groupMax() * 8L);
   if (buf1 == 0L || buf2 == 0L || pool1 == 0L || pool2 == 0L || lens1 == 0L || lens2 == 0L) {
-    writeErr(home, "join: out of memory\n");
-    return finish(home, 1L);
+    writeErr("join: out of memory\n");
+    return finish(1L);
   }
   if (meta == 0L) {
-    meta = obr::proc::alloc(home, oMax() * 16L);
+    meta = obr::mem::alloc(oMax() * 16L);
     if (meta == 0L) {
-      writeErr(home, "join: out of memory\n");
-      return finish(home, 1L);
+      writeErr("join: out of memory\n");
+      return finish(1L);
     }
   }
   long fd1 = 0L;
   long fd2 = 0L;
-  if (openRead(home, file1, &fd1) != 0L) { return finish(home, 1L); }
-  if (openRead(home, file2, &fd2) != 0L) { return finish(home, 1L); }
-  long status = runJoin(home, fd1, buf1, fd2, buf2, &cfg, meta, pool1, lens1, pool2, lens2);
-  if (fd1 != 0L) { obr::proc::close(home, fd1); }
-  if (fd2 != 0L) { obr::proc::close(home, fd2); }
-  if (status != 0L) { return finish(home, 1L); }
-  return finish(home, 0L);
+  if (openRead(file1, &fd1) != 0L) { return finish(1L); }
+  if (openRead(file2, &fd2) != 0L) { return finish(1L); }
+  long status = runJoin(fd1, buf1, fd2, buf2, &cfg, meta, pool1, lens1, pool2, lens2);
+  if (fd1 != 0L) { obr::stream::close(fd1); }
+  if (fd2 != 0L) { obr::stream::close(fd2); }
+  if (status != 0L) { return finish(1L); }
+  return finish(0L);
 }

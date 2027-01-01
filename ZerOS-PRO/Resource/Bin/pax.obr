@@ -11,18 +11,23 @@
    一项一个参数。还接受 -h、--help、-d、-k、-p、-t、-u、-v、-X、-G、-U。
    -d 不进入子目录。-k 不覆盖已有文件。-u 只在档案更新时替换。
    -t 用头里的修改时间。-p 的字母 e、m、o、p 改权限、属主和时间；a 收下但不另造访问时间。
-   -X 用 obr.stat.stdev 不跨设备；路径超过该模块 256 个八位组的编码上限时不往下走。
+   -X 根据扩展 stat 的文件系统标识限制遍历范围。
    -U、-G 只收 obr.text.num 的十进制号码，没有用户名库。
    库做不到、这里不做：-a 追加，-b 块长，-c 和 -n 的壳模式，-s 替换式，-i 交互，
    -H 和 -L 符号链接，-l 硬链接，-o 格式选项，以及 -r -w 复制模式。
-   诊断英文 ASCII，描述符 2。标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+   诊断英文 ASCII，描述符 2。标准输出用 obr.sys.stdout 的 text。退出只用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.fs.directory;
+import obr.sys.status;
+import obr.abi.core;
+import obr.mem.heap;
+import obr.fs.stream;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.stat.stdev;
 import obr.sys.oct;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.text.num;
 import obr.text.text;
 
@@ -30,11 +35,8 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun writeErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun isOpt(string item): long {
@@ -64,72 +66,27 @@ struct PaxOpt {
   long update;
 }
 
-deRfun emitFd(long home, long fd, long offset, long addr, long count): long {
-  if (count < 1L) {
-    return 0L;
-  }
-  if (fd == 1L) {
-    int n = (int)count;
-    array[long] scalars = new array[long](n);
-    long index = 0L;
-    while (index < count) {
-      scalars[(int)index] = u8(addr + index * 8L);
-      index = index + 1L;
-    }
-    string text = obr::text::from(scalars, count);
-    if (obr::print::text(home, text) != 0L) {
-      return 1L;
-    }
-    return 0L;
-  }
-  if (addr != obr::proc::bytes(home)) {
-    obr::oct::copy(addr, obr::proc::bytes(home), count);
-  }
-  if (obr::proc::write(home, fd, offset, count) != 0L) {
-    return 1L;
-  }
-  return 0L;
+deRfun writeSpan(long addr, long count): void {
+  obr::stream::writeAll(obr::stream::StandardErr, addr, count);
 }
 
-deRfun writeSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-deRfun note(long home, long addr, long count, string suffix): void {
-  writeErr(home, "pax: ");
+deRfun note(long addr, long count, string suffix): void {
+  writeErr("pax: ");
   if (count > 0L) {
-    writeSpan(home, addr, count);
+    writeSpan(addr, count);
   }
-  writeErr(home, suffix);
+  writeErr(suffix);
 }
 
-deRfun plant(long home, long addr, long count): void {
-  obr::oct::le64(obr::proc::path(home), count);
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
+deRfun finish(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: pax [-d] [-k] [-p string] [-t] [-u] [-v] [-X] [-G gid] [-U uid] (-r|-w) [-f archive] [-x format] [file...]\n");
-  return finish(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: pax [-d] [-k] [-p string] [-t] [-u] [-v] [-X] [-G gid] [-U uid] (-r|-w) [-f archive] [-x format] [file...]\n");
+  return finish(0L);
 }
 
 deRfun isUstar(long addr, long len): long {
@@ -155,30 +112,13 @@ deRfun isUstar(long addr, long len): long {
 }
 
 deRfun isDir(long kind): long {
-  if (kind == 2L || kind == 4L || kind == 6L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun isDot(long addr, long count): long {
-  if (count == 1L && u8(addr) == 46L) {
-    return 1L;
-  }
-  if (count == 2L && u8(addr) == 46L && u8(addr + 8L) == 46L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun blockAt(long home): long {
-  return obr::proc::bytes(home);
+  return kind == 2L ? 1L : 0L;
 }
 
 deRfun zeroBlock(long base): void {
   long index = 0L;
   while (index < 512L) {
-    obr::oct::put(base + index * 8L, 0L, 0L);
+    obr::oct::put(base + index, 0L, 0L);
     index = index + 1L;
   }
 }
@@ -186,7 +126,7 @@ deRfun zeroBlock(long base): void {
 deRfun blockZero(long base): long {
   long index = 0L;
   while (index < 512L) {
-    if (u8(base + index * 8L) != 0L) {
+    if (u8(base + index) != 0L) {
       return 0L;
     }
     index = index + 1L;
@@ -200,11 +140,11 @@ deRfun putOctal(long base, long off, long width, long value): void {
   }
   long index = width - 2L;
   while (index >= 0L) {
-    obr::oct::put(base + (off + index) * 8L, 0L, 48L + (value % 8L));
+    obr::oct::put(base + (off + index), 0L, 48L + (value % 8L));
     value = value / 8L;
     index = index - 1L;
   }
-  obr::oct::put(base + (off + width - 1L) * 8L, 0L, 0L);
+  obr::oct::put(base + (off + width - 1L), 0L, 0L);
 }
 
 deRfun putField(long base, long off, long max, long addr, long len): void {
@@ -212,9 +152,9 @@ deRfun putField(long base, long off, long max, long addr, long len): void {
   while (index < max) {
     long bit = 0L;
     if (index < len) {
-      bit = u8(addr + index * 8L);
+      bit = u8(addr + index);
     }
-    obr::oct::put(base + (off + index) * 8L, 0L, bit);
+    obr::oct::put(base + (off + index), 0L, bit);
     index = index + 1L;
   }
 }
@@ -223,7 +163,7 @@ deRfun readOctal(long base, long off, long width): long {
   long value = 0L;
   long index = 0L;
   while (index < width) {
-    long bit = u8(base + (off + index) * 8L);
+    long bit = u8(base + (off + index));
     if (bit == 0L || bit == 32L) {
       index = width;
     } else if (bit >= 48L && bit <= 55L) {
@@ -240,7 +180,7 @@ deRfun checksumBlock(long base): long {
   long sum = 0L;
   long index = 0L;
   while (index < 512L) {
-    long bit = u8(base + index * 8L);
+    long bit = u8(base + index);
     if (index >= 148L && index < 156L) {
       bit = 32L;
     }
@@ -256,19 +196,19 @@ deRfun finishChecksum(long base): void {
 }
 
 deRfun magicOk(long base): long {
-  if (u8(base + 257L * 8L) != 117L) {
+  if (u8(base + 257L) != 117L) {
     return 0L;
   }
-  if (u8(base + 258L * 8L) != 115L) {
+  if (u8(base + 258L) != 115L) {
     return 0L;
   }
-  if (u8(base + 259L * 8L) != 116L) {
+  if (u8(base + 259L) != 116L) {
     return 0L;
   }
-  if (u8(base + 260L * 8L) != 97L) {
+  if (u8(base + 260L) != 97L) {
     return 0L;
   }
-  if (u8(base + 261L * 8L) != 114L) {
+  if (u8(base + 261L) != 114L) {
     return 0L;
   }
   return 1L;
@@ -282,12 +222,12 @@ deRfun splitName(long addr, long len, long prefDest, long nameDest, long* prefLe
     return;
   }
   long cut = len - 100L;
-  while (cut < len && u8(addr + cut * 8L) != 47L) {
+  while (cut < len && u8(addr + cut) != 47L) {
     cut = cut + 1L;
   }
   if (cut >= len) {
     *nameLen = 100L;
-    obr::oct::copy(addr + (len - 100L) * 8L, nameDest, 100L);
+    obr::oct::copy(addr + (len - 100L), nameDest, 100L);
     *prefLen = len - 100L;
     obr::oct::copy(addr, prefDest, *prefLen);
     return;
@@ -296,55 +236,30 @@ deRfun splitName(long addr, long len, long prefDest, long nameDest, long* prefLe
   obr::oct::copy(addr, prefDest, cut);
   long rest = len - cut - 1L;
   *nameLen = rest;
-  obr::oct::copy(addr + (cut + 1L) * 8L, nameDest, rest);
+  obr::oct::copy(addr + (cut + 1L), nameDest, rest);
 }
 
-deRfun writeBlockFd(long home, long fd, long outOff, long base): long {
-  long index = 0L;
-  while (index < 512L) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(base + index * 8L));
-    index = index + 1L;
-  }
-  return emitFd(home, fd, outOff, obr::proc::bytes(home), 512L);
+deRfun writeBlockFd(long fd, long base): long {
+  return obr::stream::writeAll(fd, base, 512L) == 512L ? 0L : 1L;
 }
 
-deRfun readBlockFd(long home, long fd, long inOff, long base): long {
-  if (obr::proc::read(home, fd, inOff, 512L) != 0L) {
-    return 1L;
-  }
-  long n = obr::proc::slot(home, 320L);
-  if (n < 512L) {
-    long index = 0L;
-    while (index < 512L) {
-      obr::oct::put(base + index * 8L, 0L, 0L);
-      index = index + 1L;
-    }
-    if (n > 0L) {
-      long cursor = 0L;
-      while (cursor < n) {
-        obr::oct::put(base + cursor * 8L, 0L, u8(obr::proc::bytes(home) + cursor * 8L));
-        cursor = cursor + 1L;
-      }
-    }
-    return 0L;
-  }
-  long index = 0L;
-  while (index < 512L) {
-    obr::oct::put(base + index * 8L, 0L, u8(obr::proc::bytes(home) + index * 8L));
-    index = index + 1L;
+deRfun readBlockFd(long fd, long base): long {
+  long done = 0L;
+  while (done < 512L) {
+    long got = obr::stream::read(fd, base + done, 512L - done);
+    if (got <= 0L) { return 1L; }
+    done = done + got;
   }
   return 0L;
 }
 
-deRfun emitHeader(long home, long archiveFd, long* arcOff, long pathAt, long pathLen, long typeFlag, long fileSize, long mode, long uid, long gid, long mtimeSec): long {
-  long base = blockAt(home);
+deRfun emitHeader(long archiveFd, long pathAt, long pathLen, long typeFlag, long fileSize, long mode, long uid, long gid, long mtimeSec): long {
+  array[long, 64] header;
+  long base = (long)&header[0];
   zeroBlock(base);
-  long hold = obr::proc::alloc(home, 2048L);
-  if (hold == 0L) {
-    return 1L;
-  }
-  long pref = hold;
-  long name = hold + 1240L;
+  array[long, 32] nameFields;
+  long pref = (long)&nameFields[0];
+  long name = pref + 155L;
   long prefLen = 0L;
   long nameLen = 0L;
   splitName(pathAt, pathLen, pref, name, &prefLen, &nameLen);
@@ -354,70 +269,54 @@ deRfun emitHeader(long home, long archiveFd, long* arcOff, long pathAt, long pat
   putOctal(base, 116L, 8L, gid);
   putOctal(base, 124L, 12L, fileSize);
   putOctal(base, 136L, 12L, mtimeSec);
-  obr::oct::put(base + 148L * 8L, 0L, 32L);
+  obr::oct::put(base + 148L, 0L, 32L);
   long ck = 0L;
   while (ck < 8L) {
-    obr::oct::put(base + (148L + ck) * 8L, 0L, 32L);
+    obr::oct::put(base + (148L + ck), 0L, 32L);
     ck = ck + 1L;
   }
-  obr::oct::put(base + 156L * 8L, 0L, typeFlag);
-  obr::oct::put(base + 257L * 8L, 0L, 117L);
-  obr::oct::put(base + 258L * 8L, 0L, 115L);
-  obr::oct::put(base + 259L * 8L, 0L, 116L);
-  obr::oct::put(base + 260L * 8L, 0L, 97L);
-  obr::oct::put(base + 261L * 8L, 0L, 114L);
-  obr::oct::put(base + 263L * 8L, 0L, 48L);
-  obr::oct::put(base + 264L * 8L, 0L, 48L);
+  obr::oct::put(base + 156L, 0L, typeFlag);
+  obr::oct::put(base + 257L, 0L, 117L);
+  obr::oct::put(base + 258L, 0L, 115L);
+  obr::oct::put(base + 259L, 0L, 116L);
+  obr::oct::put(base + 260L, 0L, 97L);
+  obr::oct::put(base + 261L, 0L, 114L);
+  obr::oct::put(base + 263L, 0L, 48L);
+  obr::oct::put(base + 264L, 0L, 48L);
   putField(base, 345L, 155L, pref, prefLen);
   finishChecksum(base);
-  long status = writeBlockFd(home, archiveFd, *arcOff, base);
-  obr::proc::free(home, hold, 2048L);
+  long status = writeBlockFd(archiveFd, base);
   if (status != 0L) {
     return 1L;
   }
-  *arcOff = *arcOff + 512L;
   return 0L;
 }
 
-deRfun copyFileData(long home, long readFd, long archiveFd, long* arcOff, long size): long {
-  long left = size;
-  long srcOff = 0L;
+/* Discard data when output is negative, while still advancing the archive stream. */
+deRfun transfer(long input, long output, long count): long {
+  array[long, 512] local;
+  long block = (long)&local[0];
+  long left = count;
   while (left > 0L) {
-    long chunk = left;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::read(home, readFd, srcOff, chunk) != 0L) {
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 1L) {
-      return 1L;
-    }
-    if (emitFd(home, archiveFd, *arcOff, obr::proc::bytes(home), n) != 0L) {
-      return 1L;
-    }
-    *arcOff = *arcOff + n;
-    srcOff = srcOff + n;
-    left = left - n;
-  }
-  long pad = (512L - (size % 512L)) % 512L;
-  if (pad > 0L) {
-    zeroBlock(blockAt(home));
-    long index = 0L;
-    while (index < pad) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, 0L);
-      index = index + 1L;
-    }
-    if (emitFd(home, archiveFd, *arcOff, obr::proc::bytes(home), pad) != 0L) {
-      return 1L;
-    }
-    *arcOff = *arcOff + pad;
+    long ask = left > 4096L ? 4096L : left;
+    long got = obr::stream::read(input, block, ask);
+    if (got <= 0L) { return 1L; }
+    if (output >= 0L && obr::stream::writeAll(output, block, got) != got) { return 1L; }
+    left = left - got;
   }
   return 0L;
 }
 
-deRfun lay(long home, string text, long* addr, long* len): long {
+deRfun copyFileData(long readFd, long archiveFd, long size): long {
+  if (transfer(readFd, archiveFd, size) != 0L) { return 1L; }
+  long pad = (512L - (size % 512L)) % 512L;
+  array[long, 64] zeros;
+  long block = (long)&zeros[0];
+  zeroBlock(block);
+  return obr::stream::writeAll(archiveFd, block, pad) == pad ? 0L : 1L;
+}
+
+deRfun lay(string text, long* addr, long* len): long {
   long n = obr::text::span(text);
   if (n < 0L) {
     return 0L;
@@ -427,7 +326,7 @@ deRfun lay(long home, string text, long* addr, long* len): long {
     *len = 0L;
     return 1L;
   }
-  long buf = obr::proc::alloc(home, n * 8L);
+  long buf = obr::mem::alloc(n);
   if (buf == 0L) {
     return 0L;
   }
@@ -439,76 +338,60 @@ deRfun lay(long home, string text, long* addr, long* len): long {
   return 1L;
 }
 
-deRfun sayPath(long home, long addr, long len): void {
+deRfun sayPath(long addr, long len): void {
   long ok = 0L;
   string name = obr::text::decode(addr, len, &ok);
   if (ok == 1L) {
-    writeErr(home, name);
-    writeErr(home, "\n");
+    writeErr(name);
+    writeErr("\n");
   }
 }
 
-deRfun deviceOf(long addr, long len, long* dev): long {
-  long ok = 0L;
-  string name = obr::text::decode(addr, len, &ok);
-  if (ok != 1L) {
-    return 0L;
+deRfun applyMeta(string path, long mode, long uid, long gid, long mtime, PaxOpt* opt): long {
+  boolean preserveTime = opt.setTime == 1L || opt.timeBit == 1L;
+  long mask = opt.modeBit + opt.ownerBit * 6L + (preserveTime ? 16L : 0L);
+  if (mask == 0L) { return 0L; }
+  long status = (long)obr::status::Status::Range;
+  if (!preserveTime || (mtime >= -9223372036L && mtime <= 9223372036L)) {
+    status = obr::abi::updateMetadata(-1L, mask, opt.modeBit == 1L ? (long)(mode & 4095L) : 0L,
+      opt.ownerBit == 1L ? uid : 0L, opt.ownerBit == 1L ? gid : 0L, 0L,
+      preserveTime ? mtime * 1000000000L : 0L, path);
   }
-  try {
-    *dev = obr::stdev::of(name)?;
-    return 1L;
-  } catch (fail ignored) {
-    return 0L;
-  }
+  if (status != 0L) { writeErr("pax: " + path + ": " + obr::status::reason(status) + "\n"); }
+  return status == 0L ? 0L : 1L;
 }
 
-deRfun applyMeta(long home, long pathAt, long pathLen, long mode, long uid, long gid, long mtime, PaxOpt* opt): long {
-  if (opt.setTime == 0L && opt.timeBit == 0L && opt.modeBit == 0L && opt.ownerBit == 0L) {
-    return 0L;
-  }
-  plant(home, pathAt, pathLen);
-  if (opt.modeBit == 1L) {
-    long bits = mode;
-    if (bits < 0L) {
-      bits = 0L;
-    }
-    bits = bits % 4096L;
-    if (obr::proc::chmod(home, bits) != 0L) {
-      return 1L;
-    }
-  }
-  if (opt.ownerBit == 1L) {
-    if (obr::proc::chown(home, uid, gid) != 0L) {
-      return 1L;
-    }
-  }
-  if (opt.setTime == 1L || opt.timeBit == 1L) {
-    long ms = mtime * 1000L;
-    if (obr::proc::utime(home, 1L, 1L, ms, ms) != 0L) {
-      return 1L;
-    }
-  }
-  return 0L;
-}
-
-deRfun archivePath(long home, long archiveFd, long* arcOff, long pathAt, long pathLen, long depth, PaxOpt* opt): long {
+deRfun archivePath(long archiveFd, long pathAt, long pathLen, long depth, long rootDev, PaxOpt* opt): long {
   if (depth > 32L) {
     return 1L;
   }
   if (pathLen < 1L || pathLen > 8192L) {
     return 1L;
   }
-  plant(home, pathAt, pathLen);
-  if (obr::proc::stat(home) != 0L) {
+  long valid = 0L;
+  string path = obr::text::decode(pathAt, pathLen, &valid);
+  if (valid != 1L) { return 1L; }
+  obr::abi::Meta info;
+  if (opt.cross == 1L) {
+    obr::abi::ExtendedMeta meta;
+    if (obr::abi::statExtended(-1L, path, &meta) != 0L || meta.dev < 0L) {
+      writeErr("pax: filesystem identity is unavailable for -X\n");
+      return 1L;
+    }
+    if (depth == 1L) { rootDev = meta.dev; }
+    if (meta.dev != rootDev) { return 0L; }
+    info = meta.basic;
+  } else if (obr::abi::statPath(path, &info) != 0L) { return 1L; }
+  long kind = info.kind;
+  long size = info.size;
+  long mode = info.mode;
+  long uid = info.uid;
+  long gid = info.gid;
+  long mtimeSec = info.modified / 1000000000L;
+  if (info.modified < 0L || mtimeSec > 8589934591L) {
+    writeErr("pax: " + path + ": modification time does not fit in ustar\n");
     return 1L;
   }
-  long kind = obr::proc::slot(home, 128L);
-  long size = obr::proc::slot(home, 192L);
-  long mode = obr::proc::slot(home, 256L);
-  long uid = obr::proc::slot(home, 320L);
-  long gid = obr::proc::slot(home, 384L);
-  long modify = obr::proc::slot(home, 576L);
-  long mtimeSec = modify / 1000L;
   if (opt.haveUid == 1L) {
     uid = opt.uid;
   }
@@ -516,113 +399,72 @@ deRfun archivePath(long home, long archiveFd, long* arcOff, long pathAt, long pa
     gid = opt.gid;
   }
   if (opt.verbose == 1L) {
-    sayPath(home, pathAt, pathLen);
+    sayPath(pathAt, pathLen);
   }
   if (isDir(kind) == 1L) {
-    if (emitHeader(home, archiveFd, arcOff, pathAt, pathLen, 53L, 0L, mode, uid, gid, mtimeSec) != 0L) {
+    if (emitHeader(archiveFd, pathAt, pathLen, 53L, 0L, mode, uid, gid, mtimeSec) != 0L) {
       return 1L;
     }
     if (opt.noDescend == 1L) {
       return 0L;
     }
-    long parentDev = 0L;
-    long haveParent = 0L;
-    if (opt.cross == 1L) {
-      haveParent = deviceOf(pathAt, pathLen, &parentDev);
-    }
-    long dent = 0L;
-    while (dent >= 0L) {
-      plant(home, pathAt, pathLen);
-      long listed = obr::proc::readdir(home, dent, 512L);
-      if (listed == 2L) {
-        dent = -1L;
-      } else if (listed != 0L) {
-        return 1L;
-      } else {
-        long nameLen = obr::proc::slot(home, 256L);
-        if (nameLen < 1L) {
-          dent = -1L;
-        } else {
-          long nameAt = obr::proc::bytes(home);
-          if (isDot(nameAt, nameLen) == 0L) {
-            long joinHold = obr::proc::alloc(home, 65536L);
-            if (joinHold == 0L) {
-              return 1L;
-            }
-            long out = joinHold;
-            long total = pathLen + 1L + nameLen;
-            if (total > 8192L) {
-              obr::proc::free(home, joinHold, 65536L);
-              return 1L;
-            }
-            obr::oct::copy(pathAt, out, pathLen);
-            obr::oct::put(out + pathLen * 8L, 0L, 47L);
-            obr::oct::copy(nameAt, out + (pathLen + 1L) * 8L, nameLen);
-            long skipChild = 0L;
-            if (opt.cross == 1L) {
-              long childDev = 0L;
-              if (haveParent == 0L || deviceOf(out, total, &childDev) == 0L || childDev != parentDev) {
-                skipChild = 1L;
-              }
-            }
-            if (skipChild == 0L && archivePath(home, archiveFd, arcOff, out, total, depth + 1L, opt) != 0L) {
-              obr::proc::free(home, joinHold, 65536L);
-              return 1L;
-            }
-            obr::proc::free(home, joinHold, 65536L);
-          }
-          dent = dent + 1L;
-        }
+    try {
+      list[string] names = obr::directory::names(path)?;
+      string prefix = path;
+      if (prefix[length(prefix) - 1] != '/') { prefix = prefix + "/"; }
+      for (string name in names) {
+        if (name == "." || name == "..") { continue; }
+        long at = 0L;
+        long len = 0L;
+        if (lay(prefix + name, &at, &len) == 0L) { return 1L; }
+        long status = archivePath(archiveFd, at, len, depth + 1L, rootDev, opt);
+        obr::mem::free(at, len);
+        if (status != 0L) { return status; }
       }
+    } catch (fail bad) {
+      writeErr("pax: " + path + ": " + obr::status::reason(bad.code) + "\n");
+      return 1L;
     }
     return 0L;
   }
-  if (emitHeader(home, archiveFd, arcOff, pathAt, pathLen, 0L, size, mode, uid, gid, mtimeSec) != 0L) {
+  if (emitHeader(archiveFd, pathAt, pathLen, 0L, size, mode, uid, gid, mtimeSec) != 0L) {
     return 1L;
   }
-  plant(home, pathAt, pathLen);
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 1L;
-  }
-  long readFd = obr::proc::slot(home, 192L);
-  long status = copyFileData(home, readFd, archiveFd, arcOff, size);
+  long readFd = obr::stream::open(path, obr::stream::OpenRead);
+  if (readFd < 0L) { return 1L; }
+  long status = copyFileData(readFd, archiveFd, size);
   if (readFd > 2L) {
-    obr::proc::close(home, readFd);
+    obr::stream::close(readFd);
   }
   return status;
 }
 
-deRfun writeArchive(long home, long archiveFd, array[string] names, PaxOpt* opt): long {
-  long arcOff = 0L;
+deRfun writeArchive(long archiveFd, array[string] names, PaxOpt* opt): long {
   int count = length(names);
   int index = 0;
   while (index < count) {
     long at = 0L;
     long len = 0L;
-    if (lay(home, names[index], &at, &len) == 0L) {
+    if (lay(names[index], &at, &len) == 0L) {
       return 1L;
     }
-    if (archivePath(home, archiveFd, &arcOff, at, len, 1L, opt) != 0L) {
-      return 1L;
-    }
+    long status = archivePath(archiveFd, at, len, 1L, 0L, opt);
+    if (at != 0L) { obr::mem::free(at, len); }
+    if (status != 0L) { return status; }
     index = index + 1;
   }
-  zeroBlock(blockAt(home));
-  if (writeBlockFd(home, archiveFd, arcOff, blockAt(home)) != 0L) {
-    return 1L;
-  }
-  arcOff = arcOff + 512L;
-  if (writeBlockFd(home, archiveFd, arcOff, blockAt(home)) != 0L) {
-    return 1L;
-  }
+  array[long, 64] zeros;
+  long block = (long)&zeros[0];
+  zeroBlock(block);
+  if (writeBlockFd(archiveFd, block) != 0L || writeBlockFd(archiveFd, block) != 0L) { return 1L; }
   return 0L;
 }
 
-deRfun joinExtractName(long home, long base, long* outAt, long* outLen): void {
+deRfun joinExtractName(long base, long* outAt, long* outLen): void {
   long prefLen = 0L;
   long index = 345L;
   while (index < 500L) {
-    long bit = u8(base + index * 8L);
+    long bit = u8(base + index);
     if (bit == 0L) {
       index = 500L;
     } else {
@@ -633,7 +475,7 @@ deRfun joinExtractName(long home, long base, long* outAt, long* outLen): void {
   long nameLen = 0L;
   index = 0L;
   while (index < 100L) {
-    long bit = u8(base + index * 8L);
+    long bit = u8(base + index);
     if (bit == 0L) {
       index = 100L;
     } else {
@@ -641,7 +483,7 @@ deRfun joinExtractName(long home, long base, long* outAt, long* outLen): void {
       index = index + 1L;
     }
   }
-  long hold = obr::proc::alloc(home, 8192L);
+  long hold = obr::mem::alloc(1024L);
   if (hold == 0L) {
     *outAt = 0L;
     *outLen = 0L;
@@ -651,16 +493,16 @@ deRfun joinExtractName(long home, long base, long* outAt, long* outLen): void {
   if (prefLen > 0L) {
     index = 0L;
     while (index < prefLen) {
-      obr::oct::put(hold + cursor * 8L, 0L, u8(base + (345L + index) * 8L));
+      obr::oct::put(hold + cursor, 0L, u8(base + (345L + index)));
       cursor = cursor + 1L;
       index = index + 1L;
     }
-    obr::oct::put(hold + cursor * 8L, 0L, 47L);
+    obr::oct::put(hold + cursor, 0L, 47L);
     cursor = cursor + 1L;
   }
   index = 0L;
   while (index < nameLen) {
-    obr::oct::put(hold + cursor * 8L, 0L, u8(base + index * 8L));
+    obr::oct::put(hold + cursor, 0L, u8(base + index));
     cursor = cursor + 1L;
     index = index + 1L;
   }
@@ -668,13 +510,13 @@ deRfun joinExtractName(long home, long base, long* outAt, long* outLen): void {
   *outLen = cursor;
 }
 
-deRfun extractRegular(long home, long archiveFd, long* arcOff, long base, long size, PaxOpt* opt): long {
+deRfun extractRegular(long archiveFd, long base, long size, PaxOpt* opt): long {
   long pathAt = 0L;
   long pathLen = 0L;
-  joinExtractName(home, base, &pathAt, &pathLen);
+  joinExtractName(base, &pathAt, &pathLen);
   if (pathLen < 1L || pathAt == 0L) {
     if (pathAt != 0L) {
-      obr::proc::free(home, pathAt, 8192L);
+      obr::mem::free(pathAt, 1024L);
     }
     return 1L;
   }
@@ -683,73 +525,50 @@ deRfun extractRegular(long home, long archiveFd, long* arcOff, long base, long s
   long gid = readOctal(base, 116L, 8L);
   long mtime = readOctal(base, 136L, 12L);
   if (opt.verbose == 1L) {
-    sayPath(home, pathAt, pathLen);
+    sayPath(pathAt, pathLen);
   }
-  plant(home, pathAt, pathLen);
-  long skip = 0L;
-  if (obr::proc::stat(home) == 0L) {
-    if (opt.keepOld == 1L) {
-      skip = 1L;
-    } else if (opt.update == 1L && obr::proc::slot(home, 576L) >= mtime * 1000L) {
-      skip = 1L;
-    }
+  long valid = 0L;
+  string path = obr::text::decode(pathAt, pathLen, &valid);
+  if (valid != 1L) { obr::mem::free(pathAt, 1024L); return 1L; }
+  obr::abi::Meta existing;
+  long stat = obr::abi::statPath(path, &existing);
+  long pad = (512L - size % 512L) % 512L;
+  if (stat == 0L && (opt.keepOld == 1L || (opt.update == 1L && existing.modified / 1000000000L >= mtime))) {
+    obr::mem::free(pathAt, 1024L);
+    return transfer(archiveFd, -1L, size + pad);
   }
-  if (skip == 1L) {
-    long padSkip = (512L - (size % 512L)) % 512L;
-    *arcOff = *arcOff + size + padSkip;
-    obr::proc::free(home, pathAt, 8192L);
-    return 0L;
-  }
-  plant(home, pathAt, pathLen);
-  if (obr::proc::open(home, 1L) != 0L) {
-    obr::proc::free(home, pathAt, 8192L);
+  long outFd = obr::stream::open(path, opt.keepOld == 1L ? 14L : obr::stream::OpenWrite);
+  if (outFd < 0L) {
+    obr::mem::free(pathAt, 1024L);
+    if (opt.keepOld == 1L && outFd == (long)obr::status::Status::Exists) { return transfer(archiveFd, -1L, size + pad); }
     return 1L;
   }
-  long outFd = obr::proc::slot(home, 192L);
-  long outOff = 0L;
-  long left = size;
-  while (left > 0L) {
-    long chunk = left;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::read(home, archiveFd, *arcOff, chunk) != 0L) {
-      obr::proc::free(home, pathAt, 8192L);
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 1L) {
-      obr::proc::free(home, pathAt, 8192L);
-      return 1L;
-    }
-    if (obr::proc::write(home, outFd, outOff, n) != 0L) {
-      obr::proc::free(home, pathAt, 8192L);
-      return 1L;
-    }
-    *arcOff = *arcOff + n;
-    outOff = outOff + n;
-    left = left - n;
-  }
-  long pad = (512L - (size % 512L)) % 512L;
-  *arcOff = *arcOff + pad;
-  if (outFd > 2L) {
-    obr::proc::close(home, outFd);
-  }
-  if (applyMeta(home, pathAt, pathLen, mode, uid, gid, mtime, opt) != 0L) {
-    obr::proc::free(home, pathAt, 8192L);
+  long copied = transfer(archiveFd, outFd, size);
+  long closed = obr::stream::close(outFd);
+  if (copied != 0L || closed != 0L || transfer(archiveFd, -1L, pad) != 0L) {
+    obr::mem::free(pathAt, 1024L);
     return 1L;
   }
-  obr::proc::free(home, pathAt, 8192L);
-  return 0L;
+  obr::mem::free(pathAt, 1024L);
+  return applyMeta(path, mode, uid, gid, mtime, opt);
 }
 
-deRfun extractDir(long home, long base, PaxOpt* opt): long {
+struct DirectoryMeta {
+  string path;
+  long mode;
+  long uid;
+  long gid;
+  long mtime;
+  long depth;
+}
+
+deRfun extractDir(long base, PaxOpt* opt, list[DirectoryMeta] pending, long* maxDepth): long {
   long pathAt = 0L;
   long pathLen = 0L;
-  joinExtractName(home, base, &pathAt, &pathLen);
+  joinExtractName(base, &pathAt, &pathLen);
   if (pathLen < 1L || pathAt == 0L) {
     if (pathAt != 0L) {
-      obr::proc::free(home, pathAt, 8192L);
+      obr::mem::free(pathAt, 1024L);
     }
     return 1L;
   }
@@ -758,68 +577,83 @@ deRfun extractDir(long home, long base, PaxOpt* opt): long {
   long gid = readOctal(base, 116L, 8L);
   long mtime = readOctal(base, 136L, 12L);
   if (opt.verbose == 1L) {
-    sayPath(home, pathAt, pathLen);
+    sayPath(pathAt, pathLen);
   }
-  plant(home, pathAt, pathLen);
-  if (opt.keepOld == 1L && obr::proc::stat(home) == 0L) {
-    obr::proc::free(home, pathAt, 8192L);
-    return 0L;
+  long valid = 0L;
+  string path = obr::text::decode(pathAt, pathLen, &valid);
+  if (valid != 1L) { obr::mem::free(pathAt, 1024L); return 1L; }
+  long status = obr::abi::makeDirectory(path, 0L, 0L);
+  if (status == (long)obr::status::Status::Exists) {
+    obr::abi::Meta existing;
+    status = obr::abi::statPath(path, &existing);
+    if (status == 0L && existing.kind != 2L) { status = (long)obr::status::Status::NotDirectory; }
+    if (status == 0L && opt.keepOld == 1L) { obr::mem::free(pathAt, 1024L); return 0L; }
   }
-  plant(home, pathAt, pathLen);
-  long status = obr::proc::mkdir(home);
-  if (status != 0L && status != 1L) {
-    obr::proc::free(home, pathAt, 8192L);
-    return 1L;
+  if (status != 0L) { obr::mem::free(pathAt, 1024L); return 1L; }
+  obr::mem::free(pathAt, 1024L);
+  if (opt.setTime == 0L && opt.timeBit == 0L && opt.modeBit == 0L && opt.ownerBit == 0L) { return 0L; }
+  DirectoryMeta item;
+  item.path = path;
+  item.mode = mode;
+  item.uid = uid;
+  item.gid = gid;
+  item.mtime = mtime;
+  item.depth = 0L;
+  for (int i = 0; i < length(path); i = i + 1) {
+    if (path[i] != '/' && (i == 0 || path[i - 1] == '/')) { item.depth = item.depth + 1L; }
   }
-  if (applyMeta(home, pathAt, pathLen, mode, uid, gid, mtime, opt) != 0L) {
-    obr::proc::free(home, pathAt, 8192L);
-    return 1L;
-  }
-  obr::proc::free(home, pathAt, 8192L);
+  if (item.depth > *maxDepth) { *maxDepth = item.depth; }
+  pending.push(item);
   return 0L;
 }
 
-deRfun readArchive(long home, long archiveFd, PaxOpt* opt): long {
-  long arcOff = 0L;
+deRfun readArchive(long archiveFd, PaxOpt* opt): long {
   long zeros = 0L;
-  long base = blockAt(home);
+  list[DirectoryMeta] pending = new list[DirectoryMeta]();
+  long maxDepth = 0L;
+  array[long, 64] header;
+  long base = (long)&header[0];
   while (zeros < 2L) {
-    if (readBlockFd(home, archiveFd, arcOff, base) != 0L) {
+    if (readBlockFd(archiveFd, base) != 0L) {
       return 1L;
     }
     if (blockZero(base) == 1L) {
       zeros = zeros + 1L;
-      arcOff = arcOff + 512L;
     } else {
       zeros = 0L;
       if (magicOk(base) == 0L) {
-        writeErr(home, "pax: unsupported format\n");
+        writeErr("pax: unsupported format\n");
         return 1L;
       }
       long expect = readOctal(base, 148L, 8L);
       long got = checksumBlock(base);
       if (expect != got) {
-        writeErr(home, "pax: bad checksum\n");
+        writeErr("pax: bad checksum\n");
         return 1L;
       }
       long size = readOctal(base, 124L, 12L);
-      long typeFlag = u8(base + 156L * 8L);
-      arcOff = arcOff + 512L;
+      long typeFlag = u8(base + 156L);
       if (typeFlag == 53L) {
-        if (extractDir(home, base, opt) != 0L) {
+        if (extractDir(base, opt, pending, &maxDepth) != 0L) {
           return 1L;
         }
       } else if (typeFlag == 0L || typeFlag == 48L) {
-        if (extractRegular(home, archiveFd, &arcOff, base, size, opt) != 0L) {
+        if (extractRegular(archiveFd, base, size, opt) != 0L) {
           return 1L;
         }
       } else {
         long skip = size + (512L - (size % 512L)) % 512L;
-        arcOff = arcOff + skip;
+        if (transfer(archiveFd, -1L, skip) != 0L) { return 1L; }
       }
     }
   }
-  return 0L;
+  long failed = 0L;
+  for (long depth = maxDepth; depth >= 0L; depth = depth - 1L) {
+    for (DirectoryMeta item in pending) {
+      if (item.depth == depth && applyMeta(item.path, item.mode, item.uid, item.gid, item.mtime, opt) != 0L) { failed = 1L; }
+    }
+  }
+  return failed;
 }
 
 deRfun keepLetter(PaxOpt* opt, string text): long {
@@ -851,7 +685,6 @@ deRfun keepLetter(PaxOpt* opt, string text): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   PaxOpt opt;
   opt.verbose = 0L;
   opt.noDescend = 0L;
@@ -879,7 +712,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1;
     } else if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     } else if (isOpt(item) == 0L) {
       ended = 1;
     } else if (item == "-r") {
@@ -909,8 +742,8 @@ deRfun main(array[string] args): int {
     } else if (item == "-f" || item == "-x" || item == "-p" || item == "-U" || item == "-G") {
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "pax: missing operand\n");
-        return finish(home, 1L);
+        writeErr("pax: missing operand\n");
+        return finish(1L);
       }
       string val = args[index];
       index = index + 1;
@@ -920,35 +753,35 @@ deRfun main(array[string] args): int {
       } else if (item == "-x") {
         long at = 0L;
         long len = 0L;
-        if (lay(home, val, &at, &len) == 0L || isUstar(at, len) == 0L) {
-          writeErr(home, "pax: unsupported format\n");
-          return finish(home, 1L);
+        if (lay(val, &at, &len) == 0L || isUstar(at, len) == 0L) {
+          writeErr("pax: unsupported format\n");
+          return finish(1L);
         }
       } else if (item == "-p") {
         if (keepLetter(&opt, val) == 0L) {
-          writeErr(home, "pax: invalid option\n");
-          return finish(home, 1L);
+          writeErr("pax: invalid option\n");
+          return finish(1L);
         }
       } else if (item == "-U") {
         try {
           opt.uid = obr::num::parse(val)?;
           opt.haveUid = 1L;
         } catch (fail ignored) {
-          writeErr(home, "pax: invalid number\n");
-          return finish(home, 1L);
+          writeErr("pax: invalid number\n");
+          return finish(1L);
         }
       } else {
         try {
           opt.gid = obr::num::parse(val)?;
           opt.haveGid = 1L;
         } catch (fail ignored) {
-          writeErr(home, "pax: invalid number\n");
-          return finish(home, 1L);
+          writeErr("pax: invalid number\n");
+          return finish(1L);
         }
       }
     } else {
-      writeErr(home, "pax: invalid option\n");
-      return finish(home, 1L);
+      writeErr("pax: invalid option\n");
+      return finish(1L);
     }
   }
   int nameSlots = count - index;
@@ -959,46 +792,32 @@ deRfun main(array[string] args): int {
     nameAt = nameAt + 1;
   }
   if (modeRead == 0L && modeWrite == 0L) {
-    writeErr(home, "pax: missing operation\n");
-    return finish(home, 1L);
+    writeErr("pax: missing operation\n");
+    return finish(1L);
   }
   if (modeRead == 1L && modeWrite == 1L) {
-    writeErr(home, "pax: copy mode not supported\n");
-    return finish(home, 1L);
+    writeErr("pax: copy mode not supported\n");
+    return finish(1L);
   }
-  long archiveFd = 0L;
+  if (modeWrite == 1L && length(names) < 1) {
+    writeErr("pax: missing operand\n");
+    return finish(1L);
+  }
+  long archiveFd = obr::stream::StandardIn;
   if (hasFile == 1L) {
-    if (obr::text::put(obr::proc::path(home), fileName) != 0L) {
-      writeErr(home, "pax: cannot open archive\n");
-      return finish(home, 1L);
+    long mode = modeWrite == 1L ? obr::stream::OpenWrite : obr::stream::OpenRead;
+    archiveFd = obr::stream::open(fileName, mode);
+    if (archiveFd < 0L) {
+      writeErr("pax: cannot open archive: " + obr::status::reason(archiveFd) + "\n");
+      return finish(1L);
     }
-    long flags = 0L;
-    if (modeWrite == 1L) {
-      flags = 1L;
-    }
-    if (obr::proc::open(home, flags) != 0L) {
-      writeErr(home, "pax: cannot open archive\n");
-      return finish(home, 1L);
-    }
-    archiveFd = obr::proc::slot(home, 192L);
   } else if (modeWrite == 1L) {
-    archiveFd = 1L;
+    archiveFd = obr::stream::StandardOut;
   } else {
-    archiveFd = 0L;
+    archiveFd = obr::stream::StandardIn;
   }
-  if (modeWrite == 1L) {
-    if (length(names) < 1) {
-      writeErr(home, "pax: missing operand\n");
-      return finish(home, 1L);
-    }
-    if (writeArchive(home, archiveFd, names, &opt) != 0L) {
-      writeErr(home, "pax: write error\n");
-      return finish(home, 1L);
-    }
-    return finish(home, 0L);
-  }
-  if (readArchive(home, archiveFd, &opt) != 0L) {
-    return finish(home, 1L);
-  }
-  return finish(home, 0L);
+  long status = modeWrite == 1L ? writeArchive(archiveFd, names, &opt) : readArchive(archiveFd, &opt);
+  if (hasFile == 1L && obr::stream::close(archiveFd) != 0L) { status = 1L; }
+  if (status != 0L) { writeErr(modeWrite == 1L ? "pax: write error\n" : "pax: read error\n"); }
+  return finish(status == 0L ? 0L : 1L);
 }

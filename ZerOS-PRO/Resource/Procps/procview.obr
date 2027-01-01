@@ -1,21 +1,44 @@
 /* ps、top 共用的快照、排序和输出。长期刷新的路径复用窗口堆，按需扩大。 */
 #VERSION 2
+#DYN
+import obr.abi.core;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.mem.heap;
 import procview;
 import memory;
-import obr.proc.proc;
-import obr.sys.os;
-import obr.sys.print;
 import obr.text.text;
 import obr.text.width;
 import obr.env.env;
 import obr.fs.file;
 import obr.time.calendar;
 import obr.time.zone;
+import time;
 
-deRfun pvWord(long row, long index): long { return memory::load64(row + index * 64L); }
+const long PvRowBytes = 400L;
+const long PvTtyLength = 36L;
+const long PvGeneration = 37L;
+const long PvBlockedNs = 38L;
+const long PvSlot = 39L;
+const long PvResidentBytes = 42L;
+const long PvSample = 43L;
+const long PvBorn = 44L;
+const long PvCpuRun = 45L;
+const long PvChildRun = 46L;
+const long PvTidGeneration = 47L;
+const long PvTextOwner = 48L;
+// The process owns the chain head; each thread row points to the next sample.
+const long PvThreadLink = 49L;
+const long PvThreadLimit = 16384L;
+const long PvThreadBytes = 152L;
+const long PvDetailsLimit = 65536L;
+const long PvStatLimit = 1048576L;
+const long PvTerminalRoom = 8200L; // ZKABI2 terminal path: length word and up to 8192 UTF-8 bytes.
+
+deRfun pvWord(long row, long index): long { return memory::load64(row + index * 8L); }
 deRfun pvSys(View* v, long index): long { return pvWord(v.system, index); }
 deRfun pvRow(View* v, long index): long { return pvWord(v.order, index); }
-deRfun pvSet(View* v, long index, long row): void { memory::store64(row, v.order + index * 64L); }
+deRfun pvSet(View* v, long index, long row): void { memory::store64(row, v.order + index * 8L); }
 deRfun pvOct(long at): long { return memory::loadOctet(at) & 255L; }
 deRfun pvBytes(long addr, long count): string {
   long ok = 0L;
@@ -23,7 +46,11 @@ deRfun pvBytes(long addr, long count): string {
   if (ok != 1L) { return "?"; }
   return text;
 }
-deRfun pvCommand(long row): string { return pvBytes(row + 2304L, pvWord(row, 11L)); }
+deRfun pvOwner(long row): long {
+  long owner = pvWord(row, PvTextOwner);
+  return owner > 0L ? owner : row;
+}
+deRfun pvCommand(long row): string { return pvBytes(pvOwner(row) + PvRowBytes, pvWord(row, 11L)); }
 deRfun pvEnv(string name): string {
   try { return obr::env::get(name)?; } catch (fail ignored) { return ""; }
 }
@@ -39,13 +66,12 @@ deRfun pvDecimal(string text): long {
   }
   return n;
 }
-deRfun pvError(long home, string message): void {
-  long n = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), message + "\n");
-  if (n > 0L) { obr::proc::write(home, 2L, 0L, n); }
+deRfun pvError(string message): void {
+  obr::stderr::line(message);
 }
 
 /* 名册只读一次。ZerOS passwd 为 name:uid:gid:home:shell，group 为 name:x:gid:...。 */
-deRfun pvNames(long home, string path, int field): long {
+deRfun pvNames(string path, int field): long {
   string text = "";
   try { text = obr::file::read(path)?; } catch (fail missing) { return 0L; }
   long head = 0L;
@@ -75,12 +101,12 @@ deRfun pvNames(long home, string path, int field): long {
     string name = text.sub(start, cut - start);
     long len = obr::text::span(name);
     if (len <= 0L) { continue; }
-    long node = obr::proc::alloc(home, 192L + len * 8L);
+    long node = obr::mem::alloc(24L + len);
     if (node == 0L) { break; }
     memory::store64(head, node);
-    memory::store64(id, node + 64L);
-    memory::store64(len, node + 128L);
-    obr::text::encode(node + 192L, len, name);
+    memory::store64(id, node + 8L);
+    memory::store64(len, node + 16L);
+    obr::text::encode(node + 24L, len, name);
     head = node;
   }
   return head;
@@ -88,22 +114,37 @@ deRfun pvNames(long home, string path, int field): long {
 deRfun pvLookup(long db, string name): long {
   long id = pvDecimal(name);
   if (id >= 0L) { return id; }
-  while (db != 0L) {
-    if (pvBytes(db + 192L, pvWord(db, 2L)) == name) { return pvWord(db, 1L); }
+  while (db > 0L) {
+    if (pvBytes(db + 24L, pvWord(db, 2L)) == name) { return pvWord(db, 1L); }
     db = pvWord(db, 0L);
   }
   return -1L;
 }
 
-deRfun pvInit(View* v): boolean {
-  v.home = obr::proc::home();
-  v.system = obr::proc::alloc(v.home, 8192L);
+deRfun pvDatabase(View* v, boolean groups): long {
+  if (groups) {
+    if (v.groups < 0L) { v.groups = pvNames("/etc/group", 2); }
+    return v.groups;
+  }
+  if (v.users < 0L) { v.users = pvNames("/etc/passwd", 1); }
+  return v.users;
+}
+
+deRfun pvInitSample(View* v, long utcOffset): boolean {
+  v.system = obr::mem::alloc(1016L);
+  v.counters = 0L;
+  v.counterRoom = 0L;
+  v.counterCount = -1L;
   v.slots = 0L;
   v.order = 0L;
   v.capacity = 0L;
   v.rows = 0L;
   v.captured = 0L;
   v.self = 0L;
+  v.tty = "";
+  v.terminal = 0L;
+  v.terminalBytes = 0L;
+  v.foreground = -1L;
   v.line = 0L;
   v.used = 0L;
   v.room = 0L;
@@ -111,14 +152,21 @@ deRfun pvInit(View* v): boolean {
   v.error = 0L;
   v.dateFormat = "";
   v.signames = false;
-  v.users = pvNames(v.home, "/etc/passwd", 1);
-  v.groups = pvNames(v.home, "/etc/group", 2);
+  v.users = -1L;
+  v.groups = -1L;
+  v.utcOffset = utcOffset;
+  return v.system != 0L;
+}
+
+deRfun pvInit(View* v): boolean {
+  if (!pvInitSample(v, 0L)) { return false; }
   string tz = pvEnv("TZ");
-  v.utcOffset = 0L;
   if (length(tz) > 0 && tz[0] == ':') { tz = tz.sub(1, length(tz) - 1); }
   if (tz == "CST-8") { v.utcOffset = 28800L; }
-  else if (tz != "" && tz != "UTC" && tz != "UTC0" && obr::proc::clock(v.home) == 0L) {
-    long epoch = obr::proc::slot(v.home, 128L) / 1000L;
+  else if (tz != "" && tz != "UTC" && tz != "UTC0") {
+    long milliseconds = 0L;
+    if (time::now(&milliseconds) != 0L) { return true; }
+    long epoch = milliseconds / 1000L;
     try {
       obr::zone::ZoneTime local = obr::zone::lookup(tz, epoch)?;
       v.utcOffset = local.offset;
@@ -126,107 +174,154 @@ deRfun pvInit(View* v): boolean {
       if (tz == "Asia/Shanghai") { v.utcOffset = 28800L; }
     }
   }
-  return v.system != 0L;
+  return true;
 }
 
 /* slots 保存拥有的行缓冲，order 仅保存可重排的行地址。每行前一字为容量。 */
-deRfun pvReserve(View* v, long index, long bytes): long {
+private deRfun pvGrow(View* v, long index): boolean {
   if (index >= v.capacity) {
     long cap = v.capacity == 0L ? 8L : v.capacity * 2L;
-    long table = obr::proc::alloc(v.home, cap * 128L);
-    if (table == 0L) { return 0L; }
-    memory::repeat(table, 0L, cap * 8L);
+    while (cap <= index) { cap *= 2L; }
+    long table = obr::mem::alloc(cap * 16L);
+    if (table == 0L) { return false; }
+    memory::repeat(table, 0L, cap * 16L);
     if (v.capacity > 0L) {
       memory::move(table, v.slots, v.capacity * 8L);
-      memory::move(table + cap * 64L, v.order, v.capacity * 8L);
-      obr::proc::free(v.home, v.slots, v.capacity * 128L);
+      memory::move(table + cap * 8L, v.order, v.capacity * 8L);
+      obr::mem::free(v.slots, v.capacity * 16L);
     }
     v.slots = table;
-    v.order = table + cap * 64L;
+    v.order = table + cap * 8L;
     v.capacity = cap;
   }
-  long slot = v.slots + index * 64L;
+  return true;
+}
+
+deRfun pvReserve(View* v, long index, long bytes): long {
+  if (!pvGrow(v, index)) { return 0L; }
+  long slot = v.slots + index * 8L;
   long block = memory::load64(slot);
   if (block == 0L || memory::load64(block) < bytes) {
     long room = 512L;
     while (room < bytes) { room = room * 2L; }
-    long fresh = obr::proc::alloc(v.home, room * 8L + 64L);
+    long fresh = obr::mem::alloc(room + 8L);
     if (fresh == 0L) { return 0L; }
-    if (block != 0L) { obr::proc::free(v.home, block, memory::load64(block) * 8L + 64L); }
+    if (block != 0L) {
+      long oldRoom = memory::load64(block);
+      memory::move(fresh + 8L, block + 8L, oldRoom);
+      obr::mem::free(block, oldRoom + 8L);
+    }
     block = fresh;
     memory::store64(room, block);
     memory::store64(block, slot);
   }
-  return block + 64L;
+  return block + 8L;
 }
 
-deRfun pvTotal(long row, boolean cumulative): long {
-  long run = pvWord(row, 18L);
-  if (cumulative) { run = run + pvWord(row, 19L); }
+private deRfun pvTotalNs(long row, boolean cumulative): long {
+  long run = pvRunNs(row);
+  if (cumulative && pvOwner(row) == row) { run = pvAdd(run, pvWord(row, PvChildRun)); }
   return run;
 }
 
-deRfun pvRequest(long home, long mode, long cursor): long {
-  memory::store64(mode, home + 128L);
-  memory::store64(cursor, home + 192L);
-  return obr::os::svc(174L);
+deRfun pvTotal(long row, boolean cumulative): long {
+  long run = pvTotalNs(row, cumulative);
+  return run < 0L ? -1L : run / 1000000L;
 }
 
-deRfun pvTake(View* v, long mode, View* previous, boolean cumulative): boolean {
-  long src = obr::proc::bytes(v.home);
-  if (pvRequest(v.home, 0L, 0L) != 0L || pvWord(src, 0L) != 36L * 256L + 1L) { return false; }
-  long cpu = pvWord(src, 7L);
-  if (cpu <= 0L || cpu > 56L) { return false; }
-  memory::move(v.system, src, (15L + cpu * 2L) * 8L);
-  v.rows = 0L;
-  v.self = 0L;
-  long cursor = 0L;
-  while (true) {
-    long status = pvRequest(v.home, mode, cursor);
-    if (status == 2L) { v.captured = v.rows; return true; }
-    if (status != 0L) { return false; }
-    long next = obr::proc::slot(v.home, 320L);
-    if (next <= cursor) { return false; }
-    cursor = next;
-    long bytes = 288L + pvWord(src, 11L) + pvWord(src, 21L) + pvWord(src, 22L);
-    if (bytes < 288L || bytes > 17408L) { return false; }
-    long row = pvReserve(v, v.rows, bytes);
-    if (row == 0L || memory::move(row, src, bytes) != bytes) { return false; }
-    pvSet(v, v.rows, row);
-    if (pvWord(row, 0L) == pvSys(v, 12L)) { v.self = row; }
-    long run = pvTotal(row, cumulative);
-    long elapsed = pvSys(v, 1L) - pvWord(row, 17L);
-    if (previous != null && previous.captured > 0L) {
-      long i = 0L;
-      while (i < previous.captured) {
-        long old = memory::load64(previous.slots + i * 64L) + 64L;
-        if (pvWord(old, 28L) == pvWord(row, 28L)) {
-          run = run - pvTotal(old, cumulative);
-          elapsed = pvSys(v, 1L) - pvSys(previous, 1L);
-          break;
-        }
-        i = i + 1L;
-      }
-    }
-    long pcpu = 0L;
-    if (elapsed > 0L && run > 0L) { pcpu = run * 1000L / elapsed; }
-    if (!cumulative && pcpu > 1000L) { pcpu = 1000L; }
-    memory::store64(pcpu, row + 30L * 64L);
-    v.rows = v.rows + 1L;
-  }
-  return false;
+private deRfun pvAdd(long a, long b): long {
+  if (a < 0L || b < 0L || a > 9223372036854775807L - b) { return -1L; }
+  return a + b;
 }
+
+deRfun pvElapsed(long row): long {
+  long now = pvWord(row, PvSample);
+  long born = pvWord(row, PvBorn);
+  return born >= 0L && now >= born ? now - born : -1L;
+}
+
+/* Calculate a scaled ratio without overflowing the product. */
+private deRfun pvRatioParts(long portion, long total, long scale, long* residue): long {
+  if (portion < 0L || total <= 0L) { return -1L; }
+  long whole = portion / total;
+  if (whole > 9223372036854775807L / scale) { return -1L; }
+  long remainder = portion % total;
+  long fraction = 0L;
+  if (remainder <= 9223372036854775807L / scale) {
+    long product = remainder * scale;
+    fraction = product / total;
+    remainder = product % total;
+  } else {
+    for (long place = scale; place > 1L; place /= 10L) {
+      long sum = 0L;
+      long digit = 0L;
+      for (long i = 0L; i < 10L; i++) {
+        if (sum >= total - remainder) { sum -= total - remainder; digit++; }
+        else { sum += remainder; }
+      }
+      fraction = fraction * 10L + digit;
+      remainder = sum;
+    }
+  }
+  *residue = remainder;
+  return pvAdd(whole * scale, fraction);
+}
+
+private deRfun pvRatio(long portion, long total, long scale, boolean nearest): long {
+  long residue = 0L;
+  long result = pvRatioParts(portion, total, scale, &residue);
+  if (result >= 0L && nearest && residue >= total - residue) { return pvAdd(result, 1L); }
+  return result;
+}
+
+deRfun pvRatioTenths(long portion, long total): long { return pvRatio(portion, total, 1000L, false); }
+
+/* Distribute the final tenths to the largest fractional shares. */
+deRfun pvCpuShares(long user, long system, long idle, long* userShare, long* systemShare, long* idleShare): boolean {
+  long total = pvAdd(pvAdd(user, system), idle);
+  if (total <= 0L) { return false; }
+  long u = 0L; long s = 0L; long i = 0L;
+  *userShare = pvRatioParts(user, total, 1000L, &u);
+  *systemShare = pvRatioParts(system, total, 1000L, &s);
+  *idleShare = pvRatioParts(idle, total, 1000L, &i);
+  long missing = 1000L - *userShare - *systemShare - *idleShare;
+  while (missing > 0L) {
+    if (u >= s && u >= i) { *userShare = *userShare + 1L; u = -1L; }
+    else if (s >= i) { *systemShare = *systemShare + 1L; s = -1L; }
+    else { *idleShare = *idleShare + 1L; i = -1L; }
+    missing--;
+  }
+  return true;
+}
+
+deRfun pvPrintMemoryPercent(View* v, long row): void {
+  long bytes = pvWord(row, PvResidentBytes);
+  long total = pvSystemStat(v, 2L);
+  long tenths = pvRatio(bytes, total, 1000L, true);
+  if (tenths < 0L) { pvByte(v, 45L); }
+  else if (bytes == 0L || bytes >= total / 100L + (total % 100L == 0L ? 0L : 1L)) { pvFixed(v, tenths, 1L); }
+  else if (bytes < total / 10000L + (total % 10000L == 0L ? 0L : 1L)) { pvText(v, "<0.01"); }
+  else { pvFixed(v, pvRatio(bytes, total, 10000L, true), 2L); }
+}
+
+deRfun pvRunNs(long row): long { return pvWord(row, 18L); }
+deRfun pvGeneration(long row): long { return pvWord(row, PvGeneration); }
+deRfun pvCommitted(long row): long { return pvWord(row, 10L); }
+
+
+
+
 
 deRfun pvRoom(View* v, long extra): boolean {
   if (v.error != 0L || extra < 0L) { return false; }
   if (v.used + extra <= v.room) { return true; }
   long room = v.room > 0L ? v.room : 256L;
   while (room < v.used + extra) { room = room * 2L; }
-  long next = obr::proc::alloc(v.home, room * 8L);
+  long next = obr::mem::alloc(room);
   if (next == 0L) { v.error = 1L; return false; }
   if (v.line != 0L) {
     if (v.used > 0L) { memory::move(next, v.line, v.used); }
-    obr::proc::free(v.home, v.line, v.room * 8L);
+    obr::mem::free(v.line, v.room);
   }
   v.line = next;
   v.room = room;
@@ -234,30 +329,30 @@ deRfun pvRoom(View* v, long extra): boolean {
 }
 deRfun pvByte(View* v, long ch): void {
   if (pvRoom(v, 1L)) {
-    memory::storeOctet(ch, v.line + v.used * 8L);
+    memory::storeOctet(ch, v.line + v.used);
     v.used = v.used + 1L;
   }
 }
 deRfun pvText(View* v, string text): void {
   long n = (long)length(text) * 4L;
   if (n == 0L || !pvRoom(v, n)) { return; }
-  long wrote = obr::text::encode(v.line + v.used * 8L, n, text);
+  long wrote = obr::text::encode(v.line + v.used, n, text);
   if (wrote > 0L) { v.used = v.used + wrote; }
 }
 deRfun pvRaw(View* v, long at, long count): void {
   if (!pvRoom(v, count)) { return; }
   long i = 0L;
   while (i < count) {
-    long c = pvOct(at + i * 8L);
+    long c = pvOct(at + i);
     if (c < 32L || c == 127L) { c = 63L; }
-    memory::storeOctet(c, v.line + (v.used + i) * 8L);
+    memory::storeOctet(c, v.line + (v.used + i));
     i = i + 1L;
   }
   v.used = v.used + count;
 }
 deRfun pvSpaces(View* v, long n): void {
   if (n > 0L && pvRoom(v, n)) {
-    memory::repeat(v.line + v.used * 8L, 32L, n);
+    memory::repeat(v.line + v.used, 32L, n);
     v.used = v.used + n;
   }
 }
@@ -282,7 +377,7 @@ deRfun pvFit(View* v, long start, long width): long {
   while (pos < v.used) {
     long next = pos + 1L;
     long size = 1L;
-    if (pvOct(v.line + pos * 8L) >= 128L) {
+    if (pvOct(v.line + pos) >= 128L) {
       long scalar = 0L;
       next = obr::text::next(v.line, v.used, pos, &scalar);
       if (next <= pos) { next = pos + 1L; } else { size = obr::width::scalar(scalar); }
@@ -300,8 +395,8 @@ deRfun pvAlign(View* v, long start, long width, boolean right, boolean last): vo
   long pad = width - cells;
   if (pad <= 0L || (!right && last) || !pvRoom(v, pad)) { return; }
   if (!right) { pvSpaces(v, pad); return; }
-  long at = v.line + start * 8L;
-  if (v.used > start) { memory::move(at + pad * 8L, at, v.used - start); }
+  long at = v.line + start;
+  if (v.used > start) { memory::move(at + pad, at, v.used - start); }
   memory::repeat(at, 32L, pad);
   v.used = v.used + pad;
 }
@@ -309,51 +404,60 @@ deRfun pvClip(View* v): void {
   if (v.width > 0L && v.used > v.width) {
     pvFit(v, 0L, v.width);
   }
-  while (v.used > 0L && pvOct(v.line + (v.used - 1L) * 8L) == 32L) { v.used = v.used - 1L; }
+  while (v.used > 0L && pvOct(v.line + (v.used - 1L)) == 32L) { v.used = v.used - 1L; }
 }
 deRfun pvFinishLine(View* v): void {
   pvClip(v);
   pvByte(v, 10L);
-  if (v.error == 0L && obr::print::out(v.home, v.line, v.used) != 0L) { v.error = 1L; }
+  if (v.error == 0L && obr::stdout::out(v.line, v.used) != 0L) { v.error = 1L; }
   v.used = 0L;
 }
 
 deRfun pvState(long row): long {
   long s = pvWord(row, 2L);
-  if (s == 1L || s == 2L) { return 82L; }
-  if (s == 3L) { return 83L; }
-  if (s == 4L) { return 84L; }
-  if (s == 5L) { return 90L; }
+  if (s == 1L) { return 82L; }
+  if (s == 2L) { return 90L; }
+  if (s == 3L) { return 84L; }
+  if (s == 4L) { return 83L; }
+  if (s == 5L) { return 68L; }
   return 63L;
 }
 deRfun pvName(View* v, long db, long id): void {
+  if (id < 0L) { pvByte(v, 45L); return; }
   while (db > 0L) {
-    if (pvWord(db, 1L) == id) { pvRaw(v, db + 192L, pvWord(db, 2L)); return; }
+    if (pvWord(db, 1L) == id) { pvRaw(v, db + 24L, pvWord(db, 2L)); return; }
     db = pvWord(db, 0L);
   }
   pvNum(v, id, 1L);
 }
-deRfun pvTtyMatches(long row, string term): boolean {
-  long tty = pvWord(row, 8L);
-  long number = pvWord(row, 10L);
-  if (length(term) >= 5 && term.sub(0, 5) == "/dev/") { term = term.sub(5, length(term) - 5); }
-  if (tty < 0L) { return term == "?" || term == "-"; }
-  if (tty == 11L) {
-    if (term == "console" || term == "con" || term == "tty") { return true; }
-    if (length(term) > 3 && term.sub(0, 3) == "tty") { term = term.sub(3, length(term) - 3); }
-  } else if (length(term) > 4 && term.sub(0, 4) == "pts/") { term = term.sub(4, length(term) - 4); }
-  return number >= 0L && pvDecimal(term) == number;
+private deRfun pvTtySpan(View* v, long row, long* count): long {
+  row = pvOwner(row);
+  long bytes = pvWord(row, PvTtyLength);
+  if (bytes > 0L) {
+    *count = bytes;
+    return row + PvRowBytes + pvWord(row, 11L) + pvWord(row, 21L) + pvWord(row, 22L);
+  }
+  *count = row == v.self ? v.terminalBytes : 0L;
+  return v.terminal + 8L;
 }
 
-/* WFQ 权重按约 1.25 倍一级映射到 nice，默认权重 1024 对应 0。 */
-deRfun pvNice(long row): long {
-  long weight = pvWord(row, 20L);
-  long n = 0L;
-  if (weight <= 0L) { return 0L; }
-  while (weight > 1145L && n > -20L) { weight = (weight * 4L + 2L) / 5L; n = n - 1L; }
-  while (weight < 916L && n < 19L) { weight = (weight * 5L + 2L) / 4L; n = n + 1L; }
-  return n;
+deRfun pvTty(View* v, long row): string {
+  row = pvOwner(row);
+  if (pvWord(row, PvTtyLength) <= 0L) { return row == v.self ? v.tty : ""; }
+  long bytes = 0L;
+  long at = pvTtySpan(v, row, &bytes);
+  return pvBytes(at, bytes);
 }
+
+deRfun pvTtyMatches(View* v, long row, string term): boolean {
+  string path = pvTty(v, row);
+  if (path == "") { return row == v.self && (term == "?" || term == "-"); }
+  if (term == path) { return true; }
+  if (length(path) >= 5 && path.sub(0, 5) == "/dev/") { path = path.sub(5, length(path) - 5); }
+  return term == path || (path == "con" && (term == "console" || term == "tty"));
+}
+
+deRfun pvNice(long row): long { return pvWord(row, PvNiceValue); }
 deRfun pvClock(View* v, long seconds): void {
   pvNum(v, seconds / 3600L % 24L, 2L);
   pvByte(v, 58L);
@@ -362,6 +466,7 @@ deRfun pvClock(View* v, long seconds): void {
   pvNum(v, seconds % 60L, 2L);
 }
 deRfun pvDuration(View* v, long ms, string key): void {
+  if (ms < 0L) { pvByte(v, 45L); return; }
   long secs = ms / 1000L;
   if (key == "etimes" || key == "times") { pvNum(v, secs, 1L); return; }
   if (key == "bsdtime" || key == "time+") {
@@ -461,6 +566,7 @@ deRfun pvId(string key): long {
   if (key == "gid" || key == "egid" || key == "group" || key == "egroup") { return 7L; }
   if (key == "tty" || key == "tt" || key == "tname") { return 8L; }
   if (key == "vsz" || key == "vsize" || key == "size" || key == "sz") { return 9L; }
+  if (key == "committed" || key == "commit") { return 10L; }
   if (key == "pgid" || key == "pgrp") { return 12L; }
   if (key == "sid" || key == "sess" || key == "session") { return 13L; }
   if (key == "tpgid") { return 14L; }
@@ -475,23 +581,44 @@ deRfun pvId(string key): long {
   if (key == "caught" || key == "sigcatch" || key == "sig_catch") { return 27L; }
   if (key == "pcpu" || key == "%cpu" || key == "c" || key == "cp") { return 30L; }
   if (key == "rss" || key == "rsz" || key == "rssize" || key == "pmem" || key == "%mem") { return 32L; }
+  if (key == "shr") { return PvShared; }
   if (key == "class" || key == "cls" || key == "policy" || key == "sched") { return 33L; }
   if (key == "flag" || key == "flags" || key == "f") { return 35L; }
+  if (key == "generation") { return PvGeneration; }
+  if (key == "blockedns") { return PvBlockedNs; }
+  if (key == "runns") { return 18L; }
   return -1L;
 }
 deRfun pvIsArgs(string key): boolean { return key == "args" || key == "cmd" || key == "command"; }
 deRfun pvIsComm(string key): boolean { return key == "comm" || key == "ucmd" || key == "ucomm" || key == "fname"; }
+deRfun pvNeedsDetail(string key): boolean {
+  long id = pvId(key);
+  return pvIsArgs(key) || key == "exe" || key == "state" || key == "stat" || key == "s"
+    || (id >= 5L && id <= 8L) || id == 10L || id == 14L || id == PvGeneration || pvNeedsTaskStats(key);
+}
+deRfun pvNeedsTaskStats(string key): boolean {
+  long id = pvId(key);
+  return id == 3L || id == 9L || id == 17L || id == 18L || id == 23L || id == 30L || id == PvResident
+    || id == PvShared || id == PvBlockedNs || key == "etime" || key == "etimes"
+    || key == "nice" || key == "ni" || key == "pri" || key == "priority" || key == "opri"
+    || key == "state" || key == "stat" || key == "s";
+}
+deRfun pvNeedsSystemStats(string key): boolean { return key == "pmem" || key == "%mem"; }
+deRfun pvNeedsThreadFields(string key): boolean {
+  long id = pvId(key);
+  return id == PvTid || id == 33L || (id >= 24L && id <= 27L);
+}
 const string PvBranch = " \\_ ";
 const string PvDefunct = " <defunct>";
 deRfun pvPrintCommand(View* v, long row, boolean withArgs): void {
     long n = pvWord(row, 11L);
     long args = pvWord(row, 21L);
-    long at = row + 2304L;
-    boolean zombie = pvWord(row, 2L) == 5L;
+    long at = pvOwner(row) + PvRowBytes;
+    boolean zombie = pvState(row) == 90L;
     long depth = pvWord(row, 31L);
     if (depth > 0L) { pvSpaces(v, (depth - 1L) * 4L); pvText(v, PvBranch); }
     if (depth < 0L) { pvSpaces(v, -depth * 2L); }
-    if (withArgs && args > 0L && !zombie) { pvRaw(v, at + n * 8L, args); return; }
+    if (withArgs && args > 0L) { pvRaw(v, at + n, args); return; }
     if (withArgs) { pvByte(v, 91L); }
     if (n > 0L) { pvRaw(v, at, n); } else { pvByte(v, 63L); }
     if (withArgs) { pvByte(v, 93L); }
@@ -501,70 +628,61 @@ deRfun pvField(View* v, long row, string key, boolean cumulative): void {
   if (pvIsComm(key) || pvIsArgs(key)) { pvPrintCommand(v, row, pvIsArgs(key)); return; }
   if (key == "exe") {
     long path = pvWord(row, 22L);
-    if (path <= 0L || pvWord(row, 2L) == 5L) { pvByte(v, 45L); }
-    else { pvRaw(v, row + 2304L + (pvWord(row, 11L) + pvWord(row, 21L)) * 8L, path); }
+    if (path <= 0L) { pvByte(v, 45L); }
+    else { pvRaw(v, pvOwner(row) + PvRowBytes + (pvWord(row, 11L) + pvWord(row, 21L)), path); }
     return;
   }
   if (key == "state" || key == "s" || key == "stat") {
     pvByte(v, pvState(row));
     if (key == "stat") {
       long nice = pvNice(row);
-      if (nice < 0L) { pvByte(v, 60L); }
-      if (nice > 0L) { pvByte(v, 78L); }
+      if (pvWord(row, 20L) >= 0L && nice < 0L) { pvByte(v, 60L); }
+      if (pvWord(row, 20L) >= 0L && nice > 0L) { pvByte(v, 78L); }
       if (pvWord(row, 13L) == pvWord(row, 0L)) { pvByte(v, 115L); }
       if (pvWord(row, 15L) > 1L) { pvByte(v, 108L); }
-      if (pvWord(row, 14L) == pvWord(row, 12L) && pvWord(row, 8L) >= 0L) { pvByte(v, 43L); }
+      if (pvWord(row, 14L) > 0L && pvWord(row, 14L) == pvWord(row, 12L)) { pvByte(v, 43L); }
     }
     return;
   }
   if (key == "etime" || key == "etimes") {
-    long elapsed = pvSys(v, 1L) - pvWord(row, 17L);
-    pvDuration(v, elapsed > 0L ? elapsed : 0L, key); return;
+    long elapsed = pvElapsed(row);
+    pvDuration(v, elapsed < 0L ? -1L : elapsed / 1000000L, key); return;
   }
   if (key == "nice" || key == "ni" || key == "pri" || key == "priority" || key == "opri") {
-    long n = pvNice(row);
-    if (key == "pri") { n = 19L - n; }
-    if (key == "priority") { n = 20L + n; }
-    if (key == "opri") { n = 80L + n; }
+    if (pvWord(row, 20L) < 0L) { pvByte(v, 45L); return; }
+    long n = key == "nice" || key == "ni" ? pvNice(row) : pvWord(row, PvPriority);
     pvNum(v, n, 1L); return;
   }
   long id = pvId(key);
   if (id < 0L) { pvByte(v, 45L); return; }
   long value = pvWord(row, id);
-  if (id == 32L) {
-    if (value < 0L) { pvByte(v, 45L); return; }
-    if (key == "pmem" || key == "%mem") {
-      long total = pvSys(v, 4L);
-      if (total > 0L) { pvFixed(v, value * 1000L / total, 1L); } else { pvByte(v, 45L); }
-      return;
-    }
+  if (key == "pmem" || key == "%mem") { pvPrintMemoryPercent(v, row); return; }
+  if (id >= 24L && id <= 27L) {
+    if (value == -1L) { pvByte(v, 45L); } else { pvHex(v, value); }
+    return;
   }
-  if (id == 33L && key != "sched") {
+  if (value >= 0L && id == 33L && key != "sched") {
     if (value == 1L) { pvText(v, "FF"); } else if (value == 2L) { pvText(v, "RR"); } else { pvText(v, "TS"); }
     return;
   }
-  if (key == "user" || key == "uname" || key == "euser" || key == "ruser") { pvName(v, v.users, value); return; }
-  if (key == "group" || key == "egroup" || key == "rgroup") { pvName(v, v.groups, value); return; }
+  if (key == "user" || key == "uname" || key == "euser" || key == "ruser") { pvName(v, value < 0L ? 0L : pvDatabase(v, false), value); return; }
+  if (key == "group" || key == "egroup" || key == "rgroup") { pvName(v, value < 0L ? 0L : pvDatabase(v, true), value); return; }
   if (id == 8L) {
-    if (value < 0L) { pvByte(v, 63L); return; }
-    if (value == 11L) { pvText(v, "tty"); } else { pvText(v, "pts/"); }
-    pvNum(v, pvWord(row, 10L), 1L); return;
-  }
-  if (id == 17L) { pvDate(v, value, key); return; }
-  if (id == 18L) { pvDuration(v, pvTotal(row, cumulative), key == "cputimes" ? "times" : key); return; }
-  if (id == 23L) {
-    if (key == "nwchan") { pvNum(v, value, 1L); return; }
-    if (value == 1L) { pvText(v, "read"); }
-    else if (value == 2L) { pvText(v, "wait"); }
-    else if (value == 3L) { pvText(v, "nanosleep"); }
-    else if (value == 4L) { pvText(v, "tty_read"); }
-    else if (value == 5L) { pvText(v, "io_wait"); }
-    else if (value == 6L) { pvText(v, "fork"); }
-    else if (value == 7L) { pvText(v, "dwell"); }
-    else { pvByte(v, 45L); }
+    string tty = pvTty(v, row);
+    if (tty != "") {
+      if (length(tty) >= 5 && tty.sub(0, 5) == "/dev/") { tty = tty.sub(5, length(tty) - 5); }
+      pvText(v, tty);
+    } else { pvByte(v, 63L); }
     return;
   }
-  if (id >= 24L && id <= 27L) { pvHex(v, value); return; }
+  if (value < 0L) { pvByte(v, 45L); return; }
+  if (id == 17L) { if (pvSys(v, 3L) >= 0L) { pvDate(v, value, key); } else { pvByte(v, 45L); } return; }
+  if (id == 18L && key != "runns") { pvDuration(v, pvTotal(row, cumulative), key == "cputimes" ? "times" : key); return; }
+  if (id == 23L) {
+    if (key == "nwchan") { pvNum(v, value, 1L); return; }
+    if (value == 0L) { pvByte(v, 45L); } else { pvNum(v, value, 1L); }
+    return;
+  }
   if (id == 30L && key != "c" && key != "cp") { pvFixed(v, value, 1L); return; }
   if (key == "c") { value = value / 10L; if (value > 99L) { value = 99L; } }
   if (key == "sz") { value = value / 4L; }
@@ -572,29 +690,51 @@ deRfun pvField(View* v, long row, string key, boolean cumulative): void {
 }
 
 deRfun pvCompareText(long a, long b, long first): long {
-    long offA = 2304L;
-    long offB = 2304L;
-    if (first != 11L) { offA = offA + pvWord(a, 11L) * 8L; offB = offB + pvWord(b, 11L) * 8L; }
-    if (first == 22L) { offA = offA + pvWord(a, 21L) * 8L; offB = offB + pvWord(b, 21L) * 8L; }
-    long i = 0L;
-    while (i < pvWord(a, first) && i < pvWord(b, first)) {
-      long diff = pvOct(a + offA + i * 8L) - pvOct(b + offB + i * 8L);
-      if (diff != 0L) { return diff; }
-      i = i + 1L;
-    }
-    return pvWord(a, first) - pvWord(b, first);
+    a = pvOwner(a); b = pvOwner(b);
+  long offA = PvRowBytes;
+  long offB = PvRowBytes;
+  if (first != 11L) { offA += pvWord(a, 11L); offB += pvWord(b, 11L); }
+  if (first == 22L) { offA += pvWord(a, 21L); offB += pvWord(b, 21L); }
+  return pvCompareBytes(a + offA, pvWord(a, first), b + offB, pvWord(b, first));
+}
+private deRfun pvCompareBytes(long a, long n, long b, long m): long {
+  for (long i = 0L; i < n && i < m; i++) {
+    long diff = pvOct(a + i) - pvOct(b + i);
+    if (diff != 0L) { return diff; }
+  }
+  return n - m;
+}
+
+deRfun pvCompareTty(View* v, long a, long b): long {
+  long n = 0L; long m = 0L;
+  long first = pvTtySpan(v, a, &n);
+  long second = pvTtySpan(v, b, &m);
+  return pvCompareBytes(first, n, second, m);
 }
 deRfun pvCompare(View* v, long a, long b, string key, boolean cumulative): long {
   if (pvIsComm(key)) { return pvCompareText(a, b, 11L); }
   if (pvIsArgs(key)) { return pvCompareText(a, b, 21L); }
   if (key == "exe") { return pvCompareText(a, b, 22L); }
   long id = pvId(key);
-  if (id == 18L) { return pvTotal(a, cumulative) - pvTotal(b, cumulative); }
+  if (id == 18L) {
+    long first = pvTotalNs(a, cumulative && key != "runns");
+    long second = pvTotalNs(b, cumulative && key != "runns");
+    return first == second ? 0L : (first < second ? -1L : 1L);
+  }
+  if (id == 8L) { return pvCompareTty(v, a, b); }
+  if (id == PvResident) {
+    long first = pvWord(a, PvResidentBytes); long second = pvWord(b, PvResidentBytes);
+    return first == second ? 0L : (first < second ? -1L : 1L);
+  }
   if (id >= 0L) { return pvWord(a, id) - pvWord(b, id); }
-  if (key == "etime" || key == "etimes") { return pvWord(b, 17L) - pvWord(a, 17L); }
+  if (key == "etime" || key == "etimes") { return pvElapsed(a) - pvElapsed(b); }
   if (key == "state" || key == "stat" || key == "s") { return pvState(a) - pvState(b); }
-  if (key == "pri") { return pvNice(b) - pvNice(a); }
-  if (key == "ni" || key == "nice" || key == "priority") { return pvNice(a) - pvNice(b); }
+  if (key == "pri" || key == "priority" || key == "opri") { return pvWord(a, PvPriority) - pvWord(b, PvPriority); }
+  if (key == "ni" || key == "nice") {
+    long n = pvWord(a, PvPriority) >= 0L ? pvNice(a) : -21L;
+    long m = pvWord(b, PvPriority) >= 0L ? pvNice(b) : -21L;
+    return n - m;
+  }
   return 0L;
 }
 deRfun pvSort(View* v, list[string] keys, boolean cumulative): void {
@@ -655,7 +795,603 @@ deRfun pvTree(View* v, long indent): void {
     long row = pvRow(v, choice);
     while (choice > at) { pvSet(v, choice, pvRow(v, choice - 1L)); choice = choice - 1L; }
     pvSet(v, at, row);
-    memory::store64(depth, row + 31L * 64L);
+    memory::store64(depth, row + 31L * 8L);
     at = at + 1L;
   }
+}
+
+deRfun pvTake(View* v, boolean systemStats): boolean {
+  if (!pvTake(v, systemStats, true)) { return false; }
+  v.tty = v.terminalBytes > 0L ? pvBytes(v.terminal + 8L, v.terminalBytes) : "";
+  return true;
+}
+
+deRfun pvTake(View* v, boolean systemStats, boolean terminalPath): boolean {
+  memory::repeat(v.system, 0L, 1016L);
+  memory::store64(-1L, v.system + 24L);
+  long mono = 0L;
+  long wall = 0L;
+  if (obr::abi::clock(&mono, &wall) == 0L) {
+    memory::store64(mono / 1000000L, v.system + 8L);
+    memory::store64(wall / 1000000L, v.system + 16L);
+    memory::store64(mono, v.system + 24L);
+  }
+  long total = 0L;
+  long available = 0L;
+  memory::store64(-1L, v.system + 32L);
+  memory::store64(-1L, v.system + 40L);
+  v.counterCount = -1L;
+  if (systemStats) {
+    pvReadSystem(v);
+    total = pvSystemStat(v, 2L);
+    available = pvSystemStat(v, 3L);
+    if (v.counterCount < 0L && obr::abi::memInfo(&total, &available) != 0L) { total = -1L; available = -1L; }
+    if (total >= 0L) { memory::store64(total / 1024L, v.system + 32L); }
+    if (available >= 0L && available <= total) { memory::store64((total - available) / 1024L, v.system + 40L); }
+  }
+  long pid = obr::abi::pid();
+  long ruid = -1L; long rgid = -1L; long euid = -1L; long egid = -1L;
+  obr::abi::credentials(&ruid, &rgid, &euid, &egid);
+  v.uid = ruid; v.gid = rgid; v.euid = euid; v.egid = egid;
+  memory::store64(pid, v.system + 96L);
+  memory::store64(euid, v.system + 104L);
+  v.terminalBytes = 0L;
+  if (terminalPath) {
+    if (v.terminal == 0L) { v.terminal = obr::mem::alloc(PvTerminalRoom); }
+    if (v.terminal != 0L) { v.terminalBytes = pvReadTerminal(-1L, v.terminal); }
+  }
+  v.foreground = -1L;
+  v.rows = 0L;
+  v.self = 0L;
+  v.captured = 0L;
+  long capacity = 8192L;
+  long address = obr::mem::alloc(capacity);
+  if (address == 0L) { return false; }
+  boolean captured = pvEnumerate(v, pid, rgid, euid, egid, &address, &capacity);
+  obr::mem::free(address, capacity);
+  return captured;
+}
+
+deRfun pvReadSystem(View* v): void {
+  v.counterCount = -1L;
+  long room = v.counterRoom > 0L ? v.counterRoom : 512L;
+  array[long, 2] output;
+  while (true) {
+    if (room != v.counterRoom) {
+      long address = obr::mem::alloc(room);
+      if (address == 0L) { return; }
+      if (v.counters != 0L) { obr::mem::free(v.counters, v.counterRoom); }
+      v.counters = address;
+      v.counterRoom = room;
+    }
+    output[0] = v.counters; output[1] = room;
+    long used = 0L; long detail = 0L;
+    long status = obr::abi::request(113L, 0L, 0L, (long)&output[0], 1L, 0L, &used, &detail);
+    if (status == 11L && detail > room && detail <= PvStatLimit) { room = detail; continue; }
+    if (status != 0L || used < 64L || used > room) { return; }
+    long count = pvWord(v.counters, 1L);
+    if (count < 0L || count > (used - 64L) / 32L || used != 64L + count * 32L) { return; }
+    for (long i = 0L; i < count; i++) {
+      long id = pvCoreId(v, i);
+      if (id < 0L) { return; }
+      for (long j = 0L; j < i; j++) { if (id == pvCoreId(v, j)) { return; } }
+    }
+    v.counterCount = count;
+    return;
+  }
+}
+
+deRfun pvSystemStat(View* v, long index): long {
+  return v.counterCount < 0L ? -1L : pvWord(v.counters, index);
+}
+
+deRfun pvCoreId(View* v, long index): long { return pvWord(v.counters, 8L + index * 4L); }
+
+private deRfun pvCoreDelta(View* v, View* old, long index, long* user, long* system, long* idle): boolean {
+  long id = pvCoreId(v, index);
+  if (id < 0L) { return false; }
+  long before = index < old.counterCount && pvCoreId(old, index) == id ? index : 0L;
+  while (before < old.counterCount && pvCoreId(old, before) != id) { before++; }
+  if (before == old.counterCount) { return false; }
+  long at = 9L + index * 4L;
+  long prior = 9L + before * 4L;
+  array[long, 3] delta;
+  for (long i = 0L; i < 3L; i++) {
+    long a = pvWord(v.counters, at + i);
+    long b = pvWord(old.counters, prior + i);
+    if (b < 0L || a < b) { return false; }
+    delta[i] = a - b;
+  }
+  *user = pvAdd(*user, delta[0]); *system = pvAdd(*system, delta[1]); *idle = pvAdd(*idle, delta[2]);
+  return *user >= 0L && *system >= 0L && *idle >= 0L;
+}
+
+deRfun pvCpuCounters(View* v, View* old, long index, long* user, long* system, long* idle): boolean {
+  *user = 0L; *system = 0L; *idle = 0L;
+  if (old == null || v.counterCount <= 0L || old.counterCount <= 0L ||
+      pvSystemStat(old, 0L) < 0L || pvSystemStat(v, 0L) <= pvSystemStat(old, 0L)) { return false; }
+  if (index >= 0L) { return pvCoreDelta(v, old, index, user, system, idle); }
+  if (v.counterCount != old.counterCount) { return false; }
+  for (long i = 0L; i < v.counterCount; i++) {
+    if (!pvCoreDelta(v, old, i, user, system, idle)) { return false; }
+  }
+  return true;
+}
+
+private deRfun pvEnumerate(View* v, long pid, long rgid, long euid, long egid, long* buffer, long* room): boolean {
+  array[long, 2] input;
+  array[long, 2] output;
+  long cursor = 0L;
+  long previousPid = 0L;
+  input[0] = (long)&cursor; input[1] = 8L;
+  long address = *buffer;
+  long capacity = *room;
+  long restarts = 0L;
+  while (true) {
+    output[0] = address; output[1] = capacity;
+    long used = 0L;
+    long detail = 0L;
+    long status = obr::abi::request(52L, (long)&input[0], 1L, (long)&output[0], 1L, 0L, &used, &detail);
+    if (status == 9L && restarts < 3L) {
+      restarts += 1L;
+      cursor = 0L;
+      previousPid = 0L;
+      v.rows = 0L;
+      v.self = 0L;
+      continue;
+    }
+    if (status == 11L && detail >= 72L && detail > capacity && detail <= PvDetailsLimit) {
+      long fresh = obr::mem::alloc(detail);
+      if (fresh == 0L) { return false; }
+      obr::mem::free(address, capacity);
+      address = fresh;
+      capacity = detail;
+      *buffer = address;
+      *room = capacity;
+      continue;
+    }
+    if (status != 0L || used < 16L || used > output[1]) { return false; }
+    long next = memory::load64(address);
+    long finished = memory::load64(address + 8L);
+    if ((finished != 0L && finished != 1L) || (finished == 0L && (next == 0L || next == cursor || used == 16L))) { return false; }
+    long at = 16L;
+    while (at < used) {
+      if (used - at < 56L) { return false; }
+      long item = address + at;
+      long member = memory::load64(item);
+      long parent = memory::load64(item + 8L);
+      long uid = memory::load64(item + 16L);
+      long group = memory::load64(item + 24L);
+      long session = memory::load64(item + 32L);
+      long threads = memory::load64(item + 40L);
+      long bytes = memory::load64(item + 48L);
+      if (member <= previousPid || parent < 0L || uid < 0L || group < 0L || session < 0L || threads < 0L
+          || bytes < 0L || bytes > used - at - 56L) { return false; }
+      if (!pvValidText(item + 56L, bytes)) { return false; }
+      long row = pvReserve(v, v.rows, PvRowBytes + bytes);
+      if (row == 0L) { return false; }
+      long field = 0L;
+      while (field < PvRowBytes / 8L) { memory::store64(-1L, row + field * 8L); field += 1L; }
+      memory::store64(member, row);
+      memory::store64(parent, row + 8L);
+      memory::store64(uid, row + 32L);
+      memory::store64(member == pid ? rgid : -1L, row + 40L);
+      memory::store64(member == pid ? euid : -1L, row + 48L);
+      memory::store64(member == pid ? egid : -1L, row + 56L);
+      memory::store64(bytes, row + 88L);
+      memory::store64(group, row + 96L);
+      memory::store64(session, row + 104L);
+      memory::store64(threads, row + 120L);
+      memory::store64(0L, row + 168L);
+      memory::store64(0L, row + 176L);
+      memory::store64(0L, row + 248L);
+      memory::store64(member, row + 272L);
+      memory::store64(v.rows, row + PvSlot * 8L);
+      if (bytes > 0L && memory::move(row + PvRowBytes, item + 56L, bytes) != bytes) { return false; }
+      if (member == pid) { v.self = row; }
+      pvSet(v, v.rows, row);
+      v.rows += 1L;
+      previousPid = member;
+      at += 56L + bytes;
+    }
+    if (finished == 1L) { v.captured = v.rows; return true; }
+    cursor = next;
+  }
+  return false;
+}
+
+/* Only compare a process with a prior sample of the same generation. */
+deRfun pvCpuTenths(View* current, View* previous, long row): long {
+  if (previous == null) { return -1L; }
+  long generation = pvGeneration(row);
+  if (generation <= 0L) { return -1L; }
+  long pid = pvWord(row, 0L);
+  long left = 0L;
+  long right = previous.captured;
+  while (left < right) {
+    long middle = left + (right - left) / 2L;
+    long before = pvWord(previous.slots, middle) + 8L;
+    long member = pvWord(before, 0L);
+    if (member == pid) {
+      if (pvGeneration(before) != generation) { return -1L; }
+      if (pvOwner(row) != row) {
+        long tid = pvWord(row, PvTid);
+        long epoch = pvWord(row, PvTidGeneration);
+        before = pvWord(before, PvThreadLink);
+        while (before > 0L && (pvWord(before, PvTid) != tid || pvWord(before, PvTidGeneration) != epoch)) {
+          before = pvWord(before, PvThreadLink);
+        }
+        if (before <= 0L) { return -1L; }
+      }
+      long now = pvWord(row, PvSample);
+      long then = pvWord(before, PvSample);
+      long run = pvWord(row, PvCpuRun);
+      long sampled = pvWord(before, PvCpuRun);
+      // If only op89 supplied runtime, compare two op89 samples.
+      if (now == -2L && then == -2L) {
+        now = pvSys(current, 3L); then = pvSys(previous, 3L);
+        run = pvRunNs(row); sampled = pvRunNs(before);
+      }
+      if (then < 0L || now <= then || sampled < 0L || run < sampled) { return -1L; }
+      return pvRatioTenths(run - sampled, now - then);
+    }
+    if (member < pid) { left = middle + 1L; } else { right = middle; }
+  }
+  return -1L;
+}
+
+private deRfun pvTaskStats(long row, long deadline): void {
+  long generation = pvGeneration(row);
+  if (generation <= 0L) { return; }
+  array[long, 2] key;
+  key[0] = pvWord(row, 0L); key[1] = generation;
+  array[long, 16] data;
+  array[long, 2] input;
+  array[long, 2] output;
+  input[0] = (long)&key[0]; input[1] = 16L;
+  output[0] = (long)&data[0]; output[1] = 128L;
+  long used = 0L; long detail = 0L;
+  long status = obr::abi::request(114L, (long)&input[0], 1L, (long)&output[0], 1L, deadline, &used, &detail);
+  if (status == 2L) { memory::store64(-2L, row + PvSample * 8L); }
+  if (status != 0L || used != 128L || data[0] != generation) {
+    // Op89's "live" does not distinguish running from either kind of wait.
+    if (status != 2L && pvWord(row, 2L) == 1L) { memory::store64(-1L, row + 16L); }
+    return;
+  }
+
+  long run = pvAdd(data[3], data[4]);
+  memory::store64(data[1] >= 0L ? data[1] : -1L, row + PvSample * 8L);
+  memory::store64(data[2], row + PvBorn * 8L);
+  memory::store64(run, row + PvCpuRun * 8L);
+  memory::store64(pvAdd(data[14], data[15]), row + PvChildRun * 8L);
+  memory::store64(run, row + 144L);
+  memory::store64(data[5], row + PvBlockedNs * 8L);
+  if (data[6] >= 0L) { memory::store64(data[6] / 1024L, row + 72L); }
+  if (data[7] >= 0L) {
+    memory::store64(data[7], row + PvResidentBytes * 8L);
+    memory::store64(data[7] / 1024L, row + PvResident * 8L);
+  }
+  if (data[8] >= 0L) { memory::store64(data[8] / 1024L, row + PvShared * 8L); }
+  if (data[10] >= 0L && data[9] >= -20L && data[9] <= 19L) {
+    memory::store64(data[10], row + PvPriority * 8L);
+    memory::store64(data[9], row + PvNiceValue * 8L);
+  }
+  memory::store64(data[11], row + 24L);
+  memory::store64(data[12], row + 16L);
+  memory::store64(data[13], row + 184L);
+  long elapsed = pvElapsed(row);
+  if (elapsed >= 0L) { memory::store64(data[2] / 1000000L, row + 136L); }
+  memory::store64(pvRatioTenths(run, elapsed), row + 240L);
+}
+
+private deRfun pvReadThread(long row, long tid, long epoch, long deadline, long data): long {
+  array[long, 4] key;
+  key[0] = pvWord(row, 0L); key[1] = pvGeneration(row); key[2] = tid; key[3] = epoch;
+  array[long, 2] input;
+  array[long, 2] output;
+  input[0] = (long)&key[0]; input[1] = 32L;
+  output[0] = data; output[1] = PvThreadBytes;
+  long used = 0L; long detail = 0L;
+  long status = obr::abi::request(116L, (long)&input[0], 1L, (long)&output[0], 1L, deadline, &used, &detail);
+  if (status != 0L) { return status; }
+  if (used != PvThreadBytes) { return 9L; }
+  long member = pvWord(data, 0L); long version = pvWord(data, 1L);
+  long next = pvWord(data, 2L); long nextVersion = pvWord(data, 3L);
+  if (member <= 0L || version <= 0L || (tid != 0L && (tid != member || epoch != version)) ||
+      next < 0L || nextVersion < 0L || (next == 0L ? nextVersion != 0L : nextVersion == 0L) || next == member) { return 9L; }
+  return 0L;
+}
+
+private deRfun pvThreadIdentity(long row, long data): void {
+  memory::store64(pvWord(data, 0L), row + PvTid * 8L);
+  memory::store64(pvWord(data, 1L), row + PvTidGeneration * 8L);
+  long policy = pvWord(data, 14L);
+  memory::store64(policy >= 0L && policy <= 2L ? policy : -1L, row + 264L);
+  for (long i = 0L; i < 4L; i++) { memory::store64(pvWord(data, 15L + i), row + (24L + i) * 8L); }
+}
+
+private deRfun pvDetailDeadline(View* v): long {
+  long mono = pvSys(v, 3L);
+  return mono >= 0L && mono <= 9223372034854775807L ? mono + 2000000000L : 0L;
+}
+
+deRfun pvThreadFields(View* v): void {
+  array[long, 19] data;
+  long address = (long)&data[0];
+  long deadline = pvDetailDeadline(v);
+  for (long i = 0L; i < v.rows; i++) {
+    long row = pvRow(v, i);
+    if (pvGeneration(row) <= 0L) { continue; }
+    long status = pvReadThread(row, 0L, 0L, deadline, address);
+    if (status == 2L || status == 13L) { return; }
+    if (status == 0L) { pvThreadIdentity(row, address); }
+  }
+}
+
+private deRfun pvThreadRow(long row, long owner, long data, boolean branch): void {
+  memory::move(row, owner, PvRowBytes);
+  pvThreadIdentity(row, data);
+  memory::store64(owner, row + PvTextOwner * 8L);
+  memory::store64(0L, row + PvThreadLink * 8L);
+  long sample = pvWord(data, 4L); long born = pvWord(data, 5L);
+  long run = pvAdd(pvWord(data, 6L), pvWord(data, 7L));
+  memory::store64(sample, row + PvSample * 8L);
+  memory::store64(born, row + PvBorn * 8L);
+  memory::store64(run, row + PvCpuRun * 8L);
+  memory::store64(run, row + 144L);
+  memory::store64(pvWord(data, 8L), row + PvBlockedNs * 8L);
+  memory::store64(pvWord(data, 9L), row + 24L);
+  memory::store64(pvWord(data, 10L), row + 16L);
+  memory::store64(pvWord(data, 11L), row + 184L);
+  long nice = pvWord(data, 12L); long priority = pvWord(data, 13L);
+  memory::store64(priority >= 0L && nice >= -20L && nice <= 19L ? priority : -1L, row + PvPriority * 8L);
+  memory::store64(nice, row + PvNiceValue * 8L);
+  memory::store64(-1L, row + 72L);
+  memory::store64(-1L, row + 80L);
+  memory::store64(-1L, row + PvResident * 8L);
+  memory::store64(-1L, row + PvShared * 8L);
+  memory::store64(-1L, row + PvResidentBytes * 8L);
+  long elapsed = pvElapsed(row);
+  memory::store64(elapsed >= 0L ? born / 1000000L : -1L, row + 136L);
+  memory::store64(pvRatioTenths(run, elapsed), row + 240L);
+  if (branch) {
+    long depth = pvWord(owner, 31L);
+    memory::store64(depth < 0L ? depth - 1L : depth + 1L, row + 248L);
+  }
+}
+
+/* Append to the order array while the selected process order is still in use.
+   Thread rows borrow their owner's text; only the fixed-size sample is copied. */
+deRfun pvThreads(View* v, boolean grouped, boolean tree, boolean runningOnly): long {
+  long start = v.rows;
+  long out = start;
+  long slot = v.captured;
+  long budget = PvThreadLimit;
+  long omitted = 0L;
+  long deadline = pvDetailDeadline(v);
+  array[long, 19] data;
+  long address = (long)&data[0];
+  for (long i = 0L; i < start; i++) {
+    long owner = pvRow(v, i);
+    if (grouped && (!runningOnly || pvState(owner) == 82L)) {
+      if (!pvGrow(v, out)) { return -1L; }
+      pvSet(v, out, owner); out++;
+    }
+    long base = out;
+    long firstSlot = slot;
+    long link = owner;
+    long tid = 0L; long epoch = 0L;
+    long limit = pvWord(owner, 15L);
+    if (pvGeneration(owner) <= 0L) { if (limit > 0L) { omitted++; } continue; }
+    if (limit <= 0L) { continue; }
+    boolean done = false;
+    while (limit > 0L && budget > 0L) {
+      limit--; budget--;
+      long status = pvReadThread(owner, tid, epoch, deadline, address);
+      if (status != 0L) {
+        if (status == 2L || status == 13L) { budget = 0L; }
+        if (status == 10L && tid == 0L) { done = true; }
+        break;
+      }
+      long row = pvReserve(v, slot, PvRowBytes);
+      if (row == 0L) { return -1L; }
+      slot++;
+      pvThreadRow(row, owner, address, grouped || tree);
+      memory::store64(row, link + PvThreadLink * 8L);
+      link = row;
+      if (!runningOnly || pvState(row) == 82L) {
+        if (!pvGrow(v, out)) { return -1L; }
+        pvSet(v, out, row); out++;
+      }
+      tid = data[2]; epoch = data[3];
+      if (tid == 0L) { done = true; break; }
+    }
+    if (!done) {
+      // A stale/changing chain is not a complete sample for this process.
+      memory::store64(0L, owner + PvThreadLink * 8L);
+      out = base; slot = firstSlot; omitted++;
+    }
+  }
+  v.rows = out - start;
+  if (v.rows > 0L) { memory::move(v.order, v.order + start * 8L, v.rows * 8L); }
+  return omitted;
+}
+
+private deRfun pvReadTerminal(long fd, long address): long {
+  array[long, 2] input;
+  array[long, 2] output;
+  input[0] = (long)&fd; input[1] = 8L;
+  output[0] = address; output[1] = PvTerminalRoom;
+  long used = 0L;
+  long detail = 0L;
+  if (obr::abi::request(72L, (long)&input[0], 1L, (long)&output[0], 1L, 0L, &used, &detail) != 0L ||
+      used <= 8L || used > PvTerminalRoom || memory::load64(address) != used - 8L ||
+      !pvValidText(address + 8L, used - 8L)) { return 0L; }
+  return used - 8L;
+}
+
+private deRfun pvForeground(View* v): void {
+  if (v.terminalBytes == 0L) { return; }
+  array[long, 1025] buffer;
+  long address = (long)&buffer[0];
+  long fd = 0L;
+  while (fd <= 2L) {
+    long group = -1L;
+    long bytes = pvReadTerminal(fd, address);
+    if (bytes == v.terminalBytes && pvCompareBytes(address + 8L, bytes, v.terminal + 8L, v.terminalBytes) == 0L
+        && obr::abi::termForeground(fd, &group) == 0L && group > 0L) {
+      v.foreground = group;
+      return;
+    }
+    fd += 1L;
+  }
+}
+
+private deRfun pvValidText(long address, long bytes): boolean {
+  long at = 0L;
+  while (at < bytes) {
+    long scalar = 0L;
+    at = obr::text::next(address, bytes, at, &scalar);
+    if (at < 0L || scalar == 0L) { return false; }
+  }
+  return true;
+}
+
+/* Copy only validated detail. A PID is not a snapshot generation; accept
+   details only when the identity and basic tuple still match op52. */
+private deRfun pvApplyDetail(View* v, long index, long address, long used): void {
+  if (used < 136L) { return; }
+  long row = pvRow(v, index);
+  long generation = pvWord(address, 0L);
+  long uid = pvWord(address, 2L); long gid = pvWord(address, 3L);
+  long euid = pvWord(address, 4L); long egid = pvWord(address, 5L);
+  long state = pvWord(address, 8L);
+  long threads = pvWord(address, 9L);
+  long runNs = pvWord(address, 10L); long blockedNs = pvWord(address, 11L);
+  long committed = pvWord(address, 12L);
+  if (generation <= 0L || uid != pvWord(row, 4L) || pvWord(address, 1L) != pvWord(row, 1L)
+      || pvWord(address, 6L) != pvWord(row, 12L) || pvWord(address, 7L) != pvWord(row, 13L)
+      || gid < 0L || euid < 0L || egid < 0L || state < 1L || state > 3L || threads < 0L
+      || runNs < 0L || blockedNs < 0L || committed < 0L) { return; }
+
+  array[long, 4] offsets;
+  array[long, 4] sizes;
+  long field = 0L;
+  long at = 104L;
+  while (field < 4L) {
+    if (used - at < 8L) { return; }
+    long bytes = memory::load64(address + at);
+    at += 8L;
+    if (bytes < 0L || bytes > used - at) { return; }
+    offsets[field] = address + at;
+    sizes[field] = bytes;
+    at += bytes;
+    field += 1L;
+  }
+  if (at != used || sizes[0] != pvWord(row, 11L)) { return; }
+  long c = 0L;
+  while (c < sizes[0]) {
+    if (pvOct(offsets[0] + c) != pvOct(row + PvRowBytes + c)) { return; }
+    c += 1L;
+  }
+
+  boolean viewText = uid == v.uid && euid == uid && v.euid == v.uid
+    && gid == v.gid && egid == gid && v.gid == v.egid;
+  long argv = offsets[3];
+  long argvBytes = 0L;
+  if (viewText) {
+    if (!pvValidText(offsets[1], sizes[1]) || !pvValidText(offsets[2], sizes[2])) { return; }
+    at = 0L;
+    while (at < sizes[3]) {
+      if (sizes[3] - at < 8L) { return; }
+      long bytes = memory::load64(argv + at);
+      at += 8L;
+      if (bytes < 0L || bytes > sizes[3] - at || !pvValidText(argv + at, bytes)) { return; }
+      if (argvBytes > 0L) { memory::storeOctet(32L, argv + argvBytes); argvBytes += 1L; }
+      if (bytes == 0L) {
+        memory::storeOctet(39L, argv + argvBytes);
+        memory::storeOctet(39L, argv + argvBytes + 1L);
+        argvBytes += 2L;
+      } else {
+        memory::move(argv + argvBytes, argv + at, bytes);
+        argvBytes += bytes;
+      }
+      at += bytes;
+    }
+  } else { sizes[1] = 0L; sizes[2] = 0L; }
+
+  long enriched = pvReserve(v, pvWord(row, PvSlot), PvRowBytes + sizes[0] + argvBytes + sizes[2] + sizes[1]);
+  if (enriched == 0L) { return; }
+  if (row == v.self) { v.self = enriched; }
+  pvSet(v, index, enriched);
+  row = enriched;
+  long dest = row + PvRowBytes + sizes[0];
+  if (argvBytes > 0L) { memory::move(dest, argv, argvBytes); }
+  dest += argvBytes;
+  if (sizes[2] > 0L) { memory::move(dest, offsets[2], sizes[2]); }
+  dest += sizes[2];
+  if (sizes[1] > 0L) { memory::move(dest, offsets[1], sizes[1]); }
+  memory::store64(state, row + 16L);
+  memory::store64(gid, row + 40L);
+  memory::store64(euid, row + 48L);
+  memory::store64(egid, row + 56L);
+  memory::store64(committed, row + 80L);
+  memory::store64(threads, row + 120L);
+  memory::store64(runNs, row + 144L);
+  memory::store64(argvBytes, row + 168L);
+  memory::store64(sizes[2], row + 176L);
+  memory::store64(sizes[1], row + PvTtyLength * 8L);
+  memory::store64(generation, row + PvGeneration * 8L);
+  memory::store64(blockedNs, row + PvBlockedNs * 8L);
+  if (v.foreground > 0L) {
+    long bytes = 0L;
+    long tty = pvTtySpan(v, row, &bytes);
+    if (bytes == v.terminalBytes && pvCompareBytes(tty, bytes, v.terminal + 8L, v.terminalBytes) == 0L) {
+      memory::store64(v.foreground, row + 112L);
+    }
+  }
+}
+
+deRfun pvDetails(View* v): void {
+  pvDetails(v, true);
+}
+
+deRfun pvDetails(View* v, boolean foreground): void {
+  pvDetails(v, foreground, false);
+}
+
+deRfun pvDetails(View* v, boolean foreground, boolean taskStats): void {
+  if (v.rows == 0L) { return; }
+  if (foreground) { pvForeground(v); }
+  long capacity = 8192L;
+  long address = obr::mem::alloc(capacity);
+  if (address == 0L) { return; }
+  long deadline = pvDetailDeadline(v);
+  array[long, 2] input;
+  array[long, 2] output;
+  long pid = 0L;
+  input[0] = (long)&pid; input[1] = 8L;
+  long index = 0L;
+  while (index < v.rows) {
+    pid = pvWord(pvRow(v, index), 0L);
+    output[0] = address; output[1] = capacity;
+    long used = 0L;
+    long detail = 0L;
+    long status = obr::abi::request(89L, (long)&input[0], 1L, (long)&output[0], 1L, deadline, &used, &detail);
+    if (status == 11L && detail > capacity && detail <= PvDetailsLimit) {
+      long fresh = obr::mem::alloc(detail);
+      if (fresh == 0L) { break; }
+      obr::mem::free(address, capacity);
+      address = fresh;
+      capacity = detail;
+      continue;
+    }
+    if (status == 2L || status == 13L) { break; }
+    if (status == 0L) {
+      pvApplyDetail(v, index, address, used);
+      if (taskStats) { pvTaskStats(pvRow(v, index), deadline); }
+    }
+    index += 1L;
+  }
+  obr::mem::free(address, capacity);
 }

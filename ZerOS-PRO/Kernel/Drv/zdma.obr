@@ -74,7 +74,7 @@ deRfun zdmaInit(): long {
 
 deRfun zdmaSubmit(long channel, long base, long length, long direction): long {
   if (channel < 0L || channel >= 8L || base < 0L || (base % 4096L) != 0L
-      || length < 1L || (direction != 0L && direction != 1L)) {
+      || length < 1L || base > 0x7FFFFFFFFFFFFFFFL - length || (direction != 0L && direction != 1L)) {
     return -22L;
   }
   array[ZdmaEnt] table = zdmaSlots();

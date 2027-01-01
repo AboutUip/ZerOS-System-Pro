@@ -1,0 +1,59 @@
+import kabi;
+import proc;
+import terminals;
+import service;
+import drvman;
+import clk;
+import clkoffset;
+import user;
+import park;
+
+deRfun kabiSetClock(long pid, long wall): long {
+  if (procCap(pid, CapSysTime) != 1L) { return 3L; }
+  long mono = 0L;
+  if (clkMonotonic(&mono) != 0L || mono < 0L) { return 14L; }
+  long minimum = -0x7FFFFFFFFFFFFFFFL - 1L;
+  if (wall < minimum + mono) { return 5L; }
+  long offset = wall - mono;
+  /* clkOffset verifies against a second clock sample. A nonzero delta can
+     mean the write committed, so never replay it as a retryable error. */
+  long result = clkOffset(offset);
+  if (result == (long)ClkResult::Closed) { return 14L; }
+  return result == 0L ? 0L : 15L;
+}
+
+deRfun kabiManage(long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  *used = 0L;
+  boolean restricted = procIsRestrictedDriver(pid) != 0L;
+  if ((restricted && op != 82L) || (!restricted && op == 82L)) { return 3L; }
+  if (op == 76L || op == 77L) {
+    if (input != 8L) { return 1L; }
+    kabiCopy(sq + 48L, 0L, buf, input, false);
+    long value = kabiLoad(buf);
+    if (op == 76L) { return kabiSetClock(pid, value); }
+    if (value < -1L) { return 1L; }
+    if (!terminalOwns(pid) || terminalOf(pid) < 0L) { return 3L; }
+    long status = terminalSelect(pid, value);
+    if (status == 0L) { parkDeviceChanged(); }
+    return kabiStatus(status);
+  }
+  if (op == 79L && procCap(pid, ServiceCap) != 1L) { return 3L; }
+  if ((op == 80L || op == 81L) && procCap(pid, CapFsDrivers) != 1L) { return 3L; }
+  long header = op == 81L ? 32L : (op == 82L ? 24L : 16L);
+  if (input < header || (op == 82L && input > 4120L)) { return 1L; }
+  kabiCopy(sq + 48L, 0L, buf, input, false);
+  if (kabiLoad(buf + header - 8L) != input - header) { return 1L; }
+  if (kabiExpired(sq)) { return 13L; }
+  long status = 0L;
+  if (op <= 79L) { status = serviceRequest(pid, op, buf, input, room, used); }
+  else {
+    boolean stopping = op == 81L && kabiLoad(buf) == 2L;
+    status = driverRequest(pid, op, buf, input, room, kabiLoad(sq + 80L), used);
+    /* drvStop marks the instance draining before returning AGAIN. Rechecks
+       observe that same instance, including its original deadline. */
+    if (stopping && status == 7L) { return UserBlocked; }
+  }
+  if (status == 0L && (*used < 0L || *used > room)) { return 15L; }
+  if (status < 0L || status > KabiStatusMax) { return 14L; }
+  return status;
+}

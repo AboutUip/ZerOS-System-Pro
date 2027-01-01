@@ -3,51 +3,63 @@
 import ui;
 import memory;
 import obr.abi.core;
-import obr.proc.proc;
-import obr.proc.signal;
+import obr.mem.heap;
+import obr.sys.status;
 import obr.text.text;
 import obr.text.width;
 
 const int PiBatch = 512;
-const long PiModeAt = PiBatch * 16L;
-const long PiIoBits = PiModeAt + 64L;
+const int PiOutputBatch = 8192;
+const long PiIoBytes = PiBatch + PiOutputBatch;
 const int PiEditLimit = 32768;
 const int PiHistoryLimit = 32;
+const long PiResizeNs = 250000000L;
 
 deRfun piUiInit(PiUI* u): void {
-  memory::repeat((long)u, 0L, sizeof(PiUI) / 8L);
-  u.home = obr::proc::home();
-  u.io = obr::proc::alloc(u.home, PiIoBits);
-  u.edit = new array[long](256);
+  u.io = obr::mem::alloc(PiIoBytes);
+  u.edit = new array[long](PiEditLimit);
   u.gapEnd = length(u.edit);
   u.history = new array[string](PiHistoryLimit);
+  for (int i = 0; i < PiHistoryLimit; i++) { u.history[i] = ""; }
   u.draft = "";
   u.expanded = true;
   u.animate = true;
   u.model = ""; u.endpoint = "";
 }
 
-deRfun piFlush(PiUI* u): void {
-  if (u.full) { piGridFlush(u); return; }
-  long end = u.outputSize;
+deRfun piFlushRaw(PiUI* u): void {
+  if (u.outputSize == 0) { return; }
+  long size = u.outputSize;
   u.outputSize = 0;
-  for (long at = 0L; at < end;) {
-    if (obr::proc::writeFrom(u.home, 1L, u.outputOffset, u.io + (PiBatch + at) * 8L, end - at) != 0L) { return; }
-    long sent = obr::proc::slot(u.home, 320L);
-    if (sent < 1L || sent > end - at) { return; }
-    at += sent;
-    u.outputOffset += sent;
-  }
+  if (obr::abi::writeAll(1L, u.io + PiBatch, size) != size) { u.outputFailed = true; }
+}
+
+deRfun piFlush(PiUI* u): void {
+  if (u.full) { piGridFlush(u); }
+  piFlushRaw(u);
 }
 
 deRfun piByte(PiUI* u, int b): void {
-  if (u.io <= 0L) { return; }
-  memory::storeOctet(b, u.io + (PiBatch + u.outputSize) * 8L);
+  if (u.io <= 0L || u.outputFailed) { return; }
+  memory::storeOctet(b, u.io + PiBatch + u.outputSize);
   u.outputSize++;
-  if (u.outputSize == PiBatch) { piFlush(u); }
+  if (u.outputSize == PiOutputBatch) { piFlushRaw(u); }
+}
+
+deRfun piSpaces(PiUI* u, int count): void {
+  while (count > 0 && u.io > 0L && !u.outputFailed) {
+    int room = PiOutputBatch - u.outputSize;
+    int n = count < room ? count : room;
+    memory::repeat(u.io + PiBatch + u.outputSize, 32L, (long)n);
+    u.outputSize += n;
+    count -= n;
+    if (u.outputSize == PiOutputBatch) { piFlushRaw(u); }
+  }
 }
 
 deRfun piScalar(PiUI* u, int c): void {
+  // A raw PTY does not return the display cursor to column zero on LF.
+  if (c == 10) { piByte(u, 13); }
   if (c < 128) { piByte(u, c); return; }
   if (c < 2048) { piByte(u, 192 + c / 64); }
   else {
@@ -108,7 +120,7 @@ deRfun piPrintable(int c): boolean {
 deRfun piSafe(PiUI* u, int c, boolean multiline): void {
   if (c == 10) {
     if (u.full) { piGridPut(u, multiline ? 10 : 32); }
-    else { piByte(u, multiline ? 10 : 32); }
+    else { piScalar(u, multiline ? 10 : 32); }
     u.outputOpen = !multiline;
     return;
   }
@@ -167,7 +179,7 @@ deRfun piUiClearHistory(PiUI* u): void {
 deRfun piUiPrintBytes(PiUI* u, long address, long count): void {
   long state = u.outputUtf;
   for (long i = 0L; i < count; i++) {
-    int byte = (int)(memory::loadOctet(address + i * 8L) & 255L);
+    int byte = (int)(memory::loadOctet(address + i) & 255L);
     int c = piUtf(&state, byte);
     if (c == -2) { piSafe(u, 65533, true); c = piUtf(&state, byte); }
     if (c >= 0) { piSafe(u, c, true); }
@@ -181,7 +193,7 @@ deRfun piBoundary(PiUI* u): void {
   piFinishUtf(u);
   u.outputEscape = 0;
   if (u.outputOpen) {
-    if (u.full) { piGridEnd(u); } else { piByte(u, 10); }
+    if (u.full) { piGridEnd(u); } else { piScalar(u, 10); }
     u.outputOpen = false;
   }
 }
@@ -200,11 +212,13 @@ deRfun piUiBanner(PiUI* u, string model, string endpoint): void {
   piAccent(u, "[36m", u.zh ? "  模型" : "  model");
   piLiteral(u, "  ");
   piField(u, model);
-  piByte(u, 10);
+  piScalar(u, 10);
   piAccent(u, "[36m", u.zh ? "  地址" : "  via");
   piLiteral(u, "    ");
   piField(u, endpoint);
-  piLiteral(u, "\n\n");
+  piScalar(u, 10);
+  if (u.showKey) { piLiteral(u, u.zh ? "  密钥：/key save 或 /key session\n" : "  API key: /key save or /key session\n"); }
+  piScalar(u, 10);
   u.outputOpen = false;
   piFlush(u);
 }
@@ -279,24 +293,16 @@ deRfun piMove(PiUI* u, int target): void {
   int delta = target - u.cursor;
   if (delta == 0) { return; }
   long base = (long)&u.edit[0];
-  if (delta < 0) { memory::move(base + (u.gapEnd + delta) * 64L, base + target * 64L, -delta * 8L); }
-  else { memory::move(base + u.cursor * 64L, base + u.gapEnd * 64L, delta * 8L); }
+  if (delta < 0) { memory::move(base + (u.gapEnd + delta) * 8L, base + target * 8L, -delta * 8L); }
+  else { memory::move(base + u.cursor * 8L, base + u.gapEnd * 8L, delta * 8L); }
   u.cursor = target;
   u.gapEnd += delta;
 }
 
 deRfun piInsert(PiUI* u, int c): void {
   if (u.cursor == u.gapEnd) {
-    int cap = length(u.edit);
-    if (cap == PiEditLimit) { u.overflow = true; return; }
-    array[long] bigger = new array[long](cap * 2);
-    long src = (long)&u.edit[0];
-    long dest = (long)&bigger[0];
-    memory::move(dest, src, u.cursor * 8L);
-    memory::move(dest + (u.gapEnd + cap) * 64L, src + u.gapEnd * 64L, (cap - u.gapEnd) * 8L);
-    memory::repeat(src, 0L, cap * 8L);
-    u.edit = bigger;
-    u.gapEnd += cap;
+    u.overflow = true;
+    return;
   }
   u.edit[u.cursor] = c;
   u.cursor++;
@@ -358,6 +364,28 @@ deRfun piInputScalar(PiUI* u, int c): long {
   return 2L;
 }
 
+// Pi has no modifier-specific composer bindings. For enhanced frames, only
+// press/repeat with no modifiers other than lock state can navigate.
+private deRfun piNavigationEvent(PiUI* u): boolean {
+  return u.keyPhase >= 1 && u.keyPhase <= 2 && u.keyMods >= 1 && u.keyMods <= 256
+    && (u.keyMods - 1) % 64 == 0;
+}
+
+private deRfun piKeyParameter(PiUI* u, int b): void {
+  if (u.keyField < 0) { return; }
+  if (b >= 48 && b <= 57) {
+    int digit = b - 48;
+    if (u.keyField == 0 && u.parameter < 10000) { u.parameter = u.parameter * 10 + digit; return; }
+    if (u.keyField == 1 && u.keyMods < 100) { u.keyMods = u.keyMods * 10 + digit; return; }
+    if (u.keyField == 2 && u.keyPhase == 0) { u.keyPhase = digit; return; }
+  } else if (b == 59 && u.keyField == 0 && u.parameter != 0) {
+    u.keyField = 1; u.keyMods = 0; return;
+  } else if (b == 58 && u.keyField == 1 && u.keyMods != 0) {
+    u.keyField = 2; u.keyPhase = 0; return;
+  }
+  u.keyField = -1;
+}
+
 deRfun piKey(PiUI* u, int b, boolean secret): long {
   if (b == 3) { return -1L; }
   if (u.full && !u.pasted && !secret && u.inputUtf == 0L && b == 15) { piUiDetails(u, !u.expanded); return 2L; }
@@ -366,21 +394,22 @@ deRfun piKey(PiUI* u, int b, boolean secret): long {
     if (b == 91 || b == 79) {
       u.inputEscape = b == 91 ? 2 : 3;
       u.parameter = 0;
-      u.extraParameter = false;
+      u.keyField = 0;
+      u.keyMods = 1;
+      u.keyPhase = 1;
       return 2L;
     }
     // 单独的 Esc 不阻塞，也不吞掉下一个普通字符。
   } else if (u.inputEscape >= 2 && b >= 32 && b <= 126) {
     if (b < 64) {
-      if (b >= 48 && b <= 57 && !u.extraParameter && u.parameter < 1000) {
-        u.parameter = u.parameter * 10 + b - 48;
-      } else { u.extraParameter = true; }
+      piKeyParameter(u, b);
       return 2L;
     }
     int n = u.parameter;
+    boolean csi = u.inputEscape == 2;
     u.inputEscape = 0;
     if (u.full && n == 8 && b == 116) { piGridResize(u); return 2L; }
-    if (b == 126 && n == 200) { u.pasted = true; return 2L; }
+    if (b == 126 && n == 200) { u.pasted = true; u.dropPaste = secret; return 2L; }
     if (b == 126 && n == 201) { u.pasted = false; u.dropPaste = false; return 2L; }
     if (u.pasted) { return 2L; }
     if (u.full && (b == 83 || b == 84) && n > 0 && n <= 99) {
@@ -389,6 +418,23 @@ deRfun piKey(PiUI* u, int b, boolean secret): long {
       u.redraw = true;
       return 2L;
     }
+    if (b == 117) {
+      if (!csi || u.keyField < 0 || !piNavigationEvent(u)) { return 2L; }
+      // Resolve keypad and primary names only at the default action. Pi
+      // supports cursor, history, paging and Delete; Insert has no action.
+      switch (n) {
+        case 57350: case 57417: b = 68;
+        case 57351: case 57418: b = 67;
+        case 57352: case 57419: b = 65;
+        case 57353: case 57420: b = 66;
+        case 57354: case 57421: b = 126; n = 5;
+        case 57355: case 57422: b = 126; n = 6;
+        case 57356: case 57423: b = 72;
+        case 57357: case 57424: b = 70;
+        case 57349: case 57426: b = 126; n = 3;
+        default: return 2L;
+      }
+    } else if (u.keyField < 0 || (u.keyField == 2 && !piNavigationEvent(u))) { return 2L; }
     if (u.full && b == 126 && (n == 5 || n == 6)) { piGridPage(u, n == 5 ? 1 : -1); return 2L; }
     if (b == 65 || b == 66) {
       if (!secret) { piHistory(u, b == 65 ? 1 : -1); }
@@ -435,9 +481,14 @@ deRfun piPrompt(PiUI* u, string prompt, int limit): int {
 }
 
 deRfun piPaint(PiUI* u, string prompt, boolean secret): void {
-  if (u.full) { piGridEdit(u, prompt, secret); return; }
+  if (u.full) {
+    piGridEdit(u, prompt, secret);
+    // Publish the composer and cursor before piReadKeys blocks on the next read.
+    piFlushRaw(u);
+    return;
+  }
   if (u.shown > 0) { piByte(u, 13); }
-  int columns = piPrompt(u, prompt, u.columns - 8);
+  int columns = piPrompt(u, prompt, u.columns - (secret ? 1 : 8));
   int caret = columns;
   if (!secret) {
     int room = u.columns - columns - 3;
@@ -486,32 +537,61 @@ deRfun piComplete(PiUI* u, string prompt, boolean secret, long status): void {
   if (status == 1L && !secret) {
     for (int i = 0; i < u.size; i++) { piScalar(u, piEditAt(u, i)); }
   } else if (status == -1L) { piLiteral(u, "^C"); }
-  piByte(u, 10);
+  piScalar(u, 10);
   piFlush(u);
 }
 
 deRfun piTakeByte(PiUI* u): int {
-  long at = u.io + u.inputAt * 8L;
+  long at = u.io + u.inputAt;
   int b = (int)(memory::loadOctet(at) & 255L);
   memory::storeOctet(0L, at);
   u.inputAt++;
   return b;
 }
 
+private deRfun piReadSignal(PiUI* u): long {
+  long pending = obr::abi::signalPending();
+  if (pending == (long)obr::status::Status::NotImplemented) { return 2L; }
+  if (pending < 0L) { u.inputFailed = true; return 0L; }
+  if ((long)(pending & 32768L) != 0L) { obr::abi::signalClear(15L); u.terminated = true; return -1L; }
+  if ((long)(pending & 4L) != 0L) {
+    if (obr::abi::signalClear(2L) < 0L) { u.inputFailed = true; return 0L; }
+    return -1L;
+  }
+  return 2L;
+}
+
 deRfun piReadKeys(PiUI* u, string prompt, boolean secret): long {
-  if ((long)(obr::signal::pending() & 32772L) != 0L) { return -1L; }
   while (true) {
+    long signal = piReadSignal(u);
+    if (signal != 2L) { return signal; }
     if (u.inputAt == u.inputEnd) {
-      long status = obr::proc::readInto(u.home, 0L, u.inputOffset, u.io, PiBatch);
-      if (status == -4L) { return -1L; }
-      if (status != 0L) { return 0L; }
-      long count = obr::proc::slot(u.home, 320L);
-      if (count < 1L || count > (long)PiBatch) { return 0L; }
+      long deadline = 0L;
+      if (u.full) {
+        // The PTY updates its dimensions independently of the input stream.
+        long mono = 0L; long wall = 0L;
+        if (obr::abi::clock(&mono, &wall) != 0L || mono < 0L || mono > 9223372036854775807L - PiResizeNs) {
+          u.inputFailed = true;
+          return 0L;
+        }
+        deadline = mono + PiResizeNs;
+      }
+      long count = obr::abi::readUntil(0L, u.io, PiBatch, deadline);
+      if (count == (long)obr::status::Status::Interrupted || count == -125L) {
+        signal = piReadSignal(u);
+        return signal == 2L ? -1L : signal;
+      }
+      if (u.full && (count == -110L || count > 0L)) { piGridResize(u); }
+      if (deadline != 0L && count == -110L) {
+        if (u.redraw && !u.pasted) { piPaint(u, prompt, secret); }
+        if (u.outputFailed) { return 0L; }
+        continue;
+      }
+      if (count < 0L || count > (long)PiBatch) { u.inputFailed = true; return 0L; }
+      if (count == 0L) { return 0L; }
       u.inputAt = 0;
       u.inputEnd = (int)count;
-      u.inputOffset += count;
     }
-    if ((long)(obr::signal::pending() & 32772L) != 0L) { return -1L; }
     boolean hadEdit = u.size > 0 || u.pasted;
     while (u.inputAt < u.inputEnd) {
       long status = piKey(u, piTakeByte(u), secret);
@@ -533,58 +613,143 @@ deRfun piReadKeys(PiUI* u, string prompt, boolean secret): long {
 }
 
 deRfun piMode(PiUI* u, long mode): long {
-  // IOCTL 返回旧模式。模式字也使用实例内存，不覆盖 netlib 的固定字节区。
-  long at = u.io + PiModeAt;
-  memory::store64(mode, at);
-  return obr::abi::syscallRaw(111L, 0L, 0x5402L, at / 8L, 0L, 0L, 0L);
+  long cols = 0L; long rows = 0L; long old = 0L; long group = 0L;
+  long status = obr::abi::terminal(0L, &cols, &rows, &old, &group);
+  if (status != 0L) { return status; }
+  if (old != mode) {
+    status = obr::abi::setTerminal(0L, cols, rows, mode, group);
+    if (status != 0L) { return status; }
+  }
+  return old;
+}
+
+private deRfun piInputContext(PiUI* u, string mode): void {
+  piSgr(u, "]1337;TextInput=");
+  piLiteral(u, mode);
+  piByte(u, 7);
+}
+
+private deRfun piContext(PiUI* u, string mode): boolean {
+  piInputContext(u, mode);
+  piSgr(u, mode == "text" ? "[?2004h" : "[?2004l");
+  piFlushRaw(u);
+  return !u.outputFailed;
 }
 
 deRfun piUiFreshInput(PiUI* u): boolean {
   u.inputAt = 0; u.inputEnd = 0; u.inputUtf = 0L; u.inputEscape = 0;
   u.skipLF = false; u.pasted = false; u.dropPaste = false;
   if (u.io <= 0L) { return false; }
+  memory::repeat(u.io, 0L, PiBatch);
+  long mono = 0L; long wall = 0L;
+  if (obr::abi::clock(&mono, &wall) != 0L || mono < 0L || mono > 9223372036853775807L) { return false; }
   for (int i = 0; i < 64; i++) {
-    long got = obr::proc::tryRead(u.home, 0L, u.io, PiBatch);
+    long got = obr::abi::readUntil(0L, u.io, PiBatch, mono + 1000000L);
     memory::repeat(u.io, 0L, PiBatch);
-    if (got <= 0L) { return got == -11L || got == 0L; }
+    if (got <= 0L) { return got == (long)obr::status::Status::Again || got == -110L; }
   }
   return false;
 }
 
+/* Network calls poll between transport steps while the PTY remains raw.
+   Ordinary bytes are retained for the next prompt. */
+deRfun piUiPollCancel(PiUI* u): boolean {
+  if (u.cancelled || u.io == 0L) { return u.cancelled; }
+  if (piReadSignal(u) != 2L) { u.cancelled = true; }
+  if (u.inputAt == u.inputEnd) { u.inputAt = 0; u.inputEnd = 0; }
+  if (!u.cancelled && u.inputEnd < PiBatch) {
+    long mono = 0L; long wall = 0L;
+    if (obr::abi::clock(&mono, &wall) == 0L && mono >= 0L && mono <= 9223372036853775807L) {
+      long got = obr::abi::readUntil(0L, u.io + u.inputEnd, PiBatch - u.inputEnd, mono + 1000000L);
+      if (got > 0L) { u.inputEnd += (int)got; }
+      if (got == (long)obr::status::Status::Interrupted) { u.cancelled = true; }
+    }
+  }
+  for (int i = u.inputAt; !u.cancelled && i < u.inputEnd; i++) {
+    if (memory::loadOctet(u.io + i) == 3L) { u.cancelled = true; }
+  }
+  if (u.cancelled) {
+    memory::repeat(u.io, 0L, PiBatch);
+    u.inputAt = 0; u.inputEnd = 0;
+  }
+  return u.cancelled;
+}
+
 deRfun piUiRead(PiUI* u, string prompt, boolean secret, string* result): long {
+  return piUiReadInput(u, prompt, secret, "", result);
+}
+
+deRfun piUiReadMessage(PiUI* u, string* result): long {
+  return piUiReadInput(u, "pi > ", false, "text-paste", result);
+}
+
+private deRfun piUiReadInput(PiUI* u, string prompt, boolean secret, string pasteMode, string* result): long {
   *result = "";
-  long mode = piUiBegin(u, prompt, secret);
-  if (mode < 0L && secret) { return 0L; }
-  return piUiFinish(u, prompt, secret, mode, result);
+  long mode = piUiBeginInput(u, prompt, secret, pasteMode);
+  if (mode < 0L) {
+    if (!secret) { u.inputFailed = true; }
+    return 0L;
+  }
+  return piUiFinishInput(u, prompt, secret, pasteMode == "secret-paste", mode, result);
+}
+
+deRfun piUiReadKey(PiUI* u, boolean save, string* result): long {
+  string prompt = u.zh ? (save ? "保存密钥 Ctrl+V " : "本次密钥 Ctrl+V ") :
+    (save ? "Save key: Ctrl+V " : "Once: Ctrl+V ");
+  if (u.columns >= 66) {
+    prompt = u.zh ? (save ? "API 密钥（不回显）  Ctrl+V 粘贴，Enter 保存 " : "本次密钥（不回显）  Ctrl+V 粘贴，Enter 确认 ") :
+      (save ? "API key (hidden)  Ctrl+V to paste, Enter to save " : "Session key (hidden)  Ctrl+V to paste, Enter to use ");
+  } else if (u.columns >= 36) {
+    prompt = u.zh ? (save ? "保存密钥  Ctrl+V，Enter " : "本次密钥  Ctrl+V，Enter ") :
+      (save ? "Save key: Ctrl+V, Enter " : "Session: Ctrl+V, Enter ");
+  }
+  return piUiReadInput(u, prompt, true, "secret-paste", result);
 }
 
 deRfun piUiBegin(PiUI* u, string prompt, boolean secret): long {
-  if (u.io <= 0L) { return -1L; }
-  long mode = piMode(u, 4L);
-  // 无法关闭内核回显时，不消费密钥。
-  if (mode < 0L && secret) { piUiNote(u, "error", u.zh ? "隐藏输入需要终端。" : "Hidden input requires a terminal."); return mode; }
-  // A fresh-input barrier before approval may have discarded the resize CSI.
-  if (u.full && secret) { piGridResize(u); }
-  if (u.full && !secret) { obr::proc::gridScroll(u.home, 10L, 3L); }
-  if (!u.full) { u.columns = 80; }
-  if (!u.full && obr::proc::gridInfo(u.home) == 0L) {
-    long cols = obr::proc::slot(u.home, 128L);
-    if (cols >= 12L && cols <= 512L) { u.columns = (int)cols; }
+  return piUiBeginInput(u, prompt, secret, "");
+}
+
+private deRfun piUiBeginInput(PiUI* u, string prompt, boolean secret, string pasteMode): long {
+  if (u.io <= 0L || u.outputFailed) { return -1L; }
+  if (secret) {
+    string input = ""; string output = "";
+    if (obr::abi::termPathAt(0L, &input) != 0L || obr::abi::termPathAt(1L, &output) != 0L
+        || input == "" || obr::text::same(input, output) == 0L) { return -1L; }
   }
+  long mode = piMode(u, 0L);
+  if (mode < 0L) { return mode; }
+  if (!piContext(u, secret ? "secret" : "text") || (secret && !piUiFreshInput(u))) {
+    piContext(u, "off");
+    piMode(u, mode);
+    return -1L;
+  }
+  // Paste opt-ins inherit the bracketed-paste state of their base context.
+  if (pasteMode != "") { piInputContext(u, pasteMode); piFlushRaw(u); }
+  piGridResize(u);
   piBoundary(u);
   u.shown = 0;
   u.viewStart = 0;
   u.historyAge = 0;
   u.draft = "";
   piPaint(u, prompt, secret);
+  if (u.outputFailed) {
+    if (pasteMode == "secret-paste") { piContext(u, "secret"); piUiFreshInput(u); }
+    piContext(u, "off"); piMode(u, mode); return -1L;
+  }
   return mode;
 }
 
 deRfun piUiFinish(PiUI* u, string prompt, boolean secret, long mode, string* result): long {
+  return piUiFinishInput(u, prompt, secret, false, mode, result);
+}
+
+private deRfun piUiFinishInput(PiUI* u, string prompt, boolean secret, boolean keyPaste, long mode, string* result): long {
   *result = "";
-  if (u.io <= 0L || (mode < 0L && secret)) { return 0L; }
+  if (u.io <= 0L || mode < 0L) { return 0L; }
   long status = piReadKeys(u, prompt, secret);
-  if (u.full && !secret) { obr::proc::gridScroll(u.home, 10L, 1L); }
+  // Invalidate any clipboard read still in flight before draining secret input.
+  if (keyPaste && !piContext(u, "secret")) { status = 0L; }
   if (status == 1L) {
     *result = piSnapshot(u);
     int last = (u.historyNext + PiHistoryLimit - 1) % PiHistoryLimit;
@@ -618,8 +783,12 @@ deRfun piUiFinish(PiUI* u, string prompt, boolean secret, long mode, string* res
     u.skipLF = false;
   }
   piComplete(u, prompt, secret, status);
-  if (mode >= 0L) { piMode(u, mode); }
-  if (secret) { memory::repeat((long)&u.edit[0], 0L, length(u.edit) * 8L); }
+  if (secret) {
+    memory::repeat((long)&u.edit[0], 0L, length(u.edit) * 8L);
+    if (!piUiFreshInput(u)) { *result = ""; status = 0L; }
+  }
+  boolean ended = piContext(u, "off");
+  if (piMode(u, mode) < 0L || !ended) { *result = ""; status = 0L; }
   u.size = 0; u.cursor = 0; u.gapEnd = length(u.edit);
   if (!u.dropPaste) { u.inputUtf = 0L; u.inputEscape = 0; }
   u.overflow = false;
@@ -631,7 +800,7 @@ deRfun piUiClose(PiUI* u): void {
   piFinishUtf(u);
   piFlush(u);
   piGridRelease(u);
-  memory::repeat(u.io, 0L, PiIoBits / 8L);
-  obr::proc::free(u.home, u.io, PiIoBits);
-  memory::repeat((long)u, 0L, sizeof(PiUI) / 8L);
+  memory::repeat(u.io, 0L, PiIoBytes);
+  obr::mem::free(u.io, PiIoBytes);
+  u.io = 0L;
 }

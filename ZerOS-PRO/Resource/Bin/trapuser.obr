@@ -4,31 +4,29 @@
 #VERSION 2
 #DYN
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.sys.os;
-import obr.sys.print;
+import obr.sys.stdout;
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   while (index < count) {
     string item = args[index];
     if (item == "-h" || item == "--help") {
-      obr::print::text(home, "usage: trapuser [-h|--help]\n");
-      obr::print::text(home, "  execute a privileged hertz instruction on this user core\n");
-      return stop(home, 0L);
+      obr::stdout::text("usage: trapuser [-h|--help]\n");
+      obr::stdout::text("  execute a privileged hertz instruction on this user core\n");
+      return stop(0L);
     }
     index = index + 1;
   }
   /* 用户任务不能改核频率；这里触发特权指令故障，内核应回收本进程而不停机。 */
   obr::os::hertz(0L, 1L);
-  obr::print::text(home, "trapuser: privileged instruction did not fault\n");
-  return stop(home, 1L);
+  obr::stdout::text("trapuser: privileged instruction did not fault\n");
+  return stop(1L);
 }

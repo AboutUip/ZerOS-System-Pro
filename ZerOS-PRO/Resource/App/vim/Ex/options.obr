@@ -32,7 +32,7 @@ deRfun options(Vim* v, string args, boolean local): void {
       for (char ch in value) { if (!digit(ch)) { problem(v, "E521: Number required"); return; } }
       int n = decimal(value, 0);
       if (name == "lines" || name == "columns" || name == "co") {
-        if (v.grid || !resizeScreen(v, name == "lines" ? n : v.rows, name == "lines" ? v.cols : n)) {
+        if (v.alternateScreen || !resizeScreen(v, name == "lines" ? n : v.rows, name == "lines" ? v.cols : n)) {
           problem(v, "E594: Cannot resize display");
         }
         continue;
@@ -69,7 +69,7 @@ deRfun options(Vim* v, string args, boolean local): void {
         if (!local && suffix != 63) { v.opt.swapfile = v.doc.swapfile; }
         if (!v.doc.swapfile) { removeRecovery(v, v.doc); }
       case "ro": case "readonly": flagOption(v, name, v.doc.readonly, on, suffix);
-      case "diff": flagOption(v, name, v.opt.diff, on, suffix);
+      case "diff": flagOption(v, name, v.win.diff, on, suffix);
       case "eol": case "endofline":
         lineCount(v.doc);
         boolean old = v.doc.eol;

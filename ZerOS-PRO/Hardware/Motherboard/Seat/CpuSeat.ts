@@ -26,11 +26,13 @@ import { ZerOS as BoardSupportRoot } from "../Config/BoardSupport";
 import { ZerOS as ClockRoot } from "../../Clock/Bootstrap/HostClock";
 import { ZerOS as ExecuteRoot } from "../Channel/ExecuteMemoryInstruction";
 import { ZerOS as GpuSeatRoot } from "./GpuSeat";
+import { GpuQueueSeat } from "./GpuQueueSeat";
 import { ZerOS as InboxRoot } from "../Host/Inbox";
 import { ZerOS as InstructionRoot } from "../Structure/MemoryInstruction";
 import { ZerOS as MailboxRoot } from "../Host/Mailbox";
 import { ZerOS as EntropyLineRoot } from "./EntropyLine";
 import { ZerOS as ClockLineRoot } from "./ClockLine";
+import { ZerOS as ClockSeatRoot } from "./ClockSeat";
 import { ZerOS as Zxd2LineRoot } from "./Zxd2Line";
 import { ZerOS as MemoryLinkRoot } from "../Host/MemoryLink";
 import { ZerOS as SyncMemoryMailboxRoot } from "../Host/SyncMemoryMailbox";
@@ -41,7 +43,7 @@ import { ZerOS as SmpLockRoot } from "../../Cpu/Native/SmpLockPage";
 import { ZerOS as InputRingRoot } from "../../Input/Host/InputRingPage";
 import { ZerOS as PortRoot } from "../Slot/Expansion/ExpansionPort";
 import { ZerOS as QueryRoot } from "../Host/HardwareQuery";
-import { ZerOS as SandboxRuntimeRoot } from "../../Sandbox/Bootstrap/SandboxRuntime";
+
 import { ZerOS as QueuedRoot } from "../Host/QueuedWorker";
 import { ZerOS as MetricPageRoot } from "../Host/MetricPage";
 import { ZerOS as BootTraceRoot } from "../../Debug/Host/BootTrace";
@@ -380,10 +382,6 @@ export namespace ZerOS {
        */
       const TaskDiagBase = 4416n;
 
-      /** 和 Bios 的 6592、内核 FirmwareBreak 是同一个字。主板只置共享旗标，监督核自己把 1 写进这个字。 */
-      const foregroundBreakShared = new SharedArrayBuffer(4);
-      const foregroundBreakView = new Int32Array(foregroundBreakShared);
-
       function emitTaskDiagWord(word: bigint): void {
         const kind = Number(word % 16n);
         const a = Number((word / 16n) % 65536n);
@@ -604,6 +602,7 @@ export namespace ZerOS {
       }
 
       let cpuWorker: Worker | null = null;
+      let gpuQueue: GpuQueueSeat | null = null;
       let entropyLineWatching = false;
       let clockLineWatching = false;
       let zxd2LineWatching = false;
@@ -687,10 +686,6 @@ export namespace ZerOS {
       }
 
       /**
-       * 客核心的失败日志和调试运行的结果也从这条监听转出。
-       * 常驻固件会换掉 onmessage，换掉之后这两种消息仍要到页面。
-       */
-      /**
        * CPU 线程看见内核写下的消息上限后，从这里交到主板。
        * 上限立刻生效。下一次搬运按新上限截断，已经加过的段如果超出新上限也马上收回。
        */
@@ -709,7 +704,7 @@ export namespace ZerOS {
       function forwardHostNote(data: unknown): void {
         const record = asRecord(data);
         const kind = record?.["kind"];
-        if (kind !== MailMessage.FaultLog && kind !== MailMessage.DebugResult && kind !== MailMessage.IrqTestResult) {
+        if (kind !== MailMessage.FaultLog && kind !== MailMessage.IrqTestResult) {
           return;
         }
         globalThis.postMessage(record);
@@ -1348,10 +1343,7 @@ export namespace ZerOS {
             }
             return { value: ring.value, found: 0, span: null };
           }
-          /* 编译器帧指针格是普通内存。装入程序占着 NAS 搬运时，按页调入会一直等。 */
-          if (address !== 70729728n) {
-            await demandAccess(address, opcode);
-          }
+          await demandAccess(address, opcode);
           const instruction = createMemoryInstruction(opcode, address, data);
           const direction = memoryOpcodeDirection(instruction.Opcode);
           if (direction === ChannelDirectionRead) {
@@ -1764,10 +1756,7 @@ export namespace ZerOS {
               });
               return;
             }
-            /* 编译器帧指针格是普通内存。装入程序占着 NAS 搬运时，按页调入会一直等。 */
-            if (address !== 70729728n) {
-              await demandAccess(address, opcode);
-            }
+            await demandAccess(address, opcode);
             const instruction = createMemoryInstruction(opcode, address, word);
             const direction = memoryOpcodeDirection(instruction.Opcode);
             if (direction === ChannelDirectionRead) {
@@ -1899,7 +1888,31 @@ export namespace ZerOS {
         );
         await ready;
         const memoryChannel = new MessageChannel();
+        gpuQueue?.reset();
+        const queue = new GpuQueueSeat(sharedMemoryLink(), notifyCpuAttention);
+        gpuQueue = queue;
         memoryChannel.port1.onmessage = (event: MessageEvent): void => {
+          const record = asRecord(event.data as unknown);
+          if (record?.["kind"] === "sync-memory" && worker !== cpuWorker) {
+            // Never interpret an old wake against the replacement CPU's mailbox.
+            const stale = syncMemoryControlView(syncMemoryControl);
+            Atomics.store(stale, SyncMemorySlot.ErrorLength, 0);
+            Atomics.store(stale, SyncMemorySlot.Status, SyncMemoryStatus.Failed);
+            Atomics.add(stale, SyncMemorySlot.Wake, 1);
+            Atomics.notify(stale, SyncMemorySlot.Wake);
+            return;
+          }
+          if (record?.["kind"] === "gpu-queue") {
+            const { action, binding, address, bytes, tag } = record;
+            let value = -22n;
+            if (typeof action === "bigint" && typeof binding === "bigint" && typeof address === "bigint" && typeof bytes === "bigint") {
+              try {
+                value = queue === gpuQueue ? queue.transfer(action, binding, address, bytes) : -9n;
+              } catch { value = -5n; }
+            }
+            memoryChannel.port1.postMessage({ tag, ok: true, value });
+            return;
+          }
           onCoreExec(memoryChannel.port1, event.data as unknown);
         };
         memoryChannel.port1.start();
@@ -1915,6 +1928,7 @@ export namespace ZerOS {
           kind: "bind",
           supported,
           clockOrigin: ClockRoot.Hardware.Clock.clockOrigin(),
+          clockReadPage: ClockSeatRoot.Hardware.Motherboard.bindClockReader(),
           metrics: QueryRoot.Hardware.Motherboard.openQueryPage(),
           trace: traceBuffer(),
           perf: perfProbeBuffer(),
@@ -1922,7 +1936,6 @@ export namespace ZerOS {
           lock: SmpLockRoot.Hardware.Cpu.smpLockBuffer(),
           /* ZKP2/ZPP2 客机输入环共享页。宿主写帧，监督核直接读取同一份字节。 */
           inputRing: InputRingRoot.Hardware.Input.inputRingBuffer(),
-          break: foregroundBreakShared,
           memoryPort: memoryChannel.port2,
           syncMemoryControl,
           syncMemoryLane,
@@ -1966,20 +1979,13 @@ export namespace ZerOS {
         );
       }
 
-      /**
-       * 把一段指令文本交给 CPU。CPU 自己从第一条执行到 halt。
-       * 主板不解释 ZAP。CPU 不再逐条把指令文本送出来。
-       */
-      /**
-       * 把无扩展名程序二进制交给 CPU。CPU 按记录解码，不再解析助记符。
-       * 字节必须已经展开标号。主板不解释这些字节。
-       */
-      export async function runInstructionBinary(binary: Uint8Array): Promise<void> {
+      /** 将完整 ZBIN 交给 CPU 并等待本次运行结束。 */
+      export async function runInstructionBinary(binary: Uint8Array, firmware = false): Promise<void> {
         const worker = cpuWorker;
         if (worker === null) {
           throw new Error(`${seatPrefix} CPU is not seated`);
         }
-        worker.postMessage({ kind: "run", binary });
+        worker.postMessage({ kind: "run", binary, firmware });
         await waitMessage(
           worker,
           (record): boolean => record["kind"] === "ok",
@@ -2029,25 +2035,6 @@ export namespace ZerOS {
         });
       }
 
-      export async function runInstructionLines(lines: readonly string[]): Promise<void> {
-        const worker = cpuWorker;
-        if (worker === null) {
-          throw new Error(`${seatPrefix} CPU is not seated`);
-        }
-        worker.postMessage({ kind: "run", lines });
-        await waitMessage(
-          worker,
-          (record): boolean => record["kind"] === "ok",
-          `${seatPrefix} instruction sequence did not finish`,
-          (record): void => {
-            const text = record["text"];
-            if (typeof text === "string") {
-              globalThis.postMessage({ kind: "trace", text });
-            }
-          },
-        );
-      }
-
       /**
        * 把二进制装进一颗已停止的核心，不启动。
        * 等 CPU 回 ok。固件循环再 schedule 这一核，读盘和换红点因此不绑在同一次循环上。
@@ -2063,7 +2050,7 @@ export namespace ZerOS {
           (record): boolean => record["kind"] === "ok",
           `${seatPrefix} installed program did not finish`,
         );
-        worker.postMessage({ kind: "seat", ordinal, binary });
+        worker.postMessage({ kind: "seat", ordinal, binary, firmware: true });
         await seated;
       }
 
@@ -2078,57 +2065,11 @@ export namespace ZerOS {
           if (record === null) {
             return;
           }
-          if (record["kind"] === "guest-done") {
-            noteGuest(record);
-            return;
-          }
           if (record["kind"] === "fault" && typeof record["message"] === "string") {
             onFault(record);
           }
         };
-        worker.postMessage({ kind: "run", binary });
-      }
-
-      /**
-       * 交给 CPU 一段不主动 halt 的固件。
-       * 不等待结束。失败时调用 onFault，由调用方决定要不要再画异常画面。
-       */
-      export function startResidentLines(lines: readonly string[], onFault: (data: Record<string, unknown>) => void): void {
-        const worker = cpuWorker;
-        if (worker === null) {
-          throw new Error(`${seatPrefix} CPU is not seated`);
-        }
-        worker.onmessage = (event: MessageEvent): void => {
-          const record = asRecord(event.data as unknown);
-          if (record === null) {
-            return;
-          }
-          if (record["kind"] === "guest-done") {
-            noteGuest(record);
-            return;
-          }
-          if (record["kind"] === "fault" && typeof record["message"] === "string") {
-            onFault(record);
-          }
-        };
-        worker.postMessage({ kind: "run", lines });
-      }
-
-      /**
-       * 把一段调试 ZAP 交给 CPU。不等待。
-       * 结果由上面的监听转到页面。enabled 是页面当时的固件开关，CPU 再看一次核心是否已停止。
-       */
-      export function requestDebugRun(lines: readonly string[], enabled: boolean): void {
-        const worker = cpuWorker;
-        if (worker === null) {
-          globalThis.postMessage({
-            kind: MailMessage.DebugResult,
-            ok: false,
-            message: "debug run was refused",
-          });
-          return;
-        }
-        worker.postMessage({ kind: MailMessage.DebugRun, lines, enabled });
+        worker.postMessage({ kind: "run", binary, firmware: true });
       }
 
       /**
@@ -2147,37 +2088,6 @@ export namespace ZerOS {
         }
         worker.postMessage({ kind: MailMessage.IrqTest, id, command });
       }
-
-      /**
-       * 让一颗不在跑固件的核心执行一段 ZAP。
-       * 结果稍后以 guest-done 回来，写进沙盒。这里不等待，也不把失败画成引导故障。
-       */
-      export function startGuest(ordinal: number, lines: readonly string[], ticket: number): void {
-        const worker = cpuWorker;
-        if (worker === null) {
-          throw new Error(`${seatPrefix} CPU is not seated`);
-        }
-        worker.postMessage({ kind: "guest", ordinal, lines, ticket });
-      }
-
-      function noteGuest(record: Record<string, unknown>): void {
-        const ticket = record["ticket"];
-        const ok = record["ok"] === true;
-        const message = record["message"];
-        const incoming = record["registers"];
-        if (typeof ticket !== "number" || typeof message !== "string" || !Array.isArray(incoming)) {
-          return;
-        }
-        const registers: bigint[] = [];
-        for (const item of incoming) {
-          if (typeof item !== "bigint") {
-            return;
-          }
-          registers.push(item);
-        }
-        SandboxRuntimeRoot.Hardware.Sandbox.noteGuestResult(ticket, ok, message, registers);
-      }
-
       /**
        * 强制卸载一个已挂载核心。
        * 编号超出该实现声明的范围时拒绝。卸载通知 CPU，主板不转交它的保持位。
@@ -2217,30 +2127,6 @@ export namespace ZerOS {
           cpu.postMessage({ kind: "setup", hold: true });
         }
         notifyCpuAttention();
-      }
-
-      /** 浏览器已经收到 Ctrl+C。先置共享旗标，再叫醒 CPU。取指循环不必等这条消息才看得见。 */
-      export function noteForegroundBreak(): void {
-        Atomics.store(foregroundBreakView, 0, 1);
-        /* 先叫醒 CPU。写共享字要等内存线程，写在后面会把这次中断一直挡在收件箱里。 */
-        notifyCpuBreak();
-        /* 监督核用普通 load 读 6592。旗标被清掉之后，这一份 1 仍要能从共享内存读回来。 */
-        const bytes = new Uint8Array(8);
-        bytes[0] = 1;
-        try {
-          sharedMemoryLink().writeByteSpan(824n, bytes);
-        } catch {
-          /* 共享页还没接上时，旗标仍能把正在做的调用拉回空转。 */
-        }
-      }
-
-      /** Ctrl+C 已在环里。监督核正在做调用时，CPU 线程用这个决定要不要回到空转。 */
-      export function notifyCpuBreak(): void {
-        const cpu = cpuWorker;
-        if (cpu === null) {
-          return;
-        }
-        cpu.postMessage({ kind: "break" });
       }
 
       /** 键盘环次数增加。松开键不走这里。 */

@@ -1,16 +1,10 @@
 /* /bin/sh 是 /os/sh 的 exec 入口。保留已有 UTF-8 argv、环境、标准流、进程组和退出状态。
    选项由共享的壳入口解析："-h"、"--help"、"-c"、"-i"、"-s"、--、文件与位置参数。 */
 #DYN
-import obr.proc.proc;
-import obr.text.text;
-import userlib;
+import obr.abi.core;
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long error = ubExecShell(home);
-  long size = obr::text::encode(obr::proc::bytes(home), 128L, "sh: cannot execute /os/sh\n");
-  obr::proc::write(home, 2L, 0L, size);
-  int status = error == -2L ? 127 : 126;
-  obr::proc::exit(home, status);
-  return status;
+  long error = obr::abi::exec("/os/sh", args, null);
+  obr::abi::writeText(2L, "sh: cannot execute /os/sh\n");
+  return error == -2L ? 127 : 126;
 }

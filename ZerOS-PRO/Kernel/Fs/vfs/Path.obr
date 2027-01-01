@@ -2,6 +2,7 @@
    不持有节点表；种类和路径走 vfsKind、vfsPathOf。
    用户路径仍逐个八位组 loadOctet / storeOctet。对不上号的 pts 再走普通扫描。 */
 import vfs;
+import proc;
 import Share;
 import memory;
 import obr.text.text;
@@ -58,19 +59,19 @@ deRfun vfsPtyIndex(string path): long {
 }
 
 deRfun vfsPtyIndexUser(long address): long {
-  long base = address * 8L;
-  if (memory::loadOctet(base) != 47L || memory::loadOctet(base + 8L) != 100L
-      || memory::loadOctet(base + 16L) != 101L || memory::loadOctet(base + 24L) != 118L
-      || memory::loadOctet(base + 32L) != 47L || memory::loadOctet(base + 40L) != 112L
-      || memory::loadOctet(base + 48L) != 116L || memory::loadOctet(base + 56L) != 115L
-      || memory::loadOctet(base + 64L) != 47L) {
+  long base = address;
+  if (memory::loadOctet(base) != 47L || memory::loadOctet(base + 1L) != 100L
+      || memory::loadOctet(base + 2L) != 101L || memory::loadOctet(base + 3L) != 118L
+      || memory::loadOctet(base + 4L) != 47L || memory::loadOctet(base + 5L) != 112L
+      || memory::loadOctet(base + 6L) != 116L || memory::loadOctet(base + 7L) != 115L
+      || memory::loadOctet(base + 8L) != 47L) {
     return -1L;
   }
   long value = 0L;
   long digits = 0L;
   long cursor = 9L;
   while (digits < 3L) {
-    long ch = memory::loadOctet(base + cursor * 8L);
+    long ch = memory::loadOctet(base + cursor);
     if (ch < 0L) {
       ch = ch + 256L;
     }
@@ -81,13 +82,13 @@ deRfun vfsPtyIndexUser(long address): long {
     digits = digits + 1L;
     cursor = cursor + 1L;
   }
-  if (digits > 1L && memory::loadOctet(base + 9L * 8L) == 48L) {
+  if (digits > 1L && memory::loadOctet(base + 9L) == 48L) {
     return -1L;
   }
   if (digits < 1L || value > 255L) {
     return -1L;
   }
-  long end = memory::loadOctet(base + cursor * 8L);
+  long end = memory::loadOctet(base + cursor);
   if (end < 0L) {
     end = end + 256L;
   }
@@ -156,18 +157,24 @@ deRfun vfsHashText(string path): long {
 
 deRfun vfsHashUser(long address): long {
   long count = 0L;
-  while (count < VfsPathMax && memory::loadOctet(address * 8L + count * 8L) != 0L) {
+  while (count < VfsPathMax && memory::loadOctet(address + count) != 0L) {
     count = count + 1L;
   }
-  while (count > 1L && memory::loadOctet(address * 8L + (count - 1L) * 8L) == 47L) {
+  if (memory::loadOctet(address + count) != 0L) { return 0L; }
+  while (count > 1L && memory::loadOctet(address + count - 1L) == 47L) {
     count = count - 1L;
   }
   long hash = 5381L;
   long index = 0L;
   while (index < count) {
-    long byte = memory::loadOctet(address * 8L + index * 8L);
-    hash = (hash * 33L + (byte & 255L)) % VfsIndexBuckets;
-    index = index + 1L;
+    long unit = memory::loadOctet(address + index);
+    if (unit < 0L || unit > 127L) {
+      long scalar = 0L;
+      index = obr::text::next(address, count, index, &scalar);
+      if (index < 0L) { return 0L; }
+      unit = scalar;
+    } else { index++; }
+    hash = (hash * 33L + (unit & 255L)) % VfsIndexBuckets;
   }
   return hash;
 }
@@ -275,18 +282,23 @@ deRfun vfsPathEqualUser(string path, long address): long {
     return 0L;
   }
   long index = 0L;
-  while (index < pathLength) {
-    long byte = memory::loadOctet(address * 8L + index * 8L);
-    if (byte != (long)path[index]) {
-      return 0L;
-    }
-    index = index + 1L;
+  long scalarIndex = 0L;
+  while (scalarIndex < pathLength && index < VfsPathMax) {
+    long unit = memory::loadOctet(address + index);
+    if (unit < 0L || unit > 127L) {
+      long scalar = 0L;
+      index = obr::text::next(address, VfsPathMax, index, &scalar);
+      if (index < 0L) { return 0L; }
+      unit = scalar;
+    } else { index++; }
+    if (unit != (long)path[scalarIndex]) { return 0L; }
+    scalarIndex++;
   }
   /* 末尾斜杠仍是这个目录。bin/ 和 /bin/ 都要落到 /bin，不能当成另一个名字。 */
-  while (index < VfsPathMax && memory::loadOctet(address * 8L + index * 8L) == 47L) {
+  while (index < VfsPathMax && memory::loadOctet(address + index) == 47L) {
     index = index + 1L;
   }
-  if (index >= VfsPathMax || memory::loadOctet(address * 8L + index * 8L) != 0L) {
+  if (scalarIndex != pathLength || memory::loadOctet(address + index) != 0L) {
     return 0L;
   }
   return 1L;
@@ -367,7 +379,7 @@ deRfun vfsParentNode(long node): long {
 }
 
 deRfun vfsResolveUser(long cwd, long address): long {
-  if (memory::loadOctet(address * 8L) == 47L) {
+  if (memory::loadOctet(address) == 47L) {
     return vfsLookupUser(address);
   }
   if (cwd < 0L || cwd >= vfsCapacity() || vfsKind(cwd) == 0L) {
@@ -375,17 +387,17 @@ deRfun vfsResolveUser(long cwd, long address): long {
   }
   /* "."、"./"、"./." 返回 cwd；".."、"../" 返回父目录；其余点分量继续解析。
      点分量后的连续斜杠按路径分隔符跳过，避免 "./" 把后续 "/x" 误当绝对路径。 */
-  if (memory::loadOctet(address * 8L) == 46L) {
-    long second = memory::loadOctet(address * 8L + 8L);
+  if (memory::loadOctet(address) == 46L) {
+    long second = memory::loadOctet(address + 1L);
     if (second == 0L) {
       return cwd;
     }
     if (second == 47L) {
       long next = address + 2L;
-      while (memory::loadOctet(next * 8L) == 47L) {
+      while (memory::loadOctet(next) == 47L) {
         next = next + 1L;
       }
-      if (memory::loadOctet(next * 8L) == 0L) {
+      if (memory::loadOctet(next) == 0L) {
         return cwd;
       }
       return vfsResolveUser(cwd, next);
@@ -393,14 +405,14 @@ deRfun vfsResolveUser(long cwd, long address): long {
     if (second == 46L) {
       long next = address + 2L;
       long parent = vfsParentNode(cwd);
-      if (memory::loadOctet(next * 8L) == 0L) {
+      if (memory::loadOctet(next) == 0L) {
         return parent;
       }
-      if (memory::loadOctet(next * 8L) == 47L) {
-        while (memory::loadOctet(next * 8L) == 47L) {
+      if (memory::loadOctet(next) == 47L) {
+        while (memory::loadOctet(next) == 47L) {
           next = next + 1L;
         }
-        if (memory::loadOctet(next * 8L) == 0L) {
+        if (memory::loadOctet(next) == 0L) {
           return parent;
         }
         return vfsResolveUser(parent, next);
@@ -434,33 +446,7 @@ deRfun vfsResolveUser(long cwd, long address): long {
           at = baseLength + 1L;
         }
       }
-      long offset = 0L;
-      while (ok == 1L) {
-        if (offset >= VfsPathMax) {
-          ok = 0L;
-          break;
-        }
-        long ch = memory::loadOctet(address * 8L + offset * 8L);
-        if (ch == 0L) {
-          break;
-        }
-        if (ch == 47L && at + offset == pathLength) {
-          long peek = offset;
-          while (memory::loadOctet(address * 8L + peek * 8L) == 47L) {
-            peek = peek + 1L;
-          }
-          if (memory::loadOctet(address * 8L + peek * 8L) == 0L) {
-            return index;
-          }
-        }
-        long atPath = at + offset;
-        if (atPath >= pathLength || (long)path[atPath] != ch) {
-          ok = 0L;
-          break;
-        }
-        offset = offset + 1L;
-      }
-      if (ok == 1L && at + offset == pathLength) {
+      if (ok == 1L && at < pathLength && vfsPathEqualUser(path.sub(at, pathLength - at), address) == 1L) {
         return index;
       }
     }
@@ -474,7 +460,7 @@ deRfun vfsBinNode(long address): long {
   long index = 0L;
   long start = 0L;
   while (index < VfsPathMax) {
-    long ch = memory::loadOctet(address * 8L + index * 8L);
+    long ch = memory::loadOctet(address + index);
     if (ch == 0L) {
       break;
     }
@@ -483,7 +469,7 @@ deRfun vfsBinNode(long address): long {
     }
     index = index + 1L;
   }
-  if (index >= VfsPathMax) {
+  if (memory::loadOctet(address + index) != 0L) {
     return -2L;
   }
   long node = 0L;
@@ -496,14 +482,14 @@ deRfun vfsBinNode(long address): long {
         long offset = 0L;
         long ok = 1L;
         while (5L + offset < (long)length(path)) {
-          long ch = memory::loadOctet(address * 8L + (start + offset) * 8L);
+          long ch = memory::loadOctet(address + start + offset);
           if (ch == 0L || ch != (long)path[5L + offset]) {
             ok = 0L;
             break;
           }
           offset = offset + 1L;
         }
-        if (ok == 1L && memory::loadOctet(address * 8L + (start + offset) * 8L) == 0L) {
+        if (ok == 1L && memory::loadOctet(address + start + offset) == 0L) {
           return node;
         }
       }
@@ -594,37 +580,27 @@ deRfun vfsGetdents(long node, long index, long address, long maxBytes): long {
   if (recordLength > maxBytes) {
     return -22L;
   }
-  long base = address * 8L;
+  long base = address;
   memory::store64(child + 1L, base);
-  memory::store64(index + 1L, base + 8L * 8L);
-  memory::store16(recordLength, base + 16L * 8L);
-  memory::storeOctet(vfsKind(child) == 1L ? 4L : ((vfsKind(child) >= 3L && vfsKind(child) <= 6L) ? 2L : 8L), base + 18L * 8L);
-  vfsCopyName(child, base + 19L * 8L);
-  memory::storeOctet(0L, base + (19L + nameLength) * 8L);
+  memory::store64(index + 1L, base + 8L);
+  memory::store16(recordLength, base + 16L);
+  memory::storeOctet(vfsKind(child) == 1L ? 4L : ((vfsKind(child) >= 3L && vfsKind(child) <= 6L) ? 2L : 8L), base + 18L);
+  vfsCopyName(child, base + 19L);
+  memory::storeOctet(0L, base + 19L + nameLength);
   return recordLength;
 }
 
 /* 绝对路径的前缀节点：把 address[0..length) 当作目录路径匹配。 */
 deRfun vfsPrefixNode(long address, long length): long {
+  long ok = 0L;
+  string prefix = obr::text::decode(address, length, &ok);
+  if (ok != 1L) { return -2L; }
   long node = 0L;
   long limit = vfsScanEnd(0L, 0L);
   while (node < limit) {
     if (vfsKind(node) == 1L) {
       string path = vfsPathOf(node);
-      if ((long)length(path) == length) {
-        long index = 0L;
-        long same = 1L;
-        while (index < length) {
-          if (memory::loadOctet(address * 8L + index * 8L) != (long)path[index]) {
-            same = 0L;
-            break;
-          }
-          index = index + 1L;
-        }
-        if (same == 1L) {
-          return node;
-        }
-      }
+      if (vfsPathEqual(path, prefix) == 1L) { return node; }
     }
     node = node + 1L;
   }
@@ -649,71 +625,70 @@ deRfun vfsMakePath(long parentNode, long nameAt, long nameLen): string {
   return base + name;
 }
 
-/* 按需生成 /dev/pts/N。十进制后缀一次构造，不依赖固定 scratch。 */
+/* The PTY allocator grows independently of the static VFS node table. */
 deRfun vfsPtyPath(long index): string {
-  array[long] digits = new array[long](3);
-  long count = 0L;
-  if (index >= 100L) {
-    digits[count] = 48L + index / 100L;
-    count = count + 1L;
+  if (index < 0L) { return ""; }
+  long count = 1L; long rest = index;
+  while (rest >= 10L) { rest /= 10L; count++; }
+  array[long] digits = new array[long](count);
+  for (long i = count; i > 0L; i--) {
+    digits[i - 1L] = 48L + index % 10L;
+    index /= 10L;
   }
-  if (index >= 10L) {
-    digits[count] = 48L + (index / 10L) % 10L;
-    count = count + 1L;
-  }
-  digits[count] = 48L + index % 10L;
-  count = count + 1L;
   return "/dev/pts/" + obr::text::from(digits, count);
 }
 
-/* 将用户路径独立归一化为绝对计数字符串。内存地址以位计：dest+0 是 64 位长度，
-   dest+64 起是八位组；dest-64 的边带字保存末尾目录约束，避免改动 NAS counted ABI。
-   调用方须保留 dest 前 64 位，并给 counted 路径与 NUL 留出完整空间。 */
+/* 将用户路径独立归一化为绝对计数字符串。内存地址以字节计：dest+0 是 64 位长度，
+   dest+8 起是八位组；dest-8 的边带字保存末尾目录约束，避免改动 NAS counted ABI。
+   调用方须保留 dest 前 8 字节，并给 counted 路径与 NUL 留出完整空间。 */
 deRfun vfsNormalizeUser(long cwd, long address, long dest): long {
+  return vfsNormalizeBase(cwd, 0L, address, dest);
+}
+
+deRfun vfsNormalizePid(long pid, long address, long dest): long {
+  return vfsNormalizeBase(-1L, pid, address, dest);
+}
+
+private deRfun vfsNormalizeBase(long cwd, long pid, long address, long dest): long {
   long inputLength = 0L;
   while (inputLength < VfsPathMax) {
-    if (memory::loadOctet(address * 8L + inputLength * 8L) == 0L) {
+    if (memory::loadOctet(address + inputLength) == 0L) {
       break;
     }
     inputLength = inputLength + 1L;
   }
   if (inputLength == 0L) { return -2L; }
-  if (inputLength >= VfsPathMax) { return -36L; }
-  long first = memory::loadOctet(address * 8L) & 255L;
-  string raw = "";
-  if (first == 47L) {
-    long i = 0L;
-    while (i < inputLength) {
-      raw = raw + (char)(memory::loadOctet(address * 8L + i * 8L) & 255L);
-      i = i + 1L;
+  if (memory::loadOctet(address + inputLength) != 0L) { return -36L; }
+  long first = memory::loadOctet(address) & 255L;
+  long ok = 0L;
+  string raw = obr::text::decode(address, inputLength, &ok);
+  if (ok != 1L) { return -22L; }
+  if (first != 47L) {
+    string base = "";
+    if (pid > 0L) { base = procCwdPath(pid, dest); }
+    else {
+      if (cwd < 0L || cwd >= vfsCapacity() || vfsKind(cwd) != 1L) { return -2L; }
+      base = vfsPathOf(cwd);
     }
-  } else {
-    if (cwd < 0L || cwd >= vfsCapacity() || vfsKind(cwd) != 1L) { return -2L; }
-    string base = vfsPathOf(cwd);
     if ((long)length(base) < 1L) { return -2L; }
-    raw = base + "/";
-    long i = 0L;
-    while (i < inputLength) {
-      raw = raw + (char)(memory::loadOctet(address * 8L + i * 8L) & 255L);
-      i = i + 1L;
-    }
+    raw = base + "/" + raw;
   }
   long last = inputLength - 1L;
-  long needDir = memory::loadOctet(address * 8L + last * 8L) == 47L ? 1L : 0L;
+  long needDir = memory::loadOctet(address + last) == 47L ? 1L : 0L;
   long lastStart = 0L;
   long scan = 0L;
   while (scan < inputLength) {
-    if (memory::loadOctet(address * 8L + scan * 8L) == 47L) {
+    if (memory::loadOctet(address + scan) == 47L) {
       lastStart = scan + 1L;
     }
     scan = scan + 1L;
   }
   long lastLength = inputLength - lastStart;
-  if (lastLength == 1L && memory::loadOctet(address * 8L + lastStart * 8L) == 46L) {
+  if (lastLength == 1L && memory::loadOctet(address + lastStart) == 46L) {
     needDir = 1L;
   }
-  if (lastLength == 2L && memory::loadOctet(address * 8L + lastStart * 8L) == 46L
-      && memory::loadOctet(address * 8L + (lastStart + 1L) * 8L) == 46L) {
+  if (lastLength == 2L && memory::loadOctet(address + lastStart) == 46L
+      && memory::loadOctet(address + lastStart + 1L) == 46L) {
     needDir = 1L;
   }
   string out = "/";
@@ -735,34 +710,26 @@ deRfun vfsNormalizeUser(long cwd, long address, long dest): long {
       }
       continue;
     }
-    if (count > VfsNameMax) { return -36L; }
+    if (count > VfsNameMax || obr::text::span(raw.sub(start, count)) > VfsNameMax) { return -36L; }
     long extra = (long)length(out) == 1L ? count : count + 1L;
     if ((long)length(out) + extra > VfsPathMax) { return -36L; }
     if ((long)length(out) > 1L) { out = out + "/"; }
     out = out + raw.sub(start, count);
   }
-  long outLength = (long)length(out);
-  memory::store64(needDir, dest - 64L);
+  long outLength = obr::text::span(out);
+  if (outLength > VfsPathMax || outLength < 1L) { return -36L; }
+  memory::store64(needDir, dest - 8L);
   memory::store64(outLength, dest);
-  long i = 0L;
-  while (i < outLength) {
-    memory::storeOctet((long)out[i] & 255L, dest + 64L + i * 8L);
-    i = i + 1L;
-  }
-  memory::storeOctet(0L, dest + 64L + outLength * 8L);
+  if (obr::text::encode(dest + 8L, outLength, out) != outLength) { return -22L; }
+  memory::storeOctet(0L, dest + 8L + outLength);
   return outLength;
 }
 
 deRfun vfsCountedText(long counted): string {
   long count = memory::load64(counted);
   if (count < 1L || count > VfsPathMax) { return ""; }
-  string out = "";
-  long index = 0L;
-  while (index < count) {
-    out = out + (char)(memory::loadOctet(counted + 64L + index * 8L) & 255L);
-    index = index + 1L;
-  }
-  return out;
+  long ok = 0L;
+  return obr::text::decode(counted + 8L, count, &ok);
 }
 
 deRfun vfsParentText(string path): string {
@@ -779,9 +746,9 @@ deRfun vfsSelfPath(string text): long {
   long index = 0L;
   long textLength = (long)length(text);
   while (index < textLength) {
-    memory::storeOctet((long)text[index], 630005000L + index * 8L);
+    memory::storeOctet((long)text[index], 78750625L + index);
     index = index + 1L;
   }
-  memory::storeOctet(0L, 630005000L + textLength * 8L);
-  return 630005000L / 8L;
+  memory::storeOctet(0L, 78750625L + textLength);
+  return 78750625L;
 }

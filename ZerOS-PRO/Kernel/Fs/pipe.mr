@@ -3,6 +3,7 @@
 const long PipeInitialSlots = 8L;
 const long PipeInitialOctets = 8192L;
 deRfun pipeAcquire(): long;
+deRfun pipeEvents(long id, boolean writing): long;
 deRfun pipeRef(long id, long flags, long delta): void;
 deRfun pipeSend(long id, long pos, long count): long;
 deRfun pipeReceive(long id, long pos, long count): long;

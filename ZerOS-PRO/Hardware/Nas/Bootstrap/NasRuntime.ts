@@ -26,6 +26,7 @@ import { ZerOS as KindRoot } from "../Enum/NasKind";
 import { ZerOS as OpcodeRoot } from "../Enum/NasOpcode";
 import { ZerOS as StatusRoot } from "../Enum/NasStatus";
 import { ZerOS as VerbRoot } from "../Enum/NasVerb";
+import { pageNasEndpoint, takeNasLaunch } from "./NasLaunch";
 import { ZerOS as FrameRoot } from "../Structure/NasFrame";
 import type { ZerOS as MessageRoot } from "../Structure/NasMessage";
 
@@ -35,7 +36,7 @@ export namespace ZerOS {
       const WordOctets = ConfigRoot.Hardware.Nas.NasConfig.WordOctets;
       const PathMax = ConfigRoot.Hardware.Nas.NasConfig.PathMax;
       const TransferCeil = ConfigRoot.Hardware.Nas.NasConfig.TransferCeil;
-      const HandleMax = ConfigRoot.Hardware.Nas.NasConfig.HandleMax;
+      const HandleIdMax = ConfigRoot.Hardware.Nas.NasConfig.HandleIdMax;
       const StageMax = ConfigRoot.Hardware.Nas.NasConfig.StageMax;
       const ServiceUrl = ConfigRoot.Hardware.Nas.NasConfig.ServiceUrl;
       const ServiceTimeoutMs = ConfigRoot.Hardware.Nas.NasConfig.ServiceTimeoutMs;
@@ -64,6 +65,7 @@ export namespace ZerOS {
       const NasStatusNoSession = StatusRoot.Hardware.Nas.NasStatusNoSession;
       const NasStatusExists = StatusRoot.Hardware.Nas.NasStatusExists;
       const NasStatusBadArgument = StatusRoot.Hardware.Nas.NasStatusBadArgument;
+      const NasStatusLost = StatusRoot.Hardware.Nas.NasStatusLost;
       const NasVerbStat = VerbRoot.Hardware.Nas.NasVerbStat;
       const NasVerbStat64 = VerbRoot.Hardware.Nas.NasVerbStat64;
       const NasVerbList = VerbRoot.Hardware.Nas.NasVerbList;
@@ -85,6 +87,7 @@ export namespace ZerOS {
       const NasVerbSetxattr = VerbRoot.Hardware.Nas.NasVerbSetxattr;
       const NasVerbListxattr = VerbRoot.Hardware.Nas.NasVerbListxattr;
       const NasVerbRemovexattr = VerbRoot.Hardware.Nas.NasVerbRemovexattr;
+      const NasVerbWire = VerbRoot.Hardware.Nas.NasVerbWire;
       const NasFrameKindOffer = FrameRoot.Hardware.Nas.NasFrameKindOffer;
       const NasFrameKindCarry = FrameRoot.Hardware.Nas.NasFrameKindCarry;
       const NasFrameKindControl = FrameRoot.Hardware.Nas.NasFrameKindControl;
@@ -466,7 +469,7 @@ export namespace ZerOS {
           );
         }
         if (verb === NasVerbOpen) {
-          if (!Number.isInteger(fetched.handle) || fetched.handle < 1 || fetched.handle > HandleMax) {
+          if (!Number.isInteger(fetched.handle) || fetched.handle < 1 || fetched.handle > HandleIdMax) {
             session.execStatus = NasStatusIo;
             return word(NasStatusIo);
           }
@@ -691,7 +694,9 @@ export namespace ZerOS {
       type NasWaiter = NasBinaryWaiter | NasRawWaiter;
 
       /** 已经打开的那条连接。断开后清空，下一笔再连。 */
-      let serviceUrl: string = ServiceUrl;
+      let serviceUrl: string = pageNasEndpoint() ?? ServiceUrl;
+      let launch = takeNasLaunch();
+      let supervisorProtocol: string | undefined;
       let nasSocket: WebSocket | null = null;
 
       /** 正在握手的那一次。避免两笔同时各开一条。 */
@@ -766,9 +771,9 @@ export namespace ZerOS {
       }
 
       function dropSocket(current: WebSocket): void {
-        if (nasSocket === current) {
-          nasSocket = null;
-        }
+        if (nasSocket !== current) return;
+        nasSocket = null;
+        invalidateReadCache();
         const pending = nasWaiters.splice(0, nasWaiters.length);
         const error = new Error(`${runtimePrefix} 服务没有应答`);
         for (const waiter of pending) {
@@ -779,6 +784,9 @@ export namespace ZerOS {
       /** 关掉当前连接，并让在途等待项按未应答结束。 */
       export function closeNasService(): void {
         invalidateReadCache();
+        launch = undefined;
+        supervisorProtocol = undefined;
+        nasOpening = null;
         const old = nasSocket;
         nasSocket = null;
         const pending = nasWaiters.splice(0, nasWaiters.length);
@@ -792,12 +800,13 @@ export namespace ZerOS {
       }
 
       /** 测试或替代服务可以换 URL；换址会关掉旧连接和旧等待项。 */
-      export function setNasServiceUrl(url: string): void {
+      export function setNasServiceUrl(url: string, grant?: string): void {
         if (typeof url !== "string" || !url.startsWith("ws://")) {
           fail("NAS URL 不是 ws://");
         }
         closeNasService();
         serviceUrl = url;
+        supervisorProtocol = grant;
       }
 
       /**
@@ -805,6 +814,18 @@ export namespace ZerOS {
        * 已经开着就复用。握手超时或失败时，这一笔按未应答处理，不留下半开的套接字。
        */
       function openSocket(): Promise<WebSocket> {
+        if (launch !== undefined) {
+          const pending = launch;
+          return pending.then(binding => {
+            if (launch === pending) {
+              if (!/^ws:\/\/127\.0\.0\.1:[0-9]+\/fs$/u.test(binding.endpoint) || !/^[a-f0-9]{64}$/u.test(binding.grant)) {
+                throw new Error(`${runtimePrefix} 服务绑定无效`);
+              }
+              setNasServiceUrl(binding.endpoint, binding.grant);
+            }
+            return openSocket();
+          });
+        }
         if (nasSocket !== null && nasSocket.readyState === WebSocket.OPEN) {
           return Promise.resolve(nasSocket);
         }
@@ -823,7 +844,9 @@ export namespace ZerOS {
             }
             reject(error);
           };
-          const socket = new WebSocket(serviceUrl);
+          const grant = supervisorProtocol;
+          supervisorProtocol = undefined;
+          const socket = grant === undefined ? new WebSocket(serviceUrl) : new WebSocket(serviceUrl, ["zeros-supervisor", grant]);
           /* 二进制帧按 ArrayBuffer 交回；非二进制答复视为类型不符。 */
           socket.binaryType = "arraybuffer";
           const timer = setTimeout((): void => {
@@ -831,7 +854,10 @@ export namespace ZerOS {
             fail(new Error(`${runtimePrefix} 服务没有应答`));
           }, ServiceTimeoutMs);
           socket.addEventListener("open", (): void => {
-            if (settled) {
+            if (settled || nasOpening !== opening || (grant !== undefined && socket.protocol !== "zeros-supervisor")) {
+              clearTimeout(timer);
+              socket.close();
+              fail(new Error(`${runtimePrefix} 服务绑定已失效`));
               return;
             }
             settled = true;
@@ -843,6 +869,7 @@ export namespace ZerOS {
             resolve(socket);
           });
           socket.addEventListener("message", (event: MessageEvent): void => {
+            if (nasSocket !== socket) return;
             const waiter = nasWaiters.shift();
             if (waiter === undefined) {
               return;
@@ -950,7 +977,7 @@ export namespace ZerOS {
 
       async function carryReadRaw(handle: number, offset: number, count: number, timeoutMs: number = ServiceTimeoutMs): Promise<{ readonly status: number; readonly bytes: Uint8Array }> {
         const empty = new Uint8Array(0);
-        if (!Number.isInteger(handle) || handle < 1 || handle > HandleMax) {
+        if (!Number.isInteger(handle) || handle < 1 || handle > HandleIdMax) {
           return { status: NasStatusBadHandle, bytes: empty };
         }
         if (!Number.isSafeInteger(offset) || offset < 0) {
@@ -1216,7 +1243,8 @@ export namespace ZerOS {
           const timeoutMs = totalBytes > 1048576
             ? ServiceTimeoutMs + Math.ceil(totalBytes / (8 * 1024 * 1024)) * 1000
             : ServiceTimeoutMs;
-          const payload = await postRawFrame(frame, tag, NasFrameKindQueue, timeoutMs);
+          /* Private updates include a file flush, replacement and directory flush. */
+          const payload = await postRawFrame(frame, tag, NasFrameKindQueue, op === 29 ? timeoutMs * 3 : timeoutMs);
           const { cq, result } = decodeNasRemoteCompletion(payload);
           return {
             status: Number(cq.status),
@@ -1225,7 +1253,9 @@ export namespace ZerOS {
             result,
           };
         } catch {
-          return { status: 7, detail: 0, used: 0, result: new Uint8Array(0) };
+          return { status: op === 29 ? NasStatusLost : 7, detail: 0, used: 0, result: new Uint8Array(0) };
+        } finally {
+          if (op === 29) frame.fill(0);
         }
       }
 
@@ -1560,8 +1590,10 @@ export namespace ZerOS {
           }
           return { status: NasStatusOk, bytes: reply.bytes };
         } catch {
-          return { status: NasStatusNotReady, bytes: new Uint8Array(0) };
+          const status = request[0] === NasVerbWire ? NasStatusLost : NasStatusNotReady;
+          return { status, bytes: new Uint8Array(0) };
         } finally {
+          if (request[0] === NasVerbWire && request[1] === 29) frame.fill(0);
           if (reused) {
             offerFrameBusy = false;
           }
@@ -1586,6 +1618,17 @@ export namespace ZerOS {
           return { status: NasStatusBusy, bytes: empty };
         }
         const verb = request[0] ?? 0;
+        if (verb === NasVerbWire) {
+          wipe(live);
+          live.locked = true;
+          try {
+            /* The server validates the ZNP2 fields. Open with truncation and resize change cached reads. */
+            invalidateReadCache();
+            return await postOffer(request, replyMax, request[1] === 29 ? timeoutMs * 3 : timeoutMs);
+          } finally {
+            live.locked = false;
+          }
+        }
         const mode = request[1] ?? 0;
         const start = u32(request[2] ?? 0, request[3] ?? 0, request[4] ?? 0, request[5] ?? 0);
         const span = u16(request[6] ?? 0, request[7] ?? 0);
@@ -1594,7 +1637,7 @@ export namespace ZerOS {
         }
         if (verb === NasVerbWrite) {
           const data = request.subarray(8);
-          if (span < 1 || span > HandleMax || data.length > TransferCeil) {
+          if (span < 1 || span > HandleIdMax || data.length > TransferCeil) {
             return { status: data.length > TransferCeil ? NasStatusTooLong : NasStatusBadHandle, bytes: empty };
           }
           const written = await postOffer(request, replyMax, timeoutMs);
@@ -1608,7 +1651,7 @@ export namespace ZerOS {
             return { status: NasStatusBadArgument, bytes: empty };
           }
           const handle = (request[6] ?? 0) | ((request[7] ?? 0) << 8);
-          if (handle < 1 || handle > HandleMax) {
+          if (handle < 1 || handle > HandleIdMax) {
             return { status: NasStatusBadHandle, bytes: empty };
           }
           let offset = 0n;
@@ -1711,7 +1754,7 @@ export namespace ZerOS {
         if (verb === NasVerbOpen && (mode < ModeRead || mode > ModeAppend)) {
           return { status: NasStatusBadArgument, bytes: empty };
         }
-        if (verb === NasVerbClose && (start < 1 || start > HandleMax)) {
+        if (verb === NasVerbClose && (start < 1 || start > HandleIdMax)) {
           return { status: NasStatusBadHandle, bytes: empty };
         }
         /* 窗口长度 0 表示预算就是这次 offer 的应答上限，不再卡在 16 位。 */
@@ -1849,7 +1892,7 @@ export namespace ZerOS {
        */
       export async function readHandle(handle: number, offset: number, count: number): Promise<{ readonly status: number; readonly bytes: Uint8Array }> {
         const empty = new Uint8Array(0);
-        if (!Number.isInteger(handle) || handle < 1 || handle > HandleMax) {
+        if (!Number.isInteger(handle) || handle < 1 || handle > HandleIdMax) {
           return { status: NasStatusBadHandle, bytes: empty };
         }
         /* CARRY 的偏移是 u64；JS 数字只到 2^53 为止，再大仍拒绝，不静默截断。 */

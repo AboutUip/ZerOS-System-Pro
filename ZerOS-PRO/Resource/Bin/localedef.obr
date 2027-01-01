@@ -18,9 +18,8 @@ import obr.fs.file;
 import obr.fs.layer;
 import obr.fs.piece;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.text.text;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
 deRfun pull(array[string] args, long index, ref long ok): string {
   try {
@@ -44,23 +43,15 @@ deRfun dash(string item): long {
 }
 
 deRfun sayOut(string text): void {
-  obr::print::text(obr::proc::home(), text);
+  obr::stdout::text(text);
 }
 
 deRfun sayErr(string text): void {
-  long count = obr::text::span(text);
-  if (count < 1L) {
-    return;
-  }
-  long home = obr::proc::home();
-  if (obr::text::encode(obr::proc::bytes(home), count, text) != count) {
-    return;
-  }
-  obr::proc::write(home, 2L, 0L, count);
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  obr::print::flush(obr::proc::home());
+  obr::stdout::flush();
   obr::exit::once(code);
   if (code == 0L) {
     return 0;

@@ -1,8 +1,7 @@
 /* 墙上时钟用户 API。硬件读写和权限判定由内核服务完成。 */
 import time;
 import memory;
-import obr.sys.os;
-import obr.proc.proc;
+import obr.abi.core;
 
 deRfun floorDiv(long value, long divisor): long {
   long quotient = value / divisor;
@@ -13,7 +12,7 @@ deRfun floorDiv(long value, long divisor): long {
 }
 
 deRfun timeTzByte(long address, long offset): long {
-  return memory::loadOctet(address + offset * 8L) & 255L;
+  return memory::loadOctet(address + offset) & 255L;
 }
 
 deRfun timeTz32(long address, long offset): long {
@@ -39,20 +38,20 @@ deRfun timeTz64(long address, long offset): long {
 deRfun timeTzCounts(long header, long* counts): void {
   long output = (long)counts;
   memory::store64(timeTz32(header, 20L), output);
-  memory::store64(timeTz32(header, 24L), output + 64L);
-  memory::store64(timeTz32(header, 28L), output + 128L);
-  memory::store64(timeTz32(header, 32L), output + 192L);
-  memory::store64(timeTz32(header, 36L), output + 256L);
-  memory::store64(timeTz32(header, 40L), output + 320L);
+  memory::store64(timeTz32(header, 24L), output + 8L);
+  memory::store64(timeTz32(header, 28L), output + 16L);
+  memory::store64(timeTz32(header, 32L), output + 24L);
+  memory::store64(timeTz32(header, 36L), output + 32L);
+  memory::store64(timeTz32(header, 40L), output + 40L);
 }
 
 deRfun timeTzBlockSize(long counts, long timeWidth): long {
   long gmtCount = memory::load64(counts);
-  long stdCount = memory::load64(counts + 64L);
-  long leapCount = memory::load64(counts + 128L);
-  long timeCount = memory::load64(counts + 192L);
-  long typeCount = memory::load64(counts + 256L);
-  long charCount = memory::load64(counts + 320L);
+  long stdCount = memory::load64(counts + 8L);
+  long leapCount = memory::load64(counts + 16L);
+  long timeCount = memory::load64(counts + 24L);
+  long typeCount = memory::load64(counts + 32L);
+  long charCount = memory::load64(counts + 40L);
   return timeCount * timeWidth + timeCount + typeCount * 6L + charCount
     + leapCount * (timeWidth + 4L) + stdCount + gmtCount;
 }
@@ -250,9 +249,9 @@ deRfun timeTzFooter(long buffer, long start, long end, long milliseconds, long* 
     daylightNameLength = standardNameLength;
     long output = (long)result;
     memory::store64(standardOffset, output);
-    memory::store64(0L, output + 64L);
-    memory::store64(daylightName, output + 128L);
-    memory::store64(daylightNameLength, output + 192L);
+    memory::store64(0L, output + 8L);
+    memory::store64(daylightName, output + 16L);
+    memory::store64(daylightNameLength, output + 24L);
     return 0L;
   }
   if (cursor < end && timeTzByte(buffer, cursor) != 44L) {
@@ -309,20 +308,20 @@ deRfun timeTzFooter(long buffer, long start, long end, long milliseconds, long* 
   long output = (long)result;
   if (isDst == 1L) {
     memory::store64(daylightOffset, output);
-    memory::store64(1L, output + 64L);
-    memory::store64(daylightName, output + 128L);
-    memory::store64(daylightNameLength, output + 192L);
+    memory::store64(1L, output + 8L);
+    memory::store64(daylightName, output + 16L);
+    memory::store64(daylightNameLength, output + 24L);
   } else {
     memory::store64(standardOffset, output);
-    memory::store64(0L, output + 64L);
-    memory::store64(standardName, output + 128L);
-    memory::store64(standardNameLength, output + 192L);
+    memory::store64(0L, output + 8L);
+    memory::store64(standardName, output + 16L);
+    memory::store64(standardNameLength, output + 24L);
   }
   return 0L;
 }
 
-deRfun timeZonePath(long home, long zone, long count): long {
-  if (count < 1L || count > 255L || timeTzByte(zone, 0L) == 47L || timeTzByte(zone, count - 1L) == 47L) {
+deRfun timeZoneOpen(long zone, long count): long {
+  if (zone <= 0L || count < 1L || count > 255L || timeTzByte(zone, 0L) == 47L || timeTzByte(zone, count - 1L) == 47L) {
     return -1L;
   }
   long segmentStart = 0L;
@@ -345,24 +344,22 @@ deRfun timeZonePath(long home, long zone, long count): long {
     }
     index = index + 1L;
   }
-  long path = obr::proc::path(home);
+  array[long, 35] pathBuffer;
+  long path = (long)&pathBuffer[0];
   string prefix = "/usr/share/zoneinfo/";
   int prefixRaw = length(prefix);
   long prefixLength = prefixRaw;
-  /* 窗口路径区：第一个字是长度，字节从 +64 起。 */
-  memory::store64(prefixLength + count, path);
   index = 0L;
   while (index < prefixLength) {
-    memory::storeOctet((long)prefix[index], path + 64L + index * 8L);
+    memory::storeOctet((long)prefix[index], path + index);
     index = index + 1L;
   }
   long zoneIndex = 0L;
   while (zoneIndex < count) {
-    memory::storeOctet(timeTzByte(zone, zoneIndex), path + 64L + (prefixLength + zoneIndex) * 8L);
+    memory::storeOctet(timeTzByte(zone, zoneIndex), path + prefixLength + zoneIndex);
     zoneIndex = zoneIndex + 1L;
   }
-  memory::storeOctet(0L, path + 64L + (prefixLength + count) * 8L);
-  return 0L;
+  return obr::abi::openBytes(path, prefixLength + count, 1L);
 }
 
 deRfun timeZoneType(long buffer, long length, long milliseconds, long* result): long {
@@ -370,24 +367,21 @@ deRfun timeZoneType(long buffer, long length, long milliseconds, long* result): 
     || timeTzByte(buffer, 2L) != 105L || timeTzByte(buffer, 3L) != 102L) {
     return -1L;
   }
-  long counts = obr::proc::alloc(obr::proc::home(), 384L);
-  if (counts == 0L) {
-    return -1L;
-  }
+  array[long, 6] countBuffer;
+  long counts = (long)&countBuffer[0];
   timeTzCounts(buffer, (long*)counts);
   long firstGmtCount = memory::load64(counts);
-  long firstStdCount = memory::load64(counts + 64L);
-  long firstLeapCount = memory::load64(counts + 128L);
-  long firstTimeCount = memory::load64(counts + 192L);
-  long firstTypeCount = memory::load64(counts + 256L);
-  long firstCharCount = memory::load64(counts + 320L);
+  long firstStdCount = countBuffer[1];
+  long firstLeapCount = countBuffer[2];
+  long firstTimeCount = countBuffer[3];
+  long firstTypeCount = countBuffer[4];
+  long firstCharCount = countBuffer[5];
   if (firstGmtCount < 0L || firstGmtCount > 10000L
     || firstStdCount < 0L || firstStdCount > 10000L
     || firstLeapCount < 0L || firstLeapCount > 10000L
     || firstTimeCount < 0L || firstTimeCount > 10000L
     || firstTypeCount < 1L || firstTypeCount > 256L
     || firstCharCount < 1L || firstCharCount > 65536L) {
-    obr::proc::free(obr::proc::home(), counts, 384L);
     return -1L;
   }
   long firstBlockSize = timeTzBlockSize(counts, 4L);
@@ -399,28 +393,25 @@ deRfun timeZoneType(long buffer, long length, long milliseconds, long* result): 
     if (header + 44L > length || timeTzByte(buffer, header) != 84L
       || timeTzByte(buffer, header + 1L) != 90L || timeTzByte(buffer, header + 2L) != 105L
       || timeTzByte(buffer, header + 3L) != 102L) {
-      obr::proc::free(obr::proc::home(), counts, 384L);
       return -1L;
     }
-    timeTzCounts(buffer + header * 8L, (long*)counts);
+    timeTzCounts(buffer + header, (long*)counts);
     timeWidth = 8L;
   }
   long gmtCount = memory::load64(counts);
-  long stdCount = memory::load64(counts + 64L);
-  long leapCount = memory::load64(counts + 128L);
-  long timeCount = memory::load64(counts + 192L);
-  long typeCount = memory::load64(counts + 256L);
-  long charCount = memory::load64(counts + 320L);
+  long stdCount = countBuffer[1];
+  long leapCount = countBuffer[2];
+  long timeCount = countBuffer[3];
+  long typeCount = countBuffer[4];
+  long charCount = countBuffer[5];
   if (typeCount < 1L || typeCount > 256L || timeCount < 0L || timeCount > 10000L
     || charCount < 1L || charCount > 65536L || leapCount < 0L || leapCount > 10000L
     || gmtCount < 0L || gmtCount > 10000L || stdCount < 0L || stdCount > 10000L) {
-    obr::proc::free(obr::proc::home(), counts, 384L);
     return -1L;
   }
   long block = header + 44L;
   long end = block + timeTzBlockSize(counts, timeWidth);
   if (end > length) {
-    obr::proc::free(obr::proc::home(), counts, 384L);
     return -1L;
   }
   long transitionTypes = block + timeCount * timeWidth;
@@ -453,13 +444,11 @@ deRfun timeZoneType(long buffer, long length, long milliseconds, long* result): 
       }
       if (footerEnd < length && footerEnd > footerStart
         && timeTzFooter(buffer, footerStart, footerEnd, milliseconds, result) == 0L) {
-        obr::proc::free(obr::proc::home(), counts, 384L);
         return 0L;
       }
     }
   }
   if (selected >= typeCount) {
-    obr::proc::free(obr::proc::home(), counts, 384L);
     return -1L;
   }
   long info = typeTable + selected * 6L;
@@ -467,7 +456,6 @@ deRfun timeZoneType(long buffer, long length, long milliseconds, long* result): 
   long isDst = timeTzByte(buffer, info + 4L);
   long abbreviationIndex = timeTzByte(buffer, info + 5L);
   if (abbreviationIndex >= charCount) {
-    obr::proc::free(obr::proc::home(), counts, 384L);
     return -1L;
   }
   long nameLength = 0L;
@@ -477,53 +465,37 @@ deRfun timeZoneType(long buffer, long length, long milliseconds, long* result): 
   }
   if (abbreviationIndex + nameLength >= charCount
     || timeTzByte(buffer, abbreviations + abbreviationIndex + nameLength) != 0L) {
-    obr::proc::free(obr::proc::home(), counts, 384L);
     return -1L;
   }
   long output = (long)result;
   memory::store64(offset, output);
-  memory::store64(isDst, output + 64L);
-  memory::store64(abbreviations + abbreviationIndex, output + 128L);
-  memory::store64(nameLength, output + 192L);
-  obr::proc::free(obr::proc::home(), counts, 384L);
+  memory::store64(isDst, output + 8L);
+  memory::store64(abbreviations + abbreviationIndex, output + 16L);
+  memory::store64(nameLength, output + 24L);
   return 0L;
 }
 
 export deRfun time::now(long* milliseconds): long {
-  long home = obr::proc::home();
-  long status = obr::os::svc(30L);
-  if (status != 0L) {
-    return status;
-  }
-  *milliseconds = memory::load64(home + 128L);
+  long mono = 0L;
+  long wall = 0L;
+  long status = obr::abi::clock(&mono, &wall);
+  if (status != 0L) return status;
+  *milliseconds = floorDiv(wall, 1000000L);
   return 0L;
 }
 
-export deRfun time::clock(long home): long {
-  long status = obr::os::svc(30L);
-  if (status != 0L) {
-    memory::store64(0L, home + 128L);
-  }
-  return status;
-}
-
-export deRfun time::monotonic(long home): long {
-  long status = obr::os::svc(49L);
-  if (status != 0L) {
-    memory::store64(0L, home + 128L);
-  }
-  return status;
-}
-
 export deRfun time::set(long milliseconds): long {
-  long home = obr::proc::home();
-  memory::store64(milliseconds, home + 128L);
-  return obr::os::svc(50L);
-}
-
-export deRfun time::setAt(long home, long milliseconds): long {
-  memory::store64(milliseconds, home + 128L);
-  return obr::os::svc(50L);
+  const long Limit = 9223372036854L;
+  if (milliseconds < -Limit || milliseconds > Limit) return obr::abi::requestStatus(5L);
+  long wall = milliseconds * 1000000L;
+  array[long, 2] input;
+  input[0] = (long)&wall;
+  input[1] = 8L;
+  long used = 0L;
+  long detail = 0L;
+  long status = obr::abi::request(76L, (long)&input[0], 1L, 0L, 0L, 0L, &used, &detail);
+  if (status != 0L) return obr::abi::requestStatus(status);
+  return used == 0L ? 0L : obr::abi::requestStatus(15L);
 }
 
 export deRfun time::isLeapYear(long year): long {
@@ -614,92 +586,63 @@ export deRfun time::utcFields(long milliseconds, long* fields): void {
   }
   long output = (long)fields;
   memory::store64(year, output);
-  memory::store64(month, output + 64L);
-  memory::store64(day, output + 128L);
-  memory::store64(timeOfDay / 3600000L, output + 192L);
-  memory::store64((timeOfDay / 60000L) % 60L, output + 256L);
-  memory::store64((timeOfDay / 1000L) % 60L, output + 320L);
-  memory::store64(weekday, output + 384L);
-  memory::store64(yearDay, output + 448L);
+  memory::store64(month, output + 8L);
+  memory::store64(day, output + 16L);
+  memory::store64(timeOfDay / 3600000L, output + 24L);
+  memory::store64((timeOfDay / 60000L) % 60L, output + 32L);
+  memory::store64((timeOfDay / 1000L) % 60L, output + 40L);
+  memory::store64(weekday, output + 48L);
+  memory::store64(yearDay, output + 56L);
 }
 
 export deRfun time::zoneFields(long milliseconds, long zone, long zoneLength, long* fields, long abbreviation, long capacity): long {
   if (capacity < 2L) {
     return -1L;
   }
-  long home = obr::proc::home();
-  if (timeZonePath(home, zone, zoneLength) != 0L
-    || obr::proc::stat(home) != 0L
-    || obr::proc::slot(home, 128L) != 1L) {
+  long fd = timeZoneOpen(zone, zoneLength);
+  if (fd < 0L) return -1L;
+  obr::abi::Meta meta;
+  if (obr::abi::statHandle(fd, &meta) != 0L || meta.kind != 1L || meta.size < 44L || meta.size > 1048576L) {
+    obr::abi::close(fd);
     return -1L;
   }
-  long fileSize = obr::proc::slot(home, 192L);
-  if (fileSize < 44L || fileSize > 1048576L) {
-    return -1L;
-  }
-  long bufferSize = fileSize * 8L;
-  long buffer = obr::proc::alloc(home, bufferSize);
+  long fileSize = meta.size;
+  long buffer = obr::abi::alloc(fileSize);
   if (buffer == 0L) {
+    obr::abi::close(fd);
     return -1L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    obr::proc::free(home, buffer, bufferSize);
-    return -1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
   long position = 0L;
-  long failed = 0L;
-  while (position < fileSize && failed == 0L) {
+  while (position < fileSize) {
     long chunk = fileSize - position;
     if (chunk > 32768L) {
       chunk = 32768L;
     }
-    if (obr::proc::read(home, fd, position, chunk) != 0L) {
-      failed = 1L;
-    } else {
-      long got = obr::proc::slot(home, 320L);
-      if (got < 1L || got > chunk) {
-        failed = 1L;
-      } else {
-        long index = 0L;
-        while (index < got) {
-          memory::storeOctet(memory::loadOctet(obr::proc::bytes(home) + index * 8L) & 255L, buffer + (position + index) * 8L);
-          index = index + 1L;
-        }
-        position = position + got;
-      }
-    }
+    long got = obr::abi::readInto(fd, position, buffer + position, chunk);
+    if (got < 1L || got > chunk) break;
+    position = position + got;
   }
-  long closeStatus = obr::proc::close(home, fd);
-  if (failed != 0L || closeStatus != 0L) {
-    obr::proc::free(home, buffer, bufferSize);
+  long closeStatus = obr::abi::close(fd);
+  array[long, 4] info;
+  if (position != fileSize || closeStatus != 0L || timeZoneType(buffer, fileSize, milliseconds, &info[0]) != 0L) {
+    obr::abi::free(buffer, fileSize);
     return -1L;
   }
-  long info = obr::proc::alloc(home, 320L);
-  if (info == 0L) {
-    obr::proc::free(home, buffer, bufferSize);
-    return -1L;
-  }
-  if (timeZoneType(buffer, fileSize, milliseconds, (long*)info) != 0L) {
-    obr::proc::free(home, info, 320L);
-    obr::proc::free(home, buffer, bufferSize);
-    return -1L;
-  }
-  long offset = memory::load64(info);
-  long isDst = memory::load64(info + 64L);
-  long nameStart = memory::load64(info + 128L);
-  long nameLength = memory::load64(info + 192L);
+  long offset = info[0];
+  long isDst = info[1];
+  long nameStart = info[2];
+  long nameLength = info[3];
   if (nameLength >= capacity) {
-    obr::proc::free(home, info, 320L);
-    obr::proc::free(home, buffer, bufferSize);
+    obr::abi::free(buffer, fileSize);
     return -1L;
   }
   long nameIndex = 0L;
   while (nameIndex < nameLength) {
-    memory::storeOctet(timeTzByte(buffer, nameStart + nameIndex), abbreviation + nameIndex * 8L);
+    memory::storeOctet(timeTzByte(buffer, nameStart + nameIndex), abbreviation + nameIndex);
     nameIndex = nameIndex + 1L;
   }
-  memory::storeOctet(0L, abbreviation + nameLength * 8L);
+  memory::storeOctet(0L, abbreviation + nameLength);
+  obr::abi::free(buffer, fileSize);
   long days = milliseconds / 86400000L;
   long timeOfDay = milliseconds % 86400000L;
   if (timeOfDay < 0L) {
@@ -730,17 +673,15 @@ export deRfun time::zoneFields(long milliseconds, long zone, long zoneLength, lo
   }
   long output = (long)fields;
   memory::store64(year, output);
-  memory::store64(month, output + 64L);
-  memory::store64(day, output + 128L);
-  memory::store64(timeOfDay / 3600000L, output + 192L);
-  memory::store64((timeOfDay / 60000L) % 60L, output + 256L);
-  memory::store64((timeOfDay / 1000L) % 60L, output + 320L);
-  memory::store64(weekday, output + 384L);
-  memory::store64(yearDay, output + 448L);
-  memory::store64(days, output + 512L);
-  memory::store64(offset, output + 576L);
-  memory::store64(isDst, output + 640L);
-  obr::proc::free(home, info, 320L);
-  obr::proc::free(home, buffer, bufferSize);
+  memory::store64(month, output + 8L);
+  memory::store64(day, output + 16L);
+  memory::store64(timeOfDay / 3600000L, output + 24L);
+  memory::store64((timeOfDay / 60000L) % 60L, output + 32L);
+  memory::store64((timeOfDay / 1000L) % 60L, output + 40L);
+  memory::store64(weekday, output + 48L);
+  memory::store64(yearDay, output + 56L);
+  memory::store64(days, output + 64L);
+  memory::store64(offset, output + 72L);
+  memory::store64(isDst, output + 80L);
   return 0L;
 }

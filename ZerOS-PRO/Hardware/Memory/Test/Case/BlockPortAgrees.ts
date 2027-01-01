@@ -7,7 +7,6 @@
  */
 
 import { ZerOS as Uint32Root } from "../../Structure/Uint32";
-import { ZerOS as BlockSpanRoot } from "../../Structure/BlockSpan";
 import { ZerOS as ExceptionCodeRoot } from "../../Enum/ExceptionCode";
 import { ZerOS as ResultRoot } from "../../Structure/MemoryTestCaseResult";
 import { ZerOS as TemporaryRoot } from "../TemporaryMemory";
@@ -50,29 +49,15 @@ export namespace ZerOS {
             return ResultRoot.Hardware.Memory.memoryTestCaseResult(name, 1, "");
           }
 
-          const counts: Uint32Root.Hardware.Memory.Uint32[] = [];
-          const ordered: (Uint32Root.Hardware.Memory.Uint32 | undefined)[] = [];
-          for (const unit of controller.Units.values()) {
-            ordered[unit.UnitOrdinal] = unit.CellCount;
-          }
-          for (const count of ordered) {
-            if (count === undefined) {
-              return ResultRoot.Hardware.Memory.memoryTestCaseResult(name, 0, "序号不连续");
-            }
-            counts.push(count);
-          }
-          const place = BlockSpanRoot.Hardware.Memory.locateLinear(0n, counts);
-          if (place === null) {
+          // 第一个非空颗粒的第 0 位是整机第 0 位，不借用被测的线性定位。
+          const unit = controller.UnitsByOrdinal.find(candidate => candidate.CellCount > 0);
+          if (unit === undefined) {
             return ResultRoot.Hardware.Memory.memoryTestCaseResult(name, 0, "线性下标 0 没有落点");
           }
-          const unit = TemporaryRoot.Hardware.Memory.unitAtOrdinal(controller, place.UnitOrdinal);
-          if (unit === null) {
-            return ResultRoot.Hardware.Memory.memoryTestCaseResult(name, 0, "落点序号上没有颗粒");
-          }
           block.WriteBit(zero, 1);
-          const seen = unit.ReadBit(place.CellIndex);
+          const seen = unit.ReadBit(zero);
           block.WriteBit(zero, 0);
-          if (seen !== 1 || unit.ReadBit(place.CellIndex) !== 0) {
+          if (seen !== 1 || unit.ReadBit(zero) !== 0) {
             return ResultRoot.Hardware.Memory.memoryTestCaseResult(
               name,
               0,

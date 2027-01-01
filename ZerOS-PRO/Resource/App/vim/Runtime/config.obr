@@ -1,7 +1,7 @@
 /* Vim 配置源、表达式与事件。所有文本来自客机明确指定的配置或 Ex 输入。
    不执行文件内容中的 modeline；自动命令按组保存，同一事件不嵌套触发。 */
 import editor;
-import obr.env.env;
+import obr.abi.core;
 import obr.text.text;
 
 deRfun headWord(string s): string {
@@ -93,7 +93,7 @@ deRfun functionValue(Vim* v, string name, string text): string {
     if (a == "%:p:h" || a == "%:h") { return part(path, 0, high(1, start - 1)); }
     return path;
   }
-  if (name == "filereadable") { return inspectPath(v.home, absolute(v, a)) == 0L ? "1" : "0"; }
+  if (name == "filereadable") { return inspectPath(absolute(v, a)) == 0L ? "1" : "0"; }
   if (name == "exists") { return v.vars.has(a) || (code(a, 0) == 42 && v.functions.has(tail(a, 1))) ? "1" : "0"; }
   if (name == "has") { return a == "multi_byte" || a == "diff" || a == "windows" || a == "autocmd" ? "1" : "0"; }
   if (v.functions.has(name)) {
@@ -152,7 +152,7 @@ deRfun evaluateExpr(Vim* v, string s): string {
     return replaceLiteral(replaceLiteral(replaceLiteral(value, "\\t", "\t"), "\\\"", "\""), "\\\\", "\\");
   }
   if (first == 33) { return truth(vimExpression(v, tail(s, 1))) ? "0" : "1"; }
-  if (first == 36) { try { return obr::env::get(tail(s, 1)); } catch (fail ignored) { return ""; } }
+  if (first == 36) { string value = ""; if (obr::abi::envGet(tail(s, 1), &value) == 0L) { return value; } return ""; }
   if (first == 64 && end == 1) { return readReg(v, s[1]); }
   if (s == "&modified") { return dirty(v.doc) ? "1" : "0"; }
   if (s == "&number" || s == "&nu") { return v.win.number ? "1" : "0"; }
@@ -283,6 +283,6 @@ deRfun vimStatement(Vim* v, string cmd, string args, boolean force): void {
     string value = vimExpression(v, args);
     if (v.error) { return; }
     if (cmd == "execute") { execute(v, value); }
-    else if (cmd != "call") { if (v.batchMode) { emitText(v.home, 1L, value + "\n"); } tell(v, value); }
+    else if (cmd != "call") { if (v.batchMode) { emitText(1L, value + "\n"); } tell(v, value); }
   } else { problem(v, "E492: Not an editor command: " + cmd); }
 }

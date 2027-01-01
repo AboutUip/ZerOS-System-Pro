@@ -24,7 +24,6 @@ import { ZerOS as ErrorPictureRoot } from "./ErrorPicture";
 import { ZerOS as FaultDeliveryRoot } from "./FaultDelivery";
 import { ZerOS as FaultRecordRoot } from "../../Cpu/Structure/FaultRecord";
 import { ZerOS as DebugMapRoot } from "../../Debug/Host/DebugMap";
-import { ZerOS as DebugRunRoot } from "../../Debug/Host/DebugRun";
 import { ZerOS as BoardRuntimeRoot } from "../Bootstrap/BoardRuntime";
 import { ZerOS as CpuSeatRoot } from "../Seat/CpuSeat";
 import { ZerOS as DeviceBusSeatRoot } from "../Seat/DeviceBusSeat";
@@ -42,6 +41,7 @@ import { ZerOS as SmpLockRoot } from "../../Cpu/Native/SmpLockPage";
 import { ZerOS as InputRingRoot } from "../../Input/Host/InputRingPage";
 import { ZerOS as InputWireRoot } from "../../Input/Host/InputWirePublisher";
 import { ZerOS as MetricPageRoot } from "./MetricPage";
+import { ZerOS as ImageContractRoot } from "../../Cpu/Native/ImageContract";
 import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
 import { ZerOS as ByteAddressRoot } from "../../Memory/Structure/ByteAddress";
 
@@ -53,12 +53,8 @@ export namespace ZerOS {
       const presentFrame = GpuSeatRoot.Hardware.Motherboard.presentFrame;
       const readGpuDiagnostics = GpuSeatRoot.Hardware.Motherboard.readGpuDiagnostics;
       const debugLoseGpuDevice = GpuSeatRoot.Hardware.Motherboard.debugLoseGpuDevice;
-      const runInstructionLines = CpuSeatRoot.Hardware.Motherboard.runInstructionLines;
       const runFaultPicture = CpuSeatRoot.Hardware.Motherboard.runFaultPicture;
-      const runInstructionBinary = CpuSeatRoot.Hardware.Motherboard.runInstructionBinary;
-      const startResidentLines = CpuSeatRoot.Hardware.Motherboard.startResidentLines;
       const startResidentBinary = CpuSeatRoot.Hardware.Motherboard.startResidentBinary;
-      const requestDebugRun = CpuSeatRoot.Hardware.Motherboard.requestDebugRun;
       const seatBinary = CpuSeatRoot.Hardware.Motherboard.seatBinary;
       const notePanel = QueryRoot.Hardware.Motherboard.notePanel;
       const panelInfo = QueryRoot.Hardware.Motherboard.panelInfo;
@@ -67,19 +63,14 @@ export namespace ZerOS {
       const byteAddressOfBit = ByteAddressRoot.Hardware.Memory.byteAddressOfBit;
       const inputRingReadSpan = InputRingRoot.Hardware.Input.inputRingReadSpan;
       const initializeInputRings = InputRingRoot.Hardware.Input.initializeInputRings;
-      const CompilerStaticAtBits = MachineLayoutRoot.Hardware.Machine.CompilerStaticAtBits;
-      const CompilerStaticStrideBits = MachineLayoutRoot.Hardware.Machine.CompilerStaticStrideBits;
       const InputWirePublisher = InputWireRoot.Hardware.Input.InputWirePublisher;
       type InputWirePublisherType = InputWireRoot.Hardware.Input.InputWirePublisher;
       let keyboardPublisher: InputWirePublisherType | null = null;
       let pointerPublisher: InputWirePublisherType | null = null;
-      let inputFlushTimer: ReturnType<typeof setTimeout> | null = null;
-      let virtualFlushTimer: ReturnType<typeof setTimeout> | null = null;
-      const VirtualFlushDelayMs = 1;
+      let flushingInput = false;
       const noteHostKeyAttention = MetricPageRoot.Hardware.Motherboard.raiseKeyAttention;
       const notifyKeyRing = CpuSeatRoot.Hardware.Motherboard.notifyCpuRing;
       const notifyInputAttention = CpuSeatRoot.Hardware.Motherboard.notifyCpuAttention;
-      const noteHostForegroundBreak = CpuSeatRoot.Hardware.Motherboard.noteForegroundBreak;
       const bootDeviceBus = DeviceBusSeatRoot.Hardware.Motherboard.bootDeviceBus;
       const publishVirtualKeyboardFrame = DeviceBusSeatRoot.Hardware.Motherboard.publishVirtualKeyboardFrame;
       const publishVirtualPointerFrame = DeviceBusSeatRoot.Hardware.Motherboard.publishVirtualPointerFrame;
@@ -91,69 +82,33 @@ export namespace ZerOS {
         notifyKeyRing();
       }
 
-      function onKeyboardWirePushed(frame: Uint8Array): void {
-        const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-        const key = Number(view.getBigUint64(24, true));
-        const action = Number(view.getBigUint64(32, true));
-        const modifiers = Number(view.getBigUint64(40, true));
-        wakeBoardInput();
-        if ((action === 1 || action === 3) && key === 0x06 && (modifiers & 2) !== 0) {
-          noteHostForegroundBreak();
-        }
-      }
-
-      function onPointerWirePushed(_frame: Uint8Array): void {
-        notifyInputAttention();
-      }
-
       function ensureInputPublishers(): void {
         initializeInputRings();
         bootDeviceBus();
-        keyboardPublisher ??= new InputWirePublisher("keyboard", { onPushed: onKeyboardWirePushed });
-        pointerPublisher ??= new InputWirePublisher("pointer", { onPushed: onPointerWirePushed });
+        keyboardPublisher ??= new InputWirePublisher("keyboard", { onPushed: wakeBoardInput });
+        pointerPublisher ??= new InputWirePublisher("pointer", { onPushed: notifyInputAttention });
       }
 
-      function scheduleInputFlush(): void {
-        if (inputFlushTimer !== null) {
-          return;
-        }
-        inputFlushTimer = setTimeout((): void => {
-          inputFlushTimer = null;
-          flushInputPublishers();
-        }, 20);
-      }
-
-      /* DeviceBus 大帧分片只在环满时等下一次重试；正常 <4 KiB 帧是立即写入，
-         不经过这条 1 ms 定时器。禁止 100 ms 级粗轮询进入主路径。 */
-      function scheduleVirtualFlush(): void {
-        if (virtualFlushTimer !== null) {
-          return;
-        }
-        virtualFlushTimer = setTimeout((): void => {
-          virtualFlushTimer = null;
-          flushVirtualInputFrames();
-          if (pendingVirtualInputBytes() > 0) {
-            scheduleVirtualFlush();
+      async function flushInputPublishers(): Promise<void> {
+        if (flushingInput) return;
+        flushingInput = true;
+        try {
+          for (;;) {
+            const observed = InputRingRoot.Hardware.Input.mailboxActivity();
+            keyboardPublisher?.flush();
+            pointerPublisher?.flush();
+            if (flushVirtualInputFrames() > 0) notifyInputAttention();
+            if ((keyboardPublisher?.pendingCount ?? 0) + (pointerPublisher?.pendingCount ?? 0)
+              + pendingVirtualInputBytes() === 0) return;
+            if (typeof Atomics.waitAsync === "function") {
+              await InputRingRoot.Hardware.Input.waitMailboxActivity(observed);
+            } else {
+              // Only retry backpressured input on browsers without the notification primitive.
+              await new Promise<void>((resolve) => setTimeout(resolve, 20));
+            }
           }
-        }, VirtualFlushDelayMs);
-      }
-
-      function flushInputPublishers(): void {
-        let pending = 0;
-        if (keyboardPublisher !== null) {
-          keyboardPublisher.flush();
-          pending += keyboardPublisher.pendingCount;
-        }
-        if (pointerPublisher !== null) {
-          pointerPublisher.flush();
-          pending += pointerPublisher.pendingCount;
-        }
-        flushVirtualInputFrames();
-        if (pendingVirtualInputBytes() > 0) {
-          scheduleVirtualFlush();
-        }
-        if (pending > 0) {
-          scheduleInputFlush();
+        } finally {
+          flushingInput = false;
         }
       }
 
@@ -173,14 +128,9 @@ export namespace ZerOS {
         const mirrored = keyboardPublisher?.push(bytes) === true;
         // 两条传输各自背压。旧环暂时没有信用时，已交给 DeviceBus 的按键仍需唤醒输入核。
         if (publishVirtualKeyboardFrame(bytes) && !mirrored) {
-          onKeyboardWirePushed(bytes);
+          wakeBoardInput();
         }
-        if ((keyboardPublisher?.pendingCount ?? 0) > 0) {
-          scheduleInputFlush();
-        }
-        if (pendingVirtualInputBytes() > 0) {
-          scheduleVirtualFlush();
-        }
+        void flushInputPublishers();
       }
 
       function receivePointerWire(record: Record<string, unknown>): void {
@@ -192,14 +142,9 @@ export namespace ZerOS {
         ensureInputPublishers();
         const mirrored = pointerPublisher?.push(bytes) === true;
         if (publishVirtualPointerFrame(bytes) && !mirrored) {
-          onPointerWirePushed(bytes);
+          notifyInputAttention();
         }
-        if ((pointerPublisher?.pendingCount ?? 0) > 0) {
-          scheduleInputFlush();
-        }
-        if (pendingVirtualInputBytes() > 0) {
-          scheduleVirtualFlush();
-        }
+        void flushInputPublishers();
       }
       /* 12288 是固件设置页的页目录，不是鼠标环。往这里 writeSpan 会改掉页起点，
          设置页随后按坏地址去读，主板又停在内存信箱里，光标要等这一次超时才动。
@@ -212,7 +157,6 @@ export namespace ZerOS {
       const formatSevere = FaultRecordRoot.Hardware.Cpu.formatSevere;
       const readDebugSites = DebugMapRoot.Hardware.Debug.readDebugSites;
       const applySite = DebugMapRoot.Hardware.Debug.applySite;
-      const debugRunDecision = DebugRunRoot.Hardware.Debug.debugRunDecision;
       const attachTracePage = TracePageRoot.Hardware.Diagnostics.attachTracePage;
       const detachTracePage = TracePageRoot.Hardware.Diagnostics.detachTracePage;
       const attachPerfProbePage = PerfProbeRoot.Hardware.Diagnostics.attachPerfProbePage;
@@ -330,36 +274,6 @@ export namespace ZerOS {
         showFault(faultFromText(message, -1, 0, "", ""));
       }
 
-      /**
-       * 调试运行先在这条线程上拒绝非法文本和关闭的开关。
-       * 核心是否停着由 CPU 再判一次。这里把 halted 传真，只是还没问到那颗核心。
-       */
-      function onDebugRun(record: Record<string, unknown>): void {
-        const incoming = record["lines"];
-        const lines: string[] = [];
-        if (!Array.isArray(incoming)) {
-          traceInstant(TraceOp.HostReject, TraceLayer.Host, -1, TraceRejectSource.Debug, TraceRejectReason.Shape);
-          globalThis.postMessage({ kind: MailMessage.DebugResult, ok: false, message: "debug run was refused" });
-          return;
-        }
-        for (const line of incoming) {
-          if (typeof line !== "string") {
-            globalThis.postMessage({ kind: MailMessage.DebugResult, ok: false, message: "debug run was refused" });
-            return;
-          }
-          lines.push(line);
-        }
-        /* 只认页面放进消息的那一档。这条线程自己的模块副本不会跟着固件变。 */
-        const enabled = record["enabled"] === true;
-        const decision = debugRunDecision(enabled, lines, true);
-        if (decision !== "") {
-          globalThis.postMessage({ kind: MailMessage.DebugResult, ok: false, message: decision });
-          return;
-        }
-        traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.Debug, lines.length);
-        requestDebugRun(lines, enabled);
-      }
-
       function asRecord(data: unknown): Record<string, unknown> | null {
         if (typeof data !== "object" || data === null || Array.isArray(data)) {
           return null;
@@ -404,14 +318,8 @@ export namespace ZerOS {
         if (kind === MailMessage.Panel) {
           return TraceBoardKind.Panel;
         }
-        if (kind === MailMessage.DebugRun) {
-          return TraceBoardKind.DebugRun;
-        }
         if (kind === MailMessage.DebugSwitch) {
           return TraceBoardKind.DebugSwitch;
-        }
-        if (kind === MailMessage.DebugResult) {
-          return TraceBoardKind.DebugResult;
         }
         if (kind === MailMessage.FaultLog) {
           return TraceBoardKind.FaultLog;
@@ -451,42 +359,6 @@ export namespace ZerOS {
         globalThis.postMessage(message);
       }
 
-      /** ZAP 行或程序二进制。二进制原样交给 CPU，文本仍走助记符解析。 */
-      function readProgram(value: unknown): readonly string[] | Uint8Array | null {
-        if (value instanceof Uint8Array) {
-          return value;
-        }
-        if (!Array.isArray(value)) {
-          return null;
-        }
-        const text: string[] = [];
-        for (const line of value) {
-          if (typeof line !== "string") {
-            return null;
-          }
-          text.push(line);
-        }
-        return text;
-      }
-
-      function runProgram(program: readonly string[] | Uint8Array): Promise<void> {
-        if (program instanceof Uint8Array) {
-          return runInstructionBinary(program);
-        }
-        return runInstructionLines(program);
-      }
-
-      function onRun(record: Record<string, unknown>): void {
-        const program = readProgram(record["binary"] ?? record["lines"]);
-        if (program === null) {
-          showError("instruction sequence is incomplete");
-          return;
-        }
-        void runProgram(program).catch((error: unknown): void => {
-          const message = error instanceof Error ? error.message : "instruction sequence failed";
-          showError(message);
-        });
-      }
       let powering = false;
       let probeFrameId = 0;
 
@@ -639,6 +511,14 @@ export namespace ZerOS {
           }
           return;
         }
+        if (incomingKind === MailMessage.ClipboardDevice) {
+          const port = record["port"];
+          const focus = record["focus"];
+          if (port instanceof MessagePort && focus instanceof SharedArrayBuffer) {
+            DeviceBusSeatRoot.Hardware.Motherboard.attachClipboardDevice(port, focus);
+          }
+          return;
+        }
         if (readKind(record) === MailMessage.KeyboardWire) {
           receiveKeyboardWire(record);
           return;
@@ -690,10 +570,6 @@ export namespace ZerOS {
           }
           return;
         }
-        if (readKind(record) === MailMessage.Run) {
-          onRun(record);
-          return;
-        }
         if (readKind(record) === MailMessage.Present) {
           onPresent();
           return;
@@ -728,10 +604,6 @@ export namespace ZerOS {
           }
           return;
         }
-        if (readKind(record) === MailMessage.DebugRun) {
-          onDebugRun(record);
-          return;
-        }
         if (readKind(record) === MailMessage.TracePage) {
           const buffer = record["buffer"];
           if (buffer instanceof SharedArrayBuffer) {
@@ -757,16 +629,29 @@ export namespace ZerOS {
         if (powering) {
           return;
         }
-        const logo = readProgram(record["logo"]);
-        const drive = readProgram(record["drive"]);
+        const logo = record["logo"];
+        const drive = record["drive"];
         const loader = record["loader"];
-        if (logo === null || drive === null || !(loader instanceof Uint8Array)) {
+        if (!(logo instanceof Uint8Array) || !(drive instanceof Uint8Array) || !(loader instanceof Uint8Array)) {
           showError("boot program is incomplete");
+          return;
+        }
+        // Reject the whole ROM before starting the first stage.
+        try {
+          for (const bytes of [logo, drive, loader]) {
+            const image = ImageContractRoot.Hardware.Cpu.inspectImage(bytes, { role: "exec" });
+            if (image.kind !== 1 || !image.loadable || !image.executable) {
+              throw new Error("expected executable ZBIN firmware");
+            }
+          }
+        } catch (error: unknown) {
+          showError(error instanceof Error ? error.message : "invalid firmware");
           return;
         }
         siteMaps.set(0, readDebugSites(record["logoSites"]));
         driveSites = readDebugSites(record["driveSites"]);
-        siteMaps.set(3, readDebugSites(record["loaderSites"]));
+        const loaderCore = MachineLayoutRoot.Hardware.Machine.LoaderCore;
+        siteMaps.set(loaderCore, readDebugSites(record["loaderSites"]));
         powering = true;
         void powerBoard(logo).then(
           async (): Promise<void> => {
@@ -776,24 +661,13 @@ export namespace ZerOS {
               const onFault = (data: Record<string, unknown>): void => {
                 showFault(faultFromWire(data));
               };
-              /* 核心 3 与 Load.obr 的 -slot、固件的 schedule(3) 是同一个编号。先装上，等固件自己启动。 */
-              await seatBinary(3, loader);
+              /* 先装上，等固件自己启动。 */
+              await seatBinary(loaderCore, loader);
               BootTraceRoot.Hardware.Debug.markBoot("loader");
               /* 引导画面已经结束。0 号核心接下来跑的是固件循环，源位置改对这份程序。 */
               siteMaps.set(0, driveSites);
               BootTraceRoot.Hardware.Debug.markBoot("bios");
-              /* Logo 是原生映像，Bios 是解释映像；两者共用 0 号核编译器静态区。
-                 静态槽的就绪标志在上一份固件里可能已经置 1，换到 Bios 前先清空该区，
-                 否则槽位顺序不同会让新程序跳过初始化并拿旧值当指针。 */
-              sharedMemoryLink().writeByteSpan(
-                BigInt(CompilerStaticAtBits) / 8n,
-                new Uint8Array(CompilerStaticStrideBits / 8),
-              );
-              if (drive instanceof Uint8Array) {
-                startResidentBinary(drive, onFault);
-              } else {
-                startResidentLines(drive, onFault);
-              }
+              startResidentBinary(drive, onFault);
             } catch (error: unknown) {
               const message = error instanceof Error ? error.message : "instruction sequence failed";
               showError(message);

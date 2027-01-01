@@ -22,12 +22,7 @@
    删除语义：
    - 空目录成功；非空目录由内核拒绝（ENOTEMPTY）；文件/非目录报 Not a directory；
      缺失报 No such file or directory；权限等错误原样映射到 obr.sys.status::reason。
-   - 先 obr.fs.info::stat 确认目录，再调 obr.fs.ops::remove。后者走内核 unlink，
-     对本仓库 VFS 只有当目录为空时才会删掉目录节点（非空返回 -39）。没有公开的
-     “只删目录”接口能同时覆盖完整 8192 八位组路径：obr.fs.dir::remove 只走
-     256 八位组上限的旧服务 76，所以不用它。两次调用之间不是原子检查：这是公开
-     fs 接口的边界，不是本命令另加的限制。ZerOS/公开 Kind 没有符号链接种类，
-     所以无法表达或测试符号链接（GNU 对指向目录的符号链接报 Not a directory）。
+    - 使用 ZKABI2 110，由内核和文件系统在同一事务内确认目标为空目录再删除。
    - 末段是 "." 报 Invalid argument；末段是 ".." 报 Directory not empty；
      空串报 No such file or directory；全斜杠（根）在 Git Bash 实测报 Permission
      denied（Linux GNU 经内核报 Device or resource busy，本文件选 Git Bash 的实测）。
@@ -51,7 +46,7 @@
      斜杠）；-p 的每个父目录各打印一行，直到停止处（包括失败的父目录）。
      多个操作数各打印各的。stdout 缓冲，stderr 无缓冲；退出前 flush stdout，
      写失败写 rmdir: write error 并退出 1。
-   路径上限：只有公共 fs ABI 的 8192 八位组窗口（argv 总字节数同限）；不设额外的
+    路径上限：ZKABI2 路径最多 8192 字节；不设额外的
    深度、名字长度或父目录层数上限。字符串是合法 Unicode 标量序列，非法 UTF-8
    字节文件名不在 Obr 字符串能力内。
    本文件公开的选项字面量："-p" "--parents" "-v" "--verbose"
@@ -60,9 +55,7 @@
 #DYN
 import obr.proc.exit;
 import obr.env.env;
-import obr.fs.info;
-import obr.fs.ops;
-import obr.fs.directory;
+import obr.abi.core;
 import obr.sys.status;
 import obr.sys.stdout;
 import obr.sys.stderr;
@@ -251,64 +244,37 @@ deRfun specialStatus(string path): long {
   return 0L;
 }
 
-/* 目录是否确实非空：给 --ignore-fail-on-non-empty 的 EACCES/EBUSY 判定用。
-   过滤 "."/".." 以防后端列目录把它们也算进来；列目录失败按“无法确定非空”
-   处理，和 GNU is_empty_dir 打开/读取失败时不忽略一致。 */
+/* Directory pages exclude the dot and dot-dot entries. A failed query does
+   not establish nonemptiness and must not suppress the removal error. */
 deRfun directoryHasEntry(string path): long {
-  try {
-    list[string] names = obr::directory::names(path);
-    int count = length(names);
-    int index = 0;
-    while (index < count) {
-      string name = names[index];
-      if (name != "." && name != "..") {
-        return 1L;
-      }
-      index = index + 1;
-    }
-  } catch (fail bad) {
-    return 0L;
-  }
-  return 0L;
+  list[long] fields = new list[long]();
+  list[string] names = new list[string]();
+  return obr::abi::listPage(path, 0L, fields, names) > 0L ? 1L : 0L;
 }
 
 /* GNU 8.32 ignorable_failure：
    ENOTEMPTY/EEXIST 直接忽略；EACCES/EPERM/EROFS/EBUSY 仅在目录非空时忽略。
-   状态库把 EACCES 与 EPERM 合并为 -1，没有 EROFS 号码，所以只判 -1 与 EBUSY。 */
+   EROFS 目前没有单独的 Wire 状态。 */
 deRfun ignorable(long status, string path): long {
   if (status == (long)obr::status::Status::NotEmpty
       || status == (long)obr::status::Status::Exists) {
     return 1L;
   }
   if (status == (long)obr::status::Status::Denied
+      || status == (long)obr::status::Status::Guarded
       || status == (long)obr::status::Status::Busy) {
     return directoryHasEntry(path);
   }
   return 0L;
 }
 
-/* 尝试删除一层目录。返回 0 成功，否则返回要报告的错误码。
-   先 stat 确认是目录，避免对文件调用会一并删文件的 ops.remove；
-   ZerOS 没有符号链接，Kind 也没有对应项。 */
+/* Check the type and remove in one operation. */
 deRfun removeOnce(string path): long {
   long guard = specialStatus(path);
   if (guard != 0L) {
     return guard;
   }
-  try {
-    obr::info::Info found = obr::info::stat(path);
-    if (found.kind != obr::info::Kind::Directory) {
-      return (long)obr::status::Status::NotDirectory;
-    }
-  } catch (fail bad) {
-    return bad.code;
-  }
-  try {
-    obr::ops::remove(path);
-  } catch (fail bad) {
-    return bad.code;
-  }
-  return 0L;
+  return obr::abi::removeChecked(path, 2L, 0L, 0L);
 }
 
 /* 去掉尾斜杠，至少留下一个字符（根保留一个斜杠）。对应 GNU strip_trailing_slashes。 */

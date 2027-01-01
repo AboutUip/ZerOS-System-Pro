@@ -1,0 +1,240 @@
+#VERSION 2
+import imecompose;
+import imeindex;
+import memory;
+
+deRfun imeComposeBytes(long pageSize, long heapCap): long {
+    if (pageSize < 1L || pageSize > 32L || heapCap < pageSize + 2L || heapCap > 4000000L) return -1L;
+    return 64L + pageSize * 4L + heapCap * 12L;
+}
+
+deRfun imeComposeCancel(ImeCompose* c): void {
+    memory::repeat(c.key, 0L, 64L);
+    c.keyLen = 0L;
+    c.page = 0L;
+    c.count = 0L;
+    c.total = 0L;
+    c.used = 0L;
+    c.consumed = 0L;
+    c.probes = 0L;
+    c.ranges = 0L;
+}
+
+deRfun imeComposeStart(ImeCompose* c, long scratch, long pageSize, long heapCap): long {
+    if (scratch <= 0L || scratch % 4L != 0L || imeComposeBytes(pageSize, heapCap) < 0L) return -1L;
+    c.index = (ImeIndex*)0L;
+    c.key = scratch;
+    c.pageRows = scratch + 64L;
+    c.heap = c.pageRows + pageSize * 4L;
+    c.heapCap = heapCap;
+    c.pageSize = pageSize;
+    imeComposeCancel(c);
+    return 0L;
+}
+
+deRfun imeComposeAttach(ImeCompose* c, ImeIndex* idx): long {
+    if ((long)idx != 0L && idx.ready != 1L) return -1L;
+    c.index = idx;
+    imeComposeCancel(c);
+    return 0L;
+}
+
+deRfun compareAt(ImeCompose* c, long pos, long prefix): long {
+    c.probes = c.probes + 1L;
+    return imeKeyCompare(c.index, imeTreeRow(c.index, c.side, pos), c.side, c.key, c.keyLen, prefix);
+}
+
+/* Find lower bound, exact upper bound, or prefix upper bound. */
+deRfun boundary(ImeCompose* c, long lo, long hi, long mode): long {
+    while (lo < hi) {
+        long mid = lo + (hi - lo) / 2L;
+        long prefix = 0L;
+        if (mode == 2L) prefix = 1L;
+        long order = compareAt(c, mid, prefix);
+        if (order < 0L || (mode != 0L && order == 0L)) lo = mid + 1L;
+        else hi = mid;
+    }
+    return lo;
+}
+
+deRfun above(ImeCompose* c, long a, long b): boolean {
+    if (a < c.exactHi && b >= c.exactHi) return true;
+    if (a >= c.exactHi && b < c.exactHi) return false;
+    return imeRankBetter(c.index, imeTreeRow(c.index, c.side, a), imeTreeRow(c.index, c.side, b));
+}
+
+deRfun pushRange(ImeCompose* c, long lo, long hi): void {
+    if (lo == hi) return;
+    long best = imeRangeBest(c.index, c.side, lo, hi);
+    if (best < lo || best >= hi || c.used >= c.heapCap) { c.used = -1L; return; }
+    if (c.used < 0L) return;
+    c.ranges = c.ranges + 1L;
+    long pos = c.used;
+    c.used = c.used + 1L;
+    while (pos > 0L) {
+        long parent = (pos - 1L) / 2L;
+        long addr = c.heap + parent * 12L;
+        if (!above(c, best, memory::load32(addr + 8L))) break;
+        memory::moveBytes(c.heap + pos * 12L, addr, 12L);
+        pos = parent;
+    }
+    long dest = c.heap + pos * 12L;
+    memory::store32(lo, dest);
+    memory::store32(hi, dest + 4L);
+    memory::store32(best, dest + 8L);
+}
+
+deRfun popRow(ImeCompose* c): long {
+    long lo = memory::load32(c.heap);
+    long hi = memory::load32(c.heap + 4L);
+    long best = memory::load32(c.heap + 8L);
+    c.used = c.used - 1L;
+    long tail = c.heap + c.used * 12L;
+    if (c.used > 0L) {
+        long rank = memory::load32(tail + 8L);
+        long pos = 0L;
+        long child = 1L;
+        while (child < c.used) {
+            long addr = c.heap + child * 12L;
+            if (child + 1L < c.used && above(c, memory::load32(addr + 20L), memory::load32(addr + 8L))) {
+                child = child + 1L;
+                addr = addr + 12L;
+            }
+            if (!above(c, memory::load32(addr + 8L), rank)) break;
+            memory::moveBytes(c.heap + pos * 12L, addr, 12L);
+            pos = child;
+            child = pos * 2L + 1L;
+        }
+        memory::moveBytes(c.heap + pos * 12L, tail, 12L);
+    }
+    pushRange(c, lo, best);
+    pushRange(c, best + 1L, hi);
+    return imeTreeRow(c.index, c.side, best);
+}
+
+deRfun fillPage(ImeCompose* c): long {
+    long remaining = c.total - c.consumed;
+    long count = c.pageSize;
+    if (remaining < count) count = remaining;
+    /* Every pop splits one interval into at most two, and intervals are disjoint. */
+    if (c.used + count > c.heapCap && remaining > c.heapCap) return -3L;
+    long slot = 0L;
+    while (slot < count) {
+        if (c.used <= 0L) { imeComposeCancel(c); return -74L; }
+        long row = popRow(c);
+        if (row < 0L || c.used < 0L) { imeComposeCancel(c); return -74L; }
+        memory::store32(row, c.pageRows + slot * 4L);
+        slot = slot + 1L;
+    }
+    c.count = count;
+    c.consumed = c.consumed + count;
+    return count;
+}
+
+deRfun firstPage(ImeCompose* c): long {
+    c.used = 0L;
+    c.page = 0L;
+    c.consumed = 0L;
+    pushRange(c, c.lo, c.exactHi);
+    pushRange(c, c.exactHi, c.hi);
+    return fillPage(c);
+}
+
+deRfun refresh(ImeCompose* c): long {
+    c.lo = 0L;
+    c.hi = 0L;
+    c.exactHi = 0L;
+    c.probes = 0L;
+    c.ranges = 0L;
+    if ((long)c.index != 0L && c.keyLen > 0L) {
+        c.side = 0L;
+        long i = 0L;
+        while (i < c.keyLen) {
+            if (memory::loadOctet(c.key + i) == 39L) c.side = 1L;
+            i = i + 1L;
+        }
+        c.lo = boundary(c, 0L, c.index.rows, 0L);
+        c.exactHi = c.lo;
+        c.hi = c.lo;
+        if (c.lo < c.index.rows && compareAt(c, c.lo, 1L) == 0L) {
+            c.hi = boundary(c, c.lo + 1L, c.index.rows, 2L);
+            long first = imeTreeRow(c.index, c.side, c.lo);
+            if (imeKeyLength(c.index, first, c.side) == c.keyLen) {
+                c.exactHi = boundary(c, c.lo + 1L, c.hi, 1L);
+            }
+        }
+    }
+    c.total = c.hi - c.lo;
+    return firstPage(c);
+}
+
+deRfun normalize(long ch): long {
+    if (ch >= 65L && ch <= 90L) return ch + 32L;
+    if (ch >= 97L && ch <= 122L) return ch;
+    if (ch == 39L || ch == 32L) return 39L;
+    return -1L;
+}
+
+deRfun imeComposeSet(ImeCompose* c, long keys, long len): long {
+    if (len < 0L || len > 64L) return -2L;
+    long i = 0L;
+    long prev = 39L;
+    while (i < len) {
+        long ch = normalize(memory::loadOctet(keys + i));
+        if (ch < 0L || (ch == 39L && prev == 39L)) return -2L;
+        prev = ch;
+        i = i + 1L;
+    }
+    i = 0L;
+    while (i < len) {
+        memory::storeOctet(normalize(memory::loadOctet(keys + i)), c.key + i);
+        i = i + 1L;
+    }
+    c.keyLen = len;
+    return refresh(c);
+}
+
+deRfun imeComposeKey(ImeCompose* c, long ascii): long {
+    long ch = normalize(ascii);
+    if (ch < 0L || c.keyLen == 64L ||
+        (ch == 39L && (c.keyLen == 0L || memory::loadOctet(c.key + c.keyLen - 1L) == 39L))) return -2L;
+    memory::storeOctet(ch, c.key + c.keyLen);
+    c.keyLen = c.keyLen + 1L;
+    return refresh(c);
+}
+
+deRfun imeComposeBackspace(ImeCompose* c): long {
+    if (c.keyLen > 0L) c.keyLen = c.keyLen - 1L;
+    return refresh(c);
+}
+
+deRfun imeComposeNext(ImeCompose* c): long {
+    if (c.consumed == c.total) return 0L;
+    long count = fillPage(c);
+    if (count > 0L) c.page = c.page + 1L;
+    return count;
+}
+
+deRfun imeComposePrev(ImeCompose* c): long {
+    if (c.page == 0L) return 0L;
+    long target = c.page - 1L;
+    long count = firstPage(c);
+    while (count > 0L && c.page < target) count = imeComposeNext(c);
+    return count;
+}
+
+deRfun imeComposeCandidate(ImeCompose* c, long slot, long* length): long {
+    *length = 0L;
+    if (slot < 0L || slot >= c.count) return 0L;
+    return imeRowText(c.index, memory::load32(c.pageRows + slot * 4L), length);
+}
+
+deRfun imeComposeSelect(ImeCompose* c, long slot, long out, long capacity): long {
+    long len = 0L;
+    long text = imeComposeCandidate(c, slot, &len);
+    if (text == 0L) return -2L;
+    if (capacity < len) return -3L;
+    memory::moveBytes(out, text, len);
+    imeComposeCancel(c);
+    return len;
+}

@@ -1,2 +1,2 @@
 /* 一次生成整个提示符，行内编辑只需复用最后一行。 */
-deRfun buildPrompt(long home, long work, boolean continuation): void;
+deRfun buildPrompt(long streams, long work, boolean continuation): void;

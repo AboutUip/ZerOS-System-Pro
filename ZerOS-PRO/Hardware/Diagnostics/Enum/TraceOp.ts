@@ -16,6 +16,8 @@
  *   3. 名字
  */
 
+import { protocolById } from "../../Machine/ProtocolConstants.generated";
+
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Diagnostics {
@@ -42,7 +44,7 @@ export namespace ZerOS {
         Exchange: 3,
         ExchangeReply: 4,
         CoreStop: 5,
-        Prompt: 6,
+        // Op 6 is retired; retain all subsequent event numbers.
         Command: 7,
         CommandEnd: 8,
         Install: 9,
@@ -103,7 +105,6 @@ export namespace ZerOS {
         [TraceOp.Exchange]: "exchange",
         [TraceOp.ExchangeReply]: "exchange-reply",
         [TraceOp.CoreStop]: "core-stop",
-        [TraceOp.Prompt]: "prompt",
         [TraceOp.Command]: "command",
         [TraceOp.CommandEnd]: "command-end",
         [TraceOp.Install]: "install",
@@ -215,47 +216,14 @@ export namespace ZerOS {
       } as const;
 
       /** 内核服务号。没有列出的号在报告里写成 `svc N`。 */
-      export const TraceServiceName: Readonly<Record<number, string>> = {
-        1: "yield",
-        2: "alloc",
-        3: "free",
-        4: "stat",
-        5: "open",
-        6: "close",
-        7: "read",
-        8: "write",
-        9: "readdir",
-        10: "mkdir",
-        11: "unlink",
-        12: "load",
-        13: "unload",
-        14: "chmod",
-        15: "chown",
-        16: "chdir",
-        17: "spawn",
-        18: "kill",
-        19: "sigtake",
-        20: "pipe",
-        21: "wait",
-        22: "loadlib",
-        23: "devio",
-        24: "dup",
-        25: "dup2",
-        26: "font",
-        27: "compat",
-        28: "exit",
-        29: "getcwd",
-        30: "clock",
-        31: "utime",
-        32: "ident",
-        33: "task",
-        34: "list",
-        35: "prompt",
-        36: "command",
-        37: "frame",
-        38: "frameWait",
-        39: "present",
-      };
+      const operations = protocolById("ZKABI2")?.tables.find(table => table.name === "KABIOperation");
+      if (operations === undefined) throw new Error("Missing ZKABI2 operation registry");
+      export const TraceServiceName: Readonly<Record<number, string>> = Object.fromEntries(
+        operations.rows.map(row => [row.code, row.name]),
+      );
+      const exit = operations.rows.find(row => row.name === "exit");
+      if (exit === undefined) throw new Error("Missing ZKABI2 exit operation");
+      export const TraceExitService = exit.code;
 
       /** 报告里使用的事件名。 */
       export function traceOpName(op: number): string {

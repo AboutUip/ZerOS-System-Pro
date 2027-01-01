@@ -16,11 +16,14 @@
    诊断英文 ASCII，描述符 2，前缀 delta:。成功的一行走 obr.sys.print 的 text。
    退出用 obr.proc.exit 的 once。 */
 #DYN
+import obr.abi.core;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.mem.heap;
+import obr.fs.stream;
 import obr.env.args;
-import obr.sys.print;
 import obr.sys.oct;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 import binutil;
 import sccslib;
@@ -37,21 +40,20 @@ deRfun store64(long value, long address): void {
   *(long*)address = value;
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
-  long out = obr::proc::alloc(home, 524288L);
-  long sidAt = obr::proc::alloc(home, 8192L * 8L);
+  long st = obr::mem::alloc(16384L);
+  long buf = obr::mem::alloc(65536L);
+  long out = obr::mem::alloc(65536L);
+  long sidAt = obr::mem::alloc(8192L);
   if (st == 0L || buf == 0L || out == 0L || sidAt == 0L) {
-    writeErr(home, "delta: out of memory\n");
-    return stop(home, 1L);
+    writeErr("delta: out of memory\n");
+    return stop(1L);
   }
   long count = (long)length(args);
   long index = 1L;
@@ -68,16 +70,16 @@ deRfun main(array[string] args): int {
     try {
       word = obr::args::at(args, index);
     } catch (fail e) {
-      writeErr(home, "delta: invalid option\n");
-      return stop(home, 1L);
+      writeErr("delta: invalid option\n");
+      return stop(1L);
     }
     int wlen = length(word);
     if (ended == 0L && word == "--") {
       ended = 1L;
     } else if (ended == 0L && wlen >= 2 && word[0] == '-') {
       if (word == "-h" || word == "--help") {
-        obr::print::text(home, "usage: delta [-h|--help] [-r sid] [-s] [-n] [-y comment] [--] s.file...\n-h, --help  print this help and exit\n-r sid      SID to replace; the value is the next item\n-s          silent\n-n          keep the g-file\n-y comment  accept a comment; it is not stored\n");
-        return stop(home, 0L);
+        obr::stdout::text("usage: delta [-h|--help] [-r sid] [-s] [-n] [-y comment] [--] s.file...\n-h, --help  print this help and exit\n-r sid      SID to replace; the value is the next item\n-s          silent\n-n          keep the g-file\n-y comment  accept a comment; it is not stored\n");
+        return stop(0L);
       } else if (word == "-s") {
         silent = 1L;
       } else if (word == "-n") {
@@ -97,8 +99,8 @@ deRfun main(array[string] args): int {
         } else {
           sidLen = obr::text::encode(sidAt, 8192L, sid);
           if (sidLen < 0L) {
-            writeErr(home, "delta: invalid option\n");
-            return stop(home, 1L);
+            writeErr("delta: invalid option\n");
+            return stop(1L);
           }
         }
       } else if (word == "-y") {
@@ -116,49 +118,49 @@ deRfun main(array[string] args): int {
           cmAt = 0L;
         }
       } else {
-        writeErr(home, "delta: invalid option\n");
-        return stop(home, 1L);
+        writeErr("delta: invalid option\n");
+        return stop(1L);
       }
     } else {
-      long at = obr::proc::alloc(home, 8192L * 8L);
+      long at = obr::mem::alloc(8192L);
       if (at == 0L) {
-        writeErr(home, "delta: out of memory\n");
-        return stop(home, 1L);
+        writeErr("delta: out of memory\n");
+        return stop(1L);
       }
       long len = obr::text::encode(at, 8192L, word);
       if (len < 0L) {
-        writeErr(home, "delta: ");
-        writeErr(home, word);
-        writeErr(home, ": can't delta file\n");
+        writeErr("delta: ");
+        writeErr(word);
+        writeErr(": can't delta file\n");
         failed = 1L;
         index = index + 1L;
         continue;
       }
       operands = operands + 1L;
-      if (sccsLoad(home, st, buf, at, len) != 0L) {
-        writeErr(home, "delta: ");
-        writeSpan(home, 2L, 0L, at, len);
-        writeErr(home, ": can't delta file\n");
+      if (sccsLoad(st, buf, at, len) != 0L) {
+        writeErr("delta: ");
+        writeSpan(2L, 0L, at, len);
+        writeErr(": can't delta file\n");
         failed = 1L;
         index = index + 1L;
         continue;
       }
       long oldIdx = sccsFind(st, sidAt, sidLen);
       if (oldIdx < 0L) {
-        writeErr(home, "delta: ");
-        writeSpan(home, 2L, 0L, at, len);
-        writeErr(home, ": nonexistent sid\n");
+        writeErr("delta: ");
+        writeSpan(2L, 0L, at, len);
+        writeErr(": nonexistent sid\n");
         failed = 1L;
         index = index + 1L;
         continue;
       }
       /* 新正文来源：g 文件或标准输入。 */
-      long g = obr::proc::alloc(home, 8192L * 8L);
+      long g = obr::mem::alloc(8192L);
       long glen = 0L;
       long slash = -1L;
       long k = 0L;
       while (k < len) {
-        if (byteAt(at + k * 8L) == 47L) {
+        if (byteAt(at + k) == 47L) {
           slash = k;
         }
         k = k + 1L;
@@ -167,70 +169,37 @@ deRfun main(array[string] args): int {
       long nameLen = len;
       if (slash >= 0L) {
         obr::oct::copy(at, g, slash + 1L);
-        nameAt = at + (slash + 1L) * 8L;
+        nameAt = at + (slash + 1L);
         nameLen = len - slash - 1L;
         glen = slash + 1L;
       }
-      if (nameLen > 2L && byteAt(nameAt) == 115L && byteAt(nameAt + 8L) == 46L) {
-        obr::oct::copy(nameAt + 16L, g + glen * 8L, nameLen - 2L);
+      if (nameLen > 2L && byteAt(nameAt) == 115L && byteAt(nameAt + 1L) == 46L) {
+        obr::oct::copy(nameAt + 2L, g + glen, nameLen - 2L);
         glen = glen + nameLen - 2L;
       } else {
-        obr::oct::copy(nameAt, g + glen * 8L, nameLen);
+        obr::oct::copy(nameAt, g + glen, nameLen);
         glen = glen + nameLen;
       }
       long bodyLen = 0L;
-      plant(home, g, glen);
-      if (obr::proc::open(home, 0L) == 0L) {
-        long fd = obr::proc::slot(home, 192L);
-        while (bodyLen < 65536L) {
-          long ask = 65536L - bodyLen;
-          if (ask > obr::proc::ioOctets()) {
-            ask = obr::proc::ioOctets();
-          }
-          if (obr::proc::read(home, fd, bodyLen, ask) != 0L) {
-            break;
-          }
-          long got = obr::proc::slot(home, 320L);
-          if (got <= 0L) {
-            break;
-          }
-          if (got > ask) {
-            got = ask;
-          }
-          obr::oct::copy(obr::proc::bytes(home), out + bodyLen * 8L, got);
-          bodyLen = bodyLen + got;
-          if (got < ask) {
-            break;
-          }
-        }
-        obr::proc::close(home, fd);
-      } else {
-        while (bodyLen < 65536L) {
-          long ask = 65536L - bodyLen;
-          if (ask > obr::proc::ioOctets()) {
-            ask = obr::proc::ioOctets();
-          }
-          if (obr::proc::read(home, 0L, bodyLen, ask) != 0L) {
-            break;
-          }
-          long got = obr::proc::slot(home, 320L);
-          if (got <= 0L) {
-            break;
-          }
-          if (got > ask) {
-            got = ask;
-          }
-          obr::oct::copy(obr::proc::bytes(home), out + bodyLen * 8L, got);
-          bodyLen = bodyLen + got;
-          if (got < ask) {
-            break;
-          }
-        }
+      long fd = obr::abi::openBytes(g, glen, obr::stream::OpenRead);
+      while (bodyLen < 65536L) {
+        long got = fd < 0L ? obr::stream::read(0L, out + bodyLen, 65536L - bodyLen)
+          : obr::stream::readInto(fd, bodyLen, out + bodyLen, 65536L - bodyLen);
+        if (got < 0L) { bodyLen = -1L; break; }
+        if (got == 0L) { break; }
+        bodyLen += got;
       }
-      /* 追加 delta：serial = 最大 serial+1，SID 1.n+1。 */
-      long n = load64(st + 64L);
+      if (bodyLen == 65536L) {
+        long extra = 0L;
+        long got = fd < 0L ? obr::stream::read(0L, (long)&extra, 1L)
+          : obr::stream::readInto(fd, bodyLen, (long)&extra, 1L);
+        if (got != 0L) { bodyLen = -1L; }
+      }
+      if (fd >= 0L && obr::stream::close(fd) != 0L) { bodyLen = -1L; }
+      if (bodyLen < 0L) { obr::stderr::write("delta: read error or input too large\n"); return stop(1L); }
+      long n = load64(st + 8L);
       if (n >= 64L) {
-        writeErr(home, "delta: too many deltas\n");
+        writeErr("delta: too many deltas\n");
         failed = 1L;
         index = index + 1L;
         continue;
@@ -239,89 +208,88 @@ deRfun main(array[string] args): int {
       long maxN = 0L;
       long i = 0L;
       while (i < n) {
-        long s2 = load64(st + 8192L + i * 1536L + 768L);
+        long s2 = load64(st + 1024L + i * 192L + 96L);
         if (s2 > maxSerial) {
           maxSerial = s2;
         }
-        long sl = load64(st + 8192L + i * 1536L);
+        long sl = load64(st + 1024L + i * 192L);
         long v = 0L;
         if (sl == 3L) {
-          v = byteAt(st + 8192L + i * 1536L + 64L + 16L) - 48L;
+          v = byteAt(st + 1024L + i * 192L + 10L) - 48L;
         }
         if (v > maxN) {
           maxN = v;
         }
         i = i + 1L;
       }
-      long e = st + 8192L + n * 1536L;
-      long sid = obr::proc::bytes(home);
+      long e = st + 1024L + n * 192L;
+      long sid = sidAt;
       long sl = putText(sid, 0L, "1.");
       if (maxN >= 9L) {
         sl = putNum(sid, sl, maxN + 1L);
       } else {
-storeOctet(48L + maxN + 1L, sid + sl * 8L);
+storeOctet(48L + maxN + 1L, sid + sl);
         sl = sl + 1L;
       }
 store64(sl, e);
-      obr::oct::copy(sid, e + 64L, sl);
-      sccsNow(home, e + 192L);
-      long uLen = putText(e + 512L, 0L, "root");
-store64(uLen, e + 448L);
-store64(maxSerial + 1L, e + 768L);
+      obr::oct::copy(sid, e + 8L, sl);
+      if (sccsNow(e + 24L) < 0L) { writeErr("delta: cannot read clock\n"); return stop(1L); }
+      long uLen = putText(e + 64L, 0L, "root");
+store64(uLen, e + 56L);
+store64(maxSerial + 1L, e + 96L);
       /* pred = 旧 sid 文本。 */
-      long old = st + 8192L + oldIdx * 1536L;
+      long old = st + 1024L + oldIdx * 192L;
       long ol = load64(old);
-      obr::oct::copy(old + 64L, e + 896L, ol);
-store64(ol, e + 832L);
+      obr::oct::copy(old + 8L, e + 112L, ol);
+store64(ol, e + 104L);
       if (bodyLen > 0L) {
         long total = load64(st);
-        obr::oct::copy(out, buf + total * 8L, bodyLen);
-store64(total, e + 1024L);
+        if (bodyLen > 65536L - total) { writeErr("delta: SCCS file too large\n"); return stop(1L); }
+        obr::oct::copy(out, buf + total, bodyLen);
+store64(total, e + 128L);
       } else {
-store64(0L, e + 1024L);
+store64(0L, e + 128L);
       }
-store64(bodyLen, e + 1088L);
-store64(n + 1L, st + 64L);
-      if (sccsSave(home, st, buf, at, len) != 0L) {
-        writeErr(home, "delta: can't delta file\n");
+store64(bodyLen, e + 136L);
+store64(n + 1L, st + 8L);
+      if (sccsSave(st, buf, at, len) != 0L) {
+        writeErr("delta: can't delta file\n");
         failed = 1L;
         index = index + 1L;
         continue;
       }
       if (keepG == 0L) {
-        plant(home, g, glen);
-        obr::proc::unlink(home);
+        obr::abi::remove(bytePath(g, glen));
       }
       /* 清 p 文件（同名去 s. 换 p）。 */
-      long pn = obr::proc::alloc(home, 8192L * 8L);
+      long pn = obr::mem::alloc(8192L);
       long po = 0L;
       if (slash >= 0L) {
         obr::oct::copy(at, pn, slash + 1L);
         po = slash + 1L;
       }
-      if (nameLen > 2L && byteAt(nameAt) == 115L && byteAt(nameAt + 8L) == 46L) {
-        obr::oct::copy(nameAt + 16L, pn + po * 8L, nameLen - 2L);
+      if (nameLen > 2L && byteAt(nameAt) == 115L && byteAt(nameAt + 1L) == 46L) {
+        obr::oct::copy(nameAt + 2L, pn + po, nameLen - 2L);
         po = po + nameLen - 2L;
       } else {
-        obr::oct::copy(nameAt, pn + po * 8L, nameLen);
+        obr::oct::copy(nameAt, pn + po, nameLen);
         po = po + nameLen;
       }
       putText(pn, po, "p");
-      plant(home, pn, po + 1L);
-      obr::proc::unlink(home);
+      obr::abi::remove(bytePath(pn, po + 1L));
       if (silent == 0L) {
         long ok = 0L;
-        string sidText = obr::text::decode(e + 64L, sl, &ok);
+        string sidText = obr::text::decode(e + 8L, sl, &ok);
         if (ok == 1L) {
-          obr::print::text(home, "delta " + sidText + "\n");
+          obr::stdout::text("delta " + sidText + "\n");
         }
       }
     }
     index = index + 1L;
   }
   if (operands == 0L) {
-    writeErr(home, "delta: missing operand\n");
-    return stop(home, 1L);
+    writeErr("delta: missing operand\n");
+    return stop(1L);
   }
-  return stop(home, failed);
+  return stop(failed);
 }

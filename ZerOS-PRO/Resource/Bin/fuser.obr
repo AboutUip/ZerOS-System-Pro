@@ -2,25 +2,18 @@
    fuser [-c] [-f] [-s] [-u] [-h] [--help] [--] file...
    一项一个参数。短旗标不粘成 -cfu。不认 --name=value。下标 0 是程序名。
    选项只在第一个操作数之前。单独一项 -- 之后都是操作数。
-   本系统没有“谁打开了这个文件”的查询。列出的是服务 33 当时的任务表，
-   不是打开该路径的进程。-c 与 -f 都接受，不区分挂载点。
-   -u 在每个 pid 后写 (euid)，euid 是任务表第 7 个字。
-   -s 不写标准输出，仍然对每个路径 stat。任一路径不存在则退出 1。
-   对每个存在的路径，标准输出是路径、空格、各任务 pid，末尾换行。
+   只显示内核授权公开且持有相同文件对象的进程。-s 只返回查询状态。
    没有操作数写 fuser: missing operand，退出 1。
-   还不能做，也不假装做完：-k（没有按文件找到的进程，不能杀），
-   -n -4 -6（没有网络名空间），-m（没有挂载表），-a 不单列
-   （每个存在的路径本来就会列出任务表）。
-   诊断英文 ASCII。退出用 obr::exit::once。 */
+   不支持 -k、-n、-4、-6、-m 和 -a。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.abi.core;
+import obr.fs.opens;
 import obr.env.args;
-import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.atomic;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.status;
 import obr.text.num;
-import obr.text.text;
 
 deRfun argAt(array[string] args, long index): string {
   try {
@@ -41,89 +34,52 @@ deRfun isOpt(string item): int {
   return 1;
 }
 
-deRfun err(long home, string text): void {
-  int n = length(text);
-  int at = 0;
-  while (at < n) {
-    int take = n - at;
-    if (take > 256) {
-      take = 256;
-    }
-    string part = text.sub(at, take);
-    long room = obr::text::span(part);
-    if (room > 0L && obr::text::encode(obr::proc::bytes(home), room, part) == room) {
-      obr::proc::write(home, 2L, 0L, room);
-    }
-    at = at + take;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L) { code = 1L; }
+  obr::abi::exit(code);
   return 0;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: fuser [-c] [-f] [-s] [-u] [-h] [--help] [--] file...\n");
+deRfun usage(): void {
+  obr::stdout::text("usage: fuser [-c] [-f] [-s] [-u] [-h] [--help] [--] file...\n");
 }
 
-deRfun word(long addr): long {
-  return obr::atomic::load((volatile long*)addr, obr::atomic::MemoryOrder::Acquire);
+struct Target {
+  string path;
+  long device;
+  long object;
+  list[long] owners;
 }
 
-deRfun present(long home, string path): int {
-  if (length(path) < 1) {
-    return 0;
-  }
-  if (obr::text::span(path) < 0L || obr::text::span(path) > 8192L) {
-    return 0;
-  }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 0;
-  }
-  if (obr::proc::stat(home) != 0L) {
-    return 0;
-  }
-  return 1;
-}
-
-deRfun taskLine(long home, int flagU): string {
-  string line = "";
-  int first = 1;
-  long index = 0L;
-  while (index >= 0L) {
-    long status = obr::proc::task(home, index);
-    if (status != 0L) {
-      break;
+deRfun findOwners(list[Target] targets): long {
+  obr::opens::Scan scan;
+  long status = 0L;
+  while (status == 0L && scan.end == 0L) {
+    status = obr::opens::page(&scan);
+    obr::opens::Entry entry;
+    while (status == 0L && obr::opens::next(&scan, &entry)) {
+      if (entry.kind == 0L) { continue; }
+      for (Target target in targets) {
+        if (entry.device != target.device || entry.object != target.object) { continue; }
+        int count = length(target.owners);
+        if (count == 0 || target.owners[count - 1] != entry.pid) { target.owners.push(entry.pid); }
+      }
     }
-    long base = obr::proc::bytes(home);
-    long pid = word(base);
-    long euid = word(base + 384L);
-    if (first == 0) {
-      line = line + " ";
-    }
-    first = 0;
-    line = line + obr::num::text(pid);
-    if (flagU == 1) {
-      line = line + "(" + obr::num::text(euid) + ")";
-    }
-    long next = obr::proc::slot(home, 320L);
-    if (next <= index) {
-      break;
-    }
-    index = next;
   }
-  return line;
+  obr::opens::close(&scan);
+  return status;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
-  int flagU = 0;
   int silent = 0;
+  boolean showUid = false;
   list[string] files = new list[string]();
   while (index < count && ended == 0) {
     string item = argAt(args, index);
@@ -136,20 +92,20 @@ deRfun main(array[string] args): int {
       break;
     }
     if (item == "-h" || item == "--help") {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     }
     if (item == "-c" || item == "-f") {
       index = index + 1;
     } else if (item == "-u") {
-      flagU = 1;
+      showUid = true;
       index = index + 1;
     } else if (item == "-s") {
       silent = 1;
       index = index + 1;
     } else {
-      err(home, "fuser: invalid option\n");
-      return stop(home, 1L);
+      err("fuser: invalid option\n");
+      return stop(1L);
     }
   }
   while (index < count) {
@@ -157,24 +113,57 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (length(files) < 1) {
-    err(home, "fuser: missing operand\n");
-    return stop(home, 1L);
+    err("fuser: missing operand\n");
+    return stop(1L);
   }
   int failed = 0;
-  int at = 0;
-  int n = length(files);
-  while (at < n) {
-    string path = files[at];
-    if (present(home, path) == 0) {
-      err(home, "fuser: " + path + ": No such file or directory\n");
+  list[Target] targets = new list[Target]();
+  for (string path in files) {
+    obr::abi::ExtendedMeta info;
+    long status = obr::abi::statExtended(-1L, path, &info);
+    if (status != 0L) {
+      err("fuser: " + path + ": " + obr::status::reason(status) + "\n");
       failed = 1;
-    } else if (silent == 0) {
-      obr::print::text(home, path + " " + taskLine(home, flagU) + "\n");
+      continue;
     }
-    at = at + 1;
+    Target target;
+    target.path = path;
+    target.device = info.dev;
+    target.object = info.basic.object;
+    target.owners = new list[long]();
+    targets.push(target);
   }
-  if (failed == 1) {
-    return stop(home, 1L);
+  if (length(targets) == 0) { return stop(1L); }
+  long status = findOwners(targets);
+  if (status != 0L) {
+    string reason = status == -116L ? "open-file enumeration became stale" : obr::status::reason(status);
+    err("fuser: " + reason + "\n");
+    return stop(1L);
   }
-  return stop(home, 0L);
+  string uid = "";
+  if (showUid && silent == 0) {
+    long realUid = 0L;
+    long realGid = 0L;
+    long effectiveUid = 0L;
+    long effectiveGid = 0L;
+    status = obr::abi::credentials(&realUid, &realGid, &effectiveUid, &effectiveGid);
+    if (status != 0L) {
+      err("fuser: " + obr::status::reason(status) + "\n");
+      return stop(1L);
+    }
+    /* op99 only exposes self and processes with the same credentials. */
+    uid = "(" + obr::num::text(effectiveUid) + ")";
+  }
+  boolean matched = false;
+  for (Target target in targets) {
+    if (length(target.owners) == 0) { continue; }
+    matched = true;
+    if (silent == 1) { continue; }
+    if (obr::stdout::text(target.path) != 0L) { return stop(1L); }
+    for (long pid in target.owners) {
+      if (obr::stdout::text(" " + obr::num::text(pid) + uid) != 0L) { return stop(1L); }
+    }
+    if (obr::stdout::byte(10L) != 0L) { return stop(1L); }
+  }
+  return stop(failed == 0 && matched ? 0L : 1L);
 }

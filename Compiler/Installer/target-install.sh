@@ -1,12 +1,13 @@
 #!/bin/bash
 # Runs inside the freshly installed Debian target (chroot).
 # Builds the host compiler, the browser app, the kernel/userland images, then
-# turns the disk into a kiosk. Every stage has a retry or a fallback route.
+# turns the disk into a kiosk.
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
 SRC=/opt/zeros-src
 FAST_PAYLOAD="${ZEROS_FAST_PAYLOAD:-}"
+VSIX=/opt/zeros-tools.vsix
 LOG=/var/log/zeros-build.log
 
 exec > >(tee -a "$LOG") 2>&1
@@ -15,18 +16,6 @@ echo "== ZerOS target build start: $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
 die() {
   echo "ERROR: $*"
   exit 1
-}
-
-retry() {
-  local n=0
-  until "$@"; do
-    n=$((n + 1))
-    if [ "$n" -ge 3 ]; then
-      return 1
-    fi
-    echo "retry $n: $*"
-    sleep 2
-  done
 }
 
 require_file() {
@@ -48,6 +37,7 @@ else
   require_file "$SRC/Compiler/ObrCompiler/build.sh"
   require_file "$SRC/ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs"
   require_file "$SRC/Toolchain/package-lock.json"
+  require_file "$VSIX"
 fi
 
 MIRROR_FALLBACKS=(
@@ -98,8 +88,7 @@ fi
 [ "$apt_ok" -eq 1 ] || die "apt update failed after mirror fallback"
 
 PACKAGES=(
-  nodejs ca-certificates curl
-  nginx
+  nodejs ca-certificates util-linux
   chromium
   xserver-xorg-core xserver-xorg-video-vmware xserver-xorg-video-vesa
   xserver-xorg-input-libinput xinit openbox unclutter x11-xserver-utils
@@ -108,7 +97,7 @@ PACKAGES=(
   open-vm-tools fonts-dejavu-core
 )
 if [ -z "$FAST_PAYLOAD" ]; then
-  PACKAGES+=(build-essential cmake python3 npm)
+  PACKAGES+=(build-essential cmake ninja-build python3 npm unzip)
 fi
 
 if ! apt-get -o Acquire::Retries=5 install -y --no-install-recommends "${PACKAGES[@]}"; then
@@ -127,102 +116,42 @@ fi
 
 require_cmd chromium
 require_cmd lightdm
-require_cmd nginx
 require_cmd node
+require_cmd flock
 
 # The preseed normally creates this user. Keep a fallback for custom installs.
 if ! id zeros >/dev/null 2>&1; then
   useradd -m -s /bin/bash zeros
 fi
 
+[[ ! -e /opt/zeros ]] || die "the installer requires a fresh /opt/zeros"
+WORK="$(mktemp -d /opt/zeros-install.XXXXXX)"
+trap 'rm -rf "$WORK"' EXIT
 if [ -n "$FAST_PAYLOAD" ]; then
   echo "fast mode: extracting prebuilt ZerOS payload"
-  rm -rf /opt/zeros
-  install -d /opt/zeros
-  tar -xzf "$FAST_PAYLOAD" -C /opt/zeros
+  mkdir "$WORK/payload"
+  tar -xzf "$FAST_PAYLOAD" --no-same-owner -C "$WORK/payload"
 else
-  # Compiler: same isolated build system used on Windows and WSL.
-  cd "$SRC/Compiler/ObrCompiler"
-  if ! bash build.sh; then
-    echo "compiler build/test failed; retrying without ctest"
-    bash build.sh --no-test || die "compiler build failed"
-  fi
-  require_exec "$SRC/Compiler/ObrCompiler/obrc"
-
-  # Browser app and firmware. If the checked build fails, fall back to a plain
-  # Vite build so a type/lint regression does not make the whole installer fail.
-  cd "$SRC/Toolchain"
-  if ! retry 3 npm ci --no-audit --no-fund; then
-    echo "npm ci failed; falling back to npm install"
-    if ! retry 3 npm install --no-audit --no-fund; then
-      echo "npm install failed; falling back to registry.npmmirror.com"
-      retry 3 npm install --no-audit --no-fund \
-        --registry=https://registry.npmmirror.com || die "npm install failed"
-    fi
-  fi
-  if ! npm run build; then
-    echo "npm run build failed; falling back to vite build without check"
-    ./node_modules/.bin/vite build || die "vite build failed"
-  fi
-  require_file "$SRC/Toolchain/Dist/index.html"
-
-  # Kernel, /os and /bin guest images.
-  cd "$SRC"
-  if ! retry 3 node "$SRC/ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs"; then
-    die "guest image build failed"
-  fi
-  require_file "$SRC/ZerOS-PRO/Hardware/Nas/Root/kernel/start"
-  require_file "$SRC/ZerOS-PRO/Hardware/Nas/Root/os/sh"
-  [ -s "$SRC/ZerOS-PRO/Hardware/Nas/Root/bin/pwd" ] || die "guest /bin/pwd missing"
-
-  # Runtime tree. Server/ and Root/ stay siblings: serve.mjs uses ../Root.
-  install -d /opt/zeros/web /opt/zeros/nas/Server
-  cp -a "$SRC/Toolchain/Dist/." /opt/zeros/web/
-  cp -a "$SRC/ZerOS-PRO/Hardware/Nas/Root" /opt/zeros/nas/Root
-  cp -a "$SRC/ZerOS-PRO/Hardware/Nas/Server/"*.mjs /opt/zeros/nas/Server/
+  source "$SRC/Compiler/Installer/media-build.sh"
+  build_runtime "$SRC" "$WORK" "$WORK/payload" "$VSIX"
 fi
+(cd "$WORK/payload" && sha256sum --strict --check --quiet SHA256SUMS)
+NAS_REL=ZerOS-PRO/Hardware/Nas
+node "$WORK/payload/Toolchain/release-check.mjs" guest "$WORK/payload/$NAS_REL/Root" "$WORK/payload/Toolchain/Zap"
+node --input-type=module -e 'await import(process.argv[1])' "$WORK/payload/Compiler/Installer/kiosk-session.mjs" || die "trusted kiosk dependencies missing"
+require_exec "$WORK/payload/SDK/bin/obrc"
+mv "$WORK/payload" /opt/zeros
 require_file /opt/zeros/web/index.html
-require_file /opt/zeros/nas/Root/kernel/start
-require_file /opt/zeros/nas/Server/serve.mjs
-
-# Static web server with the cross-origin isolation headers the VM needs.
-cat > /etc/nginx/sites-available/zeros <<'EOF'
-server {
-    listen 127.0.0.1:8080;
-    server_name _;
-    root /opt/zeros/web;
-    index index.html;
-
-    add_header Cross-Origin-Opener-Policy same-origin always;
-    add_header Cross-Origin-Embedder-Policy require-corp always;
-    add_header Cache-Control "no-store" always;
-
-    location / {
-        try_files $uri $uri/ =404;
-    }
-}
-EOF
-rm -f /etc/nginx/sites-enabled/default
-ln -sf /etc/nginx/sites-available/zeros /etc/nginx/sites-enabled/zeros
-nginx -t || die "nginx configuration is invalid"
-
-# NAS process. Root/ and Server/ are siblings under /opt/zeros/nas.
-cat > /etc/systemd/system/zeros-nas.service <<'EOF'
-[Unit]
-Description=ZerOS NAS (ZNP2)
-After=local-fs.target
-Before=lightdm.service
-
-[Service]
-Type=simple
-WorkingDirectory=/opt/zeros/nas/Server
-ExecStart=/usr/bin/node serve.mjs
-Restart=always
-RestartSec=0.5
-
-[Install]
-WantedBy=multi-user.target
-EOF
+require_file "/opt/zeros/$NAS_REL/Root/kernel/start"
+require_file "/opt/zeros/$NAS_REL/Server/serve.mjs"
+require_file /opt/zeros/Compiler/Installer/kiosk-session.mjs
+require_file /opt/zeros/Toolchain/nas-kiosk.mjs
+# The LightDM session owns the volume. Executable modules and served assets
+# stay owned by root and cannot be changed by the kiosk user.
+chown -R root:root /opt/zeros
+chmod -R go-w /opt/zeros
+chown -R zeros:zeros "/opt/zeros/$NAS_REL/Root"
+chmod 0700 "/opt/zeros/$NAS_REL/Root"
 
 # LightDM autologin. The session exits when Chromium exits, so LightDM
 # immediately starts another kiosk session.
@@ -265,9 +194,10 @@ pre { background: #111; padding: 1em; border: 1px solid #333; }
 <main>
 <h1>ZerOS-Pro failed to start</h1>
 <p>The boot self-check failed. Inspect:</p>
-<pre>/var/log/zeros-selfcheck.log
+  <pre>/var/log/zeros-selfcheck.log
 /var/log/zeros-build.log
-/var/log/zeros-vulkan.log</pre>
+/var/log/zeros-vulkan.log
+/var/lib/zeros/kiosk/session.log</pre>
 <p>Use GRUB recovery mode for a shell.</p>
 </main>
 </body>
@@ -275,7 +205,7 @@ pre { background: #111; padding: 1em; border: 1px solid #333; }
 EOF
 chmod 644 /opt/zeros/fallback.html
 
-install -d -o zeros -g zeros -m 0755 /var/lib/zeros/chromium /var/lib/zeros/chromium/cache
+install -d -o zeros -g zeros -m 0700 /var/lib/zeros/kiosk
 
 cat > /usr/local/bin/zeros-selfcheck <<'EOF'
 #!/bin/bash
@@ -292,32 +222,16 @@ ok() { note "OK $*"; }
 bad() { note "FAIL $*"; fail=1; }
 
 [ -s /opt/zeros/web/index.html ] && ok web-files || bad web-files
-[ -s /opt/zeros/nas/Root/kernel/start ] && ok kernel-files || bad kernel-files
-if [ -d /opt/zeros-src ]; then
-  [ -x /opt/zeros-src/Compiler/ObrCompiler/obrc ] && ok obrc || bad obrc
+[ -s /opt/zeros/ZerOS-PRO/Hardware/Nas/Root/kernel/start ] && ok kernel-files || bad kernel-files
+[ -x /opt/zeros/SDK/bin/obrc ] && ok obrc || bad obrc
+
+# Loading the modules checks the deployed runtime before LightDM. The actual
+# web socket and NAS start together in the session, after X11 is available.
+if node --input-type=module -e 'await import("/opt/zeros/Compiler/Installer/kiosk-session.mjs")' >> "$LOG" 2>&1; then
+  ok trusted-kiosk-closure
+else
+  bad trusted-kiosk-closure
 fi
-
-if nginx -t >> "$LOG" 2>&1; then ok nginx-config; else bad nginx-config; fi
-
-web=0
-for _ in $(seq 1 10); do
-  if curl -fsS --max-time 2 http://127.0.0.1:8080/ >/dev/null 2>&1; then
-    web=1
-    break
-  fi
-  sleep 1
-done
-[ "$web" -eq 1 ] && ok web-port || bad web-port
-
-nas=0
-for _ in $(seq 1 10); do
-  if timeout 2 bash -c '</dev/tcp/127.0.0.1/8765' 2>/dev/null; then
-    nas=1
-    break
-  fi
-  sleep 1
-done
-[ "$nas" -eq 1 ] && ok nas-port || bad nas-port
 
 if timeout 30 env VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
     vulkaninfo --summary > /var/log/zeros-vulkan.log 2>&1 \
@@ -343,8 +257,7 @@ chmod 755 /usr/local/bin/zeros-selfcheck
 cat > /etc/systemd/system/zeros-selfcheck.service <<'EOF'
 [Unit]
 Description=ZerOS self-check
-After=local-fs.target nginx.service zeros-nas.service
-Wants=nginx.service zeros-nas.service
+After=local-fs.target
 Before=lightdm.service
 
 [Service]
@@ -356,27 +269,16 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 EOF
 
-cat > /usr/local/bin/zeros-session <<'EOF'
+cat > /usr/local/bin/zeros-chromium <<'EOF'
 #!/bin/sh
-url="http://127.0.0.1:8080/"
-if [ -f /run/zeros/selfcheck.fail ]; then
-  url="file:///opt/zeros/fallback.html"
-fi
-
-webgpu_flags=""
 if [ -f /run/zeros/no-lavapipe ]; then
-  webgpu_flags="--enable-unsafe-swiftshader --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader"
+  set -- --enable-unsafe-swiftshader --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader "$@"
 else
   export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
   export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
 fi
 
-xset s off -dpms
-xsetroot -solid black
-unclutter -idle 0 -root &
-openbox &
 exec /usr/bin/chromium \
-  --kiosk \
   --ozone-platform=x11 \
   --enable-unsafe-webgpu \
   --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan \
@@ -385,8 +287,6 @@ exec /usr/bin/chromium \
   --enable-gpu-rasterization \
   --enable-zero-copy \
   --force-color-profile=srgb \
-  --user-data-dir=/var/lib/zeros/chromium \
-  --disk-cache-dir=/var/lib/zeros/chromium/cache \
   --disk-cache-size=134217728 \
   --no-first-run \
   --no-default-browser-check \
@@ -407,8 +307,28 @@ exec /usr/bin/chromium \
   --disable-component-extensions-with-background-pages \
   --disable-search-engine-choice-screen \
   --disable-features=Translate,TranslateUI,BackForwardCache,OptimizationHints,MediaRouter,GlobalMediaControls,PasswordLeakDetection,AutofillServerCommunication \
-  $webgpu_flags \
-  "$url"
+  "$@"
+EOF
+chmod 755 /usr/local/bin/zeros-chromium
+
+cat > /usr/local/bin/zeros-session <<'EOF'
+#!/bin/sh
+xset s off -dpms
+xsetroot -solid black
+unclutter -idle 0 -root &
+openbox &
+export ZEROS_TEST_TMP=/var/lib/zeros/kiosk
+if [ -f /run/zeros/selfcheck.ok ]; then
+  if flock -n -F -E 75 /var/lib/zeros/kiosk/volume.lock /usr/bin/node /opt/zeros/Compiler/Installer/kiosk-session.mjs >> /var/lib/zeros/kiosk/session.log 2>&1; then
+    exit 0
+  else
+    status=$?
+    [ "$status" -ne 75 ] || exit 75
+  fi
+fi
+profile=$(mktemp -d /var/lib/zeros/kiosk/fallback.XXXXXX) || exit 1
+trap 'rm -rf -- "$profile"' EXIT
+/usr/local/bin/zeros-chromium --kiosk "--user-data-dir=$profile" file:///opt/zeros/fallback.html
 EOF
 chmod 755 /usr/local/bin/zeros-session
 
@@ -445,11 +365,11 @@ zeros - priority -10
 zeros - nice -10
 EOF
 
-# LightDM must wait for the local web, NAS, and self-check.
+# LightDM must wait for the self-check before starting the sole NAS writer.
 cat > /etc/systemd/system/lightdm.service.d/zeros.conf <<'EOF'
 [Unit]
-After=zeros-nas.service nginx.service zeros-selfcheck.service
-Wants=zeros-nas.service nginx.service zeros-selfcheck.service
+After=zeros-selfcheck.service
+Wants=zeros-selfcheck.service
 EOF
 
 # Kiosk lockdown. A desktop task may leave GDM as the active display manager.
@@ -460,7 +380,7 @@ rm -f /etc/systemd/system/display-manager.service
 echo "/usr/sbin/lightdm" > /etc/X11/default-display-manager
 
 systemctl set-default graphical.target
-systemctl enable lightdm.service nginx.service zeros-nas.service zeros-selfcheck.service
+systemctl enable lightdm.service zeros-selfcheck.service
 systemctl mask getty@tty1.service getty@tty2.service getty@tty3.service \
   getty@tty4.service getty@tty5.service getty@tty6.service
 systemctl mask ctrl-alt-del.target
@@ -495,11 +415,8 @@ update-grub
 
 # Validate what can be validated without a running display.
 require_file /opt/zeros/web/index.html
-require_file /opt/zeros/nas/Root/kernel/start
-if [ -z "$FAST_PAYLOAD" ]; then
-  require_exec /opt/zeros-src/Compiler/ObrCompiler/obrc
-fi
-nginx -t || die "nginx check failed"
+require_file /opt/zeros/ZerOS-PRO/Hardware/Nas/Root/kernel/start
+require_exec /opt/zeros/SDK/bin/obrc
 
 if command -v vulkaninfo >/dev/null 2>&1; then
   if timeout 30 env VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \

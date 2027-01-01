@@ -11,29 +11,21 @@
    还没有：obr.proc.mask 只换本进程。本命令退出后父进程的掩码不变，库没有改父进程掩码的入口。
    所以不把不同的操作数送进 swap，避免假装已经改了调用者。
    符号串不认 s、t、X。八进制只收 1 到 4 位 0-7，不认 --mask=022。
-   标准输出是 obr.sys.print 的 text。诊断在描述符 2，经 obr.fs.fd 的 write。 */
+   标准输出是 obr.sys.stdout 的 text。诊断在描述符 2，经 obr.fs.fd 的 write。 */
 #DYN
 import obr.env.args;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.proc.mask;
-import obr.fs.fd;
 import obr.text.base;
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail bad) {
-    long code = bad.code;
-    if (code == 0L) {
-      return;
-    }
-  }
+  obr::stderr::write(text);
 }
 
-deRfun finish(long home, long code): int {
-  if (obr::print::flush(home) != 0L && code == 0L) {
+deRfun finish(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) {
     err("umask: write error\n");
     code = 1L;
   }
@@ -41,9 +33,9 @@ deRfun finish(long home, long code): int {
   return 0;
 }
 
-deRfun help(long home): int {
-  obr::print::text(home, "usage: umask [-p] [-S] [--print] [--symbolic] [mask]\n");
-  return finish(home, 0L);
+deRfun help(): int {
+  obr::stdout::text("usage: umask [-p] [-S] [--print] [--symbolic] [mask]\n");
+  return finish(0L);
 }
 
 /* 读出本进程掩码并放回去。失败返回 1，*mask 不动。 */
@@ -215,7 +207,6 @@ deRfun octalMask(string text, long* mask): int {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -229,7 +220,7 @@ deRfun main(array[string] args): int {
       ended = 1;
     } else if (n >= 2 && (long)item[0] == 45L) {
       if (item == "-h" || item == "--help") {
-        return help(home);
+        return help();
       } else if (item == "-S" || item == "--symbolic") {
         asSymbolic = 1;
         index = index + 1;
@@ -238,7 +229,7 @@ deRfun main(array[string] args): int {
         index = index + 1;
       } else {
         err("umask: invalid option\n");
-        return finish(home, 1L);
+        return finish(1L);
       }
     } else {
       ended = 1;
@@ -251,13 +242,13 @@ deRfun main(array[string] args): int {
     long code = bad.code;
     if (code == (long)obr::args::Status::Missing || code != 0L) {
       err("umask: too many operands\n");
-      return finish(home, 1L);
+      return finish(1L);
     }
   }
   int left = length(ops);
   if (left > 1) {
     err("umask: too many operands\n");
-    return finish(home, 1L);
+    return finish(1L);
   }
   long current = 18L;
   if (liveMask(&current) != 0) {
@@ -271,15 +262,15 @@ deRfun main(array[string] args): int {
       long allowed = parseSymbolic(text);
       if (allowed < 0L) {
         err("umask: invalid mask\n");
-        return finish(home, 1L);
+        return finish(1L);
       }
       mask = 511L - allowed;
     }
     if (mask != current) {
       err("umask: creation mask is fixed at 022 on this platform\n");
-      return finish(home, 1L);
+      return finish(1L);
     }
-    return finish(home, 0L);
+    return finish(0L);
   }
   string line = "";
   if (asPrint == 1) {
@@ -290,6 +281,6 @@ deRfun main(array[string] args): int {
   } else {
     line = line + oct3(current);
   }
-  obr::print::text(home, line + "\n");
-  return finish(home, 0L);
+  obr::stdout::text(line + "\n");
+  return finish(0L);
 }

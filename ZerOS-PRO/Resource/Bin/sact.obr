@@ -7,10 +7,11 @@
    非 UTF-8 的 p 文件库读不成，按没有活动写 NONE。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.mem.heap;
 import obr.env.args;
-import obr.sys.print;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 import obr.fs.file;
 import sccslib;
@@ -26,35 +27,32 @@ deRfun take(array[string] args, int index): string {
   }
 }
 
-deRfun sayErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: sact [--] file...\n");
-  obr::print::text(home, "-h, --help  print this help\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: sact [--] file...\n");
+  obr::stdout::text("-h, --help  print this help\n");
+  return stop(0L);
 }
 
-deRfun encodeAt(long home, string text, long* addr, long* count): long {
+deRfun encodeAt(string text, long* addr, long* count): long {
   long room = obr::text::span(text);
   if (room < 0L || room > 8192L) {
     return 1L;
   }
-  long bits = 8L;
+  long bits = 1L;
   if (room > 0L) {
-    bits = room * 8L;
+    bits = room;
   }
-  long buf = obr::proc::alloc(home, bits);
+  long buf = obr::mem::alloc(bits);
   if (buf == 0L) {
     return 1L;
   }
@@ -94,12 +92,11 @@ deRfun pName(string path): string {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
+  long st = obr::mem::alloc(16384L);
+  long buf = obr::mem::alloc(65536L);
   if (st == 0L || buf == 0L) {
-    sayErr(home, "sact: out of memory\n");
-    return stop(home, 1L);
+    sayErr("sact: out of memory\n");
+    return stop(1L);
   }
   int count = length(args);
   int index = 1;
@@ -111,20 +108,20 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0L && length(item) >= 2 && item[0] == '-') {
-      sayErr(home, "sact: invalid option\n");
-      return stop(home, 1L);
+      sayErr("sact: invalid option\n");
+      return stop(1L);
     } else {
       operands = operands + 1L;
       long at = 0L;
       long len = 0L;
-      if (encodeAt(home, item, &at, &len) != 0L) {
-        sayErr(home, "sact: out of memory\n");
-        return stop(home, 1L);
+      if (encodeAt(item, &at, &len) != 0L) {
+        sayErr("sact: out of memory\n");
+        return stop(1L);
       }
-      if (sccsLoad(home, st, buf, at, len) != 0L) {
-        sayErr(home, "sact: " + item + ": invalid SCCS file\n");
+      if (sccsLoad(st, buf, at, len) != 0L) {
+        sayErr("sact: " + item + ": invalid SCCS file\n");
         failed = 1L;
         index = index + 1;
         continue;
@@ -142,16 +139,16 @@ deRfun main(array[string] args): int {
         }
       }
       if (opened == 0L) {
-        obr::print::text(home, "NONE\n");
+        obr::stdout::text("NONE\n");
       } else {
-        obr::print::text(home, body);
+        obr::stdout::text(body);
       }
     }
     index = index + 1;
   }
   if (operands == 0L) {
-    sayErr(home, "sact: missing operand\n");
-    return stop(home, 1L);
+    sayErr("sact: missing operand\n");
+    return stop(1L);
   }
-  return stop(home, failed);
+  return stop(failed);
 }

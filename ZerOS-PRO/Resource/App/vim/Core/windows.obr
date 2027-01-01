@@ -69,12 +69,12 @@ deRfun openDoc(Vim* v, string path, boolean force): boolean {
   return true;
 }
 deRfun newView(Vim* v, boolean vertical, boolean tab): boolean {
-  long p = storage(sizeof(View));
+  long p = storage(sizeof(View) / 8L);
   if (p <= 0L) { problem(v, "E342: Out of memory"); return false; }
-  memory::repeat(p, 0L, sizeof(View) / 8L);
   View* w = (View*)p;
   w.wrap = true;
   if (v.win != null) {
+    w.diff = v.win.diff && !tab;
     w.number = v.win.number; w.relative = v.win.relative;
     w.wrap = v.win.wrap; w.listchars = v.win.listchars;
     w.cursorline = v.win.cursorline; w.scrolloff = v.win.scrolloff;

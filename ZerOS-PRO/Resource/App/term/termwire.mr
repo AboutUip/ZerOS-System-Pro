@@ -1,0 +1,11 @@
+deRfun termOpenDevice(long endpoint, long rights): long;
+deRfun termSpawn(long slave, array[string] args): long;
+deRfun termWait(long child): long;
+deRfun termPtyInfo(long master, long* info): long;
+deRfun termNow(): long;
+deRfun termWatch(long* items, long count, long* events, long deadline): long;
+deRfun termSessionNotice(long fd, long* snapshot): long;
+deRfun termTakeStreams(long master, long channel, long* out): long;
+deRfun termForegroundUid(long master): long;
+deRfun termSelectConsole(): long;
+deRfun termWriteForeground(long master, long session, long scope, long address, long bytes, long deadline): long;

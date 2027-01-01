@@ -29,78 +29,45 @@
 #VERSION 2
 #DYN
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.text.text;
+import obr.abi.core;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
-/* 把一段字符串按 UTF-8 写到描述符 2。缓冲区 4096 个八位组、每次 512 个标量，足够装下任何
-   合法的单个标量块（4 字节 × 512 = 2048），写失败只能尽力而为。 */
-deRfun writeErr(long home, string text): void {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + room;
-  }
+/* 诊断按 UTF-8 写到标准错误；诊断本身的写失败不改变退出码。 */
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-/* 把字符串按 UTF-8 写到缓冲的标准输出。返回 0 成功，1 编码或写入失败；不在这里写诊断，
+/* 把字符串按 UTF-8 写到标准输出。返回 0 成功，1 编码或写入失败；不在这里写诊断，
    由 stop 统一报告一次，和 GNU 退出时 close_stdout 只报一次的行为一致。 */
-deRfun sayText(long home, string text): long {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote < 0L) {
-      return 1L;
-    }
-    if (wrote > 0L) {
-      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
-        return 1L;
-      }
-    }
-    at = at + room;
-  }
-  return 0L;
+deRfun sayText(string text): long {
+  return obr::stdout::text(text) != 0L ? 1L : 0L;
 }
 
 /* 统一收尾：先把缓冲写出去；此前任何一次写失败或这次 flush 失败都按 GNU close_stdout 的
    退出行为报一次写错误并退出 1。prog 是普通诊断前缀。 */
-deRfun stop(long home, string prog, long code, long bad): int {
+deRfun stop(string prog, long code, long bad): int {
   long failed = bad;
-  if (obr::print::flush(home) != 0L) {
+  if (obr::stdout::flush() != 0L) {
     failed = 1L;
   }
   if (failed != 0L) {
-    writeErr(home, prog + ": write error\n");
-    code = 1L;
+    writeErr(prog + ": write error\n");
+    return (int)obr::abi::exit(1L);
   }
   return (int)obr::exit::once(code);
 }
 
 /* getopt 警告带 "Try" 行；参考构建的警告前缀是 argv[0] 的最后一段（短名），不是带目录的
    程序名。warning 只写 "unknown option -- x" 这类正文。 */
-deRfun getoptMessage(long home, string shortName, string prog, string warning): void {
-  writeErr(home, shortName + ": " + warning + "\nTry '" + prog + " --help' for more information.\n");
+deRfun getoptMessage(string shortName, string prog, string warning): void {
+  writeErr(shortName + ": " + warning + "\nTry '" + prog + " --help' for more information.\n");
 }
 
 /* coreutils 自己用 error()+usage(EXIT_FAILURE) 报的错（缺操作数、多余操作数）。 */
-deRfun operandError(long home, string prog, string text): int {
-  writeErr(home, prog + ": " + text + "\nTry '" + prog + " --help' for more information.\n");
-  return stop(home, prog, 1L, 0L);
+deRfun operandError(string prog, string text): int {
+  writeErr(prog + ": " + text + "\nTry '" + prog + " --help' for more information.\n");
+  return stop(prog, 1L, 0L);
 }
 
 /* GNU 8.32 --help 的逐字节文案（bash 版）：程序名出现在两行 Usage 和四行 Examples，
@@ -316,7 +283,7 @@ deRfun longMatch(string typed): long {
    index 指向当前 argv 项；suffix 无 '=' 时消费下一项，所以这里把 index 推进到被消费项，
    调用方在返回 0 后再加一跳到下一项。警告正文用键入的名字（不许带 = 值），未知选项用完整
    remainder（含 = 值），缺参用键入名字，和 Cygwin getopt_long 一致。 */
-deRfun parseLong(long home, string shortName, string prog, string remainder,
+deRfun parseLong(string shortName, string prog, string remainder,
                  array[string] args, int total, ref int index,
                  ref long multi, ref long zero, ref string suffix): long {
   int eq = -1;
@@ -338,23 +305,23 @@ deRfun parseLong(long home, string shortName, string prog, string remainder,
   }
   long which = longMatch(typed);
   if (which < 0L) {
-    getoptMessage(home, shortName, prog, "ambiguous option -- " + typed);
+    getoptMessage(shortName, prog, "ambiguous option -- " + typed);
     return -1L;
   }
   if (which == 0L) {
-    getoptMessage(home, shortName, prog, "unknown option -- " + remainder);
+    getoptMessage(shortName, prog, "unknown option -- " + remainder);
     return -1L;
   }
   if (which == 2L || which == 3L) {
     if (hasAttached == 1L) {
-      getoptMessage(home, shortName, prog, "option doesn't take an argument -- " + typed);
+      getoptMessage(shortName, prog, "option doesn't take an argument -- " + typed);
       return -1L;
     }
     return which;
   }
   if (which == 1L || which == 5L) {
     if (hasAttached == 1L) {
-      getoptMessage(home, shortName, prog, "option doesn't take an argument -- " + typed);
+      getoptMessage(shortName, prog, "option doesn't take an argument -- " + typed);
       return -1L;
     }
     if (which == 1L) {
@@ -370,7 +337,7 @@ deRfun parseLong(long home, string shortName, string prog, string remainder,
   } else {
     index = index + 1;
     if (index >= total) {
-      getoptMessage(home, shortName, prog, "option requires an argument -- " + typed);
+      getoptMessage(shortName, prog, "option requires an argument -- " + typed);
       return -1L;
     }
     suffix = args[index];
@@ -381,36 +348,36 @@ deRfun parseLong(long home, string shortName, string prog, string remainder,
 
 /* parseLong 或选项错误返回后的收尾：帮助/版本写出后正常退出 0（写失败由 stop 改 1），
    其余选项错误已写警告，补 flush 后退出 1。 */
-deRfun afterLong(long home, string prog, long parsed): int {
+deRfun afterLong(string prog, long parsed): int {
   if (parsed == 2L) {
-    long bad = sayText(home, helpText(prog));
-    return stop(home, prog, 0L, bad);
+    long bad = sayText(helpText(prog));
+    return stop(prog, 0L, bad);
   }
   if (parsed == 3L) {
-    long bad = sayText(home, versionText());
-    return stop(home, prog, 0L, bad);
+    long bad = sayText(versionText());
+    return stop(prog, 0L, bad);
   }
-  return stop(home, prog, 1L, 0L);
+  return stop(prog, 1L, 0L);
 }
 
 /* 输出一个操作数的结果和结尾字节。根 "/" 与 "//" 是绝对路径，按 GNU 跳过删后缀；
    写失败只返回 1，由 main 汇总、stop 在结尾报一次。 */
-deRfun emitName(long home, string path, string suffix, long zero): long {
+deRfun emitName(string path, string suffix, long zero): long {
   string base = baseOf(path);
   string out = base;
   if (base != "/" && base != "//") {
     out = stripSuffix(base, suffix);
   }
   long bad = 0L;
-  if (sayText(home, out) != 0L) {
+  if (sayText(out) != 0L) {
     bad = 1L;
   }
   if (zero == 1L) {
-    if (obr::print::byte(home, 0L) != 0L) {
+    if (obr::stdout::byte(0L) != 0L) {
       bad = 1L;
     }
   } else {
-    if (sayText(home, "\n") != 0L) {
+    if (sayText("\n") != 0L) {
       bad = 1L;
     }
   }
@@ -418,7 +385,6 @@ deRfun emitName(long home, string path, string suffix, long zero): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int total = length(args);
   string rawName = "basename";
   if (total > 0) {
@@ -441,9 +407,9 @@ deRfun main(array[string] args): int {
       if (item[1] == '-') {
         /* "--名字"：从两个横线之后开始长选项。 */
         string remainder = item.sub(2, length(item) - 2);
-        long parsed = parseLong(home, shortName, prog, remainder, args, total, index, multi, zero, suffix);
+        long parsed = parseLong(shortName, prog, remainder, args, total, index, multi, zero, suffix);
         if (parsed != 0L) {
-          return afterLong(home, prog, parsed);
+          return afterLong(prog, parsed);
         }
         index = index + 1;
       } else {
@@ -454,9 +420,9 @@ deRfun main(array[string] args): int {
           char ch = item[pos];
           if (ch == '-') {
             string remainder = item.sub(pos + 1, length(item) - (pos + 1));
-            long parsed = parseLong(home, shortName, prog, remainder, args, total, index, multi, zero, suffix);
+            long parsed = parseLong(shortName, prog, remainder, args, total, index, multi, zero, suffix);
             if (parsed != 0L) {
-              return afterLong(home, prog, parsed);
+              return afterLong(prog, parsed);
             }
             tokenDone = 1L;
           } else if (ch == 'a') {
@@ -471,16 +437,16 @@ deRfun main(array[string] args): int {
             } else {
               index = index + 1;
               if (index >= total) {
-                getoptMessage(home, shortName, prog, "option requires an argument -- s");
-                return stop(home, prog, 1L, 0L);
+                getoptMessage(shortName, prog, "option requires an argument -- s");
+                return stop(prog, 1L, 0L);
               }
               suffix = args[index];
             }
             multi = 1L;
             tokenDone = 1L;
           } else {
-            getoptMessage(home, shortName, prog, "unknown option -- " + ch);
-            return stop(home, prog, 1L, 0L);
+            getoptMessage(shortName, prog, "unknown option -- " + ch);
+            return stop(prog, 1L, 0L);
           }
         }
         /* 若 s 或长选项吃掉了下一项，index 已指向被吃掉的项，这里的加一跳过它。 */
@@ -498,10 +464,10 @@ deRfun main(array[string] args): int {
   }
   int count = length(ops);
   if (count < 1) {
-    return operandError(home, prog, "missing operand");
+    return operandError(prog, "missing operand");
   }
   if (multi == 0L && count > 2) {
-    return operandError(home, prog, "extra operand " + quoteText(ops[2]));
+    return operandError(prog, "extra operand " + quoteText(ops[2]));
   }
   long bad = 0L;
   if (multi == 0L) {
@@ -509,17 +475,17 @@ deRfun main(array[string] args): int {
     if (count == 2) {
       use = ops[1];
     }
-    if (emitName(home, ops[0], use, zero) != 0L) {
+    if (emitName(ops[0], use, zero) != 0L) {
       bad = 1L;
     }
-    return stop(home, prog, bad, bad);
+    return stop(prog, bad, bad);
   }
   int cursor = 0;
   while (cursor < count) {
-    if (emitName(home, ops[cursor], suffix, zero) != 0L) {
+    if (emitName(ops[cursor], suffix, zero) != 0L) {
       bad = 1L;
     }
     cursor = cursor + 1;
   }
-  return stop(home, prog, bad, bad);
+  return stop(prog, bad, bad);
 }

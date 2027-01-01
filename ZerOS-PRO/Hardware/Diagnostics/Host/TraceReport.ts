@@ -157,8 +157,7 @@ export namespace ZerOS {
       };
 
       /**
-       * 按 span 编号配对开始和结束。服务 36 和命令根共用编号，
-       * 所以键里同时带事件码，两棵记录不会互相覆盖。
+       * 按事件码与 span 编号配对开始和结束，避免同号的不同事件互相覆盖。
        */
       function spanRuns(entries: readonly TraceEntry[]): readonly SpanRun[] {
         const open = new Map<string, TraceEntry>();
@@ -659,11 +658,6 @@ export namespace ZerOS {
       /* 5. 报告                                                             */
       /* ------------------------------------------------------------------ */
 
-      interface CommandItem {
-        readonly At: number;
-        readonly Text: string;
-      }
-
       function spanLabel(run: SpanRun): string {
         const req = run.Request !== "-" ? ` req=${run.Request}` : "";
         if (run.Op === TraceOp.Svc) {
@@ -694,59 +688,9 @@ export namespace ZerOS {
         return `${traceOpName(run.Op)} core=${String(run.Core)}`;
       }
 
-      /** 早先的页没有 command span，按第一条服务到提示符拼一棵浅树。 */
-      function legacyCommandTree(
-        entries: readonly TraceEntry[],
-        services: readonly ServiceRun[],
-        exchanges: readonly ExchangeRun[],
-      ): readonly string[] {
-        const items: CommandItem[] = [];
-        for (const run of services) {
-          items.push({ At: run.At, Text: `svc ${traceServiceName(run.Service)} core=${String(run.Core)} ${millis(run.Duration)}` });
-        }
-        for (const run of exchanges) {
-          items.push({ At: run.At, Text: `exchange port=${String(run.Port)} dir=${String(run.Direction)} ${millis(run.Duration)}` });
-        }
-        if (items.length === 0) {
-          return [];
-        }
-        items.sort((left, right): number => left.At - right.At);
-        let promptAt: number | null = null;
-        for (const entry of entries) {
-          if (entry.Op === TraceOp.Prompt) {
-            promptAt = entry.At;
-          }
-        }
-        const start = items[0]?.At ?? 0;
-        const last = items[items.length - 1];
-        const end = promptAt ?? (last === undefined ? start : last.At);
-        const lines: string[] = [];
-        lines.push("");
-        lines.push(`command: total ${millis(Math.max(0, end - start))}`);
-        for (const item of items.slice(0, 20)) {
-          lines.push(`  ${item.Text}`);
-        }
-        if (items.length > 20) {
-          lines.push(`  ... ${String(items.length - 20)} more`);
-        }
-        if (promptAt !== null) {
-          lines.push("  prompt");
-        }
-        return lines;
-      }
-
-      /** 按 parent 编号把真实 span 画成树。没有 command span 时退回浅树。 */
-      function commandTree(
-        spans: readonly SpanRun[],
-        entries: readonly TraceEntry[],
-        services: readonly ServiceRun[],
-        exchanges: readonly ExchangeRun[],
-      ): readonly string[] {
+      /** Render recorded spans only. Unparented spans remain separately visible. */
+      function commandTree(spans: readonly SpanRun[], entries: readonly TraceEntry[]): readonly string[] {
         const commands = spans.filter((run): boolean => run.Op === TraceOp.Command).sort((left, right): number => left.At - right.At);
-        if (commands.length === 0) {
-          return legacyCommandTree(entries, services, exchanges);
-        }
-        const prompts = entries.filter((entry): boolean => entry.Op === TraceOp.Prompt);
         const dispatched = new Map<number, number>();
         for (const entry of entries) {
           if (entry.Op === TraceOp.Dispatch) {
@@ -799,12 +743,9 @@ export namespace ZerOS {
           for (const child of childrenOf(command.Span).slice(0, 40)) {
             paint(child, 1);
           }
-          if (prompts.some((entry): boolean => entry.Span === command.Span)) {
-            lines.push("  prompt");
-          }
         }
         const orphans = spans
-          .filter((run): boolean => run.Op !== TraceOp.Command && !attached.has(keyOf(run)) && !(run.Op === TraceOp.Svc && (run.A0 === 35 || run.A0 === 36)) && run.Duration > 0)
+          .filter((run): boolean => run.Op !== TraceOp.Command && !attached.has(keyOf(run)) && run.Duration > 0)
           .sort((left, right): number => right.Duration - left.Duration);
         if (orphans.length > 0) {
           lines.push("");
@@ -831,14 +772,13 @@ export namespace ZerOS {
         const lines: string[] = [];
         lines.push("ztrace report");
         const status = traceStatus();
-        lines.push(`records: ${String(entries.length)}  dropped: ${String(traceDropped())}  pending: ${String(tracePending())}  prompts: ${String(status.Prompts)}  boot marks: ${String(marks.length)}  capacity=${String(status.Capacity)}  written=${String(status.Written)}  overwritten=${String(status.Overwritten)}  rejected=${String(status.Rejected)}  audit=${status.Audit ? "on" : "off"}  pageBytes=${String(status.PageBytes)}`);
-        const tree = commandTree(spans, entries, services, exchanges);
+        lines.push(`records: ${String(entries.length)}  dropped: ${String(traceDropped())}  pending: ${String(tracePending())}  boot marks: ${String(marks.length)}  capacity=${String(status.Capacity)}  written=${String(status.Written)}  overwritten=${String(status.Overwritten)}  rejected=${String(status.Rejected)}  audit=${status.Audit ? "on" : "off"}  pageBytes=${String(status.PageBytes)}`);
+        const tree = commandTree(spans, entries);
         if (tree.length > 0) {
           lines.push(...tree);
         }
         const commandStart = entries.find((entry): boolean => entry.Op === TraceOp.Command)?.At;
-        const commandEnd = entries.find((entry): boolean => entry.Op === TraceOp.CommandEnd)?.At
-          ?? entries.find((entry): boolean => entry.Op === TraceOp.Prompt)?.At;
+        const commandEnd = entries.find((entry): boolean => entry.Op === TraceOp.CommandEnd)?.At;
         const faults = readFaults().filter((fault): boolean => {
           if (commandStart === undefined) {
             return true;

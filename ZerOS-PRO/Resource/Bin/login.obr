@@ -3,62 +3,17 @@
    认证成功后经内核 token/commit 原子切换身份并 exec /os/sh；本进程不留 root 壳。 */
 #VERSION 2
 #DYN
-import obr.proc.exit;
-import obr.proc.proc;
-import obr.text.cut;
+import obr.abi.core;
 import userlib;
 
-deRfun stop(long code): int {
-  long got = obr::exit::once(code);
-  return (int)got;
-}
+deRfun stop(long code): int { return (int)code; }
 
-deRfun usage(long home): int {
-  ubSay(home, "usage: login [-p] [-h] [--] [username]\n");
+deRfun usage(): int {
+  ubSay("usage: login [-p] [-h] [--] [username]\n");
   return stop(0L);
 }
 
-deRfun trimLine(string line): string {
-  int n = length(line);
-  while (n > 0) {
-    long last = line[n - 1];
-    if (last != 13L) { break; }
-    n = n - 1;
-  }
-  if (n == length(line)) { return line; }
-  return line.sub(0, n);
-}
-
-deRfun fieldOf(string line, long which): string {
-  try {
-    array[string] parts = obr::cut::parts(line, ":");
-    if (which < 0L || which >= (long)length(parts)) { return ""; }
-    return parts[(int)which];
-  } catch (fail e) {
-    return "";
-  }
-}
-
-deRfun findShadowHash(string shadow, string user): string {
-  try {
-    array[string] lines = obr::cut::parts(shadow, "\n");
-    int n = length(lines);
-    int i = 0;
-    while (i < n) {
-      string line = trimLine(lines[i]);
-      if (length(line) > 0 && fieldOf(line, 0L) == user) {
-        return fieldOf(line, 1L);
-      }
-      i = i + 1;
-    }
-  } catch (fail e) {
-    return "";
-  }
-  return "";
-}
-
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -69,15 +24,15 @@ deRfun main(array[string] args): int {
     if (ended == 0 && item == "--") {
       ended = 1;
     } else if (ended == 0 && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0 && item == "-p") {
       /* 保留用户名环境变量；仍使用干净 HOME/USER/PATH。 */
     } else if (ended == 0 && length(item) >= 2 && item[0] == '-') {
-      ubErr(home, "login: invalid option\n");
+      ubErr("login: invalid option\n");
       return stop(1L);
     } else {
       if (oneShot == 1) {
-        ubErr(home, "login: too many operands\n");
+        ubErr("login: too many operands\n");
         return stop(1L);
       }
       oneShot = 1;
@@ -90,8 +45,8 @@ deRfun main(array[string] args): int {
     if (oneShot == 1) {
       user = givenUser;
     } else {
-      ubSay(home, "zeros login: ");
-      user = ubReadLine(home, 0L, 64L);
+      ubSay("zeros login: ");
+      user = ubLine(64L, 1L);
       if (length(user) < 1) {
         return stop(1L);
       }
@@ -100,47 +55,43 @@ deRfun main(array[string] args): int {
     long gid = 0L;
     string homeDir = "";
     string shell = "";
-    if (ubLookupName(home, user, &uid, &gid, &homeDir, &shell) != 0L) {
-      ubSay(home, "Login incorrect\n");
+    if (ubLookupName(user, &uid, &gid, &homeDir, &shell) != 0L) {
+      ubSay("Login incorrect\n");
       if (oneShot == 1) { return stop(1L); }
       continue;
     }
-    long slen = 0L;
-    if (ubAuthRead(home, 2L, 16000L, &slen) != 0L) {
-      ubSay(home, "Login incorrect\n");
+    string hash = "";
+    if (ubRecord(2L, user, &hash) != 0L) {
+      ubSay("Login incorrect\n");
       if (oneShot == 1) { return stop(1L); }
       continue;
     }
-    string shadow = ubReadStringBits(ubAuthData(home), slen);
-    string hash = findShadowHash(shadow, user);
     if (length(hash) < 16 || hash[0] == '!' || hash[0] == '*') {
-      ubSay(home, "Login incorrect\n");
+      ubSay("Login incorrect\n");
       if (oneShot == 1) { return stop(1L); }
       continue;
     }
-    ubSay(home, "Password: ");
-    string secret = ubReadLine(home, 1L, 128L);
+    string secret = ubSecret("Password: ");
     if (ubVerifyPassword(secret, hash) != 1L) {
-      ubSay(home, "Login incorrect\n");
+      ubSay("Login incorrect\n");
       if (oneShot == 1) { return stop(1L); }
       continue;
     }
-    ubBuildShellArgs(home, user, homeDir);
-    long token = ubMint(home, uid, gid, 1L);
+    long token = ubMint(uid, gid, 1L);
     if (token <= 0L) {
-      ubErr(home, "login: authentication commit failed\n");
+      ubErr("login: authentication commit failed\n");
       return stop(1L);
     }
-    if (ubCommit(home, token) != 0L) {
-      ubErr(home, "login: authentication commit failed\n");
+    if (ubCommit(token) != 0L) {
+      ubErr("login: authentication commit failed\n");
       return stop(1L);
     }
-    if (ubChdir(home, homeDir) != 0L) {
-      ubErr(home, "login: cannot enter home directory\n");
+    if (obr::abi::chdir(homeDir) != 0L) {
+      ubErr("login: cannot enter home directory\n");
       return stop(1L);
     }
-    ubExecShell(home);
-    ubErr(home, "login: cannot start shell\n");
+    ubExecShell(user, homeDir, shell, true);
+    ubErr("login: cannot start shell\n");
     return stop(1L);
   }
   return stop(1L);

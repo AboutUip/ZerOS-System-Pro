@@ -7,8 +7,8 @@ deRfun secHasCap(long caps, long bit): long {
   return (caps / (1L << bit)) % 2L;
 }
 
-deRfun secU8(long bits, long index): long {
-  return memory::loadOctet(bits + index * 8L) & 255L;
+deRfun secU8(long address, long index): long {
+  return memory::loadOctet(address + index) & 255L;
 }
 
 deRfun secCharOk(long ch, long allowColon): long {
@@ -20,12 +20,12 @@ deRfun secCharOk(long ch, long allowColon): long {
   return 0L;
 }
 
-deRfun securityValidRaw(long bits, long len): long {
+deRfun securityValidRaw(long address, long len): long {
   if (len < 1L || len > 255L) { return 0L; }
   long colons = 0L;
   long i = 0L;
   while (i < len) {
-    long ch = secU8(bits, i);
+    long ch = secU8(address, i);
     if (ch < 32L || ch > 126L) { return 0L; }
     if (ch == 58L) { colons = colons + 1L; }
     if (secCharOk(ch, 1L) == 0L) { return 0L; }
@@ -37,7 +37,7 @@ deRfun securityValidRaw(long bits, long len): long {
   long fields = 0L;
   i = 0L;
   while (i <= len) {
-    if (i == len || secU8(bits, i) == 58L) {
+    if (i == len || secU8(address, i) == 58L) {
       if (i == start) { return 0L; }
       fields = fields + 1L;
       start = i + 1L;
@@ -65,35 +65,35 @@ deRfun securityValid(string ctx): long {
   return 1L;
 }
 
-deRfun secFieldIs(long bits, long start, long end, string token): long {
+deRfun secFieldIs(long address, long start, long end, string token): long {
   int n = length(token);
   if (end - start != (long)n) { return 0L; }
   long i = 0L;
   while (i < (long)n) {
     long ch = (long)token[(int)i];
     if (ch < 0L) { ch = ch + 256L; }
-    if (secU8(bits, start + i) != ch) { return 0L; }
+    if (secU8(address, start + i) != ch) { return 0L; }
     i = i + 1L;
   }
   return 1L;
 }
 
-deRfun secIsSecretRaw(long bits, long len): long {
+deRfun secIsSecretRaw(long address, long len): long {
   long colons = 0L;
   long i = 0L;
   while (i < len) {
-    if (secU8(bits, i) == 58L) { colons = colons + 1L; }
+    if (secU8(address, i) == 58L) { colons = colons + 1L; }
     i = i + 1L;
   }
   if (colons == 0L) {
-    return secFieldIs(bits, 0L, len, "Secret");
+    return secFieldIs(address, 0L, len, "Secret");
   }
   long start = 0L;
   long field = 0L;
   i = 0L;
   while (i <= len) {
-    if (i == len || secU8(bits, i) == 58L) {
-      if (field == 2L && secFieldIs(bits, start, i, "secret_t") == 1L) { return 1L; }
+    if (i == len || secU8(address, i) == 58L) {
+      if (field == 2L && secFieldIs(address, start, i, "secret_t") == 1L) { return 1L; }
       field = field + 1L;
       start = i + 1L;
     }
@@ -102,11 +102,11 @@ deRfun secIsSecretRaw(long bits, long len): long {
   return 0L;
 }
 
-deRfun securityPermitRaw(long bits, long len, long uid, long gid, long caps, long want): long {
+deRfun securityPermitRaw(long address, long len, long uid, long gid, long caps, long want): long {
   long unusedA = uid;
   long unusedB = gid;
   if (want == 0L || len <= 0L || (unusedA + unusedB) < 0L) { return 0L; }
-  if (secIsSecretRaw(bits, len) == 1L && secHasCap(caps, SecurityCap) != 1L) {
+  if (secIsSecretRaw(address, len) == 1L && secHasCap(caps, SecurityCap) != 1L) {
     return -1L;
   }
   return 0L;

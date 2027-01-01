@@ -4,7 +4,7 @@
    有一个不是 0 就是 NotIdle。交出去的是这三个名字，不把 0 和 -1 裸着当结果。
    字节偏移沿用 DmaRegister，寄存器组起点沿用 DmaSelfCheck 的 RegBlockOffset。
    队列号是 0，组距沿用 DmaQueueStride，乘上去仍落在这一组的起点。不另排一套地址。
-   窗口位址用 DmaidMmio::BarBase，不另写一个基址。
+   窗口字节地址用 DmaidMmio::BarBase，不另写一个基址。
    不写寄存器，不排描述符，不敲门铃，不打开 DMA_ENABLE，不退休描述符，不动 IOMMU，也不登记 IRQ。
    zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
 

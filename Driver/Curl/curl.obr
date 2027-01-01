@@ -1,13 +1,13 @@
 /* ZerOS curl 库：完整 HTTP/HTTPS 命令行客户端实现（单文件）。
    编译为 /lib/curl.zdll（#DYN，只动态导入 netlib），/bin/curl 只调用 curl::run()。
    设计约束：
-   - 命令行由本库自己从进程参数块读取（obr::proc::args(home)），命令本身极薄；
-   - 网络只经 netlib v2 高层 API（httpOpenEx/httpOpenUpload/httpWrite/httpFinish/
+   - 命令行由本库自己从进程参数块读取（ZKABI2 启动块），命令本身极薄；
+   - 网络只经 netlib v3 字节接口（httpOpenEx/httpOpenUpload/httpWrite/httpFinish/
      httpHeaderCount/Name/Value/Get 与 httpRead/httpClose、setOption/setTextOption、
      header/clearHeaders）；
    - 响应体、上传、multipart、gzip/deflate 解压都按块流式处理，不整段缓存大响应；
    - 不支持的选项/协议/编码明确报错并退 2（协议为 1，编码为 61），绝不静默忽略；
-   - 只在允许的静态库源（proc/text/num）范围内工作；obr.sys.os 只用于内建 dwell 指令。
+   - 文件、内存和时钟操作使用 ZKABI2；字节缓冲不经过进程窗口。
 
    目录：
    1. 常量/数据结构/小工具/字节缓冲
@@ -25,10 +25,11 @@
 #DYN
 import netlib;
 import memory;
-import obr.proc.proc;
+import obr.abi.core;
+import obr.fs.stream;
 import obr.text.text;
 import obr.text.num;
-import obr.sys.os;
+import obr.sys.status;
 
 /* ------------------------------------------------------------------ */
 /* 1. 常量与数据结构                                                   */
@@ -74,7 +75,7 @@ const long TextBufCap = 8192L;
 const long JsonHeaderBuf = 8192L;
 
 struct Buf {
-  long addr;     /* ZMP2 位地址（每八位组隔 8 位） */
+  long addr;     /* 缓冲区首字节的地址 */
   long cap;      /* 容量（八位组） */
   long len;      /* 已用（八位组） */
 }
@@ -183,7 +184,6 @@ struct Url {
 }
 
 struct Xfer {
-  long home;
   long index;
   long code;
   string errMsg;
@@ -263,7 +263,6 @@ struct FormPart {
 }
 
 struct Ctx {
-  long home;
   long readBuf;     /* 8192 */
   long outBuf;      /* 16384 */
   long winBuf;      /* 32768 */
@@ -278,7 +277,6 @@ struct Inflate {
   Ctx* ctx;
   Opts* opts;
   Xfer* xf;
-  long home;
   long handle;
   long deadlineStart;
   long maxTimeMs;
@@ -318,14 +316,14 @@ struct Inflate {
 }
 
 deRfun octAt(long addr, long index): long {
-  long v = memory::loadOctet(addr + index * 8L);
+  long v = memory::loadOctet(addr + index);
   if (v < 0L) { v = v + 256L; }
   return band(v, 255L);
 }
 
 deRfun putOct(long addr, long index, long value): void {
   long v = band(value, 255L);
-  memory::storeOctet(v, addr + index * 8L);
+  memory::storeOctet(v, addr + index);
 }
 
 deRfun band(long a, long b): long { return a & b; }
@@ -334,21 +332,19 @@ deRfun bxor(long a, long b): long { return a ^ b; }
 deRfun shl(long a, long b): long { return a << b; }
 deRfun shr(long a, long b): long { return a >> b; }
 
-deRfun nowMs(long home): long {
-  if (obr::proc::clock(home) == 0L) {
-    return obr::proc::slot(home, 128L);
-  }
-  return 0L;
+deRfun nowMs(): long {
+  return obr::abi::monotonicMs();
+}
+
+deRfun wallMs(): long {
+  long mono = 0L;
+  long wall = 0L;
+  if (obr::abi::clock(&mono, &wall) != 0L) { return 0L; }
+  return wall / 1000000L;
 }
 
 deRfun sleepMs(long ms): void {
-  long left = ms;
-  while (left > 0L) {
-    long chunk = left;
-    if (chunk > 1000L) { chunk = 1000L; }
-    obr::os::dwell(chunk);
-    left = left - chunk;
-  }
+  if (ms > 0L) { obr::abi::sleepNanos(ms / 1000L, (ms % 1000L) * 1000000L); }
 }
 
 deRfun charAt(string s, long i): long {
@@ -702,62 +698,31 @@ deRfun statusReason(long status): string {
   return "Unknown";
 }
 
-/* 原始写 fd：返回 0 成功，负值失败。offset 传 0，由内核 OFD 顺序推进。 */
-deRfun writeFdBytes(long home, long fd, long addr, long count): long {
-  long done = 0L;
-  long tries = 0L;
-  while (done < count) {
-    long chunk = count - done;
-    if (chunk > 16384L) { chunk = 16384L; }
-    long status = obr::proc::writeFrom(home, fd, 0L, addr + done * 8L, chunk);
-    if (status == 14L) {
-      tries = tries + 1L;
-      if (tries > 100000L) { return -1L; }
-    } else if (status != 0L) {
-      return -1L;
-    } else {
-      long wrote = obr::proc::slot(home, 320L);
-      if (wrote < 1L || wrote > chunk) { return -1L; }
-      done = done + wrote;
-      tries = 0L;
-    }
-  }
-  return 0L;
+/* 顺序写 fd：返回 0 成功，负值失败。 */
+deRfun writeFdBytes(long fd, long addr, long count): long {
+  long written = obr::stream::writeAll(fd, addr, count);
+  return written == count ? 0L : -1L;
 }
 
-deRfun writeFdText(long home, long fd, string text): long {
-  long total = (long)length(text);
-  long at = 0L;
-  if (total == 0L) { return 0L; }
-  while (at < total) {
-    long roomText = total - at;
-    if (roomText > 2048L) { roomText = 2048L; }
-    string part = text.sub((int)at, (int)roomText);
-    long bytes = (long)obr::text::span(part);
-    if (bytes < 1L) { return -1L; }
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote != bytes) { return -1L; }
-    if (writeFdBytes(home, fd, obr::proc::bytes(home), wrote) != 0L) { return -1L; }
-    at = at + roomText;
-  }
-  return 0L;
+deRfun writeFdText(long fd, string text): long {
+  return obr::abi::writeText(fd, text) < 0L ? -1L : 0L;
 }
 
-deRfun stderrWrite(long home, string text): void {
-  writeFdText(home, 2L, text);
+deRfun stderrWrite(string text): void {
+  writeFdText(2L, text);
 }
 
 deRfun errMsgText(long code, string msg): string {
   return "curl: (" + obr::num::text(code) + ") " + msg + "\n";
 }
 
-deRfun emitRuntimeError(long home, Opts* o, long code, string msg): void {
+deRfun emitRuntimeError(Opts* o, long code, string msg): void {
   if (o.silent == 1L && o.showError == 0L) { return; }
-  stderrWrite(home, errMsgText(code, msg));
+  stderrWrite(errMsgText(code, msg));
 }
 
-deRfun finish(long home, long code): long {
-  obr::proc::exit(home, code);
+deRfun finish(long code): long {
+  obr::abi::exit(code);
   return code;
 }
 
@@ -773,16 +738,16 @@ deRfun bufClear(Buf* b): void {
   b.len = 0L;
 }
 
-deRfun bufFree(long home, Buf* b): void {
+deRfun bufFree(Buf* b): void {
   if (b.addr > 0L && b.cap > 0L) {
-    obr::proc::free(home, b.addr, b.cap * 8L);
+    obr::abi::free(b.addr, b.cap);
   }
   b.addr = 0L;
   b.cap = 0L;
   b.len = 0L;
 }
 
-deRfun bufGrow(long home, Buf* b, long need): long {
+deRfun bufGrow(Buf* b, long need): long {
   if (need <= b.cap) { return 1L; }
   if (need > 16777216L) { return 0L; }
   long cap = b.cap;
@@ -791,46 +756,46 @@ deRfun bufGrow(long home, Buf* b, long need): long {
     if (cap > 8388608L) { cap = need; }
     else { cap = cap * 2L; }
   }
-  long addr = obr::proc::alloc(home, cap * 8L);
+  long addr = obr::abi::alloc(cap);
   if (addr <= 0L) { return 0L; }
   if (b.len > 0L && b.addr > 0L) {
     memory::move(addr, b.addr, b.len);
   }
   if (b.addr > 0L && b.cap > 0L) {
-    obr::proc::free(home, b.addr, b.cap * 8L);
+    obr::abi::free(b.addr, b.cap);
   }
   b.addr = addr;
   b.cap = cap;
   return 1L;
 }
 
-deRfun bufAppendBytes(long home, Buf* b, long src, long count): long {
+deRfun bufAppendBytes(Buf* b, long src, long count): long {
   if (count <= 0L) { return 1L; }
-  if (bufGrow(home, b, b.len + count) == 0L) { return 0L; }
-  memory::move(b.addr + b.len * 8L, src, count);
+  if (bufGrow(b, b.len + count) == 0L) { return 0L; }
+  memory::move(b.addr + b.len, src, count);
   b.len = b.len + count;
   return 1L;
 }
 
-deRfun bufAppendOctet(long home, Buf* b, long value): long {
-  if (bufGrow(home, b, b.len + 1L) == 0L) { return 0L; }
-  memory::storeOctet(band(value, 255L), b.addr + b.len * 8L);
+deRfun bufAppendOctet(Buf* b, long value): long {
+  if (bufGrow(b, b.len + 1L) == 0L) { return 0L; }
+  memory::storeOctet(band(value, 255L), b.addr + b.len);
   b.len = b.len + 1L;
   return 1L;
 }
 
-deRfun bufAppendText(long home, Buf* b, string text): long {
+deRfun bufAppendText(Buf* b, string text): long {
   long bytes = (long)obr::text::span(text);
   if (bytes < 0L) { return 0L; }
   if (bytes == 0L) { return 1L; }
-  if (bufGrow(home, b, b.len + bytes) == 0L) { return 0L; }
-  if (obr::text::encode(b.addr + b.len * 8L, bytes, text) != bytes) { return 0L; }
+  if (bufGrow(b, b.len + bytes) == 0L) { return 0L; }
+  if (obr::text::encode(b.addr + b.len, bytes, text) != bytes) { return 0L; }
   b.len = b.len + bytes;
   return 1L;
 }
 
-deRfun bufAppendDec(long home, Buf* b, long value): long {
-  return bufAppendText(home, b, obr::num::text(value));
+deRfun bufAppendDec(Buf* b, long value): long {
+  return bufAppendText(b, obr::num::text(value));
 }
 
 deRfun bytesToText(long addr, long count): string {
@@ -852,81 +817,71 @@ deRfun bytesToText(long addr, long count): string {
 deRfun bufText(Buf* b, long start, long count): string {
   if (start < 0L) { start = 0L; }
   if (count < 0L || start + count > b.len) { return ""; }
-  return bytesToText(b.addr + start * 8L, count);
+  return bytesToText(b.addr + start, count);
 }
 
 /* -------------------------- 文件读取辅助 -------------------------- */
 
-deRfun readFileBytes(long home, string path, Buf* out, long maxHint): long {
+deRfun readFileBytes(string path, Buf* out, long maxHint): long {
   /* 成功返回 0，失败返回负的 curl 风格不直接使用：返回 1 成功/0 失败 */
-  long planted = obr::text::put(obr::proc::path(home), path);
-  if (planted != 0L) { return 0L; }
-  if (obr::proc::open(home, 0L) != 0L) { return 0L; }
-  long fd = obr::proc::slot(home, 192L);
+  long fd = obr::abi::open(path, obr::stream::OpenRead);
+  if (fd < 0L) { return 0L; }
   long offset = 0L;
   long scratchCap = 16384L;
-  long scratch = obr::proc::alloc(home, scratchCap * 8L);
+  long scratch = obr::abi::alloc(scratchCap);
   if (scratch <= 0L) {
-    obr::proc::close(home, fd);
+    obr::abi::close(fd);
     return 0L;
   }
   long ok = 1L;
   while (1L == 1L) {
-    long st = obr::proc::readInto(home, fd, offset, scratch, scratchCap);
-    if (st != 0L) { ok = 0L; break; }
-    long n = obr::proc::slot(home, 320L);
+    long n = obr::abi::readInto(fd, offset, scratch, scratchCap);
     if (n < 0L) { ok = 0L; break; }
     if (n == 0L) { break; }
     if (n > scratchCap) { n = scratchCap; }
-    if (bufAppendBytes(home, out, scratch, n) == 0L) { ok = 0L; break; }
+    if (bufAppendBytes(out, scratch, n) == 0L) { ok = 0L; break; }
     offset = offset + n;
     if (maxHint > 0L && offset >= maxHint) { break; }
   }
-  obr::proc::free(home, scratch, scratchCap * 8L);
-  obr::proc::close(home, fd);
+  obr::abi::free(scratch, scratchCap);
+  obr::abi::close(fd);
   return ok;
 }
 
-deRfun readFileText(long home, string path, string* out): long {
+deRfun readFileText(string path, string* out): long {
   Buf b;
   bufInit(&b);
-  long ok = readFileBytes(home, path, &b, 0L);
+  long ok = readFileBytes(path, &b, 0L);
   if (ok == 1L) {
     *out = bufText(&b, 0L, b.len);
   }
-  bufFree(home, &b);
+  bufFree(&b);
   return ok;
 }
 
-deRfun fileSizeKind(long home, string path, long* kind, long* size): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) { return 0L; }
-  if (obr::proc::stat(home) != 0L) { return 0L; }
-  *kind = obr::proc::slot(home, 128L);
-  *size = obr::proc::slot(home, 192L);
+deRfun fileSizeKind(string path, long* kind, long* size): long {
+  obr::abi::Meta meta;
+  if (obr::abi::statPath(path, &meta) != 0L) { return 0L; }
+  *kind = meta.kind;
+  *size = meta.size;
   return 1L;
 }
 
-deRfun ensureParentDirs(long home, string path): long {
+deRfun ensureParentDirs(string path): long {
   long n = (long)length(path);
-  long i = 1L;
-  while (i < n) {
-    if ((long)path[(int)i] == 47L) {
-      string dir = path.sub(0, (int)i);
-      if ((long)length(dir) > 0L) {
-        if (obr::text::put(obr::proc::path(home), dir) != 0L) { return 0L; }
-        if (obr::proc::stat(home) != 0L) {
-          if (obr::proc::mkdir(home) != 0L) {
-            /* 可能是并发/已存在，或父层刚失败；再 stat 确认 */
-            if (obr::text::put(obr::proc::path(home), dir) != 0L) { return 0L; }
-            if (obr::proc::stat(home) != 0L) { return 0L; }
-          }
-        } else {
-          long kind = obr::proc::slot(home, 128L);
-          if (kind != 2L) { return 0L; }
-        }
-      }
+  for (long i = 1L; i < n; i = i + 1L) {
+    if ((long)path[(int)i] != 47L) { continue; }
+    string dir = path.sub(0, (int)i);
+    obr::abi::Meta meta;
+    long status = obr::abi::statPath(dir, &meta);
+    if (status == 0L) {
+      if (meta.kind != 2L) { return 0L; }
+      continue;
     }
-    i = i + 1L;
+    if (status != (long)obr::status::Status::Missing) { return 0L; }
+    status = obr::abi::makeDirectory(dir, 0L, 0L);
+    if (status != 0L && (status != (long)obr::status::Status::Exists ||
+        obr::abi::statPath(dir, &meta) != 0L || meta.kind != 2L)) { return 0L; }
   }
   return 1L;
 }
@@ -1024,48 +979,42 @@ deRfun initOpts(Opts* o): void {
 }
 
 deRfun usageError(string msg): long {
-  long home = obr::proc::home();
-  stderrWrite(home, "curl: " + msg + "\n");
-  stderrWrite(home, "curl: try 'curl --help' or 'curl --manual' for more information\n");
+  stderrWrite("curl: " + msg + "\n");
+  stderrWrite("curl: try 'curl --help' or 'curl --manual' for more information\n");
   return ExitUsage;
 }
 
 deRfun optionUnknown(string opt): long {
-  long home = obr::proc::home();
-  stderrWrite(home, "curl: option " + opt + ": is unknown\n");
-  stderrWrite(home, "curl: try 'curl --help' or 'curl --manual' for more information\n");
+  stderrWrite("curl: option " + opt + ": is unknown\n");
+  stderrWrite("curl: try 'curl --help' or 'curl --manual' for more information\n");
   return ExitUsage;
 }
 
 deRfun optionUnsupported(string opt): long {
-  long home = obr::proc::home();
-  stderrWrite(home, "curl: option " + opt + ": is not supported by this build\n");
+  stderrWrite("curl: option " + opt + ": is not supported by this build\n");
   return ExitUsage;
 }
 
 deRfun optionMissing(string opt): long {
-  long home = obr::proc::home();
-  stderrWrite(home, "curl: option " + opt + ": requires parameter\n");
-  stderrWrite(home, "curl: try 'curl --help' or 'curl --manual' for more information\n");
+  stderrWrite("curl: option " + opt + ": requires parameter\n");
+  stderrWrite("curl: try 'curl --help' or 'curl --manual' for more information\n");
   return ExitUsage;
 }
 
 deRfun optionBadValue(string opt, string val): long {
-  long home = obr::proc::home();
-  stderrWrite(home, "curl: option " + opt + ": expected a proper numerical parameter, got '" + val + "'\n");
+  stderrWrite("curl: option " + opt + ": expected a proper numerical parameter, got '" + val + "'\n");
   return ExitUsage;
 }
 
 deRfun headerSpecAdd(Opts* o, string raw): long {
   /* 返回 0 成功，否则 exit code（已打印诊断）。 */
-  long home = obr::proc::home();
   string spec = raw;
   if ((long)length(spec) > 0L && (long)spec[0] == 64L) {
     /* -H @file：读文件每一行作为头；空行与 # 注释跳过 */
     string path = spec.sub(1, (int)((long)length(spec) - 1L));
     string body = "";
-    if (readFileText(home, path, &body) == 0L) {
-      stderrWrite(home, "curl: (26) Failed to read header file '" + path + "'\n");
+    if (readFileText(path, &body) == 0L) {
+      stderrWrite("curl: (26) Failed to read header file '" + path + "'\n");
       return ExitReadError;
     }
     long n = (long)length(body);
@@ -1090,7 +1039,6 @@ deRfun headerSpecAdd(Opts* o, string raw): long {
 }
 
 deRfun headerSpecOne(Opts* o, string spec): long {
-  long home = obr::proc::home();
   long n = (long)length(spec);
   if (n == 0L) { return 0L; }
   long colon = indexOfChar(spec, 58L, 0L);
@@ -1099,23 +1047,23 @@ deRfun headerSpecOne(Opts* o, string spec): long {
     if ((long)spec[(int)(n - 1L)] == 59L) {
       string name = trimWs(spec.sub(0, (int)(n - 1L)));
       if (headerNameValid(name) == 0L) {
-        stderrWrite(home, "curl: (2) Invalid header name in -H\n");
+        stderrWrite("curl: (2) Invalid header name in -H\n");
         return ExitUsage;
       }
       o.headersAdd.push(name + ":");
       return 0L;
     }
-    stderrWrite(home, "curl: (2) Invalid header format in -H: " + spec + "\n");
+    stderrWrite("curl: (2) Invalid header format in -H: " + spec + "\n");
     return ExitUsage;
   }
   string name = trimWs(spec.sub(0, (int)colon));
   if (headerNameValid(name) == 0L) {
-    stderrWrite(home, "curl: (2) Invalid header name in -H: " + spec + "\n");
+    stderrWrite("curl: (2) Invalid header name in -H: " + spec + "\n");
     return ExitUsage;
   }
   string val = trimWs(spec.sub((int)(colon + 1L), (int)(n - colon - 1L)));
   if (headerValueValid(val) == 0L) {
-    stderrWrite(home, "curl: (2) Invalid header value in -H\n");
+    stderrWrite("curl: (2) Invalid header value in -H\n");
     return ExitUsage;
   }
   if ((long)length(val) == 0L) {
@@ -1202,7 +1150,6 @@ deRfun parseRateOpt(Opts* o, string optName, string val, long* field): long {
 }
 
 deRfun applyLongValue(string name, string val, Opts* o): long {
-  long home = obr::proc::home();
   if (name == "url") { o.urls.push(val); return ActionContinue; }
   if (name == "request") {
     if (methodValid(val) == 0L) { return usageError("invalid HTTP request method '" + val + "'"); }
@@ -1238,7 +1185,7 @@ deRfun applyLongValue(string name, string val, Opts* o): long {
   if (name == "dump-header") { o.dumpHeader = val; o.hasDumpHeader = 1L; return ActionContinue; }
   if (name == "write-out") {
     if (containsText(val, "%output{")) {
-      stderrWrite(home, "curl: (2) --write-out: %output{} is not supported by this build\n");
+      stderrWrite("curl: (2) --write-out: %output{} is not supported by this build\n");
       return ExitUsage;
     }
     o.writeOut = val; o.hasWriteOut = 1L; return ActionContinue;
@@ -1324,7 +1271,6 @@ deRfun applyLongValue(string name, string val, Opts* o): long {
 
 deRfun validateProtoList(string list): long {
   /* 只允许 http/https/all；含其它协议明确拒绝。 */
-  long home = obr::proc::home();
   string s = list;
   long start = 0L;
   long n = (long)length(s);
@@ -1338,7 +1284,7 @@ deRfun validateProtoList(string list): long {
       } else if (low == "http" || low == "https") {
       } else if (low == "=http" || low == "=https") {
       } else {
-        stderrWrite(home, "curl: (2) Unsupported protocol in --proto/--proto-redir: " + item + "\n");
+        stderrWrite("curl: (2) Unsupported protocol in --proto/--proto-redir: " + item + "\n");
         return ExitUsage;
       }
     }
@@ -1507,7 +1453,7 @@ deRfun longOptKind(string name): long {
 }
 
 /* 解析全部参数。返回 ActionContinue/Help/Version 或非零退出码（诊断已输出）。 */
-deRfun parseArgs(Opts* o, list[string] args, long home): long {
+deRfun parseArgs(Opts* o, list[string] args): long {
   list[string] argv = args;
   long count = (long)length(argv);
   long index = 1L;
@@ -1544,7 +1490,7 @@ deRfun parseArgs(Opts* o, list[string] args, long home): long {
         if (rc != ActionContinue) { return rc; }
       } else if (kind == 0L) {
         if (hasEq == 1L) {
-          stderrWrite(home, "curl: option --" + name + ": doesn't allow an argument\n");
+          stderrWrite("curl: option --" + name + ": doesn't allow an argument\n");
           return ExitUsage;
         }
         long rc = applyLongFlag(name, o);
@@ -1638,20 +1584,19 @@ deRfun percentDecodeText(string s): string {
 }
 
 deRfun urlEncodeAppend(Buf* b, string s): void {
-  long home = obr::proc::home();
   long n = (long)length(s);
   long i = 0L;
   while (i < n) {
     long c = (long)s[(int)i];
     if ((c >= 48L && c <= 57L) || (c >= 65L && c <= 90L) || (c >= 97L && c <= 122L) ||
         c == 45L || c == 46L || c == 95L || c == 126L) {
-      bufAppendOctet(home, b, c);
+      bufAppendOctet(b, c);
     } else {
       long hi = (c / 16L) % 16L;
       long lo = c % 16L;
-      bufAppendOctet(home, b, 37L);
-      if (hi < 10L) { bufAppendOctet(home, b, 48L + hi); } else { bufAppendOctet(home, b, 65L + hi - 10L); }
-      if (lo < 10L) { bufAppendOctet(home, b, 48L + lo); } else { bufAppendOctet(home, b, 65L + lo - 10L); }
+      bufAppendOctet(b, 37L);
+      if (hi < 10L) { bufAppendOctet(b, 48L + hi); } else { bufAppendOctet(b, 65L + hi - 10L); }
+      if (lo < 10L) { bufAppendOctet(b, 48L + lo); } else { bufAppendOctet(b, 65L + lo - 10L); }
     }
     i = i + 1L;
   }
@@ -1998,16 +1943,16 @@ deRfun cookiePathMatch(string cookiePath, string reqPath): long {
 }
 
 /* 读取 Netscape cookie 文件追加到 jar。返回 1 成功，0 失败。 */
-deRfun loadCookieFile(long home, Opts* o, string path): long {
+deRfun loadCookieFile(Opts* o, string path): long {
   long kind = 0L;
   long size = 0L;
-  if (fileSizeKind(home, path, &kind, &size) == 0L) { return 1L; }
+  if (fileSizeKind(path, &kind, &size) == 0L) { return 1L; }
   if (kind != 1L) { return 0L; }
   string body = "";
-  if (readFileText(home, path, &body) == 0L) { return 0L; }
+  if (readFileText(path, &body) == 0L) { return 0L; }
   long n = (long)length(body);
   long start = 0L;
-  long nowSec = nowMs(home) / 1000L;
+  long nowSec = wallMs() / 1000L;
   while (start <= n) {
     long nl = indexOfChar(body, 10L, start);
     long end = (nl < 0L) ? n : nl;
@@ -2178,12 +2123,12 @@ deRfun cookieHeaderFor(Opts* o, Url* u, long nowSec, long includeInline): string
   return out;
 }
 
-deRfun writeCookieJar(long home, Opts* o, string path): long {
+deRfun writeCookieJar(Opts* o, string path): long {
   if (path == "-") {
     /* 写 stdout：Netscape 头 + 条目 */
   }
   string text = "# Netscape HTTP Cookie File\n# https://curl.se/docs/http-cookies.html\n# This file was generated by libcurl! Edit at your own risk.\n\n";
-  long nowSec = nowMs(home) / 1000L;
+  long nowSec = wallMs() / 1000L;
   long i = 0L;
   while (i < (long)length(o.cookies)) {
     string rec = o.cookies[(int)i];
@@ -2214,14 +2159,12 @@ deRfun writeCookieJar(long home, Opts* o, string path): long {
     i = i + 1L;
   }
   if (path == "-") {
-    return (writeFdText(home, 1L, text) == 0L) ? 1L : 0L;
+    return (writeFdText(1L, text) == 0L) ? 1L : 0L;
   }
-  long planted = obr::text::put(obr::proc::path(home), path);
-  if (planted != 0L) { return 0L; }
-  if (obr::proc::open(home, 1L) != 0L) { return 0L; }
-  long fd = obr::proc::slot(home, 192L);
-  long ok = writeFdText(home, fd, text);
-  obr::proc::close(home, fd);
+  long fd = obr::abi::open(path, obr::stream::OpenWrite);
+  if (fd < 0L) { return 0L; }
+  long ok = writeFdText(fd, text);
+  obr::abi::close(fd);
   return (ok == 0L) ? 1L : 0L;
 }
 
@@ -2333,8 +2276,8 @@ deRfun traceIsSensitive(string name): long {
   return 0L;
 }
 
-deRfun traceTimePrefix(long home): string {
-  long ms = nowMs(home);
+deRfun traceTimePrefix(): string {
+  long ms = wallMs();
   long dayMs = ms % 86400000L;
   if (dayMs < 0L) { dayMs = dayMs + 86400000L; }
   long hh = dayMs / 3600000L;
@@ -2344,10 +2287,10 @@ deRfun traceTimePrefix(long home): string {
   return "[" + padNum(hh, 2L) + ":" + padNum(mm, 2L) + ":" + padNum(ss, 2L) + "." + padNum(frac * 1000L, 6L) + "] ";
 }
 
-deRfun traceLabel(long home, Opts* o, string line): void {
+deRfun traceLabel(Opts* o, string line): void {
   if (o.traceFd < 0L) { return; }
-  string p = (o.traceTime == 1L) ? traceTimePrefix(home) : "";
-  if (writeFdText(home, o.traceFd, p + line + "\n") != 0L) { o.traceFailed = 1L; }
+  string p = (o.traceTime == 1L) ? traceTimePrefix() : "";
+  if (writeFdText(o.traceFd, p + line + "\n") != 0L) { o.traceFailed = 1L; }
 }
 
 deRfun traceHexDigit(long v): char {
@@ -2355,7 +2298,7 @@ deRfun traceHexDigit(long v): char {
   return digits[(int)band(v, 15L)];
 }
 
-deRfun traceDump(long home, Opts* o, long addr, long count): void {
+deRfun traceDump(Opts* o, long addr, long count): void {
   if (o.traceFd < 0L) { return; }
   long mode = o.traceMode;
   long i = 0L;
@@ -2379,7 +2322,7 @@ deRfun traceDump(long home, Opts* o, long addr, long count): void {
         if (b >= 32L && b <= 126L) { line = line + (char)b; } else { line = line + "."; }
         j = j + 1L;
       }
-      traceLabel(home, o, line);
+      traceLabel(o, line);
       i = i + 16L;
     } else {
       long j = 0L;
@@ -2388,13 +2331,13 @@ deRfun traceDump(long home, Opts* o, long addr, long count): void {
         if (b >= 32L && b <= 126L) { line = line + (char)b; } else { line = line + "."; }
         j = j + 1L;
       }
-      traceLabel(home, o, line);
+      traceLabel(o, line);
       i = i + 64L;
     }
   }
 }
 
-deRfun traceHeaderBlock(long home, Opts* o, long dir, Buf* block): void {
+deRfun traceHeaderBlock(Opts* o, long dir, Buf* block): void {
   if (o.traceFd < 0L || block.len <= 0L) { return; }
   /* 敏感头脱敏后输出 */
   Buf masked;
@@ -2412,7 +2355,7 @@ deRfun traceHeaderBlock(long home, Opts* o, long dir, Buf* block): void {
       k = k + 1L;
     }
     if (cr < 0L) {
-      bufAppendBytes(home, &masked, block.addr + start * 8L, n - start);
+      bufAppendBytes(&masked, block.addr + start, n - start);
       break;
     }
     long lineLen = cr - start;
@@ -2425,44 +2368,44 @@ deRfun traceHeaderBlock(long home, Opts* o, long dir, Buf* block): void {
     }
     long sensitive = 0L;
     if (colon > 0L) {
-      string nm = bytesToText(block.addr + start * 8L, colon);
+      string nm = bytesToText(block.addr + start, colon);
       sensitive = traceIsSensitive(nm);
     }
     if (sensitive == 1L) {
-      bufAppendBytes(home, &masked, block.addr + start * 8L, colon + 1L);
-      bufAppendText(home, &masked, " [REDACTED]\r\n");
+      bufAppendBytes(&masked, block.addr + start, colon + 1L);
+      bufAppendText(&masked, " [REDACTED]\r\n");
     } else {
-      bufAppendBytes(home, &masked, block.addr + start * 8L, lineLen + 2L);
+      bufAppendBytes(&masked, block.addr + start, lineLen + 2L);
     }
     start = cr + 2L;
   }
   long bytes = masked.len;
   string title = (dir == 1L) ? "Send header" : "Recv header";
   string pre = (dir == 1L) ? "=> " : "<= ";
-  traceLabel(home, o, pre + title + ", " + obr::num::text(bytes) + " bytes (0x" + obr::num::text(bytes) + ")");
-  traceDump(home, o, masked.addr, masked.len);
-  bufFree(home, &masked);
+  traceLabel(o, pre + title + ", " + obr::num::text(bytes) + " bytes (0x" + obr::num::text(bytes) + ")");
+  traceDump(o, masked.addr, masked.len);
+  bufFree(&masked);
 }
 
-deRfun traceInfo(long home, Opts* o, string msg): void {
+deRfun traceInfo(Opts* o, string msg): void {
   if (o.traceFd < 0L) { return; }
-  traceLabel(home, o, "== Info: " + msg);
+  traceLabel(o, "== Info: " + msg);
 }
 
-deRfun traceData(long home, Opts* o, long dir, long addr, long count): void {
+deRfun traceData(Opts* o, long dir, long addr, long count): void {
   if (o.traceFd < 0L || count <= 0L) { return; }
   string pre = (dir == 1L) ? "=> " : "<= ";
   string kind = (dir == 1L) ? "Send data" : "Recv data";
-  traceLabel(home, o, pre + kind + ", " + obr::num::text(count) + " bytes (0x" + obr::num::text(count) + ")");
-  traceDump(home, o, addr, count);
+  traceLabel(o, pre + kind + ", " + obr::num::text(count) + " bytes (0x" + obr::num::text(count) + ")");
+  traceDump(o, addr, count);
 }
 
-deRfun verboseLine(long home, Opts* o, string line): void {
+deRfun verboseLine(Opts* o, string line): void {
   if (o.verbose != 1L) { return; }
-  stderrWrite(home, line + "\n");
+  stderrWrite(line + "\n");
 }
 
-deRfun emitVerboseRecvBlock(long home, Opts* o, Buf* hb): void {
+deRfun emitVerboseRecvBlock(Opts* o, Buf* hb): void {
   if (o.verbose != 1L) { return; }
   long start = 0L;
   long n = hb.len;
@@ -2478,7 +2421,7 @@ deRfun emitVerboseRecvBlock(long home, Opts* o, Buf* hb): void {
     }
     if (cr < 0L) { break; }
     long lineLen = cr - start;
-    string line = bytesToText(hb.addr + start * 8L, lineLen);
+    string line = bytesToText(hb.addr + start, lineLen);
     long colon = indexOfChar(line, 58L, 0L);
     if (colon > 0L) {
       string nm = line.sub(0, (int)colon);
@@ -2486,7 +2429,7 @@ deRfun emitVerboseRecvBlock(long home, Opts* o, Buf* hb): void {
         line = nm + ": [REDACTED]";
       }
     }
-    verboseLine(home, o, "< " + line);
+    verboseLine(o, "< " + line);
     start = cr + 2L;
   }
 }
@@ -2565,17 +2508,17 @@ deRfun hostHeaderText(Url* u): string {
   return u.host;
 }
 
-deRfun addRequestHeader(long home, Buf* preview, string name, string value, long sendToNetlib): long {
+deRfun addRequestHeader(Buf* preview, string name, string value, long sendToNetlib): long {
   if (sendToNetlib == 1L) {
     long st = netlib::header(name, value);
     if (st < 0L) { return 0L; }
   }
-  if (!bufAppendText(home, preview, name)) { return 0L; }
+  if (!bufAppendText(preview, name)) { return 0L; }
   if ((long)length(value) == 0L) {
-    if (!bufAppendText(home, preview, ":\r\n")) { return 0L; }
+    if (!bufAppendText(preview, ":\r\n")) { return 0L; }
   } else {
-    if (!bufAppendText(home, preview, ": ") || !bufAppendText(home, preview, value) ||
-        !bufAppendText(home, preview, "\r\n")) { return 0L; }
+    if (!bufAppendText(preview, ": ") || !bufAppendText(preview, value) ||
+        !bufAppendText(preview, "\r\n")) { return 0L; }
   }
   return 1L;
 }
@@ -2587,15 +2530,15 @@ deRfun basicAuthValue(string user): string {
 }
 
 /* 构造并排队请求头；preview 含请求行+头+空行。成功 1；失败 0 且写 xf.code/errMsg。 */
-deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string method,
+deRfun queueRequestHeaders(Opts* o, Ctx* c, Url* u, Xfer* xf, string method,
                            long bodyLen, long bodyKnown, string autoContentType,
                            long isJson, string refererOverride, long dropSensitive,
                            Buf* preview): long {
   bufInit(preview);
   netlib::clearHeaders();
-  if (!bufAppendText(home, preview, method) || !bufAppendText(home, preview, " ") ||
-      !bufAppendText(home, preview, u.target) || !bufAppendText(home, preview, " HTTP/1.1\r\nHost: ") ||
-      !bufAppendText(home, preview, hostHeaderText(u)) || !bufAppendText(home, preview, "\r\n")) {
+  if (!bufAppendText(preview, method) || !bufAppendText(preview, " ") ||
+      !bufAppendText(preview, u.target) || !bufAppendText(preview, " HTTP/1.1\r\nHost: ") ||
+      !bufAppendText(preview, hostHeaderText(u)) || !bufAppendText(preview, "\r\n")) {
     xf.code = ExitOutOfMemory;
     xf.errMsg = "Out of memory";
     return 0L;
@@ -2605,7 +2548,7 @@ deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string 
     string ua = "curl/8.0.0-z";
     if (o.hasUserAgent == 1L) { ua = o.userAgent; }
     if ((long)length(ua) > 0L) {
-      if (addRequestHeader(home, preview, "User-Agent", ua, 1L) == 0L) {
+      if (addRequestHeader(preview, "User-Agent", ua, 1L) == 0L) {
         xf.code = ExitBadArgument;
         xf.errMsg = "Failed to add request header (invalid or too many headers)";
         return 0L;
@@ -2615,7 +2558,7 @@ deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string 
   /* Accept */
   if (headerRemoved(o, "accept") == 0L && headerSupplied(o, "accept") == 0L) {
     string acc = (isJson == 1L) ? "application/json" : "*/*";
-    if (addRequestHeader(home, preview, "Accept", acc, 1L) == 0L) {
+    if (addRequestHeader(preview, "Accept", acc, 1L) == 0L) {
       xf.code = ExitBadArgument;
       xf.errMsg = "Failed to add request header";
       return 0L;
@@ -2624,7 +2567,7 @@ deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string 
   /* Accept-Encoding */
   if (o.compressed == 1L && headerRemoved(o, "accept-encoding") == 0L &&
       headerSupplied(o, "accept-encoding") == 0L) {
-    if (addRequestHeader(home, preview, "Accept-Encoding", "gzip, deflate", 1L) == 0L) {
+    if (addRequestHeader(preview, "Accept-Encoding", "gzip, deflate", 1L) == 0L) {
       xf.code = ExitBadArgument;
       xf.errMsg = "Failed to add request header";
       return 0L;
@@ -2633,7 +2576,7 @@ deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string 
   /* Content-Type */
   if ((long)length(autoContentType) > 0L && headerRemoved(o, "content-type") == 0L &&
       headerSupplied(o, "content-type") == 0L) {
-    if (addRequestHeader(home, preview, "Content-Type", autoContentType, 1L) == 0L) {
+    if (addRequestHeader(preview, "Content-Type", autoContentType, 1L) == 0L) {
       xf.code = ExitBadArgument;
       xf.errMsg = "Failed to add request header";
       return 0L;
@@ -2652,7 +2595,7 @@ deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string 
       auth = basicAuthValue(ui);
     }
     if ((long)length(auth) > 0L) {
-      if (addRequestHeader(home, preview, "Authorization", auth, 1L) == 0L) {
+      if (addRequestHeader(preview, "Authorization", auth, 1L) == 0L) {
         xf.code = ExitBadArgument;
         xf.errMsg = "Failed to add Authorization header";
         return 0L;
@@ -2662,11 +2605,11 @@ deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string 
   /* Cookie */
   if (dropSensitive == 0L && headerRemoved(o, "cookie") == 0L &&
       headerSupplied(o, "cookie") == 0L) {
-    long nowSec = nowMs(home) / 1000L;
+    long nowSec = wallMs() / 1000L;
     long inlineOk = (dropSensitive == 0L) ? 1L : 0L;
     string ck = cookieHeaderFor(o, u, nowSec, inlineOk);
     if ((long)length(ck) > 0L) {
-      if (addRequestHeader(home, preview, "Cookie", ck, 1L) == 0L) {
+      if (addRequestHeader(preview, "Cookie", ck, 1L) == 0L) {
         xf.code = ExitBadArgument;
         xf.errMsg = "Failed to add Cookie header (header queue may be full)";
         return 0L;
@@ -2679,7 +2622,7 @@ deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string 
     string ref = o.referer;
     if (o.refererAuto == 1L) { ref = refererOverride; }
     if ((long)length(ref) > 0L) {
-      if (addRequestHeader(home, preview, "Referer", ref, 1L) == 0L) {
+      if (addRequestHeader(preview, "Referer", ref, 1L) == 0L) {
         xf.code = ExitBadArgument;
         xf.errMsg = "Failed to add Referer header";
         return 0L;
@@ -2696,7 +2639,7 @@ deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string 
       rng = "bytes=" + obr::num::text(xf.resumeOffset) + "-";
     }
     if ((long)length(rng) > 0L) {
-      if (addRequestHeader(home, preview, "Range", rng, 1L) == 0L) {
+      if (addRequestHeader(preview, "Range", rng, 1L) == 0L) {
         xf.code = ExitBadArgument;
         xf.errMsg = "Failed to add Range header";
         return 0L;
@@ -2720,7 +2663,7 @@ deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string 
     /* 用户显式提供的 Accept/UA/Content-Type 等已压掉默认，此处发送用户值；
        用户自定义 Host 也发送（netlib 可能仍补默认 Host，已知限制）。 */
     if (skip == 0L) {
-      if (addRequestHeader(home, preview, nm, val, 1L) == 0L) {
+      if (addRequestHeader(preview, nm, val, 1L) == 0L) {
         xf.code = ExitBadArgument;
         xf.errMsg = "Failed to add request header '" + nm + "' (invalid or header queue full)";
         return 0L;
@@ -2734,22 +2677,22 @@ deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string 
     if (bodyLen > 0L) { showLen = 1L; }
     if (bodyLen == 0L && (long)length(autoContentType) > 0L) { showLen = 1L; }
     if (bodyLen > 0L || showLen == 1L) {
-      if (!bufAppendText(home, preview, "Content-Length: ") ||
-          !bufAppendDec(home, preview, bodyLen) ||
-          !bufAppendText(home, preview, "\r\n")) {
+      if (!bufAppendText(preview, "Content-Length: ") ||
+          !bufAppendDec(preview, bodyLen) ||
+          !bufAppendText(preview, "\r\n")) {
         xf.code = ExitOutOfMemory;
         xf.errMsg = "Out of memory";
         return 0L;
       }
     }
   } else if (bodyKnown == 2L) {
-    if (!bufAppendText(home, preview, "Transfer-Encoding: chunked\r\n")) {
+    if (!bufAppendText(preview, "Transfer-Encoding: chunked\r\n")) {
       xf.code = ExitOutOfMemory;
       xf.errMsg = "Out of memory";
       return 0L;
     }
   }
-  if (!bufAppendText(home, preview, "Connection: close\r\n\r\n")) {
+  if (!bufAppendText(preview, "Connection: close\r\n\r\n")) {
     xf.code = ExitOutOfMemory;
     xf.errMsg = "Out of memory";
     return 0L;
@@ -2833,10 +2776,10 @@ deRfun extractContentDispositionName(string val): string {
 }
 
 /* 响应头块生成 + 解析 Set-Cookie/位置/类型/重试等；返回 1 成功，0 失败（写 xf.code/errMsg）。 */
-deRfun processResponseHeaders(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, long handle,
+deRfun processResponseHeaders(Opts* o, Ctx* c, Xfer* xf, Url* u, long handle,
                               long status, Buf* hb, long isHeadOnly): long {
   bufInit(hb);
-  if (!bufAppendText(home, hb, "HTTP/1.1 " + obr::num::text(status) + " " + statusReason(status) + "\r\n")) {
+  if (!bufAppendText(hb, "HTTP/1.1 " + obr::num::text(status) + " " + statusReason(status) + "\r\n")) {
     xf.code = ExitOutOfMemory;
     xf.errMsg = "Out of memory";
     return 0L;
@@ -2851,11 +2794,11 @@ deRfun processResponseHeaders(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, long
   string disposition = "";
   long retryAfterSet = 0L;
   long retryAfterMs = 0L;
-  long nowSec = nowMs(home) / 1000L;
+  long nowSec = wallMs() / 1000L;
   while (i < count) {
     string nm = nsHeaderName(handle, i, c);
     string val = nsHeaderValue(handle, i, c);
-    if (!bufAppendText(home, hb, nm + ": " + val + "\r\n")) {
+    if (!bufAppendText(hb, nm + ": " + val + "\r\n")) {
       xf.code = ExitOutOfMemory;
       xf.errMsg = "Out of memory";
       return 0L;
@@ -2883,7 +2826,7 @@ deRfun processResponseHeaders(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, long
       } else {
         long when = parseHttpDate(t);
         if (when > 0L) {
-          long nowS = nowMs(home) / 1000L;
+          long nowS = wallMs() / 1000L;
           retryAfterSet = 1L;
           retryAfterMs = (when > nowS) ? ((when - nowS) * 1000L) : 0L;
         }
@@ -2891,7 +2834,7 @@ deRfun processResponseHeaders(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, long
     }
     i = i + 1L;
   }
-  if (!bufAppendText(home, hb, "\r\n")) {
+  if (!bufAppendText(hb, "\r\n")) {
     xf.code = ExitOutOfMemory;
     xf.errMsg = "Out of memory";
     return 0L;
@@ -2940,8 +2883,8 @@ deRfun processResponseHeaders(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, long
   }
   /* 写 dump-header（-D） */
   if (o.hasDumpHeader == 1L) {
-    if (ensureDumpOpen(home, o, xf) == 0L) { return 0L; }
-    if (writeFdBytes(home, xf.dumpFd, hb.addr, hb.len) != 0L) {
+    if (ensureDumpOpen(o, xf) == 0L) { return 0L; }
+    if (writeFdBytes(xf.dumpFd, hb.addr, hb.len) != 0L) {
       xf.code = ExitWriteError;
       xf.errMsg = "Failed writing received data to disk/application";
       return 0L;
@@ -2949,21 +2892,21 @@ deRfun processResponseHeaders(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, long
   }
   /* -i / -I 输出响应头到正文输出目标 */
   if (o.include == 1L || o.head == 1L || isHeadOnly == 1L) {
-    if (ensureOutputOpen(home, o, xf) == 0L) { return 0L; }
-    if (writeFdBytes(home, xf.outFd, hb.addr, hb.len) != 0L) {
+    if (ensureOutputOpen(o, xf) == 0L) { return 0L; }
+    if (writeFdBytes(xf.outFd, hb.addr, hb.len) != 0L) {
       xf.code = ExitWriteError;
       xf.errMsg = "Failure writing output to destination";
       return 0L;
     }
   }
-  emitVerboseRecvBlock(home, o, hb);
-  traceHeaderBlock(home, o, 0L, hb);
+  emitVerboseRecvBlock(o, hb);
+  traceHeaderBlock(o, 0L, hb);
   return 1L;
 }
 
 /* -------------------------- 输出目标 -------------------------- */
 
-deRfun ensureDumpOpen(long home, Opts* o, Xfer* xf): long {
+deRfun ensureDumpOpen(Opts* o, Xfer* xf): long {
   if (xf.dumpOpened == 1L) { return 1L; }
   if (o.hasDumpHeader == 0L) { xf.dumpOpened = 1L; xf.dumpFd = -1L; return 1L; }
   if (o.dumpHeader == "-") {
@@ -2972,19 +2915,18 @@ deRfun ensureDumpOpen(long home, Opts* o, Xfer* xf): long {
     xf.dumpOpened = 1L;
     return 1L;
   }
-  if (obr::text::put(obr::proc::path(home), o.dumpHeader) != 0L ||
-      obr::proc::open(home, 1L) != 0L) {
+  xf.dumpFd = obr::abi::open(o.dumpHeader, obr::stream::OpenWrite);
+  if (xf.dumpFd < 0L) {
     xf.code = ExitWriteError;
     xf.errMsg = "Failed to open dump header file '" + o.dumpHeader + "'";
     return 0L;
   }
-  xf.dumpFd = obr::proc::slot(home, 192L);
   xf.dumpIsStdout = 0L;
   xf.dumpOpened = 1L;
   return 1L;
 }
 
-deRfun ensureOutputOpen(long home, Opts* o, Xfer* xf): long {
+deRfun ensureOutputOpen(Opts* o, Xfer* xf): long {
   if (xf.outOpened == 1L) { return 1L; }
   if (xf.outIsStdout == 1L || xf.outPath == "") {
     xf.outFd = 1L;
@@ -2995,69 +2937,71 @@ deRfun ensureOutputOpen(long home, Opts* o, Xfer* xf): long {
   }
   string path = xf.outPath;
   if (o.createDirs == 1L) {
-    if (ensureParentDirs(home, path) == 0L) {
+    if (ensureParentDirs(path) == 0L) {
       xf.code = ExitWriteError;
       xf.errMsg = "Failed to create output directories for '" + path + "'";
       return 0L;
     }
   }
-  long flags = 1L;
-  if (xf.resumeAppend == 1L) { flags = 3L; }
-  if (obr::text::put(obr::proc::path(home), path) != 0L ||
-      obr::proc::open(home, flags) != 0L) {
+  long flags = xf.resumeAppend == 1L ? obr::stream::OpenAppend : obr::stream::OpenWrite;
+  xf.outFd = obr::abi::open(path, flags);
+  if (xf.outFd < 0L) {
     xf.code = ExitWriteError;
     xf.errMsg = "Failed to open output file '" + path + "'";
     return 0L;
   }
-  xf.outFd = obr::proc::slot(home, 192L);
   xf.outIsStdout = 0L;
   xf.outOpened = 1L;
   xf.outPath = path;
   xf.filenameEffective = path;
   if (xf.resumeOffset > 0L && xf.resumeAppend == 0L) {
-    obr::proc::seek(home, xf.outFd, xf.resumeOffset, 0L);
+    if (obr::abi::seek(xf.outFd, xf.resumeOffset, 0L) != xf.resumeOffset) {
+      obr::abi::close(xf.outFd);
+      xf.outFd = -1L;
+      xf.outOpened = 0L;
+      xf.code = ExitWriteError;
+      xf.errMsg = "Failed to seek output file '" + path + "'";
+      return 0L;
+    }
   }
   xf.removeOnErrorArmed = o.removeOnError;
   return 1L;
 }
 
-deRfun closeOutput(long home, Xfer* xf): void {
+deRfun closeOutput(Xfer* xf): void {
   if (xf.outOpened == 1L && xf.outIsStdout == 0L && xf.outFd >= 0L) {
-    obr::proc::close(home, xf.outFd);
+    obr::abi::close(xf.outFd);
     xf.outFd = -1L;
     xf.outOpened = 0L;
   }
   if (xf.dumpOpened == 1L && xf.dumpIsStdout == 0L && xf.dumpFd >= 0L) {
-    obr::proc::close(home, xf.dumpFd);
+    obr::abi::close(xf.dumpFd);
     xf.dumpFd = -1L;
     xf.dumpOpened = 0L;
   }
 }
 
-deRfun removeOutputOnError(long home, Opts* o, Xfer* xf): void {
+deRfun removeOutputOnError(Opts* o, Xfer* xf): void {
   if (xf.code != 0L && o.removeOnError == 1L && xf.removeOnErrorArmed == 1L &&
       xf.outPath != "" && xf.outIsStdout == 0L) {
-    if (obr::text::put(obr::proc::path(home), xf.outPath) == 0L) {
-      long st = obr::proc::unlink(home);
-      if (st != 0L) { /* 尽力删除 */ }
-    }
+    obr::abi::remove(xf.outPath);
   }
 }
 
-deRfun bodyWrite(long home, Opts* o, Xfer* xf, long addr, long count): long {
+deRfun bodyWrite(Opts* o, Xfer* xf, long addr, long count): long {
   if (count <= 0L) { return 1L; }
-  if (ensureOutputOpen(home, o, xf) == 0L) { return 0L; }
-  if (writeFdBytes(home, xf.outFd, addr, count) != 0L) {
+  if (ensureOutputOpen(o, xf) == 0L) { return 0L; }
+  if (writeFdBytes(xf.outFd, addr, count) != 0L) {
     xf.code = ExitWriteError;
     xf.errMsg = "Failure writing output to destination";
     return 0L;
   }
   xf.sizeDownload = xf.sizeDownload + count;
   xf.bodyBytesWritten = xf.bodyBytesWritten + count;
-  if (xf.firstBodyMs < 0L) { xf.firstBodyMs = nowMs(home); }
+  if (xf.firstBodyMs < 0L) { xf.firstBodyMs = nowMs(); }
   if (o.limitRate > 0L) {
     long expected = xf.sizeDownload * 1000L / o.limitRate;
-    long elapsed = nowMs(home) - xf.startMs;
+    long elapsed = nowMs() - xf.startMs;
     if (expected > elapsed) {
       long wait = expected - elapsed;
       if (wait > 0L) { sleepMs(wait); }
@@ -3067,7 +3011,7 @@ deRfun bodyWrite(long home, Opts* o, Xfer* xf, long addr, long count): long {
 }
 
 /* 计算输出规格；失败时返回 0 并设置 xf.code/errMsg。 */
-deRfun prepareOutput(long home, Opts* o, Xfer* xf, Url* u, long urlIndex): long {
+deRfun prepareOutput(Opts* o, Xfer* xf, Url* u, long urlIndex): long {
   string spec = "-";
   long haveSpec = 0L;
   if (urlIndex < (long)length(o.outputs)) {
@@ -3124,7 +3068,7 @@ deRfun prepareOutput(long home, Opts* o, Xfer* xf, Url* u, long urlIndex): long 
     if (o.continueDash == 1L) {
       long kind = 0L;
       long size = 0L;
-      if (fileSizeKind(home, xf.outPath, &kind, &size) == 1L && kind == 1L && size > 0L) {
+      if (fileSizeKind(xf.outPath, &kind, &size) == 1L && kind == 1L && size > 0L) {
         xf.resumeOffset = size;
         xf.resumeAppend = 1L;
       }
@@ -3132,7 +3076,7 @@ deRfun prepareOutput(long home, Opts* o, Xfer* xf, Url* u, long urlIndex): long 
       xf.resumeOffset = o.continueAt;
       long kind = 0L;
       long size = 0L;
-      if (fileSizeKind(home, xf.outPath, &kind, &size) == 1L && kind == 1L && size == xf.resumeOffset) {
+      if (fileSizeKind(xf.outPath, &kind, &size) == 1L && kind == 1L && size == xf.resumeOffset) {
         xf.resumeAppend = 1L;
       }
     }
@@ -3154,7 +3098,7 @@ deRfun zGetByte(Inflate* z, long* outB): long {
   if (z.inPos >= z.inLen) {
     long timeout = 600000L;
     if (z.maxTimeMs > 0L) {
-      long elapsed = nowMs(z.home) - z.deadlineStart;
+      long elapsed = nowMs() - z.deadlineStart;
       timeout = z.maxTimeMs - elapsed;
       if (timeout <= 0L) {
         z.xf.code = ExitTimeout;
@@ -3177,7 +3121,7 @@ deRfun zGetByte(Inflate* z, long* outB): long {
     if (n > ConnReadChunk) { n = ConnReadChunk; }
     z.inLen = n;
     z.inPos = 0L;
-    traceData(z.home, z.opts, 0L, z.ctx.inflateIn, n);
+    traceData(z.opts, 0L, z.ctx.inflateIn, n);
   }
   *outB = octAt(z.ctx.inflateIn, z.inPos);
   z.inPos = z.inPos + 1L;
@@ -3405,7 +3349,7 @@ deRfun clOrder(long idx): long {
 
 deRfun inflateFlush(Inflate* z): long {
   if (z.outLen <= 0L) { return 1L; }
-  if (bodyWrite(z.home, z.opts, z.xf, z.ctx.outBuf, z.outLen) == 0L) {
+  if (bodyWrite(z.opts, z.xf, z.ctx.outBuf, z.outLen) == 0L) {
     z.err = 1L;
     return 0L;
   }
@@ -3682,12 +3626,12 @@ deRfun inflateRun(Inflate* z): long {
             fast = 1L;
           }
           if (fast == 1L) {
-            long srcAddr = winBuf + srcPos * 8L;
+            long srcAddr = winBuf + srcPos;
             long w = memory::load64(srcAddr);
             long lo32 = memory::load32(srcAddr);
-            long hi32 = memory::load32(srcAddr + 32L);
-            memory::store64(w, outBuf + outLen * 8L);
-            memory::store64(w, winBuf + winPos * 8L);
+            long hi32 = memory::load32(srcAddr + 4L);
+            memory::store64(w, outBuf + outLen);
+            memory::store64(w, winBuf + winPos);
             if (mode == 1L) {
               long c = bxor(crc, lo32);
               long lo = bxor(
@@ -3756,12 +3700,11 @@ deRfun inflateRun(Inflate* z): long {
   return (z.err == 0L) ? 1L : 0L;
 }
 
-deRfun inflateInit(Inflate* z, long home, Ctx* c, Opts* o, Xfer* xf,
+deRfun inflateInit(Inflate* z, Ctx* c, Opts* o, Xfer* xf,
                    long handle, long startMs, long mode): void {
   z.ctx = c;
   z.opts = o;
   z.xf = xf;
-  z.home = home;
   z.handle = handle;
   z.deadlineStart = startMs;
   z.maxTimeMs = o.maxTimeMs;
@@ -3830,10 +3773,10 @@ deRfun inflateSetError(Inflate* z, long code, string msg): long {
 }
 
 /* 解压一个 Content-Encoding 响应体；encKind 1=gzip, 2=deflate(auto zlib/raw)。 */
-deRfun inflateBody(long home, Opts* o, Ctx* c, Xfer* xf, long handle, long startMs, long encKind): long {
+deRfun inflateBody(Opts* o, Ctx* c, Xfer* xf, long handle, long startMs, long encKind): long {
   Inflate z;
   long mode = encKind;
-  inflateInit(&z, home, c, o, xf, handle, startMs, mode);
+  inflateInit(&z, c, o, xf, handle, startMs, mode);
   long first = 0L;
   if (zGetByte(&z, &first) == 0L) {
     if (z.eof == 1L && z.err == 0L) {
@@ -3998,132 +3941,127 @@ deRfun inflateBody(long home, Opts* o, Ctx* c, Xfer* xf, long handle, long start
 /* 8. 请求体 / 上传 / multipart                                        */
 /* ------------------------------------------------------------------ */
 
-deRfun timeoutRemaining(long home, long startMs, long maxTimeMs): long {
+deRfun timeoutRemaining(long startMs, long maxTimeMs): long {
   if (maxTimeMs <= 0L) { return 600000L; }
-  long elapsed = nowMs(home) - startMs;
+  long elapsed = nowMs() - startMs;
   long left = maxTimeMs - elapsed;
   if (left < 0L) { left = 0L; }
   return left;
 }
 
-deRfun openBudgetMs(long home, Opts* o, long startMs): long {
+deRfun openBudgetMs(Opts* o, long startMs): long {
   long chosen = 600000L;
-  if (o.maxTimeMs > 0L) { chosen = timeoutRemaining(home, startMs, o.maxTimeMs); }
+  if (o.maxTimeMs > 0L) { chosen = timeoutRemaining(startMs, o.maxTimeMs); }
   if (o.connectTimeoutMs > 0L && chosen > o.connectTimeoutMs) { chosen = o.connectTimeoutMs; }
   return chosen;
 }
 
-deRfun readFdAppend(long home, Ctx* c, long fd, Buf* out, long stripNL): long {
-  long offset = 0L;
+deRfun readFdAppend(Ctx* c, long fd, Buf* out, long stripNL): long {
   while (1L == 1L) {
-    long st = obr::proc::readInto(home, fd, offset, c.fileBuf, FileChunk);
-    if (st != 0L) { return 0L; }
-    long n = obr::proc::slot(home, 320L);
+    long n = obr::abi::read(fd, c.fileBuf, FileChunk);
     if (n < 0L) { return 0L; }
     if (n == 0L) { break; }
     if (n > FileChunk) { n = FileChunk; }
-    offset = offset + n;
     if (stripNL == 1L) {
       long i = 0L;
       while (i < n) {
         long b = octAt(c.fileBuf, i);
         if (b != 13L && b != 10L) {
-          if (bufAppendOctet(home, out, b) == 0L) { return -1L; }
+          if (bufAppendOctet(out, b) == 0L) { return -1L; }
         }
         i = i + 1L;
       }
     } else {
-      if (bufAppendBytes(home, out, c.fileBuf, n) == 0L) { return -1L; }
+      if (bufAppendBytes(out, c.fileBuf, n) == 0L) { return -1L; }
     }
   }
   return 1L;
 }
 
-deRfun readSourceAppend(long home, Ctx* c, string path, Buf* out, long stripNL): long {
+deRfun readSourceAppend(Ctx* c, string path, Buf* out, long stripNL): long {
   if (path == "-") {
-    return readFdAppend(home, c, 0L, out, stripNL);
+    return readFdAppend(c, 0L, out, stripNL);
   }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) { return 0L; }
-  if (obr::proc::open(home, 0L) != 0L) { return 0L; }
-  long fd = obr::proc::slot(home, 192L);
-  long rc = readFdAppend(home, c, fd, out, stripNL);
-  obr::proc::close(home, fd);
+  long fd = obr::abi::open(path, obr::stream::OpenRead);
+  if (fd < 0L) { return 0L; }
+  long rc = readFdAppend(c, fd, out, stripNL);
+  obr::abi::close(fd);
   return rc;
 }
 
-deRfun urlEncodeOctetAppend(long home, Buf* b, long byte): long {
+deRfun urlEncodeOctetAppend(Buf* b, long byte): long {
   long c = band(byte, 255L);
   if ((c >= 48L && c <= 57L) || (c >= 65L && c <= 90L) || (c >= 97L && c <= 122L) ||
       c == 45L || c == 46L || c == 95L || c == 126L) {
-    return bufAppendOctet(home, b, c);
+    return bufAppendOctet(b, c);
   }
   long hi = (c / 16L) % 16L;
   long lo = c % 16L;
-  if (bufAppendOctet(home, b, 37L) == 0L) { return 0L; }
-  if (hi < 10L) { if (bufAppendOctet(home, b, 48L + hi) == 0L) { return 0L; } }
-  else { if (bufAppendOctet(home, b, 65L + hi - 10L) == 0L) { return 0L; } }
-  if (lo < 10L) { if (bufAppendOctet(home, b, 48L + lo) == 0L) { return 0L; } }
-  else { if (bufAppendOctet(home, b, 65L + lo - 10L) == 0L) { return 0L; } }
+  if (bufAppendOctet(b, 37L) == 0L) { return 0L; }
+  if (hi < 10L) { if (bufAppendOctet(b, 48L + hi) == 0L) { return 0L; } }
+  else { if (bufAppendOctet(b, 65L + hi - 10L) == 0L) { return 0L; } }
+  if (lo < 10L) { if (bufAppendOctet(b, 48L + lo) == 0L) { return 0L; } }
+  else { if (bufAppendOctet(b, 65L + lo - 10L) == 0L) { return 0L; } }
   return 1L;
 }
 
-deRfun urlEncodeBytesAppend(long home, Buf* b, long addr, long count): long {
+deRfun urlEncodeBytesAppend(Buf* b, long addr, long count): long {
   long i = 0L;
   while (i < count) {
-    if (urlEncodeOctetAppend(home, b, octAt(addr, i)) == 0L) { return 0L; }
+    if (urlEncodeOctetAppend(b, octAt(addr, i)) == 0L) { return 0L; }
     i = i + 1L;
   }
   return 1L;
 }
 
-deRfun urlEncodeTextAppend(long home, Buf* b, string s): long {
+deRfun urlEncodeTextAppend(Buf* b, string s): long {
   long n = (long)length(s);
   long i = 0L;
   while (i < n) {
     long c = (long)s[(int)i];
     if (c < 128L) {
-      if (urlEncodeOctetAppend(home, b, c) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(b, c) == 0L) { return 0L; }
     } else if (c < 2048L) {
-      if (urlEncodeOctetAppend(home, b, 192L + c / 64L) == 0L) { return 0L; }
-      if (urlEncodeOctetAppend(home, b, 128L + c % 64L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(b, 192L + c / 64L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(b, 128L + c % 64L) == 0L) { return 0L; }
     } else if (c < 65536L) {
-      if (urlEncodeOctetAppend(home, b, 224L + c / 4096L) == 0L) { return 0L; }
-      if (urlEncodeOctetAppend(home, b, 128L + (c / 64L) % 64L) == 0L) { return 0L; }
-      if (urlEncodeOctetAppend(home, b, 128L + c % 64L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(b, 224L + c / 4096L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(b, 128L + (c / 64L) % 64L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(b, 128L + c % 64L) == 0L) { return 0L; }
     } else {
-      if (urlEncodeOctetAppend(home, b, 240L + c / 262144L) == 0L) { return 0L; }
-      if (urlEncodeOctetAppend(home, b, 128L + (c / 4096L) % 64L) == 0L) { return 0L; }
-      if (urlEncodeOctetAppend(home, b, 128L + (c / 64L) % 64L) == 0L) { return 0L; }
-      if (urlEncodeOctetAppend(home, b, 128L + c % 64L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(b, 240L + c / 262144L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(b, 128L + (c / 4096L) % 64L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(b, 128L + (c / 64L) % 64L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(b, 128L + c % 64L) == 0L) { return 0L; }
     }
     i = i + 1L;
   }
   return 1L;
 }
 
-deRfun appendDataUrlEncode(long home, Ctx* c, Buf* body, string val): long {
+deRfun appendDataUrlEncode(Ctx* c, Buf* body, string val): long {
   long n = (long)length(val);
   if (n > 0L && (long)val[0] == 64L) { /* @file */
     string path = val.sub(1, (int)(n - 1L));
     Buf tmp;
     bufInit(&tmp);
-    long rc = readSourceAppend(home, c, path, &tmp, 0L);
-    if (rc != 1L) { bufFree(home, &tmp); return rc; }
-    long ok = urlEncodeBytesAppend(home, body, tmp.addr, tmp.len);
-    bufFree(home, &tmp);
+    long rc = readSourceAppend(c, path, &tmp, 0L);
+    if (rc != 1L) { bufFree(&tmp); return rc; }
+    long ok = urlEncodeBytesAppend(body, tmp.addr, tmp.len);
+    bufFree(&tmp);
     return (ok == 1L) ? 1L : -1L;
   }
   if (n > 0L && (long)val[0] == 61L) { /* =content */
     string content = val.sub(1, (int)(n - 1L));
-    return (urlEncodeTextAppend(home, body, content) == 1L) ? 1L : -1L;
+    return (urlEncodeTextAppend(body, content) == 1L) ? 1L : -1L;
   }
   long eq = indexOfChar(val, 61L, 0L);
   if (eq > 0L) { /* name=content */
     string name = val.sub(0, (int)eq);
     string content = val.sub((int)(eq + 1L), (int)(n - eq - 1L));
-    if (!bufAppendText(home, body, name)) { return -1L; }
-    if (!bufAppendOctet(home, body, 61L)) { return -1L; }
-    return (urlEncodeTextAppend(home, body, content) == 1L) ? 1L : -1L;
+    if (!bufAppendText(body, name)) { return -1L; }
+    if (!bufAppendOctet(body, 61L)) { return -1L; }
+    return (urlEncodeTextAppend(body, content) == 1L) ? 1L : -1L;
   }
   /* name@file */
   long at = indexOfChar(val, 64L, 0L);
@@ -4132,35 +4070,35 @@ deRfun appendDataUrlEncode(long home, Ctx* c, Buf* body, string val): long {
     string path = val.sub((int)(at + 1L), (int)(n - at - 1L));
     Buf tmp;
     bufInit(&tmp);
-    long rc = readSourceAppend(home, c, path, &tmp, 0L);
-    if (rc != 1L) { bufFree(home, &tmp); return rc; }
+    long rc = readSourceAppend(c, path, &tmp, 0L);
+    if (rc != 1L) { bufFree(&tmp); return rc; }
     long ok = 1L;
-    if (ok == 1L && !bufAppendText(home, body, name)) { ok = 0L; }
-    if (ok == 1L && !bufAppendOctet(home, body, 61L)) { ok = 0L; }
-    if (ok == 1L) { ok = urlEncodeBytesAppend(home, body, tmp.addr, tmp.len); }
-    bufFree(home, &tmp);
+    if (ok == 1L && !bufAppendText(body, name)) { ok = 0L; }
+    if (ok == 1L && !bufAppendOctet(body, 61L)) { ok = 0L; }
+    if (ok == 1L) { ok = urlEncodeBytesAppend(body, tmp.addr, tmp.len); }
+    bufFree(&tmp);
     return (ok == 1L) ? 1L : -1L;
   }
-  return (urlEncodeTextAppend(home, body, val) == 1L) ? 1L : -1L;
+  return (urlEncodeTextAppend(body, val) == 1L) ? 1L : -1L;
 }
 
-deRfun appendDataPiece(long home, Ctx* c, Buf* body, long kind, string val): long {
+deRfun appendDataPiece(Ctx* c, Buf* body, long kind, string val): long {
   if (kind == DataKindRaw) {
-    return bufAppendText(home, body, val) ? 1L : -1L;
+    return bufAppendText(body, val) ? 1L : -1L;
   }
   if (kind == DataKindUrlEncode) {
-    return appendDataUrlEncode(home, c, body, val);
+    return appendDataUrlEncode(c, body, val);
   }
   if ((long)length(val) > 0L && (long)val[0] == 64L) {
     string path = val.sub(1, (int)((long)length(val) - 1L));
     long strip = (kind == DataKindForm) ? 1L : 0L;
-    return readSourceAppend(home, c, path, body, strip);
+    return readSourceAppend(c, path, body, strip);
   }
-  return bufAppendText(home, body, val) ? 1L : -1L;
+  return bufAppendText(body, val) ? 1L : -1L;
 }
 
 /* 返回 1 成功，0 本地读错误，-1 内存不足。 */
-deRfun buildDataBody(long home, Ctx* c, Opts* o, Buf* body, long* isJson, long* hasSpecs): long {
+deRfun buildDataBody(Ctx* c, Opts* o, Buf* body, long* isJson, long* hasSpecs): long {
   bufInit(body);
   *isJson = 0L;
   *hasSpecs = 0L;
@@ -4171,9 +4109,9 @@ deRfun buildDataBody(long home, Ctx* c, Opts* o, Buf* body, long* isJson, long* 
     if (kind != 100L) {
       if (kind == DataKindJson) { *isJson = 1L; }
       if (first == 0L) {
-        if (!bufAppendOctet(home, body, 38L)) { return -1L; }
+        if (!bufAppendOctet(body, 38L)) { return -1L; }
       }
-      long rc = appendDataPiece(home, c, body, kind, o.dataVals[(int)i]);
+      long rc = appendDataPiece(c, body, kind, o.dataVals[(int)i]);
       if (rc != 1L) { return rc; }
       first = 0L;
       *hasSpecs = 1L;
@@ -4337,40 +4275,40 @@ deRfun formCount(Opts* o): long {
   return (long)length(o.forms) + (long)length(o.formsString);
 }
 
-deRfun multipartBoundary(long home): string {
-  return "------------------------obrcurl" + obr::num::text(nowMs(home) % 100000000L);
+deRfun multipartBoundary(): string {
+  return "------------------------obrcurl" + obr::num::text(nowMs() % 100000000L);
 }
 
-deRfun multipartPartHeader(long home, Buf* b, string boundary, FormPart* p): long {
+deRfun multipartPartHeader(Buf* b, string boundary, FormPart* p): long {
   bufInit(b);
-  if (!bufAppendText(home, b, "--") || !bufAppendText(home, b, boundary) ||
-      !bufAppendText(home, b, "\r\nContent-Disposition: form-data; name=\"") ||
-      !bufAppendText(home, b, quoteSafe(p.name)) || !bufAppendText(home, b, "\"")) {
+  if (!bufAppendText(b, "--") || !bufAppendText(b, boundary) ||
+      !bufAppendText(b, "\r\nContent-Disposition: form-data; name=\"") ||
+      !bufAppendText(b, quoteSafe(p.name)) || !bufAppendText(b, "\"")) {
     return 0L;
   }
   string fname = p.filename;
   if (p.hasFilename == 1L) { fname = quoteSafe(p.filename); }
   if (p.kind == 1L || p.hasFilename == 1L) {
-    if (!bufAppendText(home, b, "; filename=\"") || !bufAppendText(home, b, fname) ||
-        !bufAppendText(home, b, "\"")) {
+    if (!bufAppendText(b, "; filename=\"") || !bufAppendText(b, fname) ||
+        !bufAppendText(b, "\"")) {
       return 0L;
     }
   }
-  if (!bufAppendText(home, b, "\r\n")) { return 0L; }
+  if (!bufAppendText(b, "\r\n")) { return 0L; }
   string ct = "";
   if (p.hasType == 1L) { ct = p.ctype; }
   else if (p.kind == 1L) { ct = "application/octet-stream"; }
   if ((long)length(ct) > 0L) {
-    if (!bufAppendText(home, b, "Content-Type: ") || !bufAppendText(home, b, ct) ||
-        !bufAppendText(home, b, "\r\n")) {
+    if (!bufAppendText(b, "Content-Type: ") || !bufAppendText(b, ct) ||
+        !bufAppendText(b, "\r\n")) {
       return 0L;
     }
   }
-  if (!bufAppendText(home, b, "\r\n")) { return 0L; }
+  if (!bufAppendText(b, "\r\n")) { return 0L; }
   return 1L;
 }
 
-deRfun multipartPlan(long home, Opts* o, Xfer* xf, string boundary, long* allKnown, long* totalOut): long {
+deRfun multipartPlan(Opts* o, Xfer* xf, string boundary, long* allKnown, long* totalOut): long {
   *allKnown = 1L;
   long total = 0L;
   long n = formCount(o);
@@ -4382,13 +4320,13 @@ deRfun multipartPlan(long home, Opts* o, Xfer* xf, string boundary, long* allKno
     if (p.valid == 0L) {
       xf.code = ExitUsage;
       xf.errMsg = "Invalid multipart form specification";
-      bufFree(home, &hb);
+      bufFree(&hb);
       return 0L;
     }
-    if (multipartPartHeader(home, &hb, boundary, &p) == 0L) {
+    if (multipartPartHeader(&hb, boundary, &p) == 0L) {
       xf.code = ExitOutOfMemory;
       xf.errMsg = "Out of memory";
-      bufFree(home, &hb);
+      bufFree(&hb);
       return 0L;
     }
     total = total + hb.len;
@@ -4397,7 +4335,7 @@ deRfun multipartPlan(long home, Opts* o, Xfer* xf, string boundary, long* allKno
       if (bytes < 0L) {
         xf.code = ExitUsage;
         xf.errMsg = "Invalid multipart field value";
-        bufFree(home, &hb);
+        bufFree(&hb);
         return 0L;
       }
       total = total + bytes;
@@ -4407,10 +4345,10 @@ deRfun multipartPlan(long home, Opts* o, Xfer* xf, string boundary, long* allKno
       } else {
         long kind = 0L;
         long size = 0L;
-        if (fileSizeKind(home, p.path, &kind, &size) == 0L || kind != 1L || size < 0L) {
+        if (fileSizeKind(p.path, &kind, &size) == 0L || kind != 1L || size < 0L) {
           xf.code = ExitReadError;
           xf.errMsg = "Failed to open/read local data from file/application: " + p.path;
-          bufFree(home, &hb);
+          bufFree(&hb);
           return 0L;
         }
         total = total + size;
@@ -4422,13 +4360,13 @@ deRfun multipartPlan(long home, Opts* o, Xfer* xf, string boundary, long* allKno
   }
   total = total + (long)length(boundary) + 6L;
   *totalOut = total;
-  bufFree(home, &hb);
+  bufFree(&hb);
   return 1L;
 }
 
-deRfun writeUploadChunk(long home, Opts* o, Ctx* c, Xfer* xf, long handle, long addr, long count): long {
+deRfun writeUploadChunk(Opts* o, Ctx* c, Xfer* xf, long handle, long addr, long count): long {
   if (count <= 0L) { return 1L; }
-  long timeout = timeoutRemaining(home, xf.startMs, o.maxTimeMs);
+  long timeout = timeoutRemaining(xf.startMs, o.maxTimeMs);
   if (timeout <= 0L) {
     xf.code = ExitTimeout;
     xf.errMsg = "Operation timed out";
@@ -4440,13 +4378,13 @@ deRfun writeUploadChunk(long home, Opts* o, Ctx* c, Xfer* xf, long handle, long 
     xf.errMsg = netlibErrText(st, 2L);
     return 0L;
   }
-  traceData(home, o, 1L, addr, count);
+  traceData(o, 1L, addr, count);
   xf.sizeUpload = xf.sizeUpload + count;
   xf.sizeRequest = xf.sizeRequest + count;
   return 1L;
 }
 
-deRfun multipartSend(long home, Opts* o, Ctx* c, Xfer* xf, long handle, string boundary): long {
+deRfun multipartSend(Opts* o, Ctx* c, Xfer* xf, long handle, string boundary): long {
   long n = formCount(o);
   long i = 0L;
   Buf hb;
@@ -4456,97 +4394,93 @@ deRfun multipartSend(long home, Opts* o, Ctx* c, Xfer* xf, long handle, string b
     if (p.valid == 0L) {
       xf.code = ExitUsage;
       xf.errMsg = "Invalid multipart form specification";
-      bufFree(home, &hb);
+      bufFree(&hb);
       return 0L;
     }
-    if (multipartPartHeader(home, &hb, boundary, &p) == 0L) {
+    if (multipartPartHeader(&hb, boundary, &p) == 0L) {
       xf.code = ExitOutOfMemory;
       xf.errMsg = "Out of memory";
-      bufFree(home, &hb);
+      bufFree(&hb);
       return 0L;
     }
-    if (writeUploadChunk(home, o, c, xf, handle, hb.addr, hb.len) == 0L) {
-      bufFree(home, &hb);
+    if (writeUploadChunk(o, c, xf, handle, hb.addr, hb.len) == 0L) {
+      bufFree(&hb);
       return 0L;
     }
     if (p.kind == 0L) {
       Buf vb;
       bufInit(&vb);
-      if (!bufAppendText(home, &vb, p.value)) {
-        bufFree(home, &vb); bufFree(home, &hb);
+      if (!bufAppendText(&vb, p.value)) {
+        bufFree(&vb); bufFree(&hb);
         xf.code = ExitOutOfMemory; xf.errMsg = "Out of memory";
         return 0L;
       }
-      if (writeUploadChunk(home, o, c, xf, handle, vb.addr, vb.len) == 0L) {
-        bufFree(home, &vb); bufFree(home, &hb);
+      if (writeUploadChunk(o, c, xf, handle, vb.addr, vb.len) == 0L) {
+        bufFree(&vb); bufFree(&hb);
         return 0L;
       }
-      bufFree(home, &vb);
+      bufFree(&vb);
     } else {
       long fd = 0L;
       long closeIt = 0L;
       if (p.path != "-") {
-        if (obr::text::put(obr::proc::path(home), p.path) != 0L ||
-            obr::proc::open(home, 0L) != 0L) {
+        fd = obr::abi::open(p.path, obr::stream::OpenRead);
+        if (fd < 0L) {
           xf.code = ExitReadError;
           xf.errMsg = "Failed to open/read local data from file/application: " + p.path;
-          bufFree(home, &hb);
+          bufFree(&hb);
           return 0L;
         }
-        fd = obr::proc::slot(home, 192L);
         closeIt = 1L;
       }
       long failed = 0L;
       while (1L == 1L) {
-        long st = obr::proc::readInto(home, fd, 0L, c.fileBuf, FileChunk);
-        if (st != 0L) { failed = 1L; break; }
-        long got = obr::proc::slot(home, 320L);
+        long got = obr::abi::read(fd, c.fileBuf, FileChunk);
         if (got < 0L) { failed = 1L; break; }
         if (got == 0L) { break; }
         if (got > FileChunk) { got = FileChunk; }
-        if (writeUploadChunk(home, o, c, xf, handle, c.fileBuf, got) == 0L) {
-          bufFree(home, &hb);
-          if (closeIt == 1L) { obr::proc::close(home, fd); }
+        if (writeUploadChunk(o, c, xf, handle, c.fileBuf, got) == 0L) {
+          bufFree(&hb);
+          if (closeIt == 1L) { obr::abi::close(fd); }
           return 0L;
         }
       }
-      if (closeIt == 1L) { obr::proc::close(home, fd); }
+      if (closeIt == 1L) { obr::abi::close(fd); }
       if (failed == 1L) {
         xf.code = ExitReadError;
         xf.errMsg = "Failed to read local file: " + p.path;
-        bufFree(home, &hb);
+        bufFree(&hb);
         return 0L;
       }
     }
     putOct(c.fileBuf, 0L, 13L);
     putOct(c.fileBuf, 1L, 10L);
-    if (writeUploadChunk(home, o, c, xf, handle, c.fileBuf, 2L) == 0L) {
-      bufFree(home, &hb);
+    if (writeUploadChunk(o, c, xf, handle, c.fileBuf, 2L) == 0L) {
+      bufFree(&hb);
       return 0L;
     }
     bufClear(&hb);
     i = i + 1L;
   }
-  bufFree(home, &hb);
+  bufFree(&hb);
   string closing = "--" + boundary + "--\r\n";
   long cbytes = (long)obr::text::span(closing);
   if (cbytes > 4096L) { xf.code = ExitOutOfMemory; xf.errMsg = "Boundary too long"; return 0L; }
   obr::text::encode(c.fileBuf, 4096L, closing);
-  return writeUploadChunk(home, o, c, xf, handle, c.fileBuf, cbytes);
+  return writeUploadChunk(o, c, xf, handle, c.fileBuf, cbytes);
 }
 
 /* 从 path（或 "-" stdin）流式上传到 httpWrite；已知长度时校验字节数。 */
-deRfun uploadStreamFile(long home, Opts* o, Ctx* c, Xfer* xf, long handle, string path, long contentLen): long {
+deRfun uploadStreamFile(Opts* o, Ctx* c, Xfer* xf, long handle, string path, long contentLen): long {
   long fd = 0L;
   long closeIt = 0L;
   if (path != "-") {
-    if (obr::text::put(obr::proc::path(home), path) != 0L ||
-        obr::proc::open(home, 0L) != 0L) {
+    fd = obr::abi::open(path, obr::stream::OpenRead);
+    if (fd < 0L) {
       xf.code = ExitReadError;
       xf.errMsg = "Failed to open/read local data from file/application: " + path;
       return 0L;
     }
-    fd = obr::proc::slot(home, 192L);
     closeIt = 1L;
   }
   long sent = 0L;
@@ -4558,23 +4492,21 @@ deRfun uploadStreamFile(long home, Opts* o, Ctx* c, Xfer* xf, long handle, strin
       if (rem <= 0L) { break; }
       if (want > rem) { want = rem; }
     }
-    long st = obr::proc::readInto(home, fd, 0L, c.fileBuf, want);
-    if (st != 0L) { failed = 1L; break; }
-    long got = obr::proc::slot(home, 320L);
+    long got = obr::abi::read(fd, c.fileBuf, want);
     if (got < 0L) { failed = 1L; break; }
     if (got == 0L) {
       if (contentLen >= 0L && sent < contentLen) { failed = 1L; }
       break;
     }
     if (got > want) { got = want; }
-    if (writeUploadChunk(home, o, c, xf, handle, c.fileBuf, got) == 0L) {
-      if (closeIt == 1L) { obr::proc::close(home, fd); }
+    if (writeUploadChunk(o, c, xf, handle, c.fileBuf, got) == 0L) {
+      if (closeIt == 1L) { obr::abi::close(fd); }
       return 0L;
     }
     sent = sent + got;
     if (contentLen >= 0L && sent >= contentLen) { break; }
   }
-  if (closeIt == 1L) { obr::proc::close(home, fd); }
+  if (closeIt == 1L) { obr::abi::close(fd); }
   if (failed == 1L) {
     xf.code = ExitReadError;
     xf.errMsg = "Failed to read local file: " + path;
@@ -4584,7 +4516,7 @@ deRfun uploadStreamFile(long home, Opts* o, Ctx* c, Xfer* xf, long handle, strin
 }
 
 /* 从当前 URL 解析结果中取出真正 host（去掉 IPv6 等）；已由 parseUrl 处理。 */
-deRfun emitRequestPreview(long home, Opts* o, Buf* preview): void {
+deRfun emitRequestPreview(Opts* o, Buf* preview): void {
   if (o.verbose == 0L && o.traceFd < 0L) { return; }
   if (o.verbose == 1L) {
     long start = 0L;
@@ -4600,22 +4532,22 @@ deRfun emitRequestPreview(long home, Opts* o, Buf* preview): void {
         k = k + 1L;
       }
       if (cr < 0L) { break; }
-      string line = bytesToText(preview.addr + start * 8L, cr - start);
+      string line = bytesToText(preview.addr + start, cr - start);
       long colon = indexOfChar(line, 58L, 0L);
       if (colon > 0L) {
         string nm = line.sub(0, (int)colon);
         if (traceIsSensitive(nm) == 1L) { line = nm + ": [REDACTED]"; }
       }
-      verboseLine(home, o, "> " + line);
+      verboseLine(o, "> " + line);
       start = cr + 2L;
     }
   }
-  traceHeaderBlock(home, o, 1L, preview);
+  traceHeaderBlock(o, 1L, preview);
 }
 
 /* 发起一次请求并完成请求体发送/读取响应头。
    成功返回 1 并设置 xf.handle/xf.status/xf.remoteIp/xf.remotePort；失败返回 0，xf.code/errMsg 已写。 */
-deRfun openRequest(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
+deRfun openRequest(Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
                    long bodyAllowed, long dropSensitive): long {
   long hasUpload = (bodyAllowed == 1L && boolSpec(o) == 1L) ? 1L : 0L;
   long hasForm = (bodyAllowed == 1L && o.getMode == 0L && formCount(o) > 0L) ? 1L : 0L;
@@ -4641,17 +4573,17 @@ deRfun openRequest(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
   if (hasData == 1L) {
     long isJson = 0L;
     long hasSpecs = 0L;
-    long rc = buildDataBody(home, c, o, &body, &isJson, &hasSpecs);
+    long rc = buildDataBody(c, o, &body, &isJson, &hasSpecs);
     if (rc == 0L) {
       xf.code = ExitReadError;
       xf.errMsg = "Failed to open/read local data from file/application";
-      bufFree(home, &body);
+      bufFree(&body);
       return 0L;
     }
     if (rc < 0L) {
       xf.code = ExitOutOfMemory;
       xf.errMsg = "Out of memory";
-      bufFree(home, &body);
+      bufFree(&body);
       return 0L;
     }
     bodyLen = body.len;
@@ -4659,9 +4591,9 @@ deRfun openRequest(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
     if (isJson == 1L) { autoCT = "application/json"; }
     else { autoCT = "application/x-www-form-urlencoded"; }
   } else if (hasForm == 1L) {
-    boundary = multipartBoundary(home);
-    if (multipartPlan(home, o, xf, boundary, &allKnown, &totalForm) == 0L) {
-      bufFree(home, &body);
+    boundary = multipartBoundary();
+    if (multipartPlan(o, xf, boundary, &allKnown, &totalForm) == 0L) {
+      bufFree(&body);
       return 0L;
     }
     autoCT = "multipart/form-data; boundary=" + boundary;
@@ -4672,7 +4604,7 @@ deRfun openRequest(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
     if ((long)length(uploadPath) == 0L) {
       xf.code = ExitUsage;
       xf.errMsg = "Missing --upload-file path";
-      bufFree(home, &body);
+      bufFree(&body);
       return 0L;
     }
     if (uploadPath == "-") {
@@ -4682,10 +4614,10 @@ deRfun openRequest(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
     } else {
       long kind = 0L;
       long size = 0L;
-      if (fileSizeKind(home, uploadPath, &kind, &size) == 0L || kind != 1L || size < 0L) {
+      if (fileSizeKind(uploadPath, &kind, &size) == 0L || kind != 1L || size < 0L) {
         xf.code = ExitReadError;
         xf.errMsg = "Failed to open/read local data from file/application: " + uploadPath;
-        bufFree(home, &body);
+        bufFree(&body);
         return 0L;
       }
       contentLenUpload = size;
@@ -4695,21 +4627,21 @@ deRfun openRequest(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
     autoCT = "";
   }
   string refererOverride = (o.refererAuto == 1L && xf.prevUrlSet == 1L) ? xf.prevUrl : "";
-  if (queueRequestHeaders(home, o, c, u, xf, method, bodyLen, bodyKnown, autoCT,
+  if (queueRequestHeaders(o, c, u, xf, method, bodyLen, bodyKnown, autoCT,
                           isJsonAccept, refererOverride, dropSensitive, &preview) == 0L) {
-    bufFree(home, &body);
-    bufFree(home, &preview);
+    bufFree(&body);
+    bufFree(&preview);
     return 0L;
   }
   xf.sizeRequest = xf.sizeRequest + preview.len;
-  verboseLine(home, o, "*   Trying " + u.host + ":" + obr::num::text(u.port) + "...");
-  emitRequestPreview(home, o, &preview);
-  long budget = openBudgetMs(home, o, xf.startMs);
+  verboseLine(o, "*   Trying " + u.host + ":" + obr::num::text(u.port) + "...");
+  emitRequestPreview(o, &preview);
+  long budget = openBudgetMs(o, xf.startMs);
   if (budget <= 0L) {
     xf.code = ExitTimeout;
     xf.errMsg = "Operation timed out";
-    bufFree(home, &body);
-    bufFree(home, &preview);
+    bufFree(&body);
+    bufFree(&preview);
     return 0L;
   }
   string urlText = urlEffectiveText(u);
@@ -4728,29 +4660,29 @@ deRfun openRequest(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
       long st = (handle < 0L) ? handle : res.status;
       xf.code = netlibErrExit(st, 0L);
       xf.errMsg = netlibErrText(st, 0L);
-      bufFree(home, &body);
-      bufFree(home, &preview);
+      bufFree(&body);
+      bufFree(&preview);
       return 0L;
     }
     long sendOk = 1L;
     if (hasForm == 1L) {
-      sendOk = multipartSend(home, o, c, xf, handle, boundary);
+      sendOk = multipartSend(o, c, xf, handle, boundary);
     } else {
-      sendOk = uploadStreamFile(home, o, c, xf, handle, uploadPath, contentLenUpload);
+      sendOk = uploadStreamFile(o, c, xf, handle, uploadPath, contentLenUpload);
     }
     if (sendOk == 0L) {
       netlib::httpAbort(handle);
-      bufFree(home, &body);
-      bufFree(home, &preview);
+      bufFree(&body);
+      bufFree(&preview);
       return 0L;
     }
-    long finTimeout = timeoutRemaining(home, xf.startMs, o.maxTimeMs);
+    long finTimeout = timeoutRemaining(xf.startMs, o.maxTimeMs);
     if (finTimeout <= 0L) {
       xf.code = ExitTimeout;
       xf.errMsg = "Operation timed out";
       netlib::httpAbort(handle);
-      bufFree(home, &body);
-      bufFree(home, &preview);
+      bufFree(&body);
+      bufFree(&preview);
       return 0L;
     }
     long st = netlib::httpFinish(handle, finTimeout);
@@ -4758,8 +4690,8 @@ deRfun openRequest(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
       xf.code = netlibErrExit(st, 2L);
       xf.errMsg = netlibErrText(st, 2L);
       netlib::httpAbort(handle);
-      bufFree(home, &body);
-      bufFree(home, &preview);
+      bufFree(&body);
+      bufFree(&preview);
       return 0L;
     }
     status = st;
@@ -4769,8 +4701,8 @@ deRfun openRequest(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
       long st = (handle < 0L) ? handle : res.status;
       xf.code = netlibErrExit(st, 0L);
       xf.errMsg = netlibErrText(st, 0L);
-      bufFree(home, &body);
-      bufFree(home, &preview);
+      bufFree(&body);
+      bufFree(&preview);
       return 0L;
     }
     status = res.status;
@@ -4785,30 +4717,30 @@ deRfun openRequest(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
     xf.code = ExitEmptyReply;
     xf.errMsg = "Empty reply from server";
     netlib::httpAbort(handle);
-    bufFree(home, &body);
-    bufFree(home, &preview);
+    bufFree(&body);
+    bufFree(&preview);
     return 0L;
   }
   xf.handle = handle;
   xf.status = status;
   xf.remoteIp = res.peerIp;
   xf.remotePort = (res.port > 0L) ? res.port : u.port;
-  xf.openDoneMs = nowMs(home);
+  xf.openDoneMs = nowMs();
   xf.appConnectMs = (u.scheme == "https") ? (xf.openDoneMs - xf.startMs) : 0L;
   xf.numConnects = xf.numConnects + 1L;
   if (xf.remoteIp != 0L) {
-    verboseLine(home, o, "* Connected to " + u.host + " (" + ipText(xf.remoteIp) + ") port " + obr::num::text(xf.remotePort));
-    traceInfo(home, o, "Connected to " + u.host + " (" + ipText(xf.remoteIp) + ") port " + obr::num::text(xf.remotePort));
+    verboseLine(o, "* Connected to " + u.host + " (" + ipText(xf.remoteIp) + ") port " + obr::num::text(xf.remotePort));
+    traceInfo(o, "Connected to " + u.host + " (" + ipText(xf.remoteIp) + ") port " + obr::num::text(xf.remotePort));
   } else {
-    verboseLine(home, o, "* Connected to " + u.host + " port " + obr::num::text(xf.remotePort));
-    traceInfo(home, o, "Connected to " + u.host + " port " + obr::num::text(xf.remotePort));
+    verboseLine(o, "* Connected to " + u.host + " port " + obr::num::text(xf.remotePort));
+    traceInfo(o, "Connected to " + u.host + " port " + obr::num::text(xf.remotePort));
   }
-  bufFree(home, &body);
-  bufFree(home, &preview);
+  bufFree(&body);
+  bufFree(&preview);
   return 1L;
 }
 
-deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, long attemptIndex): long {
+deRfun executeUrlAttempt(Opts* o, Ctx* c, Xfer* xf, long urlIndex, long attemptIndex): long {
   string urlStr = o.urls[(int)urlIndex];
   if (o.globoff == 0L && hasGlobChar(urlStr) == 1L) {
     xf.code = ExitUrlMalformat;
@@ -4864,9 +4796,9 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
   xf.bodyBytesWritten = 0L;
   xf.handle = 0L;
   xf.contentEncodingKind = 0L;
-  xf.attemptStartMs = nowMs(home);
+  xf.attemptStartMs = nowMs();
   if (attemptIndex > 0L) {
-    closeOutput(home, xf);
+    closeOutput(xf);
     xf.outOpened = (xf.outIsStdout == 1L) ? 1L : 0L;
     xf.outFd = (xf.outIsStdout == 1L) ? 1L : -1L;
     xf.dumpOpened = 0L;
@@ -4880,17 +4812,17 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
     bufInit(&q);
     long isJ = 0L;
     long hasS = 0L;
-    long rc = buildDataBody(home, c, o, &q, &isJ, &hasS);
+    long rc = buildDataBody(c, o, &q, &isJ, &hasS);
     if (rc == 0L) {
       xf.code = ExitReadError;
       xf.errMsg = "Failed to open/read local data from file/application";
-      bufFree(home, &q);
+      bufFree(&q);
       return 0L;
     }
     if (rc < 0L) {
       xf.code = ExitOutOfMemory;
       xf.errMsg = "Out of memory";
-      bufFree(home, &q);
+      bufFree(&q);
       return 0L;
     }
     if (q.len > 0L) {
@@ -4901,12 +4833,12 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
       if (parseUrl(base + sep + qs, &nu) == 0L) {
         xf.code = nu.errorCode;
         xf.errMsg = nu.errorMsg;
-        bufFree(home, &q);
+        bufFree(&q);
         return 0L;
       }
       u = nu;
     }
-    bufFree(home, &q);
+    bufFree(&q);
   }
 
   long dropSensitive = 0L;
@@ -4916,8 +4848,8 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
     xf.urlEffective = urlEffectiveText(&u);
     xf.scheme = u.scheme;
     xf.method = method;
-    if (configureProxy(home, o, &u, xf) == 0L) { done = 1L; break; }
-    if (openRequest(home, o, c, xf, &u, method, bodyAllowed, dropSensitive) == 0L) {
+    if (configureProxy(o, &u, xf) == 0L) { done = 1L; break; }
+    if (openRequest(o, c, xf, &u, method, bodyAllowed, dropSensitive) == 0L) {
       done = 1L; break;
     }
     long handle = xf.handle;
@@ -4925,17 +4857,17 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
     long noBody = (o.head == 1L || method == "HEAD") ? 1L : 0L;
     Buf hb;
     bufInit(&hb);
-    if (processResponseHeaders(home, o, c, xf, &u, handle, status, &hb, noBody) == 0L) {
+    if (processResponseHeaders(o, c, xf, &u, handle, status, &hb, noBody) == 0L) {
       netlib::httpAbort(handle);
       xf.handle = 0L;
-      bufFree(home, &hb);
+      bufFree(&hb);
       done = 1L;
       break;
     }
     if (status == 200L && xf.resumeAppend == 1L) {
       /* 服务器忽略 Range：丢弃已有片段，从头重写输出文件 */
       if (xf.outOpened == 1L && xf.outIsStdout == 0L && xf.outFd >= 0L) {
-        obr::proc::close(home, xf.outFd);
+        obr::abi::close(xf.outFd);
         xf.outFd = -1L;
         xf.outOpened = 0L;
       }
@@ -4949,7 +4881,7 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
       xf.retryHttp = status;
       netlib::httpAbort(handle);
       xf.handle = 0L;
-      bufFree(home, &hb);
+      bufFree(&hb);
       done = 1L;
       break;
     }
@@ -4962,7 +4894,7 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
         xf.errMsg = "Maximum (" + obr::num::text(o.maxRedirs) + ") redirects followed";
         netlib::httpAbort(handle);
         xf.handle = 0L;
-        bufFree(home, &hb);
+        bufFree(&hb);
         done = 1L;
         break;
       }
@@ -4972,7 +4904,7 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
         xf.errMsg = nu.errorMsg;
         netlib::httpAbort(handle);
         xf.handle = 0L;
-        bufFree(home, &hb);
+        bufFree(&hb);
         done = 1L;
         break;
       }
@@ -4981,7 +4913,7 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
         xf.errMsg = "Protocol \"" + nu.scheme + "\" not supported";
         netlib::httpAbort(handle);
         xf.handle = 0L;
-        bufFree(home, &hb);
+        bufFree(&hb);
         done = 1L;
         break;
       }
@@ -4997,7 +4929,7 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
       xf.numRedirects = xf.numRedirects + 1L;
       netlib::httpAbort(handle);
       xf.handle = 0L;
-      bufFree(home, &hb);
+      bufFree(&hb);
       u = nu;
       continue;
     }
@@ -5006,7 +4938,7 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
     if (o.failMode == 1L && status >= 400L) {
       netlib::httpAbort(handle);
       xf.handle = 0L;
-      bufFree(home, &hb);
+      bufFree(&hb);
       xf.code = ExitHttpError;
       xf.errMsg = "The requested URL returned error: " + obr::num::text(status);
       done = 1L;
@@ -5016,22 +4948,22 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
     if (noBody == 1L) {
       netlib::httpClose(handle);
       xf.handle = 0L;
-      bufFree(home, &hb);
+      bufFree(&hb);
       done = 1L;
       break;
     }
     if (xf.contentEncodingKind != 0L) {
-      if (inflateBody(home, o, c, xf, handle, xf.startMs, xf.contentEncodingKind) == 0L) {
+      if (inflateBody(o, c, xf, handle, xf.startMs, xf.contentEncodingKind) == 0L) {
         netlib::httpAbort(handle);
         xf.handle = 0L;
-        bufFree(home, &hb);
+        bufFree(&hb);
         done = 1L;
         break;
       }
     } else {
       long bodyOk = 1L;
       while (1L == 1L) {
-        long timeout = timeoutRemaining(home, xf.startMs, o.maxTimeMs);
+        long timeout = timeoutRemaining(xf.startMs, o.maxTimeMs);
         if (timeout <= 0L) {
           xf.code = ExitTimeout;
           xf.errMsg = "Operation timed out";
@@ -5047,20 +4979,20 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
         }
         if (n == 0L) { break; }
         if (n > ConnReadChunk) { n = ConnReadChunk; }
-        traceData(home, o, 0L, c.readBuf, n);
-        if (bodyWrite(home, o, xf, c.readBuf, n) == 0L) { bodyOk = 0L; break; }
+        traceData(o, 0L, c.readBuf, n);
+        if (bodyWrite(o, xf, c.readBuf, n) == 0L) { bodyOk = 0L; break; }
       }
       if (bodyOk == 0L) {
         netlib::httpAbort(handle);
         xf.handle = 0L;
-        bufFree(home, &hb);
+        bufFree(&hb);
         done = 1L;
         break;
       }
     }
     netlib::httpClose(handle);
     xf.handle = 0L;
-    bufFree(home, &hb);
+    bufFree(&hb);
     if (failAfterBody == 1L) {
       xf.code = ExitHttpError;
       xf.errMsg = "The requested URL returned error: " + obr::num::text(status);
@@ -5079,34 +5011,10 @@ deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, lo
 /* 9. 环境/proxy、重试、write-out、主流程                              */
 /* ------------------------------------------------------------------ */
 
-deRfun envLookupText(long home, string name): string {
-  long base = obr::proc::args(home);
-  long count = memory::load64(base + 64L);
-  if (count < 0L) { count = 0L; }
-  if (count > 128L) { count = 128L; }
-  long nameLen = (long)length(name);
-  long at = base + 82176L;
-  long i = 0L;
-  while (i < count) {
-    long size = memory::load64(base + 8448L + i * 64L);
-    if (size < 0L) { size = 0L; }
-    if (size > nameLen && octAt(at, nameLen) == 61L) {
-      long j = 0L;
-      long ok = 1L;
-      while (j < nameLen) {
-        long c = (long)name[(int)j];
-        if (c > 127L) { c = 63L; }
-        if (octAt(at, j) != c) { ok = 0L; break; }
-        j = j + 1L;
-      }
-      if (ok == 1L) {
-        return bytesToText(at + (nameLen + 1L) * 8L, size - nameLen - 1L);
-      }
-    }
-    at = at + size * 8L;
-    i = i + 1L;
-  }
-  return "";
+deRfun envLookupText(string name): string {
+  string value = "";
+  if (obr::abi::envGet(name, &value) != 0L) { return ""; }
+  return value;
 }
 
 deRfun noproxyMatches(string list, string hostLower): long {
@@ -5140,29 +5048,29 @@ deRfun noproxyMatches(string list, string hostLower): long {
   return 0L;
 }
 
-deRfun proxyCandidate(long home, Opts* o, Url* u): string {
+deRfun proxyCandidate(Opts* o, Url* u): string {
   if (o.hasProxy == 1L) { return o.proxy; }
   string v = "";
   if (u.scheme == "https") {
-    v = envLookupText(home, "https_proxy");
-    if ((long)length(v) == 0L) { v = envLookupText(home, "HTTPS_PROXY"); }
+    v = envLookupText("https_proxy");
+    if ((long)length(v) == 0L) { v = envLookupText("HTTPS_PROXY"); }
   } else {
-    v = envLookupText(home, "http_proxy");
-    if ((long)length(v) == 0L) { v = envLookupText(home, "HTTP_PROXY"); }
+    v = envLookupText("http_proxy");
+    if ((long)length(v) == 0L) { v = envLookupText("HTTP_PROXY"); }
   }
-  if ((long)length(v) == 0L) { v = envLookupText(home, "all_proxy"); }
-  if ((long)length(v) == 0L) { v = envLookupText(home, "ALL_PROXY"); }
+  if ((long)length(v) == 0L) { v = envLookupText("all_proxy"); }
+  if ((long)length(v) == 0L) { v = envLookupText("ALL_PROXY"); }
   return v;
 }
 
-deRfun configureProxy(long home, Opts* o, Url* u, Xfer* xf): long {
-  string p = proxyCandidate(home, o, u);
+deRfun configureProxy(Opts* o, Url* u, Xfer* xf): long {
+  string p = proxyCandidate(o, u);
   if ((long)length(p) > 0L) {
     string no = "";
     if (o.hasNoproxy == 1L) { no = o.noproxy; }
     else {
-      no = envLookupText(home, "no_proxy");
-      if ((long)length(no) == 0L) { no = envLookupText(home, "NO_PROXY"); }
+      no = envLookupText("no_proxy");
+      if ((long)length(no) == 0L) { no = envLookupText("NO_PROXY"); }
     }
     if (noproxyMatches(no, u.hostLower) == 1L) { p = ""; }
   }
@@ -5201,7 +5109,7 @@ deRfun configureProxy(long home, Opts* o, Url* u, Xfer* xf): long {
       xf.errMsg = "Failed to configure proxy authentication (status " + obr::num::text(st) + ")";
       return 0L;
     }
-    verboseLine(home, o, "* Uses proxy " + p);
+    verboseLine(o, "* Uses proxy " + p);
   } else {
     long st = netlib::setTextOption(netlib::HttpOptProxy, "");
     if (st < 0L) {
@@ -5256,7 +5164,7 @@ deRfun retryDelayFor(Opts* o, Xfer* xf, long attempt): long {
   return d;
 }
 
-deRfun writeOutKnown(long home, Opts* o, Xfer* xf, string vname, long* known): string {
+deRfun writeOutKnown(Opts* o, Xfer* xf, string vname, long* known): string {
   *known = 1L;
   long start = xf.startMs;
   if (vname == "http_code" || vname == "response_code") {
@@ -5320,12 +5228,12 @@ deRfun writeOutKnown(long home, Opts* o, Xfer* xf, string vname, long* known): s
   return "";
 }
 
-deRfun writeWriteOut(long home, Opts* o, Xfer* xf): void {
+deRfun writeWriteOut(Opts* o, Xfer* xf): void {
   string fmt = o.writeOut;
   if (startsWith(fmt, "@")) {
     string path = fmt.sub(1, (int)((long)length(fmt) - 1L));
     string loaded = "";
-    if (readFileText(home, path, &loaded) == 1L) { fmt = loaded; }
+    if (readFileText(path, &loaded) == 1L) { fmt = loaded; }
   }
   Buf out;
   bufInit(&out);
@@ -5335,17 +5243,17 @@ deRfun writeWriteOut(long home, Opts* o, Xfer* xf): void {
     long c = (long)fmt[(int)i];
     if (c == 92L) { /* 反斜杠转义 */
       if (i + 1L >= n) {
-        bufAppendText(home, &out, "\\");
+        bufAppendText(&out, "\\");
         i = i + 1L;
       } else {
         long nx = (long)fmt[(int)(i + 1L)];
-        if (nx == 110L) { bufAppendOctet(home, &out, 10L); }
-        else if (nx == 114L) { bufAppendOctet(home, &out, 13L); }
-        else if (nx == 116L) { bufAppendOctet(home, &out, 9L); }
-        else if (nx == 92L) { bufAppendOctet(home, &out, 92L); }
+        if (nx == 110L) { bufAppendOctet(&out, 10L); }
+        else if (nx == 114L) { bufAppendOctet(&out, 13L); }
+        else if (nx == 116L) { bufAppendOctet(&out, 9L); }
+        else if (nx == 92L) { bufAppendOctet(&out, 92L); }
         else {
-          bufAppendOctet(home, &out, 92L);
-          bufAppendText(home, &out, "" + (char)nx);
+          bufAppendOctet(&out, 92L);
+          bufAppendText(&out, "" + (char)nx);
         }
         i = i + 2L;
       }
@@ -5353,40 +5261,39 @@ deRfun writeWriteOut(long home, Opts* o, Xfer* xf): void {
     }
     if (c == 37L) { /* % */
       if (i + 1L < n && (long)fmt[(int)(i + 1L)] == 37L) {
-        bufAppendOctet(home, &out, 37L);
+        bufAppendOctet(&out, 37L);
         i = i + 2L;
         continue;
       }
       if (i + 1L < n && (long)fmt[(int)(i + 1L)] == 123L) { /* %{ */
         long close = indexOfChar(fmt, 125L, i + 2L);
         if (close < 0L) {
-          bufAppendText(home, &out, fmt.sub((int)i, (int)(n - i)));
+          bufAppendText(&out, fmt.sub((int)i, (int)(n - i)));
           i = n;
           continue;
         }
         string vname = fmt.sub((int)(i + 2L), (int)(close - i - 2L));
         long known = 0L;
-        string val = writeOutKnown(home, o, xf, vname, &known);
+        string val = writeOutKnown(o, xf, vname, &known);
         if (known == 1L) {
-          bufAppendText(home, &out, val);
+          bufAppendText(&out, val);
         } else {
-          bufAppendText(home, &out, "%{" + vname + "}");
+          bufAppendText(&out, "%{" + vname + "}");
         }
         i = close + 1L;
         continue;
       }
     }
-    bufAppendText(home, &out, "" + (char)c);
+    bufAppendText(&out, "" + (char)c);
     i = i + 1L;
   }
   if (out.len > 0L) {
-    writeFdBytes(home, 1L, out.addr, out.len);
+    writeFdBytes(1L, out.addr, out.len);
   }
-  bufFree(home, &out);
+  bufFree(&out);
 }
 
-deRfun initXfer(long home, Xfer* xf, long idx): void {
-  xf.home = home;
+deRfun initXfer(Xfer* xf, long idx): void {
   xf.index = idx;
   xf.code = 0L;
   xf.errMsg = "";
@@ -5408,7 +5315,7 @@ deRfun initXfer(long home, Xfer* xf, long idx): void {
   xf.contentLength = -1L;
   xf.hasContentLength = 0L;
   xf.filenameEffective = "";
-  xf.startMs = nowMs(home);
+  xf.startMs = nowMs();
   xf.firstBodyMs = -1L;
   xf.openDoneMs = -1L;
   xf.appConnectMs = 0L;
@@ -5453,16 +5360,15 @@ deRfun initXfer(long home, Xfer* xf, long idx): void {
   xf.attemptOpenMs = 0L;
 }
 
-deRfun ctxAlloc(long home, Ctx* c): long {
-  c.home = home;
+deRfun ctxAlloc(Ctx* c): long {
   c.failAlloc = 0L;
-  c.readBuf = obr::proc::alloc(home, ConnReadChunk * 8L);
-  c.outBuf = obr::proc::alloc(home, OutChunk * 8L);
-  c.winBuf = obr::proc::alloc(home, 32768L * 8L);
-  c.inflateIn = obr::proc::alloc(home, ConnReadChunk * 8L);
-  c.hdrBuf = obr::proc::alloc(home, HeaderBufCap * 8L);
-  c.nameBuf = obr::proc::alloc(home, NameBufCap * 8L);
-  c.fileBuf = obr::proc::alloc(home, FileChunk * 8L);
+  c.readBuf = obr::abi::alloc(ConnReadChunk);
+  c.outBuf = obr::abi::alloc(OutChunk);
+  c.winBuf = obr::abi::alloc(32768L);
+  c.inflateIn = obr::abi::alloc(ConnReadChunk);
+  c.hdrBuf = obr::abi::alloc(HeaderBufCap);
+  c.nameBuf = obr::abi::alloc(NameBufCap);
+  c.fileBuf = obr::abi::alloc(FileChunk);
   if (c.readBuf <= 0L || c.outBuf <= 0L || c.winBuf <= 0L || c.inflateIn <= 0L ||
       c.hdrBuf <= 0L || c.nameBuf <= 0L || c.fileBuf <= 0L) {
     c.failAlloc = 1L;
@@ -5471,18 +5377,18 @@ deRfun ctxAlloc(long home, Ctx* c): long {
   return 1L;
 }
 
-deRfun ctxFree(long home, Ctx* c): void {
-  if (c.readBuf > 0L) { obr::proc::free(home, c.readBuf, ConnReadChunk * 8L); c.readBuf = 0L; }
-  if (c.outBuf > 0L) { obr::proc::free(home, c.outBuf, OutChunk * 8L); c.outBuf = 0L; }
-  if (c.winBuf > 0L) { obr::proc::free(home, c.winBuf, 32768L * 8L); c.winBuf = 0L; }
-  if (c.inflateIn > 0L) { obr::proc::free(home, c.inflateIn, ConnReadChunk * 8L); c.inflateIn = 0L; }
-  if (c.hdrBuf > 0L) { obr::proc::free(home, c.hdrBuf, HeaderBufCap * 8L); c.hdrBuf = 0L; }
-  if (c.nameBuf > 0L) { obr::proc::free(home, c.nameBuf, NameBufCap * 8L); c.nameBuf = 0L; }
-  if (c.fileBuf > 0L) { obr::proc::free(home, c.fileBuf, FileChunk * 8L); c.fileBuf = 0L; }
+deRfun ctxFree(Ctx* c): void {
+  if (c.readBuf > 0L) { obr::abi::free(c.readBuf, ConnReadChunk); c.readBuf = 0L; }
+  if (c.outBuf > 0L) { obr::abi::free(c.outBuf, OutChunk); c.outBuf = 0L; }
+  if (c.winBuf > 0L) { obr::abi::free(c.winBuf, 32768L); c.winBuf = 0L; }
+  if (c.inflateIn > 0L) { obr::abi::free(c.inflateIn, ConnReadChunk); c.inflateIn = 0L; }
+  if (c.hdrBuf > 0L) { obr::abi::free(c.hdrBuf, HeaderBufCap); c.hdrBuf = 0L; }
+  if (c.nameBuf > 0L) { obr::abi::free(c.nameBuf, NameBufCap); c.nameBuf = 0L; }
+  if (c.fileBuf > 0L) { obr::abi::free(c.fileBuf, FileChunk); c.fileBuf = 0L; }
 }
 
-deRfun runOneUrl(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex): long {
-  initXfer(home, xf, urlIndex);
+deRfun runOneUrl(Opts* o, Ctx* c, Xfer* xf, long urlIndex): long {
+  initXfer(xf, urlIndex);
   string firstUrl = o.urls[(int)urlIndex];
   Url u0;
   long prepOk = 1L;
@@ -5499,12 +5405,12 @@ deRfun runOneUrl(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex): long {
     xf.errMsg = "Protocol \"" + u0.scheme + "\" not supported";
     prepOk = 0L;
   } else {
-    if (prepareOutput(home, o, xf, &u0, urlIndex) == 0L) { prepOk = 0L; }
+    if (prepareOutput(o, xf, &u0, urlIndex) == 0L) { prepOk = 0L; }
   }
   if (prepOk == 1L) {
     long attempt = 0L;
     while (1L == 1L) {
-      executeUrlAttempt(home, o, c, xf, urlIndex, attempt);
+      executeUrlAttempt(o, c, xf, urlIndex, attempt);
       long shouldRetry = 0L;
       if (xf.wantRetry == 1L) { shouldRetry = 1L; }
       else if (xf.code != 0L && attempt < o.retryCount && retryableCode(o, xf, xf.code) == 1L) {
@@ -5512,13 +5418,13 @@ deRfun runOneUrl(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex): long {
       }
       if (shouldRetry == 1L && attempt < o.retryCount) {
         long delay = retryDelayFor(o, xf, attempt);
-        long elapsed = nowMs(home) - xf.startMs;
+        long elapsed = nowMs() - xf.startMs;
         long stop = 0L;
         if (o.retryMaxTimeMs > 0L && elapsed + delay > o.retryMaxTimeMs) { stop = 1L; }
         if (o.maxTimeMs > 0L && elapsed >= o.maxTimeMs) { stop = 1L; }
         if (stop == 0L) {
           if (o.verbose == 1L) {
-            verboseLine(home, o, "* Retrying in " + obr::num::text(delay) + " ms");
+            verboseLine(o, "* Retrying in " + obr::num::text(delay) + " ms");
           }
           sleepMs(delay);
           attempt = attempt + 1L;
@@ -5527,12 +5433,12 @@ deRfun runOneUrl(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex): long {
       }
       if (xf.wantRetry == 1L) {
         /* HTTP 429/5xx 达到重试预算：最后一轮按普通最终响应处理 */
-        executeUrlAttempt(home, o, c, xf, urlIndex, o.retryCount);
+        executeUrlAttempt(o, c, xf, urlIndex, o.retryCount);
       }
       break;
     }
   }
-  xf.totalMs = nowMs(home) - xf.startMs;
+  xf.totalMs = nowMs() - xf.startMs;
   if (xf.totalMs < 0L) { xf.totalMs = 0L; }
   if (xf.code == 0L && o.speedLimit > 0L && o.speedTimeMs > 0L && xf.totalMs >= o.speedTimeMs) {
     long rate = (xf.sizeDownload * 1000L) / xf.totalMs;
@@ -5541,40 +5447,33 @@ deRfun runOneUrl(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex): long {
       xf.errMsg = "Operation too slow. Less than " + obr::num::text(o.speedLimit) + " bytes/sec transferred";
     }
   }
-  closeOutput(home, xf);
+  closeOutput(xf);
   if (o.progressBar == 1L && o.silent == 0L && o.noProgress == 0L) {
-    stderrWrite(home, "\r######################################################################## 100.0%\n");
+    stderrWrite("\r######################################################################## 100.0%\n");
   }
   if (xf.code != 0L) {
-    removeOutputOnError(home, o, xf);
-    emitRuntimeError(home, o, xf.code, xf.errMsg);
+    removeOutputOnError(o, xf);
+    emitRuntimeError(o, xf.code, xf.errMsg);
   }
   if (o.hasWriteOut == 1L) {
-    writeWriteOut(home, o, xf);
+    writeWriteOut(o, xf);
   }
   return xf.code;
 }
 
-deRfun collectArgs(long home): list[string] {
+deRfun collectArgs(): list[string] {
   list[string] out = new list[string]();
-  long base = obr::proc::args(home);
-  long count = memory::load64(base);
-  if (count < 0L) { count = 0L; }
-  if (count > 128L) { count = 128L; }
-  long at = base + 16640L;
-  long i = 0L;
-  while (i < count) {
-    long len = memory::load64(base + 256L + i * 64L);
-    if (len < 0L) { len = 0L; }
-    out.push(bytesToText(at, len));
-    at = at + len * 8L;
-    i = i + 1L;
+  long count = obr::abi::entryCount(false);
+  for (long i = 0L; i < count; i = i + 1L) {
+    string value = "";
+    if (obr::abi::entryText(false, i, &value) != 0L) { return null; }
+    out.push(value);
   }
   return out;
 }
 
 deRfun versionText(): string {
-  return "curl 8.0.0-z (ZerOS) libcurl/8.0.0-z netlib/2\nProtocols: http https\nFeatures: IPv4 SSL gzip deflate\n";
+  return "curl 8.0.0-z (ZerOS) libcurl/8.0.0-z netlib/3\nProtocols: http https\nFeatures: IPv4 SSL gzip deflate\n";
 }
 
 deRfun helpText(): string {
@@ -5652,31 +5551,31 @@ export deRfun curl::version(): string {
 }
 
 export deRfun curl::run(): long {
-  long home = obr::proc::home();
-  if (home <= 0L) { return ExitUsage; }
-  list[string] argv = collectArgs(home);
+  if (obr::abi::entryAddress() == 0L) { return ExitUsage; }
+  list[string] argv = collectArgs();
+  if (argv == null) { return finish(ExitUsage); }
   Opts o;
   initOpts(&o);
-  long prc = parseArgs(&o, argv, home);
+  long prc = parseArgs(&o, argv);
   if (prc == ActionHelp) {
-    writeFdText(home, 1L, helpText());
-    return finish(home, ExitOk);
+    writeFdText(1L, helpText());
+    return finish(ExitOk);
   }
   if (prc == ActionVersion) {
-    writeFdText(home, 1L, versionText());
-    return finish(home, ExitOk);
+    writeFdText(1L, versionText());
+    return finish(ExitOk);
   }
   if (prc != ActionContinue) {
-    return finish(home, prc);
+    return finish(prc);
   }
   if ((long)length(o.urls) == 0L) {
-    stderrWrite(home, "curl: no URL specified\n");
-    stderrWrite(home, "curl: try 'curl --help' or 'curl --manual' for more information\n");
-    return finish(home, ExitUsage);
+    stderrWrite("curl: no URL specified\n");
+    stderrWrite("curl: try 'curl --help' or 'curl --manual' for more information\n");
+    return finish(ExitUsage);
   }
   if (o.continueAtSet == 1L && boolSpec(&o) == 1L) {
-    stderrWrite(home, "curl: (2) Resuming uploads with --continue-at is not supported by this build\n");
-    return finish(home, ExitUsage);
+    stderrWrite("curl: (2) Resuming uploads with --continue-at is not supported by this build\n");
+    return finish(ExitUsage);
   }
   /* 加载 -b cookie 输入 */
   long ci = 0L;
@@ -5685,9 +5584,9 @@ export deRfun curl::run(): long {
     if (containsText(spec, "=")) {
       o.cookieInline.push(spec);
     } else {
-      if (loadCookieFile(home, &o, spec) == 0L) {
-        emitRuntimeError(home, &o, ExitReadError, "Failed to read cookie file '" + spec + "'");
-        return finish(home, ExitReadError);
+      if (loadCookieFile(&o, spec) == 0L) {
+        emitRuntimeError(&o, ExitReadError, "Failed to read cookie file '" + spec + "'");
+        return finish(ExitReadError);
       }
     }
     ci = ci + 1L;
@@ -5699,13 +5598,17 @@ export deRfun curl::run(): long {
     } else if (o.traceFile == "%") {
       o.traceFd = 2L;
     } else {
-      if (obr::text::put(obr::proc::path(home), o.traceFile) != 0L ||
-          obr::proc::open(home, 1L) != 0L) {
-        emitRuntimeError(home, &o, ExitWriteError, "Failed to open trace file '" + o.traceFile + "'");
-        return finish(home, ExitWriteError);
+      o.traceFd = obr::abi::open(o.traceFile, obr::stream::OpenWrite);
+      if (o.traceFd < 0L) {
+        emitRuntimeError(&o, ExitWriteError, "Failed to open trace file '" + o.traceFile + "'");
+        return finish(ExitWriteError);
       }
-      o.traceFd = obr::proc::slot(home, 192L);
     }
+  }
+  if (netlib::apiVersion() != 3L) {
+    emitRuntimeError(&o, ExitUsage, "This build requires the netlib v3 byte interface");
+    if (o.traceFd > 2L) { obr::abi::close(o.traceFd); }
+    return finish(ExitUsage);
   }
   long startRc = netlib::start(8000L);
   if (startRc != 0L) {
@@ -5718,40 +5621,39 @@ export deRfun curl::run(): long {
     else if (startRc == netlib::ErrTimeout) { code = ExitTimeout; }
     string detail = "Failed to initialize network: " + netlibErrText(startRc, 3L) +
       " (status " + obr::num::text(startRc) + ", stage " + obr::num::text(ns.stage) + ")";
-    emitRuntimeError(home, &o, code, detail);
-    if (o.traceFd > 2L) { obr::proc::close(home, o.traceFd); }
-    return finish(home, code);
+    emitRuntimeError(&o, code, detail);
+    if (o.traceFd > 2L) { obr::abi::close(o.traceFd); }
+    return finish(code);
   }
   /* netlib v2 进程级 TLS 选项（在 start 初始化之后设置，避免被初始化重置） */
   long optRc = netlib::setOption(netlib::HttpOptVerifyTls, (o.insecure == 1L) ? 0L : 1L);
   if (optRc < 0L) {
-    emitRuntimeError(home, &o, ExitUsage, "Failed to configure TLS verification (status " + obr::num::text(optRc) + ")");
-    if (o.traceFd > 2L) { obr::proc::close(home, o.traceFd); }
-    return finish(home, ExitUsage);
+    emitRuntimeError(&o, ExitUsage, "Failed to configure TLS verification (status " + obr::num::text(optRc) + ")");
+    if (o.traceFd > 2L) { obr::abi::close(o.traceFd); }
+    return finish(ExitUsage);
   }
   if (o.hasCacert == 1L) {
     optRc = netlib::setTextOption(netlib::HttpOptCaBundle, o.cacert);
     if (optRc < 0L) {
-      emitRuntimeError(home, &o, ExitCaCertProblem, "Failed to configure CA certificate bundle (status " + obr::num::text(optRc) + ")");
-      if (o.traceFd > 2L) { obr::proc::close(home, o.traceFd); }
-      return finish(home, ExitCaCertProblem);
+      emitRuntimeError(&o, ExitCaCertProblem, "Failed to configure CA certificate bundle (status " + obr::num::text(optRc) + ")");
+      if (o.traceFd > 2L) { obr::abi::close(o.traceFd); }
+      return finish(ExitCaCertProblem);
     }
   }
   Ctx c;
-  c.home = home;
   c.readBuf = 0L; c.outBuf = 0L; c.winBuf = 0L; c.inflateIn = 0L;
   c.hdrBuf = 0L; c.nameBuf = 0L; c.fileBuf = 0L; c.failAlloc = 0L;
-  if (ctxAlloc(home, &c) == 0L) {
-    ctxFree(home, &c);
-    emitRuntimeError(home, &o, ExitOutOfMemory, "Out of memory");
-    if (o.traceFd > 2L) { obr::proc::close(home, o.traceFd); }
-    return finish(home, ExitOutOfMemory);
+  if (ctxAlloc(&c) == 0L) {
+    ctxFree(&c);
+    emitRuntimeError(&o, ExitOutOfMemory, "Out of memory");
+    if (o.traceFd > 2L) { obr::abi::close(o.traceFd); }
+    return finish(ExitOutOfMemory);
   }
   long overall = 0L;
   long ui = 0L;
   while (ui < (long)length(o.urls)) {
     Xfer xf;
-    long code = runOneUrl(home, &o, &c, &xf, ui);
+    long code = runOneUrl(&o, &c, &xf, ui);
     if (code != 0L) {
       overall = code;
       if (o.failEarly == 1L) { break; }
@@ -5759,16 +5661,16 @@ export deRfun curl::run(): long {
     ui = ui + 1L;
   }
   if (o.hasCookieJar == 1L) {
-    if (writeCookieJar(home, &o, o.cookieJar) == 0L) {
-      emitRuntimeError(home, &o, ExitWriteError, "Failed writing cookies to file '" + o.cookieJar + "'");
+    if (writeCookieJar(&o, o.cookieJar) == 0L) {
+      emitRuntimeError(&o, ExitWriteError, "Failed writing cookies to file '" + o.cookieJar + "'");
       if (overall == 0L) { overall = ExitWriteError; }
     }
   }
-  ctxFree(home, &c);
+  ctxFree(&c);
   if (o.traceFd > 2L) {
-    obr::proc::close(home, o.traceFd);
+    obr::abi::close(o.traceFd);
     o.traceFd = -1L;
   }
-  return finish(home, overall);
+  return finish(overall);
 }
 

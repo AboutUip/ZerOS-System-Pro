@@ -38,9 +38,9 @@ deRfun termFaceOpen(): long {
   long kind = 0L;
   long size = 0L;
   if (obr::nas::stat(path, &kind, &size) != 0L || kind != 1L) { return 0L; }
-  long base = MachineImageStageOriginBits;
+  long base = MachineImageStageOriginBytes;
   /* 专用暂存区不进入 NAS 请求/应答缓冲或监督核槽尾。坏头、短读、文件缺失都保持可用的 ASCII 退路。 */
-  if (size < 12L || size > MachineFontFileOctetsMax || size > MachineImageStageBits / 8L) {
+  if (size < 12L || size > MachineFontFileOctetsMax || size > MachineImageStageBytes) {
     return 0L;
   }
   long handle = 0L;
@@ -51,7 +51,7 @@ deRfun termFaceOpen(): long {
     long room = size - offset;
     if (room > TermFaceReadChunkOctets) { room = TermFaceReadChunkOctets; }
     long got = 0L;
-    status = obr::nas::read(handle, offset, base + offset * 8L, room, &got);
+    status = obr::nas::read(handle, offset, base + offset, room, &got);
     if (status != 0L || got != room) {
       if (status == 0L) { status = 8L; }
       break;

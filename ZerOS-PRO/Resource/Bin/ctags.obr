@@ -9,8 +9,8 @@
    只认一行里标识符紧接着 (，并且不是 if、while、for、switch、return。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.env.args;
 import obr.text.text;
@@ -18,17 +18,14 @@ import obr.text.num;
 import obr.text.cut;
 import obr.fs.file;
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun sayErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun usage(): string {
@@ -258,17 +255,16 @@ deRfun tagsText(array[string] names, array[string] files, array[string] bodies, 
   return out;
 }
 
-deRfun showIndex(long home, array[string] names, array[string] files, array[string] bodies, array[long] nos, long count): void {
+deRfun showIndex(array[string] names, array[string] files, array[string] bodies, array[long] nos, long count): void {
   int index = 0;
   int n = (int)count;
   while (index < n) {
-    obr::print::text(home, names[index] + "\t" + obr::num::text(nos[index]) + "\t" + files[index] + "\t" + bodies[index] + "\n");
+    obr::stdout::text(names[index] + "\t" + obr::num::text(nos[index]) + "\t" + files[index] + "\t" + bodies[index] + "\n");
     index = index + 1;
   }
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long append = 0L;
   long indexOut = 0L;
   string outPath = "tags";
@@ -280,15 +276,15 @@ deRfun main(array[string] args): int {
     try {
       item = obr::args::at(args, (long)index)?;
     } catch (fail e) {
-      sayErr(home, "ctags: missing operand\n");
-      return stop(home, 1L);
+      sayErr("ctags: missing operand\n");
+      return stop(1L);
     }
     if (obr::text::same(item, "--") == 1L) {
       index = index + 1;
       ended = 1;
     } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
-      obr::print::text(home, usage());
-      return stop(home, 0L);
+      obr::stdout::text(usage());
+      return stop(0L);
     } else if (length(item) >= 2 && item[0] == '-') {
       if (obr::text::same(item, "-a") == 1L) {
         append = 1L;
@@ -299,19 +295,19 @@ deRfun main(array[string] args): int {
       } else if (obr::text::same(item, "-f") == 1L) {
         index = index + 1;
         if (index >= count) {
-          sayErr(home, "ctags: missing operand\n");
-          return stop(home, 1L);
+          sayErr("ctags: missing operand\n");
+          return stop(1L);
         }
         try {
           outPath = obr::args::at(args, (long)index)?;
         } catch (fail e) {
-          sayErr(home, "ctags: missing operand\n");
-          return stop(home, 1L);
+          sayErr("ctags: missing operand\n");
+          return stop(1L);
         }
         index = index + 1;
       } else {
-        sayErr(home, "ctags: invalid option\n");
-        return stop(home, 1L);
+        sayErr("ctags: invalid option\n");
+        return stop(1L);
       }
     } else {
       ended = 1;
@@ -321,12 +317,12 @@ deRfun main(array[string] args): int {
   try {
     ops = obr::args::rest(args, (long)index)?;
   } catch (fail e) {
-    sayErr(home, "ctags: missing operand\n");
-    return stop(home, 1L);
+    sayErr("ctags: missing operand\n");
+    return stop(1L);
   }
   if (length(ops) < 1) {
-    sayErr(home, "ctags: missing operand\n");
-    return stop(home, 1L);
+    sayErr("ctags: missing operand\n");
+    return stop(1L);
   }
   array[string] names = new array[string](256);
   array[string] files = new array[string](256);
@@ -335,8 +331,8 @@ deRfun main(array[string] args): int {
   long tagCount = 0L;
   if (append == 1L && indexOut == 0L) {
     if (loadOld(outPath, names, files, bodies, nos, &tagCount) != 0L) {
-      sayErr(home, "ctags: " + outPath + ": No such file or directory\n");
-      return stop(home, 1L);
+      sayErr("ctags: " + outPath + ": No such file or directory\n");
+      return stop(1L);
     }
   }
   long failed = 0L;
@@ -349,7 +345,7 @@ deRfun main(array[string] args): int {
       body = obr::file::read(path)?;
       opened = 1;
     } catch (fail e) {
-      sayErr(home, "ctags: " + path + ": No such file or directory\n");
+      sayErr("ctags: " + path + ": No such file or directory\n");
       failed = 1L;
     }
     if (opened == 1) {
@@ -359,20 +355,20 @@ deRfun main(array[string] args): int {
   }
   sortTags(names, files, bodies, nos, tagCount);
   if (indexOut == 1L) {
-    showIndex(home, names, files, bodies, nos, tagCount);
+    showIndex(names, files, bodies, nos, tagCount);
     if (failed == 1L) {
-      return stop(home, 1L);
+      return stop(1L);
     }
-    return stop(home, 0L);
+    return stop(0L);
   }
   try {
     obr::file::write(outPath, tagsText(names, files, bodies, tagCount))?;
   } catch (fail e) {
-    sayErr(home, "ctags: " + outPath + ": No such file or directory\n");
-    return stop(home, 1L);
+    sayErr("ctags: " + outPath + ": No such file or directory\n");
+    return stop(1L);
   }
   if (failed == 1L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

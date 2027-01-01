@@ -3,11 +3,15 @@ import ui;
 import terminal;
 import obr.mem.arena;
 
-const int PiMaxCalls = 8;
-const int PiMaxRounds = 8;
 const long PiContextBytes = 65536L;
 const long PiEventBytes = 32768L;
+// A JSON envelope can contain a whole multibyte response in a single read sequence.
+const long PiJsonBytes = 262144L;
 const long PiReadBytes = 8192L;
+// Even an empty terminal call and its reply cost more than 128 wire bytes.
+const int PiSlots = (int)(PiContextBytes / 128L);
+const int PiFragmentLimit = 4096;
+const int PiMessageChars = 32768;
 const int PiDeny = 0;
 const int PiAsk = 1;
 const int PiAllow = 2;
@@ -31,7 +35,6 @@ struct PiConfig {
   boolean expanded;
   boolean animate;
   boolean remember;
-  boolean privateConfig;
   boolean configAllowed;
   int policy;
   string keyFile;
@@ -40,23 +43,32 @@ struct PiConfig {
 }
 
 struct Pi {
-  long home;
   PiConfig cfg;
   PiUI screen;
   PiTerminal term;
   ObrArena arena;
-  array[string] roots;
-  array[long] eventBuffer;
-  string current;
+  long current;
+  long used;
+  long userBytes;
+  int groups;
+  array[long] groupSizes;
+  long batch;
+  long batchBytes;
+  long seen;
+  long seenBytes;
+  array[long] idBuckets;
   string key;
-  int keySource;
+  string keyEndpoint;
+  boolean keySaved;
   boolean keyLoadError;
-  boolean skipKeyLoad;
   boolean toolAccess;
   boolean unsafeAllow;
   boolean ready;
   boolean reused;
   boolean quit;
+  boolean requestActive;
+  string stalledReason;
+  boolean answerOnly;
   long history;
   int turns;
   array[long] sizes;
@@ -70,13 +82,21 @@ struct Pi {
 }
 
 struct PiReply {
-  list[string] parts;
-  list[string] thoughts;
+  array[long] content;
+  int contentSize;
+  array[long] reasoning;
+  int reasoningSize;
+  array[long] pieces;
+  int filled;
+  array[int] head;
+  array[int] tail;
+  array[int] next;
+  array[int] offset;
+  array[int] widths;
+  int count;
   array[string] ids;
   array[string] names;
   array[string] arguments;
-  list[string] deltas;
-  list[int] indices;
   int calls;
   int fragments;
   long chars;
@@ -85,17 +105,18 @@ struct PiReply {
   boolean visible;
 }
 
+
 deRfun piNow(Pi* p): long;
-deRfun piCancel(): boolean;
+deRfun piCancel(Pi* p): boolean;
 deRfun piFail(Pi* p, string why): boolean;
 deRfun piJoin(list[string] parts): string;
-deRfun piCollect(Pi* p, PiReply* r): boolean;
 deRfun piField(long node, string key): string;
 deRfun piPublicUrl(string url): string;
 deRfun piSync(Pi* p): void;
 deRfun piLocale(string locale): int;
 deRfun piPermission(string mode): int;
 deRfun piKeyValid(string key): boolean;
+deRfun piEchoesKey(string content, string key): boolean;
 deRfun piUiError(Pi* p, string error): void;
 deRfun piLocal(Pi* p, string text): string;
 deRfun piPermissions(Pi* p): string;
@@ -105,11 +126,12 @@ deRfun piSetup(Pi* p, string path, boolean required): boolean;
 deRfun piClear(Pi* p): void;
 deRfun piForgetNetwork(Pi* p): void;
 deRfun piConnect(Pi* p): boolean;
-deRfun piWarm(Pi* p): void;
 deRfun piChat(Pi* p, string prompt): boolean;
-deRfun piRequest(Pi* p, string current, PiReply* reply): boolean;
+deRfun piRewind(Pi* p, long mark): boolean;
+deRfun piStage(Pi* p, string part): boolean;
+deRfun piRequest(Pi* p, PiReply* reply): boolean;
 deRfun piBeginReply(PiReply* reply): void;
 deRfun piFinishArguments(PiReply* reply): boolean;
 deRfun piReceive(Pi* p, PiReply* r, string payload, boolean streaming): boolean;
-deRfun piAppendTools(Pi* p, PiReply* r, string* turn): boolean;
+deRfun piAppendTools(Pi* p, PiReply* r): boolean;
 deRfun piToolSchema(): string;

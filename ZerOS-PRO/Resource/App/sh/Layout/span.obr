@@ -1,11 +1,11 @@
+#DYN
 /* 壳工作区里整理用的位址。目录和上一行列数在 work。这里是暂存、子任务、管道和补全前缀。
    不读键盘，不解析命令，也不派生。 */
-#DYN
-#LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
 import obr.sys.oct;
-import obr.proc.proc;
+import obr.abi.core;
 import Layout.span;
 import memory;
+import obr.text.text;
 
 
 /* 空 __zap__ 块是内联护栏：导入调用只留在这一层包装里。
@@ -15,9 +15,7 @@ deRfun u8(long addr): long {
 }
 
 
-/* 平台参数窗口 ABI（与 Compiler/ObrCompiler/src/codegen/Args.cpp、内核 spawn 共用数值）：
-   argv 最多 128 项、正文合计 8192 字节；环境单独限 128 项、合计 16384 字节。
-   解析和展开只受任务堆约束，只有装进 ABI 窗口时在这里检查。 */
+/* ZKABI2 limits on count and bytes in the counted launch vectors. */
 deRfun argEntryMax(): long {
   return 128L;
 }
@@ -38,66 +36,149 @@ deRfun envByteMax(): long {
 }
 
 
-/* 工作区：目录和上一行列数在 work.obr。旧布局保留在 +0..+65536 位，
-   路径相关缓冲追加在 6 个 8192 字节块中（每块 65536 位）：cwd/dest/scratch/paint/join/oldCwd。
-   动态编辑画面和候选项独立分配，不占用这些路径。工作区共 458752 位。 */
+/* 8192-byte path buffers following the fixed workspace header. */
 deRfun destAt(long work): long {
-  return work + 131072L;
+  return work + 16384L;
 }
 
 
 deRfun scratchAt(long work): long {
-  return work + 196608L;
+  return work + 24576L;
 }
 
 
 deRfun paintAt(long work): long {
-  return work + 262144L;
+  return work + 32768L;
 }
 
 
 deRfun joinAt(long work): long {
-  return work + 327680L;
+  return work + 40960L;
 }
 
 
 deRfun pidAt(long work, long index): long {
-  return work + 28800L + index * 64L;
+  return work + 3600L + index * 8L;
 }
 
 
 deRfun pipeReadAt(long work, long index): long {
-  return work + 29824L + index * 64L;
+  return work + 3728L + index * 8L;
 }
 
 
 deRfun pipeWriteAt(long work, long index): long {
-  return work + 30848L + index * 64L;
+  return work + 3856L + index * 8L;
 }
 
 
 deRfun putText(long addr, long at, string text): long {
-  int raw = length(text);
-  int index = 0;
-  while (index < raw) {
-    memory::storeOctet(text[index], (addr + (at + index) * 8L) + (0L) * 8L);
-    index = index + 1;
-  }
-  long next = at + raw;
-  return next;
+  long count = obr::text::span(text);
+  return obr::text::encode(addr + at, count, text) < 0L ? at : at + count;
 }
 
+deRfun shAlloc(long bytes): long { return (long)memory::alloc(bytes); }
+deRfun shFree(long address, long bytes): void { memory::free((byte*)address); }
 
-deRfun plantRaw(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  memory::move(obr::proc::path(home) + 64L, addr, count);
+// A small disjoint pool avoids splitting released pages into tiny parser
+// nodes. Only detached, zeroed pages are available to nested borrowers.
+private deRfun shScratchPage(long returned): long {
+  static long head = 0L;
+  static long count = 0L;
+  if (returned != 0L) {
+    if (count >= 4L) { shFree(returned, 4112L); return 0L; }
+    memory::store64(head, returned);
+    head = returned; count++;
+    return 0L;
+  }
+  if (head == 0L) { return shAlloc(4112L); }
+  long page = head;
+  head = memory::load64(page); count--;
+  return page;
+}
+
+deRfun shTake(ShScratch* owner, long bytes): long {
+  if (bytes <= 0L || bytes > 1048576L) { return 0L; }
+  long size = (bytes + 7L) / 8L * 8L;
+  if (size > owner.remaining) {
+    long capacity = size < 4096L ? 4096L : size;
+    long block = capacity == 4096L ? shScratchPage(0L) : shAlloc(capacity + 16L);
+    if (block == 0L) { return 0L; }
+    memory::store64(owner.head, block);
+    memory::store64(capacity, block + 8L);
+    owner.head = block;
+    owner.next = block + 16L;
+    owner.remaining = capacity;
+  }
+  long ptr = owner.next;
+  owner.next += size;
+  owner.remaining -= size;
+  return ptr;
+}
+
+deRfun shRelease(ShScratch* owner): void {
+  while (owner.head != 0L) {
+    long block = owner.head;
+    owner.head = memory::load64(block);
+    long bytes = memory::load64(block + 8L) + 16L;
+    memory::repeat(block, 0L, bytes);
+    if (bytes == 4112L) { shScratchPage(block); }
+    else { shFree(block, bytes); }
+  }
+  owner.next = 0L; owner.remaining = 0L;
+}
+
+// ZCP3 counted descriptors: an 8-byte length followed by UTF-32 scalars
+// or 8-byte string references. Only the synchronous SDK calls borrow these.
+deRfun shBorrowText(ShScratch* owner, long address, long size): string {
+  if (size < 0L || size > 16384L) { return undefined; }
+  long base = shTake(owner, 8L + size * 4L);
+  if (base == 0L) { return undefined; }
+  long i = 0L; long count = 0L;
+  while (i < size) {
+    long cp = u8(address + i);
+    if (cp < 128L) { i++; }
+    else {
+      i = obr::text::next(address, size, i, &cp);
+      if (i < 0L) { return undefined; }
+    }
+    memory::store32(cp, base + 8L + count * 4L);
+    count++;
+  }
+  string text;
+  memory::store64(count, base);
+  memory::store64(base, (long)&text);
+  return text;
+}
+
+deRfun shBorrowVector(ShScratch* owner, long count): array[string] {
+  if (count < 0L || count > 128L) { return null; }
+  long base = shTake(owner, 8L + count * 8L);
+  if (base == 0L) { return null; }
+  array[string] result;
+  memory::store64(count, base);
+  memory::store64(base, (long)&result);
+  return result;
+}
+deRfun shFd(long streams, long index): long { return memory::load64(streams + index * 8L); }
+deRfun shSetFd(long streams, long index, long fd): void { memory::store64(fd, streams + index * 8L); }
+
+deRfun shString(long address, long bytes): string {
+  long ok = 0L;
+  return obr::text::decode(address, bytes, &ok);
+}
+
+deRfun shCwd(long dest): long {
+  string path = "";
+  if (obr::abi::cwd(&path) != 0L) { return -1L; }
+  return obr::text::encode(dest, 8192L, path);
 }
 
 
 deRfun hasSlash(long addr, long count): long {
   long index = 0L;
   while (index < count) {
-    if (u8(addr + index * 8L) == 47L) {
+    if (u8(addr + index) == 47L) {
       return 1L;
     }
     index = index + 1L;
@@ -106,9 +187,12 @@ deRfun hasSlash(long addr, long count): long {
 }
 
 
-deRfun fileKind(long home): long {
-  if (obr::proc::stat(home) != 0L) {
-    return -1L;
-  }
-  return obr::proc::slot(home, 128L);
+deRfun fileKind(long address, long count): long {
+  ShScratch owner;
+  defer shRelease(&owner);
+  string path = shBorrowText(&owner, address, count);
+  string absent = undefined;
+  obr::abi::Meta meta;
+  if (path == absent || path == "" || obr::abi::statPath(path, &meta) != 0L) { return -1L; }
+  return meta.kind == 2L ? 2L : 1L;
 }

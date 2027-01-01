@@ -8,9 +8,26 @@ deRfun pidAt(long work, long index): long;
 deRfun pipeReadAt(long work, long index): long;
 deRfun pipeWriteAt(long work, long index): long;
 deRfun putText(long addr, long at, string text): long;
-deRfun plantRaw(long home, long addr, long count): void;
 deRfun hasSlash(long addr, long count): long;
-deRfun fileKind(long home): long;
+deRfun fileKind(long address, long count): long;
+deRfun shString(long address, long bytes): string;
+deRfun shAlloc(long bytes): long;
+deRfun shFree(long address, long bytes): void;
+
+/* Single synchronous borrower. Never save views in Script, the environment,
+   history or job records. Release only the blocks linked by shTake. */
+struct ShScratch {
+  long head;
+  long next;
+  long remaining;
+}
+deRfun shTake(ShScratch* owner, long bytes): long;
+deRfun shRelease(ShScratch* owner): void;
+deRfun shBorrowText(ShScratch* owner, long address, long size): string;
+deRfun shBorrowVector(ShScratch* owner, long count): array[string];
+deRfun shFd(long streams, long index): long;
+deRfun shSetFd(long streams, long index, long fd): void;
+deRfun shCwd(long dest): long;
 deRfun argEntryMax(): long;
 deRfun argByteMax(): long;
 deRfun envEntryMax(): long;

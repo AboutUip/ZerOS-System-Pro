@@ -110,12 +110,12 @@ export namespace ZerOS {
         Checked: "checked",
         Present: "present",
         Frame: "frame",
-        Run: "run",
         Trace: "trace",
         TracePage: "trace-page",
         PerfProbe: "perf-probe",
         /** ZKP2 键盘单事件线格式帧（56 B 头 + UTF-8 文本）。 */
         KeyboardWire: "keyboard-wire",
+        ClipboardDevice: "clipboard-device",
         /** ZPP2 指针单事件线格式帧（固定 96 B）。 */
         PointerWire: "pointer-wire",
         Panel: "panel",
@@ -138,8 +138,6 @@ export namespace ZerOS {
          * 和 Fault 分开，避免自检或页面把它当成整机失败。
          */
         FaultLog: "fault-log",
-        /** 调试开关打开时，页面请求在已经停止的 0 号核心上跑一段短 ZAP。enabled 是页面当时的那一档。 */
-        DebugRun: "debug-run",
         /** 固件把调试开关写成 0 或 1。页面据此挂上或摘掉入口，并写入 /boot/debug。不是协议字段。 */
         DebugSwitch: "debug-switch",
         /**
@@ -147,8 +145,6 @@ export namespace ZerOS {
          * 只在主板线程和页面之间走，客程序看不见。不是协议字段。
          */
         BootMark: "boot-mark",
-        /** 上一次调试运行的结果。开关关闭时不会出现。 */
-        DebugResult: "debug-run-result",
         /**
          * 搬运区换了一块更大的共享缓冲。
          * 这是主板线程和内存线程之间的宿主消息，不是客程序能看见的协议字段。

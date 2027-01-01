@@ -1,0 +1,6 @@
+struct ImePipePair {
+    long readEnd; long writeEnd;
+}
+deRfun imeLaunchSession(string directory, boolean quiet): long;
+deRfun imeSessionControl(long op, long* flags, string* alias, boolean quiet): long;
+deRfun imeSessionGate(long expectedUid, long expectedGid): long;

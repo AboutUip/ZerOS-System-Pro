@@ -24,6 +24,7 @@ import type { ZerOS as ExpansionProviderRoot } from "./ExpansionProvider";
 import { ZerOS as ConfigRoot } from "../../Config/ExpansionConfig";
 import { ZerOS as MetricPageRoot } from "../../Host/MetricPage";
 import { ZerOS as ProviderMetaRoot } from "../Structure/ProviderMeta";
+import { offerRemoteQueue } from "./RemoteQueue";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -43,6 +44,7 @@ export namespace ZerOS {
 
         interface SeatedPort {
           readonly provider: ExpansionProvider;
+          readonly tags: Map<number, bigint>;
           state: number;
         }
 
@@ -107,7 +109,7 @@ export namespace ZerOS {
           ) {
             fail("扩展设备的标识不合法");
           }
-          ports[index] = { provider, state: PortStateEmpty };
+          ports[index] = { provider, state: PortStateEmpty, tags: new Map() };
         }
 
         /** 取出该口的插头。空口返回 null。 */
@@ -248,6 +250,11 @@ export namespace ZerOS {
           if (seated?.state !== PortStateBooted) {
             fail("expansion port is not ready");
           }
+          const binding = seated.provider.RemoteQueue;
+          if (binding !== undefined) {
+            return offerRemoteQueue(binding, seated.tags, request, replyMax,
+              (queue, op, object, inputs, outputs, deadline) => Queue(index, queue, op, object, inputs, outputs, deadline));
+          }
           if (seated.provider.Offer === undefined) {
             return null;
           }
@@ -265,6 +272,7 @@ export namespace ZerOS {
           object: number,
           inputs: readonly Uint8Array[],
           outputs: readonly number[],
+          deadline = 0n,
         ): Promise<{ readonly status: number; readonly detail: number; readonly result: Uint8Array } | null> {
           requireIndex(index);
           const seated = ports[index];
@@ -274,7 +282,7 @@ export namespace ZerOS {
           if (seated.provider.Queue === undefined) {
             return null;
           }
-          return await seated.provider.Queue(queue, op, object, inputs, outputs);
+          return await seated.provider.Queue(queue, op, object, inputs, outputs, deadline);
         }
       }
     }

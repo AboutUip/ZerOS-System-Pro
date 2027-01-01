@@ -1,6 +1,7 @@
-/* 请求下一块终端。停在调用边界直到本终端再次被选中。 */
-deRfun winNext(long home): long;
-deRfun winForeground(long home, long group): void;
-deRfun winPty(long home, long fd): boolean;
-deRfun winPtyEnter(long home): boolean;
-deRfun winInvoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long;
+deRfun winForeground(long work, long group): boolean;
+deRfun winJobMode(long work, long group, long flags): boolean;
+deRfun winCurrentMode(long work): long;
+deRfun winPty(long streams, long fd): boolean;
+deRfun winPtyEnter(long streams, long work): boolean;
+deRfun winPtyReadBegin(long work): boolean;
+deRfun winPtyLeave(long work): void;

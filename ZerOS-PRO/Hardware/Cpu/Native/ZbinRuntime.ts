@@ -10,9 +10,7 @@
  * 按规划映射装入新的 Zcp3Memory，只读映像段不可写、可执行段只读可执行、栈映射
  * 可读写且守卫页不映射；重定位补丁在映像冻结前写入。装载/换库全部先在候选状态
  * 构建，任何解析、规划、目标冲突、空间冲突、重定位或分配失败都保持旧安装与旧库
- * 不变。主模块与库均按内容键缓存解析结果。非 ZBIN 遗留映像（ZNB1/ZPB1/ZZAP）
- * 仍由 ImageContract 校验并由既有 CPU 路径执行；本模块的 ZCP3 执行入口明确拒绝
- * 它们而不是误当 ZBIN 运行。
+ * 不变。主模块与库均按内容键缓存解析结果。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -24,7 +22,7 @@
  */
 
 import { ZerOS as ContractRoot } from "./ImageContract";
-import type { ZerOS as ZbinRoot } from "./ZbinImage";
+import { ZerOS as ZbinRoot } from "./ZbinImage";
 import { ZerOS as CoreRoot } from "./Zcp3Core";
 
 export namespace ZerOS {
@@ -52,6 +50,7 @@ export namespace ZerOS {
       type Zcp3RunHooks = CoreRoot.Hardware.Cpu.Zcp3RunHooks;
       type Zcp3RunResult = CoreRoot.Hardware.Cpu.Zcp3RunResult;
       type Zcp3MemoryMapping = CoreRoot.Hardware.Cpu.Zcp3MemoryMapping;
+      type RamMapping = CoreRoot.Hardware.Cpu.Zcp3RamMemoryMapping;
       type Zcp3Platform = CoreRoot.Hardware.Cpu.Zcp3Platform;
 
       const inspectImage = ContractRoot.Hardware.Cpu.inspectImage;
@@ -92,7 +91,7 @@ export namespace ZerOS {
         readonly blockBytes?: bigint;
         readonly vectors?: bigint;
         readonly platform?: Zcp3Platform;
-        /** Extra RAM mappings (for example the guest legacy alloc arena). */
+        /** Additional platform mappings, checked for overlap and W^X. */
         readonly extraMappings?: readonly Zcp3MemoryMapping[];
       }
 
@@ -226,6 +225,179 @@ export namespace ZerOS {
         return value;
       }
 
+      function prepareSections(plan: ZbinLoadPlan): RamMapping[] {
+        const buffers = new Map<ZbinSectionMapping, Uint8Array>();
+        const sections = plan.mappings.map((mapping): RamMapping => {
+          const label = `${mapping.moduleName ?? "main"}:${mapping.name}`;
+          const memory = allocateZeroed(mapping.mappedBytes, `${label} mapping`);
+          if (BigInt(mapping.section.bytes.length) !== mapping.fileSize || mapping.fileSize > mapping.mappedBytes) {
+            throw new ZbinRuntimeError("ZBIN_RUNTIME_STATE", `${label} section does not fit mapping`);
+          }
+          memory.set(mapping.section.bytes);
+          buffers.set(mapping, memory);
+          return { kind: "ram", start: mapping.address, memory, readable: mapping.readable,
+            writable: mapping.writable, executable: mapping.executable, label };
+        });
+        for (const patch of plan.relocations) {
+          const mapping = plan.mappings.find(m => m.moduleName === patch.moduleName && m.sectionIndex === patch.sectionIndex);
+          const buffer = mapping === undefined ? undefined : buffers.get(mapping);
+          if (mapping === undefined || buffer === undefined || patch.bytes.length !== 8 || patch.address < mapping.address
+            || patch.address + 8n > mapping.address + mapping.memorySize) {
+            throw new ZbinRuntimeError("ZBIN_RUNTIME_RELOCATION", `invalid target for relocation ${patch.relocationIndex.toString()}`);
+          }
+          buffer.set(patch.bytes, Number(patch.address - mapping.address));
+        }
+        return sections;
+      }
+
+      function runtimeModule(plan: ZbinModulePlan): ZbinRuntimeModule {
+        const exportAddresses = new Map<string, bigint>();
+        for (const symbol of plan.image.exports) {
+          const mapping = plan.mappings.find(m => m.sectionIndex === symbol.sectionIndex);
+          if (mapping === undefined) throw new ZbinRuntimeError("ZBIN_RUNTIME_STATE", "missing export mapping");
+          exportAddresses.set(symbol.name, mapping.address + symbol.offset);
+        }
+        return { moduleName: plan.moduleName, image: plan.image, plan, mappings: plan.mappings,
+          exportAddresses, entry: plan.entry?.address ?? null };
+      }
+
+      interface ModuleState {
+        readonly userExecutable: boolean;
+        readonly limit: bigint;
+        readonly memoryLimit: bigint;
+        readonly imageLimit: bigint;
+        readonly handles: ReadonlyMap<bigint, ZbinRuntimeModule>;
+        readonly modules: readonly ZbinRuntimeModule[];
+        readonly order: readonly string[];
+        readonly originals: readonly { name: string; bytes: Uint8Array }[];
+        readonly space: ZbinSpaceState;
+        readonly mapped: bigint;
+        readonly patches: number;
+      }
+
+      // Threads share the same memory. Fork copies this immutable snapshot;
+      // a subsequent append replaces only the caller's table. No PID reuse.
+      const moduleStates = new WeakMap<Zcp3Memory, ModuleState>();
+      const measurements = new WeakMap<ModuleState, Uint8Array>();
+
+      /** Only installed modules, in loader order (main first, then published additions).
+       * Bind logical module names to their original private bytes before relocation. */
+      export function measureInstallation(installation: ZbinRuntimeInstallation): Uint8Array | null {
+        const state = moduleStates.get(installation.memory);
+        if (state?.userExecutable !== true || state.originals.length === 0 || state.originals.length !== state.modules.length) return null;
+        const cached = measurements.get(state);
+        if (cached !== undefined) return cached.slice();
+        const encoder = new TextEncoder();
+        const parts: Uint8Array[] = [encoder.encode("ZBIN-closure-v1\0")];
+        for (const original of state.originals) {
+          const name = encoder.encode(original.name);
+          const header = new Uint8Array(16);
+          const view = new DataView(header.buffer);
+          view.setBigUint64(0, BigInt(name.length), true);
+          view.setBigUint64(8, BigInt(original.bytes.length), true);
+          parts.push(header, name, original.bytes);
+        }
+        const digest = ContractRoot.Hardware.Cpu.sha256Parts(parts);
+        measurements.set(state, digest);
+        return digest.slice();
+      }
+
+      function originalLibrary(module: ZbinRuntimeModule, libraries: ReadonlyMap<string, StoredLibrary>): StoredLibrary {
+        const source = module.moduleName === null ? undefined : libraries.get(module.moduleName);
+        if (source?.image !== module.image) {
+          throw new ZbinRuntimeError("ZBIN_RUNTIME_STATE", "missing installed module source");
+        }
+        return source;
+      }
+      let nextModule = 1n;
+
+      function requireModules(memory: Zcp3Memory): ModuleState {
+        const state = moduleStates.get(memory);
+        if (state === undefined) throw new ZbinRuntimeError("ZBIN_RUNTIME_STATE", "missing module table");
+        return state;
+      }
+
+      export function inheritModules(parent: ZbinRuntimeInstallation, child: ZbinRuntimeInstallation): void {
+        moduleStates.set(child.memory, requireModules(parent.memory));
+      }
+
+      export function moduleSymbol(installation: ZbinRuntimeInstallation, module: bigint, name: string): bigint {
+        if (module <= 0n || name.length === 0 || name.includes("\0")) return -22n;
+        const state = moduleStates.get(installation.memory);
+        if (state?.userExecutable !== true) return -13n;
+        const provider = state.handles.get(module);
+        if (provider === undefined) return -116n;
+        return provider.exportAddresses.get(name) ?? -2n;
+      }
+
+      export function appendModule(installation: ZbinRuntimeInstallation, name: string, bytes: Uint8Array,
+        dependencies: readonly ZbinRuntimeLibraryInput[],
+        leases: readonly { address: bigint; length: bigint }[] = []): bigint {
+        const memory = installation.memory;
+        const state = moduleStates.get(memory);
+        if (state?.userExecutable !== true || installation.stackTop === null) return -13n;
+        if (!ZbinRoot.Hardware.Cpu.isModuleName(name)) return -22n;
+        try {
+          const sources = new Map<string, StoredLibrary>();
+          const inspect = (moduleName: string, data: Uint8Array): ZbinImage => {
+            if (!(data instanceof Uint8Array) || BigInt(data.length) > state.imageLimit) {
+              throw new ZbinRuntimeError("ZBIN_RUNTIME_LIBRARY", "invalid module length");
+            }
+            const snapshot = Uint8Array.from(data);
+            const image = inspectImage(snapshot, { maxEffectiveImageBytes: state.imageLimit }).zbin;
+            if (image.kind !== 2) throw new ZbinRuntimeError("ZBIN_RUNTIME_LIBRARY", "expected a shared module");
+            sources.set(moduleName, { name: moduleName, bytes: snapshot, image });
+            return image;
+          };
+          const image = inspect(name, bytes);
+          const existing = new Map<string, ZbinModulePlan>();
+          for (const item of state.modules) if (item.moduleName !== null) existing.set(item.moduleName, item.plan);
+          const names = new Set([name]);
+          const libraries: ZbinLibrarySource[] = [];
+          for (const dep of dependencies) {
+            if (!ZbinRoot.Hardware.Cpu.isModuleName(dep.name) || names.has(dep.name)) return -22n;
+            names.add(dep.name);
+            const candidate = inspect(dep.name, dep.bytes);
+            if (!existing.has(dep.name)) libraries.push({ name: dep.name, image: candidate });
+          }
+          for (const [handle, provider] of state.handles) if (provider.moduleName === name) return handle;
+          const current = memory.describeMappings();
+          const mappings = [...(state.space.mappings ?? []), ...current.map(m => ({ start: m.start, length: m.length }))];
+          const busy = [...(state.space.leases ?? [])];
+          for (const lease of leases) {
+            if (lease.length < 0n || lease.address < 0n || lease.address + lease.length > ZbinRoot.Hardware.Cpu.ZbinU64Limit) return -22n;
+            if (lease.length > 0n) busy.push({ start: lease.address, length: lease.length });
+          }
+          const plan = ZbinRoot.Hardware.Cpu.planZbinAppend(image, {
+            moduleName: name, libraries, pageBytes: installation.pageBytes,
+            addressSpace: { start: installation.stackTop, end: state.limit },
+            space: { mappings, leases: busy }, memoryLimitBytes: state.memoryLimit - state.mapped,
+          }, [...existing.values()]);
+          const space = applyZbinLoadPlan(state.space, plan);
+          const additions = [plan.main, ...plan.libraries].map(runtimeModule);
+          const handles = new Map(state.handles);
+          let cursor = nextModule;
+          for (const item of additions) handles.set(cursor++, item);
+          if (cursor > (1n << 63n)) return -23n;
+          const candidate: ModuleState = { ...state, space, handles, modules: [...state.modules, ...additions],
+            originals: [...state.originals, ...additions.map(item => originalLibrary(item, sources))],
+            order: [...state.order, ...plan.moduleOrder], mapped: state.mapped + plan.totalMappedBytes,
+            patches: state.patches + plan.relocations.length };
+          const result = nextModule;
+          memory.appendRamMappings(prepareSections(plan));
+          moduleStates.set(memory, candidate);
+          nextModule = cursor;
+          return result;
+        } catch (error: unknown) {
+          if (error instanceof RangeError || (error instanceof ZbinRuntimeError && error.code === "ZBIN_RUNTIME_ALLOC")) return -12n;
+          if (error instanceof ZbinRoot.Hardware.Cpu.ZbinError) {
+            if (error.code === "ZBIN_ADDRESS" || error.code === "ZBIN_MEMORY_LIMIT") return -12n;
+            if (error.code === "ZBIN_DEPENDENCY_CYCLE") return -40n;
+          }
+          return -8n;
+        }
+      }
+
       /* -------------------------------------------------------------------- */
       /* 3. 映像、重定位、映射与核心实例构建                                  */
       /* -------------------------------------------------------------------- */
@@ -314,24 +486,7 @@ export namespace ZerOS {
             throw new ZbinRuntimeError("ZBIN_RUNTIME_LIBRARY", `library ${JSON.stringify(name)} bytes must be a Uint8Array`);
           }
           const bytes = Uint8Array.from(octets);
-          let validName = true;
-          for (const segment of name.split(".")) {
-            if (segment.length === 0) {
-              validName = false;
-              break;
-            }
-            for (let index = 0; index < segment.length; index += 1) {
-              const code = segment.charCodeAt(index);
-              const letter = (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code === 0x5f;
-              const digit = index > 0 && code >= 0x30 && code <= 0x39;
-              if (!letter && !digit) {
-                validName = false;
-                break;
-              }
-            }
-            if (!validName) break;
-          }
-          if (!validName) {
+          if (!ZbinRoot.Hardware.Cpu.isModuleName(name)) {
             throw new ImageContractErrorClass("ZBIN_MODULE_NAME", 0n, `invalid moduleName ${JSON.stringify(name)}`, null);
           }
           /* A library may import other modules supplied in the same load. Validate
@@ -345,12 +500,6 @@ export namespace ZerOS {
             options.maxEffectiveImageBytes = this.maxEffectiveImageBytesValue;
           }
           const inspection = inspectImage(bytes, options);
-          if (inspection.format !== "ZBIN" || inspection.zbin === null) {
-            throw new ZbinRuntimeError(
-              "ZBIN_RUNTIME_FORMAT",
-              `library ${JSON.stringify(name)} must be ZBIN, got ${inspection.format}`,
-            );
-          }
           const kind = inspection.zbin.kind;
           if (kind !== 2) {
             if (kind === 1 || kind === 3) {
@@ -404,10 +553,13 @@ export namespace ZerOS {
             throw new ZbinRuntimeError("ZBIN_RUNTIME_FORMAT", "executable image must be a Uint8Array");
           }
           const role: "exec" | "driver" = options.role ?? "exec";
+          if (options.supervisor === true && role !== "exec") {
+            throw new ZbinRuntimeError("ZBIN_RUNTIME_FORMAT", "a driver cannot be a supervisor image");
+          }
           return {
             bytes: Uint8Array.from(octets),
             role,
-            supervisor: options.supervisor ?? false,
+            supervisor: options.supervisor === true,
             pageBytes: options.pageBytes ?? null,
             addressSpace: options.addressSpace ?? null,
             space: options.space ?? null,
@@ -427,7 +579,10 @@ export namespace ZerOS {
           const record = this.normalizeExecutable(octets, options);
           const candidate = new Map<string, StoredLibrary>(this.librariesValue);
           if (options.libraries !== undefined) {
+            const supplied = new Set<string>();
             for (const input of options.libraries) {
+              if (supplied.has(input.name)) throw new ZbinRuntimeError("ZBIN_RUNTIME_LIBRARY", "duplicate module name");
+              supplied.add(input.name);
               const library = this.validateLibrary(input.name, input.bytes);
               candidate.set(input.name, library);
             }
@@ -466,7 +621,7 @@ export namespace ZerOS {
             imageOptions.maxEffectiveImageBytes = this.maxEffectiveImageBytesValue;
           }
           const inspection = inspectImage(record.bytes, imageOptions);
-          if (inspection.format !== "ZBIN" || inspection.zbin === null || inspection.plan === null) {
+          if (inspection.plan === null) {
             throw new ZbinRuntimeError(
               "ZBIN_RUNTIME_FORMAT",
               `ZCP3 ZBIN runtime requires a loadable ZBIN image, got ${inspection.format}`,
@@ -474,58 +629,7 @@ export namespace ZerOS {
           }
           const plan = inspection.plan;
           const space = applyZbinLoadPlan(effectiveSpace, plan);
-          const memoryMappings: Zcp3MemoryMapping[] = [];
-          const buffers = new Map<ZbinSectionMapping, Uint8Array>();
-          for (const mapping of plan.mappings) {
-            const label = `${mapping.moduleName ?? "main"}:${mapping.name}`;
-            const buffer = allocateZeroed(mapping.mappedBytes, `${label} mapping`);
-            const fileSize = Number(mapping.fileSize);
-            if (!Number.isSafeInteger(fileSize) || mapping.section.bytes.length !== fileSize || fileSize > buffer.length) {
-              throw new ZbinRuntimeError(
-                "ZBIN_RUNTIME_STATE",
-                `${label} section file size ${mapping.fileSize.toString()} does not fit mapping ${mapping.mappedBytes.toString()}`,
-              );
-            }
-            buffer.set(mapping.section.bytes, 0);
-            buffers.set(mapping, buffer);
-            memoryMappings.push({
-              kind: "ram",
-              start: mapping.address,
-              memory: buffer,
-              readable: mapping.readable,
-              writable: mapping.writable,
-              executable: mapping.executable,
-              label,
-            });
-          }
-          for (const patch of plan.relocations) {
-            const mapping = plan.mappings.find(
-              (candidate: ZbinSectionMapping): boolean =>
-                patch.address >= candidate.address
-                && patch.address < candidate.address + candidate.mappedBytes,
-            );
-            if (mapping === undefined) {
-              throw new ZbinRuntimeError(
-                "ZBIN_RUNTIME_RELOCATION",
-                `relocation ${patch.relocationIndex.toString()} at 0x${patch.address.toString(16)} has no mapping`,
-              );
-            }
-            const buffer = buffers.get(mapping);
-            if (buffer === undefined) {
-              throw new ZbinRuntimeError(
-                "ZBIN_RUNTIME_RELOCATION",
-                `relocation ${patch.relocationIndex.toString()} target mapping has no buffer`,
-              );
-            }
-            const offset = patch.address - mapping.address;
-            if (patch.bytes.length !== 8 || offset < 0n || offset + 8n > mapping.mappedBytes) {
-              throw new ZbinRuntimeError(
-                "ZBIN_RUNTIME_RELOCATION",
-                `relocation ${patch.relocationIndex.toString()} at 0x${patch.address.toString(16)} is outside mapping ${mapping.name}`,
-              );
-            }
-            buffer.set(patch.bytes, Number(offset));
-          }
+          const memoryMappings: Zcp3MemoryMapping[] = prepareSections(plan);
           let stackTop: bigint | null = null;
           if (plan.stack !== null) {
             const stackBuffer = allocateZeroed(plan.stack.mappedBytes, "main stack mapping");
@@ -589,55 +693,42 @@ export namespace ZerOS {
             coreOptions.platform = this.platformValue;
           }
           const core = new Zcp3CoreClass(memory, coreOptions);
-          const modulePlans = [plan.main, ...plan.libraries];
-          const modules: ZbinRuntimeModule[] = [];
-          for (const modulePlan of modulePlans) {
-            const exportAddresses = new Map<string, bigint>();
-            for (const symbol of modulePlan.image.exports) {
-              if (symbol.sectionIndex === null) continue;
-              const mapping = modulePlan.mappings.find(
-                (candidate: ZbinSectionMapping): boolean => candidate.sectionIndex === symbol.sectionIndex,
-              );
-              if (mapping !== undefined) {
-                exportAddresses.set(symbol.name, mapping.address + symbol.offset);
-              }
-            }
-            modules.push({
-              moduleName: modulePlan.moduleName,
-              image: modulePlan.image,
-              plan: modulePlan,
-              mappings: modulePlan.mappings,
-              exportAddresses,
-              entry: modulePlan.entry?.address ?? null,
-            });
-          }
+          const modules = [plan.main, ...plan.libraries].map(runtimeModule);
           const mainModule = modules[0];
           if (mainModule === undefined) {
             throw new ZbinRuntimeError("ZBIN_RUNTIME_STATE", "planned image has no main module");
           }
           const cacheStats = this.cacheValue.stats();
+          const handles = new Map<bigint, ZbinRuntimeModule>();
+          for (const item of modules) if (item.moduleName !== null) handles.set(nextModule++, item);
+          moduleStates.set(memory, { modules, handles, space, order: plan.moduleOrder,
+            originals: [{ name: "", bytes: record.bytes }, ...modules.slice(1).map(item => originalLibrary(item, libraries))],
+            userExecutable: plan.role === "exec" && !record.supervisor,
+            limit: effectiveAddressSpace?.end ?? (1n << 63n), memoryLimit: effectiveMemoryLimit ?? (1n << 63n),
+            imageLimit: this.maxEffectiveImageBytesValue ?? BigInt(ContractRoot.Hardware.Cpu.ImageBudgetOctets),
+            mapped: plan.totalMappedBytes, patches: plan.relocations.length });
           return {
             plan,
-            space,
+            get space(): ZbinSpaceState { return requireModules(this.memory).space; },
             memory,
             core,
             entry,
             stackTop,
-            modules,
-            moduleOrder: plan.moduleOrder,
+            get modules(): readonly ZbinRuntimeModule[] { return requireModules(this.memory).modules; },
+            get moduleOrder(): readonly string[] { return requireModules(this.memory).order; },
             main: mainModule,
             readonlyImage: true,
             pageBytes: plan.pageBytes,
-            totalMappedBytes: plan.totalMappedBytes,
-            relocationPatches: plan.relocations.length,
+            get totalMappedBytes(): bigint { return requireModules(this.memory).mapped; },
+            get relocationPatches(): number { return requireModules(this.memory).patches; },
             cacheStats,
             readMemory: (address: bigint, length: number): Uint8Array => memory.snapshotRam(address, length),
             wordAt: (address: bigint): bigint => bytesToWord(memory.snapshotRam(address, 8)),
-            exportAddress: (moduleName: string | null, symbolName: string): bigint | null => {
+            exportAddress(moduleName: string | null, symbolName: string): bigint | null {
               if (moduleName === null) {
                 return mainModule.exportAddresses.get(symbolName) ?? null;
               }
-              const module = modules.find((candidate: ZbinRuntimeModule): boolean => candidate.moduleName === moduleName);
+              const module = moduleStates.get(this.memory)?.modules.find(candidate => candidate.moduleName === moduleName);
               if (module === undefined) {
                 return null;
               }

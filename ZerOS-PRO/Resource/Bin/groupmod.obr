@@ -1,22 +1,17 @@
 /* groupmod：由 root 修改组名或组号。 */
 #VERSION 2
 #DYN
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.abi.core;
 import userlib;
 
-deRfun stop(long code): int {
-  long got = obr::exit::once(code);
-  return (int)got;
-}
+deRfun stop(long code): int { return (int)code; }
 
-deRfun usage(long home): int {
-  ubSay(home, "usage: groupmod [-n newname] [-g gid] [-h] group\n");
+deRfun usage(): int {
+  ubSay("usage: groupmod [-n newname] [-g gid] [-h] group\n");
   return stop(0L);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -31,12 +26,12 @@ deRfun main(array[string] args): int {
     if (ended == 0 && item == "--") {
       ended = 1;
     } else if (ended == 0 && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0 && (item == "-n" || item == "-g")) {
       string opt = item;
       index = index + 1;
       if (index >= count) {
-        ubErr(home, "groupmod: option requires an argument\n");
+        ubErr("groupmod: option requires an argument\n");
         return stop(1L);
       }
       if (opt == "-n") {
@@ -44,17 +39,17 @@ deRfun main(array[string] args): int {
         haveNew = 1;
       } else {
         if (ubParseDec(args[index], &gid) != 1L) {
-          ubErr(home, "groupmod: invalid gid\n");
+          ubErr("groupmod: invalid gid\n");
           return stop(1L);
         }
         haveGid = 1;
       }
     } else if (ended == 0 && length(item) >= 2 && item[0] == '-') {
-      ubErr(home, "groupmod: invalid option\n");
+      ubErr("groupmod: invalid option\n");
       return stop(1L);
     } else {
       if (haveName == 1) {
-        ubErr(home, "groupmod: too many arguments\n");
+        ubErr("groupmod: too many arguments\n");
         return stop(1L);
       }
       haveName = 1;
@@ -63,28 +58,28 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (haveName == 0 || length(name) < 1) {
-    ubErr(home, "groupmod: group name required\n");
+    ubErr("groupmod: group name required\n");
     return stop(1L);
   }
   if (haveNew == 0 && haveGid == 0) {
-    ubErr(home, "groupmod: nothing to change\n");
+    ubErr("groupmod: nothing to change\n");
     return stop(1L);
   }
-  long rc = ubModifyGroup(home, name, haveNew == 1 ? newName : "", haveGid == 1 ? gid : -1L);
+  long rc = ubModifyGroup(name, haveNew == 1 ? newName : "", haveGid == 1 ? gid : -1L);
   if (rc != 0L) {
     if (rc == -2L) {
-      ubErr(home, "groupmod: group '" + name + "' does not exist\n");
+      ubErr("groupmod: group '" + name + "' does not exist\n");
     } else if (rc == -17L) {
-      ubErr(home, "groupmod: group already exists\n");
+      ubErr("groupmod: group already exists\n");
     } else if (rc == -22L) {
-      ubErr(home, "groupmod: invalid group name or gid\n");
+      ubErr("groupmod: invalid group name or gid\n");
     } else if (rc == -1L) {
-      ubErr(home, "groupmod: permission denied\n");
+      ubErr("groupmod: permission denied\n");
     } else {
-      ubErr(home, "groupmod: failed (" + ubDec(rc) + ")\n");
+      ubErr("groupmod: failed (" + ubDec(rc) + ")\n");
     }
     return stop(1L);
   }
-  ubSay(home, "groupmod: group '" + name + "' updated\n");
+  ubSay("groupmod: group '" + name + "' updated\n");
   return stop(0L);
 }

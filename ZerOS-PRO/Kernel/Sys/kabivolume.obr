@@ -1,0 +1,79 @@
+import kabi;
+import fsmeta;
+import proc;
+import vfs;
+import obr.sys.nas;
+
+private deRfun volumeNasStatus(long status): long {
+  if (status == 19L) { return 2L; }
+  if (status == 7L) { return 5L; }
+  if (status == 17L) { return 3L; }
+  return kabiNasStatus(status);
+}
+
+private deRfun volumeCheckHandle(long pid, long sq, long path, long node, long handle, long* blocks): long {
+  long record = kabiAlloc(360L);
+  if (record == 0L) { return 6L; }
+  defer kabiFree(record, 360L);
+  long status = fmStatNas(handle, 0L, record);
+  if (status != 0L) { return status; }
+
+  /* Bind permission on the path to the actual opened object. If the name
+     changed during open, its current permission cannot authorize this handle. */
+  long kind = 0L; long dev = 0L; long ino = 0L;
+  long access = nasPermitPathObject(path, pid, procCapsEffective(pid), 4L, false, &kind, &dev, &ino);
+  if (access != 0L) { return access == 2L ? 9L : 31L; }
+  if (kind != kabiLoad(record + 8L) || dev != kabiLoad(record + 72L) || ino != kabiLoad(record)) { return 9L; }
+  if (procFileDenied(pid, path, dev, ino, node)) { return 3L; }
+  if (kabiExpired(sq)) { return 13L; }
+  return volumeNasStatus(obr::nas::allocatedBlocks(handle, blocks));
+}
+
+deRfun kabiVolume(long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  *used = 0L;
+  if (procSupervised(pid) || procIsRestrictedDriver(pid) != 0L) { return 3L; }
+  if (op == 104L) {
+    if (input != 0L) { return 1L; }
+    if (room < 32L) { *used = 32L; return 11L; }
+    if (kabiExpired(sq)) { return 13L; }
+    long stored = 0L; long available = 0L;
+    long status = volumeNasStatus(obr::nas::volumeUsage(&stored, &available));
+    if (status != 0L) { return status; }
+    long capacity = vfsCapacity();
+    long nodes = vfsUsedCount();
+    kabiStore(buf, stored); kabiStore(buf + 8L, available);
+    kabiStore(buf + 16L, capacity); kabiStore(buf + 24L, nodes);
+    *used = 32L;
+    return 0L;
+  }
+  if (op != 105L) { return 2L; }
+  if (input <= 8L) { return 1L; }
+  kabiCopy(sq + 48L, 0L, buf, 8L, false);
+  long bytes = kabiLoad(buf);
+  if (bytes != input - 8L) { return 1L; }
+  if (bytes > VfsPathMax) { return 22L; }
+  if (room < 8L) { *used = 8L; return 11L; }
+  long work = kabiAlloc(VfsPathWorkBytes);
+  if (work == 0L) { return 6L; }
+  defer kabiFree(work, VfsPathWorkBytes);
+  long path = fmPath(pid, sq, 8L, bytes, work);
+  if (path < 0L) { return kabiStatus(path); }
+
+  long node = -1L; long nas = 0L;
+  long status = fmGuard(pid, path, 4L, &node, &nas);
+  if (status != 0L) { return status; }
+  if (node >= 0L && vfsKind(node) != 1L && vfsKind(node) != 2L) { return 1L; }
+  if (nas == 0L) { return 2L; }
+  if (kabiExpired(sq)) { return 13L; }
+  long handle = 0L;
+  status = kabiNasStatus(obr::nas::openModeAt(path, 1L, &handle));
+  if (status != 0L) { return status; }
+  long blocks = 0L;
+  status = volumeCheckHandle(pid, sq, path, node, handle, &blocks);
+  long closed = kabiNasStatus(obr::nas::close(handle));
+  if (status != 0L) { return status; }
+  if (closed != 0L) { return closed; }
+  kabiStore(buf, blocks);
+  *used = 8L;
+  return 0L;
+}

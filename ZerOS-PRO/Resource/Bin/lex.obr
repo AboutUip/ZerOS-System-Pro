@@ -20,129 +20,48 @@
    缺 %% 写 lex: no rules section。指令 1024、类 32、规则 64、源 64KB，超出写 lex: out of memory。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.env.args;
-import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
 import obr.sys.oct;
+import obr.text.num;
+import obr.text.text;
 
 deRfun byteAt(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun writeDigit(long home, long fd, long digit): void {
-  if (fd == 1L) {
-    if (digit == 0L) { obr::print::text(home, "0"); }
-    else if (digit == 1L) { obr::print::text(home, "1"); }
-    else if (digit == 2L) { obr::print::text(home, "2"); }
-    else if (digit == 3L) { obr::print::text(home, "3"); }
-    else if (digit == 4L) { obr::print::text(home, "4"); }
-    else if (digit == 5L) { obr::print::text(home, "5"); }
-    else if (digit == 6L) { obr::print::text(home, "6"); }
-    else if (digit == 7L) { obr::print::text(home, "7"); }
-    else if (digit == 8L) { obr::print::text(home, "8"); }
-    else { obr::print::text(home, "9"); }
-    return;
-  }
-  long octet = 48L;
-  if (digit >= 0L && digit <= 9L) {
-    octet = 48L + digit;
-  }
-  obr::oct::put(obr::proc::bytes(home), 0L, octet);
-  obr::proc::write(home, fd, 0L, 1L);
+
+deRfun writeNum(long fd, long value): long {
+  return writeStr(fd, obr::num::text(value));
 }
 
-deRfun writeNum(long home, long fd, long value): void {
-  if (value < 0L) {
-    if (fd == 1L) {
-      obr::print::text(home, "-");
-    } else {
-      obr::oct::put(obr::proc::bytes(home), 0L, 45L);
-      obr::proc::write(home, fd, 0L, 1L);
-    }
-    value = 0L - value;
-  }
-  if (value >= 10L) {
-    writeNum(home, fd, value / 10L);
-  }
-  long ones = value % 10L;
-  writeDigit(home, fd, ones);
+deRfun writeStr(long fd, string text): long {
+  if (fd == 1L) { return obr::stdout::text(text); }
+  long bytes = obr::text::span(text);
+  if (bytes < 0L || obr::stream::writeText(fd, text) != bytes) { return 1L; }
+  return 0L;
 }
 
-deRfun writeStr(long home, long fd, string text): void {
-  if (fd == 1L) {
-    obr::print::text(home, text);
-    return;
-  }
-  int raw = length(text);
-  int index = 0;
-  while (index < raw) {
-    int chunk = raw - index;
-    if ((long)chunk > obr::proc::ioOctets()) {
-      chunk = (int)obr::proc::ioOctets();
-    }
-    int cursor = 0;
-    long dest = obr::proc::bytes(home);
-    while (cursor < chunk) {
-      long at = cursor;
-      obr::oct::put(dest, at, text[index + cursor]);
-      cursor = cursor + 1;
-    }
-    long done = 0L;
-    while (done < (long)chunk) {
-      if (obr::proc::writeFrom(home, fd, 0L, dest + done * 8L, (long)chunk - done) != 0L) {
-        return;
-      }
-      long wrote = obr::proc::slot(home, 320L);
-      if (wrote < 1L || wrote > (long)chunk - done) {
-        return;
-      }
-      done = done + wrote;
-    }
-    index = index + chunk;
-  }
+deRfun writeErr(string text): void {
+  writeStr(2L, text);
 }
 
-deRfun writeErr(long home, string text): void {
-  writeStr(home, 2L, text);
-}
-
-deRfun writeSpan(long home, long fd, long offset, long addr, long count): long {
-  if (fd == 1L) {
-    if (count < 1L) {
-      return 0L;
-    }
-    if (obr::print::out(home, addr, count) != 0L) {
-      return 1L;
-    }
-    return 0L;
-  }
-  long done = 0L;
-  while (done < count) {
-    long chunk = count - done;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
-    if (obr::proc::write(home, fd, offset + done, chunk) != 0L) {
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      return 1L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    done = done + wrote;
+deRfun writeSpan(long fd, long addr, long count): long {
+  if (fd == 1L) { return obr::stdout::out(addr, count); }
+  long sent = 0L;
+  while (sent < count) {
+    long wrote = obr::stream::write(fd, addr + sent, count - sent);
+    if (wrote <= 0L || wrote > count - sent) { return 1L; }
+    sent = sent + wrote;
   }
   return 0L;
 }
 
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
+deRfun finish(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
+  return (int)code;
 }
 
 deRfun encodeOctets(long addr, string text, long room, long* used): long {
@@ -180,15 +99,6 @@ deRfun encodeOctets(long addr, string text, long room, long* used): long {
   return 0L;
 }
 
-deRfun plantString(long home, string path): long {
-  long at = obr::proc::path(home);
-  long used = 0L;
-  if (encodeOctets(at + 64L, path, 8192L, &used) != 0L) {
-    return 1L;
-  }
-  obr::oct::le64(at, used);
-  return 0L;
-}
 
 deRfun isNameChar(long o): long {
   if (o >= 48L && o <= 57L) {
@@ -229,48 +139,43 @@ deRfun hexVal(long o): long {
   return o - 55L;
 }
 
-/* 状态块：+0 输入长度 +64 规则数 +128 指令数 +192 类数 +256 错误码
-   +320 用户段偏移 +384 用户段长度 +448 定义段偏移 +512 定义段长度
-   规则起始 pc 表 1024 起（64 字）
-   指令块 16384 起：每条 3 字（op a b），上限 1024
-   类块 262144 起：32 个 × 256 位 = 32 × 2048 单位
-   展开暂存 327680 起（8KB 八位组）
-   动作表 393216 起：64 条 × 128（起 64、长 64） */
+/* 状态块以字节寻址。规则起始 PC 表从 +128 开始，指令表从 +2048 开始（每项 24 B），
+   字符类表从 +32768 开始（每项 256 B），动作范围表从 +49152 开始（每项 16 B）。 */
 deRfun rulePc(long st, long i): long {
-  return st + 1024L + i * 64L;
+  return st + 128L + i * 8L;
 }
 
 deRfun instAt(long st, long pc): long {
-  return st + 16384L + pc * 192L;
+  return st + 2048L + pc * 24L;
 }
 
 deRfun classAt(long st, long i): long {
-  return st + 262144L + i * 2048L;
+  return st + 32768L + i * 256L;
 }
 
 deRfun actAt(long st, long i): long {
-  return st + 393216L + i * 128L;
+  return st + 49152L + i * 16L;
 }
 
 deRfun emit(long st, long op, long a, long b): long {
-  long pc = obr::oct::le64(st + 128L);
+  long pc = obr::oct::le64(st + 16L);
   if (pc >= 1024L) {
-    obr::oct::le64(st + 256L, 1L);
+    obr::oct::le64(st + 32L, 1L);
     return 0L;
   }
   obr::oct::le64(instAt(st, pc), op);
-  obr::oct::le64(instAt(st, pc) + 64L, a);
-  obr::oct::le64(instAt(st, pc) + 128L, b);
-  obr::oct::le64(st + 128L, pc + 1L);
+  obr::oct::le64(instAt(st, pc) + 8L, a);
+  obr::oct::le64(instAt(st, pc) + 16L, b);
+  obr::oct::le64(st + 16L, pc + 1L);
   return pc;
 }
 
 deRfun patch(long st, long pc, long slot, long val): void {
-  obr::oct::le64(instAt(st, pc) + slot * 64L, val);
+  obr::oct::le64(instAt(st, pc) + slot * 8L, val);
 }
 
 deRfun setClassBit(long st, long idx, long bit, long on): void {
-  long word = obr::oct::le64(classAt(st, idx) + (bit / 64L) * 64L);
+  long word = obr::oct::le64(classAt(st, idx) + (bit / 64L) * 8L);
   long shift = 1L;
   long k = 0L;
   while (k < bit % 64L) {
@@ -278,16 +183,16 @@ deRfun setClassBit(long st, long idx, long bit, long on): void {
     k = k + 1L;
   }
   if (on == 1L) {
-    obr::oct::le64(classAt(st, idx) + (bit / 64L) * 64L, word + shift);
+    obr::oct::le64(classAt(st, idx) + (bit / 64L) * 8L, word + shift);
   } else {
     if (word >= shift && (long)(word / shift % 2L) == 1L) {
-      obr::oct::le64(classAt(st, idx) + (bit / 64L) * 64L, word - shift);
+      obr::oct::le64(classAt(st, idx) + (bit / 64L) * 8L, word - shift);
     }
   }
 }
 
 deRfun getClassBit(long st, long idx, long bit): long {
-  long word = obr::oct::le64(classAt(st, idx) + (bit / 64L) * 64L);
+  long word = obr::oct::le64(classAt(st, idx) + (bit / 64L) * 8L);
   long shift = 1L;
   long k = 0L;
   while (k < bit % 64L) {
@@ -299,7 +204,7 @@ deRfun getClassBit(long st, long idx, long bit): long {
 
 /* 转义：读 src[*ip] 起的转义，返回字节值并推进 *ip。-1 错。 */
 deRfun readEscape(long src, long srcLen, long* ip): long {
-  long o = byteAt(src + *ip * 8L);
+  long o = byteAt(src + *ip);
   *ip = *ip + 1L;
   if (o == 110L) {
     return 10L;
@@ -325,8 +230,8 @@ deRfun readEscape(long src, long srcLen, long* ip): long {
   if (o >= 48L && o <= 55L) {
     long value = o - 48L;
     long used = 1L;
-    while (used < 3L && *ip < srcLen && byteAt(src + *ip * 8L) >= 48L && byteAt(src + *ip * 8L) <= 55L) {
-      value = value * 8L + byteAt(src + *ip * 8L) - 48L;
+    while (used < 3L && *ip < srcLen && byteAt(src + *ip) >= 48L && byteAt(src + *ip) <= 55L) {
+      value = value * 8L + byteAt(src + *ip) - 48L;
       *ip = *ip + 1L;
       used = used + 1L;
     }
@@ -335,8 +240,8 @@ deRfun readEscape(long src, long srcLen, long* ip): long {
   if (o == 120L) {
     long value = 0L;
     long used = 0L;
-    while (used < 2L && *ip < srcLen && isHex(byteAt(src + *ip * 8L)) == 1L) {
-      value = value * 16L + hexVal(byteAt(src + *ip * 8L));
+    while (used < 2L && *ip < srcLen && isHex(byteAt(src + *ip)) == 1L) {
+      value = value * 16L + hexVal(byteAt(src + *ip));
       *ip = *ip + 1L;
       used = used + 1L;
     }
@@ -350,12 +255,12 @@ deRfun scanPiece(long src, long end, long* ip): long {
   if (*ip >= end) {
     return -1L;
   }
-  long o = byteAt(src + *ip * 8L);
+  long o = byteAt(src + *ip);
   if (o == 40L) {
     *ip = *ip + 1L;
     long depth = 1L;
     while (*ip < end && depth > 0L) {
-      long c = byteAt(src + *ip * 8L);
+      long c = byteAt(src + *ip);
       if (c == 92L) {
         *ip = *ip + 1L;
       } else if (c == 40L) {
@@ -372,14 +277,14 @@ deRfun scanPiece(long src, long end, long* ip): long {
   }
   if (o == 91L) {
     *ip = *ip + 1L;
-    if (*ip < end && byteAt(src + *ip * 8L) == 94L) {
+    if (*ip < end && byteAt(src + *ip) == 94L) {
       *ip = *ip + 1L;
     }
-    if (*ip < end && byteAt(src + *ip * 8L) == 93L) {
+    if (*ip < end && byteAt(src + *ip) == 93L) {
       *ip = *ip + 1L;
     }
-    while (*ip < end && byteAt(src + *ip * 8L) != 93L) {
-      if (byteAt(src + *ip * 8L) == 92L) {
+    while (*ip < end && byteAt(src + *ip) != 93L) {
+      if (byteAt(src + *ip) == 92L) {
         *ip = *ip + 1L;
       }
       *ip = *ip + 1L;
@@ -396,8 +301,8 @@ deRfun scanPiece(long src, long end, long* ip): long {
   }
   if (o == 34L) {
     *ip = *ip + 1L;
-    while (*ip < end && byteAt(src + *ip * 8L) != 34L) {
-      if (byteAt(src + *ip * 8L) == 92L) {
+    while (*ip < end && byteAt(src + *ip) != 34L) {
+      if (byteAt(src + *ip) == 92L) {
         *ip = *ip + 1L;
       }
       *ip = *ip + 1L;
@@ -433,42 +338,42 @@ deRfun compileNode(long st, long src, long end, long* ip, long depth, long kind)
     long njmp = 0L;
     while (1L == 1L) {
       long split = emit(st, 3L, 0L, 0L);
-      patch(st, split, 1L, obr::oct::le64(st + 128L));
+      patch(st, split, 1L, obr::oct::le64(st + 16L));
       if (compileNode(st, src, end, ip, depth + 1L, 1L) != 0L) {
         return -1L;
       }
-      if (*ip < end && byteAt(src + *ip * 8L) == 124L) {
+      if (*ip < end && byteAt(src + *ip) == 124L) {
         long jmp = emit(st, 4L, 0L, 0L);
-        obr::oct::le64(st + 458752L + njmp * 64L, jmp);
+        obr::oct::le64(st + 57344L + njmp * 8L, jmp);
         njmp = njmp + 1L;
-        patch(st, split, 2L, obr::oct::le64(st + 128L));
+        patch(st, split, 2L, obr::oct::le64(st + 16L));
         *ip = *ip + 1L;
         continue;
       }
-      patch(st, split, 2L, obr::oct::le64(st + 128L));
+      patch(st, split, 2L, obr::oct::le64(st + 16L));
       break;
     }
-    long endPc = obr::oct::le64(st + 128L);
+    long endPc = obr::oct::le64(st + 16L);
     long i = 0L;
     while (i < njmp) {
-      patch(st, obr::oct::le64(st + 458752L + i * 64L), 1L, endPc);
+      patch(st, obr::oct::le64(st + 57344L + i * 8L), 1L, endPc);
       i = i + 1L;
     }
     return 0L;
   }
   if (kind == 1L) {
-    if (*ip < end && (byteAt(src + *ip * 8L) == 42L || byteAt(src + *ip * 8L) == 43L || byteAt(src + *ip * 8L) == 63L)) {
-      obr::oct::le64(st + 256L, 3L);
+    if (*ip < end && (byteAt(src + *ip) == 42L || byteAt(src + *ip) == 43L || byteAt(src + *ip) == 63L)) {
+      obr::oct::le64(st + 32L, 3L);
       return -1L;
     }
-    while (*ip < end && byteAt(src + *ip * 8L) != 124L) {
+    while (*ip < end && byteAt(src + *ip) != 124L) {
       if (compileNode(st, src, end, ip, depth + 1L, 2L) != 0L) {
         return -1L;
       }
       if (*ip < end) {
-        long o3 = byteAt(src + *ip * 8L);
+        long o3 = byteAt(src + *ip);
         if (o3 == 42L || o3 == 43L || o3 == 63L) {
-          obr::oct::le64(st + 256L, 3L);
+          obr::oct::le64(st + 32L, 3L);
           return -1L;
         }
       }
@@ -479,43 +384,43 @@ deRfun compileNode(long st, long src, long end, long* ip, long depth, long kind)
     long start = *ip;
     long probe = *ip;
     if (scanPiece(src, end, &probe) != 0L) {
-      obr::oct::le64(st + 256L, 3L);
+      obr::oct::le64(st + 32L, 3L);
       return -1L;
     }
     long suf = 0L;
     if (probe < end) {
-      long o2 = byteAt(src + probe * 8L);
+      long o2 = byteAt(src + probe);
       if (o2 == 42L || o2 == 43L || o2 == 63L) {
         suf = o2;
       } else if (o2 == 123L) {
-        obr::oct::le64(st + 256L, 2L);
+        obr::oct::le64(st + 32L, 2L);
         return -1L;
       }
     }
     if (suf == 42L) {
       long split = emit(st, 3L, 0L, 0L);
-      patch(st, split, 1L, obr::oct::le64(st + 128L));
+      patch(st, split, 1L, obr::oct::le64(st + 16L));
       *ip = start;
       if (compileNode(st, src, end, ip, depth + 1L, 3L) != 0L) {
         return -1L;
       }
       *ip = probe + 1L;
       long jmp = emit(st, 4L, split, 0L);
-      patch(st, split, 2L, obr::oct::le64(st + 128L));
+      patch(st, split, 2L, obr::oct::le64(st + 16L));
       return 0L;
     }
     if (suf == 63L) {
       long split = emit(st, 3L, 0L, 0L);
-      patch(st, split, 1L, obr::oct::le64(st + 128L));
+      patch(st, split, 1L, obr::oct::le64(st + 16L));
       *ip = start;
       if (compileNode(st, src, end, ip, depth + 1L, 3L) != 0L) {
         return -1L;
       }
       *ip = probe + 1L;
-      patch(st, split, 2L, obr::oct::le64(st + 128L));
+      patch(st, split, 2L, obr::oct::le64(st + 16L));
       return 0L;
     }
-    long segPc = obr::oct::le64(st + 128L);
+    long segPc = obr::oct::le64(st + 16L);
     *ip = start;
     if (compileNode(st, src, end, ip, depth + 1L, 3L) != 0L) {
       return -1L;
@@ -523,7 +428,7 @@ deRfun compileNode(long st, long src, long end, long* ip, long depth, long kind)
     if (suf == 43L) {
       *ip = probe + 1L;
       long split = emit(st, 3L, segPc, 0L);
-      patch(st, split, 2L, obr::oct::le64(st + 128L));
+      patch(st, split, 2L, obr::oct::le64(st + 16L));
       return 0L;
     }
     *ip = probe;
@@ -533,7 +438,7 @@ deRfun compileNode(long st, long src, long end, long* ip, long depth, long kind)
   if (*ip >= end) {
     return -1L;
   }
-  long o = byteAt(src + *ip * 8L);
+  long o = byteAt(src + *ip);
   if (o == 40L) {
     long probe = *ip;
     if (scanPiece(src, end, &probe) != 0L) {
@@ -545,7 +450,7 @@ deRfun compileNode(long st, long src, long end, long* ip, long depth, long kind)
       return -1L;
     }
     if (*ip != innerEnd) {
-      obr::oct::le64(st + 256L, 3L);
+      obr::oct::le64(st + 32L, 3L);
       return -1L;
     }
     *ip = probe;
@@ -553,14 +458,14 @@ deRfun compileNode(long st, long src, long end, long* ip, long depth, long kind)
   }
   if (o == 91L) {
     *ip = *ip + 1L;
-    long classes = obr::oct::le64(st + 192L);
+    long classes = obr::oct::le64(st + 24L);
     if (classes >= 32L) {
-      obr::oct::le64(st + 256L, 1L);
+      obr::oct::le64(st + 32L, 1L);
       return -1L;
     }
-    obr::oct::le64(st + 192L, classes + 1L);
+    obr::oct::le64(st + 24L, classes + 1L);
     long negate = 0L;
-    if (*ip < end && byteAt(src + *ip * 8L) == 94L) {
+    if (*ip < end && byteAt(src + *ip) == 94L) {
       negate = 1L;
       *ip = *ip + 1L;
     }
@@ -571,10 +476,10 @@ deRfun compileNode(long st, long src, long end, long* ip, long depth, long kind)
     }
     long prev = -1L;
     long mode = 0L;
-    while (*ip < end && byteAt(src + *ip * 8L) != 93L) {
+    while (*ip < end && byteAt(src + *ip) != 93L) {
       long c = 0L;
-      long raw = byteAt(src + *ip * 8L);
-      if (raw == 45L && prev >= 0L && mode == 0L && *ip + 1L < end && byteAt(src + (*ip + 1L) * 8L) != 93L) {
+      long raw = byteAt(src + *ip);
+      if (raw == 45L && prev >= 0L && mode == 0L && *ip + 1L < end && byteAt(src + (*ip + 1L)) != 93L) {
         mode = 1L;
         *ip = *ip + 1L;
         continue;
@@ -605,7 +510,7 @@ deRfun compileNode(long st, long src, long end, long* ip, long depth, long kind)
       prev = c;
     }
     if (*ip >= end) {
-      obr::oct::le64(st + 256L, 3L);
+      obr::oct::le64(st + 32L, 3L);
       return -1L;
     }
     *ip = *ip + 1L;
@@ -619,8 +524,8 @@ deRfun compileNode(long st, long src, long end, long* ip, long depth, long kind)
   }
   if (o == 34L) {
     *ip = *ip + 1L;
-    while (*ip < end && byteAt(src + *ip * 8L) != 34L) {
-      long c = byteAt(src + *ip * 8L);
+    while (*ip < end && byteAt(src + *ip) != 34L) {
+      long c = byteAt(src + *ip);
       if (c == 92L) {
         *ip = *ip + 1L;
         if (*ip >= end) {
@@ -664,7 +569,7 @@ deRfun compileNode(long st, long src, long end, long* ip, long depth, long kind)
     return 0L;
   }
   if (o == 42L || o == 43L || o == 63L || o == 124L || o == 41L) {
-    obr::oct::le64(st + 256L, 3L);
+    obr::oct::le64(st + 32L, 3L);
     return -1L;
   }
   *ip = *ip + 1L;
@@ -672,7 +577,7 @@ deRfun compileNode(long st, long src, long end, long* ip, long depth, long kind)
   return 0L;
 }
 
-deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long quiet, long stats, string outPath): int {
+deRfun lexRun(long st, long src, long srcLen, long toStdout, long quiet, long stats, string outPath): int {
   long err = 0L;
   /* 分节：找两处 %% 行。 */
   long sec1 = -1L;
@@ -680,10 +585,10 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
   long pos = 0L;
   while (pos < srcLen) {
     long start = pos;
-    while (pos < srcLen && byteAt(src + pos * 8L) != 10L) {
+    while (pos < srcLen && byteAt(src + pos) != 10L) {
       pos = pos + 1L;
     }
-    if (pos - start == 2L && byteAt(src + start * 8L) == 37L && byteAt(src + (start + 1L) * 8L) == 37L) {
+    if (pos - start == 2L && byteAt(src + start) == 37L && byteAt(src + (start + 1L)) == 37L) {
       if (sec1 < 0L) {
         sec1 = start;
       } else if (sec2 < 0L) {
@@ -693,39 +598,39 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
     pos = pos + 1L;
   }
   if (sec1 < 0L) {
-    writeErr(home, "lex: no rules section\n");
-    return finish(home, 1L);
+    writeErr("lex: no rules section\n");
+    return finish(1L);
   }
   if (sec2 < 0L) {
     sec2 = srcLen;
   }
-  /* 定义段：宏与 %{ %} 块。宏表在 st+462000：每条 2560（名长 64、值长 64、名 256、值 2048）。 */
+  /* 定义段包含宏和 %{ %} 块。 */
   long defs = 0L;
-  obr::oct::le64(st + 461952L, 0L);
-  long outDefs = obr::proc::alloc(home, 131072L);
+  obr::oct::le64(st + 57744L, 0L);
+  long outDefs = obr::mem::alloc(131072L);
   long outDefsLen = 0L;
   long p = 0L;
   while (p < sec1) {
     long lineStart = p;
-    while (p < sec1 && byteAt(src + p * 8L) != 10L) {
+    while (p < sec1 && byteAt(src + p) != 10L) {
       p = p + 1L;
     }
     long lineLen = p - lineStart;
     p = p + 1L;
-    if (lineLen >= 2L && byteAt(src + lineStart * 8L) == 37L && byteAt(src + (lineStart + 1L) * 8L) == 123L) {
+    if (lineLen >= 2L && byteAt(src + lineStart) == 37L && byteAt(src + (lineStart + 1L)) == 123L) {
       /* %{ 块原样拷贝。 */
       while (p < sec1) {
         long s2 = p;
-        while (p < sec1 && byteAt(src + p * 8L) != 10L) {
+        while (p < sec1 && byteAt(src + p) != 10L) {
           p = p + 1L;
         }
         long l2 = p - lineStart;
         l2 = p - s2;
-        if (l2 == 2L && byteAt(src + s2 * 8L) == 37L && byteAt(src + (s2 + 1L) * 8L) == 125L) {
+        if (l2 == 2L && byteAt(src + s2) == 37L && byteAt(src + (s2 + 1L)) == 125L) {
           p = p + 1L;
           break;
         }
-        obr::oct::copy(src + s2 * 8L, outDefs + outDefsLen * 8L, l2 + 1L);
+        obr::oct::copy(src + s2, outDefs + outDefsLen, l2 + 1L);
         outDefsLen = outDefsLen + l2 + 1L;
         p = p + 1L;
       }
@@ -734,56 +639,56 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
     if (lineLen < 1L) {
       continue;
     }
-    long o = byteAt(src + lineStart * 8L);
+    long o = byteAt(src + lineStart);
     if (o == 32L || o == 9L) {
-      obr::oct::copy(src + lineStart * 8L, outDefs + outDefsLen * 8L, lineLen + 1L);
+      obr::oct::copy(src + lineStart, outDefs + outDefsLen, lineLen + 1L);
       outDefsLen = outDefsLen + lineLen + 1L;
       continue;
     }
     if (o == 37L) {
       /* %array %pointer %p n ... 接受登记；%s/%x 不支持。 */
-      if (lineLen >= 2L && (byteAt(src + (lineStart + 1L) * 8L) == 115L || byteAt(src + (lineStart + 1L) * 8L) == 120L)) {
-        writeErr(home, "lex: start conditions are not supported on this platform\n");
-        return finish(home, 1L);
+      if (lineLen >= 2L && (byteAt(src + (lineStart + 1L)) == 115L || byteAt(src + (lineStart + 1L)) == 120L)) {
+        writeErr("lex: start conditions are not supported on this platform\n");
+        return finish(1L);
       }
       continue;
     }
     /* name substitute */
     long nend = lineStart;
-    while (nend < lineStart + lineLen && isNameChar(byteAt(src + nend * 8L)) == 1L) {
+    while (nend < lineStart + lineLen && isNameChar(byteAt(src + nend)) == 1L) {
       nend = nend + 1L;
     }
     long subStart = nend;
-    while (subStart < lineStart + lineLen && (byteAt(src + subStart * 8L) == 32L || byteAt(src + subStart * 8L) == 9L)) {
+    while (subStart < lineStart + lineLen && (byteAt(src + subStart) == 32L || byteAt(src + subStart) == 9L)) {
       subStart = subStart + 1L;
     }
     long subLen = lineStart + lineLen - subStart;
     if (nend == lineStart || subLen < 1L) {
-      writeErr(home, "lex: bad definition\n");
-      return finish(home, 1L);
+      writeErr("lex: bad definition\n");
+      return finish(1L);
     }
-    long dcount = obr::oct::le64(st + 461952L);
+    long dcount = obr::oct::le64(st + 57744L);
     if (dcount >= 32L) {
-      writeErr(home, "lex: out of memory\n");
-      return finish(home, 1L);
+      writeErr("lex: out of memory\n");
+      return finish(1L);
     }
-    long at = st + 462000L + dcount * 2560L;
+    long at = st + 57752L + dcount * 320L;
     obr::oct::le64(at, nend - lineStart);
-    obr::oct::le64(at + 64L, subLen);
-    obr::oct::copy(src + lineStart * 8L, at + 128L, nend - lineStart);
-    obr::oct::copy(src + subStart * 8L, at + 640L, subLen);
-    obr::oct::le64(st + 461952L, dcount + 1L);
+    obr::oct::le64(at + 8L, subLen);
+    obr::oct::copy(src + lineStart, at + 16L, nend - lineStart);
+    obr::oct::copy(src + subStart, at + 80L, subLen);
+    obr::oct::le64(st + 57744L, dcount + 1L);
   }
   /* 规则段。 */
-  long scratch = 327680L;
-  obr::oct::le64(st + 64L, 0L);
+  long scratch = 40960L;
+  obr::oct::le64(st + 8L, 0L);
   long p2 = sec1 + 3L;
   long pendingAct = -1L;
-  long prologue = obr::proc::alloc(home, 65536L);
+  long prologue = obr::mem::alloc(65536L);
   long prologueLen = 0L;
   while (p2 < sec2) {
     long lineStart = p2;
-    while (p2 < sec2 && byteAt(src + p2 * 8L) != 10L) {
+    while (p2 < sec2 && byteAt(src + p2) != 10L) {
       p2 = p2 + 1L;
     }
     long lineLen = p2 - lineStart;
@@ -791,9 +696,9 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
     if (lineLen < 1L) {
       continue;
     }
-    long o = byteAt(src + lineStart * 8L);
+    long o = byteAt(src + lineStart);
     if (o == 32L || o == 9L) {
-      obr::oct::copy(src + lineStart * 8L, prologue + prologueLen * 8L, lineLen + 1L);
+      obr::oct::copy(src + lineStart, prologue + prologueLen, lineLen + 1L);
       prologueLen = prologueLen + lineLen + 1L;
       continue;
     }
@@ -801,15 +706,15 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
     long q = lineStart;
     long patEnd = -1L;
     while (q < lineStart + lineLen) {
-      long c = byteAt(src + q * 8L);
+      long c = byteAt(src + q);
       if (c == 92L) {
         q = q + 2L;
         continue;
       }
       if (c == 34L) {
         q = q + 1L;
-        while (q < lineStart + lineLen && byteAt(src + q * 8L) != 34L) {
-          if (byteAt(src + q * 8L) == 92L) {
+        while (q < lineStart + lineLen && byteAt(src + q) != 34L) {
+          if (byteAt(src + q) == 92L) {
             q = q + 1L;
           }
           q = q + 1L;
@@ -819,8 +724,8 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
       }
       if (c == 91L) {
         q = q + 1L;
-        while (q < lineStart + lineLen && byteAt(src + q * 8L) != 93L) {
-          if (byteAt(src + q * 8L) == 92L) {
+        while (q < lineStart + lineLen && byteAt(src + q) != 93L) {
+          if (byteAt(src + q) == 92L) {
             q = q + 1L;
           }
           q = q + 1L;
@@ -838,16 +743,16 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
       patEnd = lineStart + lineLen;
     }
     long actStart = patEnd;
-    while (actStart < lineStart + lineLen && (byteAt(src + actStart * 8L) == 32L || byteAt(src + actStart * 8L) == 9L)) {
+    while (actStart < lineStart + lineLen && (byteAt(src + actStart) == 32L || byteAt(src + actStart) == 9L)) {
       actStart = actStart + 1L;
     }
     long actEnd = lineStart + lineLen;
-    if (actStart < actEnd && byteAt(src + actStart * 8L) == 123L) {
+    if (actStart < actEnd && byteAt(src + actStart) == 123L) {
       /* 多行动作：到配对 }。 */
       long d2 = 1L;
       long r = actStart + 1L;
       while (r < srcLen && d2 > 0L) {
-        long c2 = byteAt(src + r * 8L);
+        long c2 = byteAt(src + r);
         if (c2 == 123L) {
           d2 = d2 + 1L;
         } else if (c2 == 125L) {
@@ -858,7 +763,7 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
       actEnd = r - 1L;
       actStart = actStart + 1L;
       p2 = r + 1L;
-      if (p2 < srcLen && byteAt(src + p2 * 8L) == 10L) {
+      if (p2 < srcLen && byteAt(src + p2) == 10L) {
         p2 = p2 + 1L;
       }
     }
@@ -866,11 +771,13 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
     long expLen = 0L;
     long m = lineStart;
     while (m < patEnd) {
-      long c = byteAt(src + m * 8L);
+      long c = byteAt(src + m);
+      if (expLen == 8000L) { writeErr("lex: expanded pattern is too long\n"); return finish(1L); }
       if (c == 92L && m + 1L < patEnd) {
-        obr::oct::put(st + scratch + expLen * 8L, 0L, c);
+        if (expLen > 7998L) { writeErr("lex: expanded pattern is too long\n"); return finish(1L); }
+        obr::oct::put(st + scratch + expLen, 0L, c);
         expLen = expLen + 1L;
-        obr::oct::put(st + scratch + expLen * 8L, 0L, byteAt(src + (m + 1L) * 8L));
+        obr::oct::put(st + scratch + expLen, 0L, byteAt(src + (m + 1L)));
         expLen = expLen + 1L;
         m = m + 2L;
         continue;
@@ -878,30 +785,32 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
       if (c == 123L) {
         long nStart = m + 1L;
         long nEnd = nStart;
-        while (nEnd < patEnd && byteAt(src + nEnd * 8L) != 125L) {
+        while (nEnd < patEnd && byteAt(src + nEnd) != 125L) {
           nEnd = nEnd + 1L;
         }
         if (nEnd < patEnd) {
           long found = 0L;
-          long dcount2 = obr::oct::le64(st + 461952L);
+          long dcount2 = obr::oct::le64(st + 57744L);
           long d = 0L;
           while (d < dcount2 && found == 0L) {
-            long at = st + 462000L + d * 2560L;
+            long at = st + 57752L + d * 320L;
             if (obr::oct::le64(at) == nEnd - nStart) {
               long same = 1L;
               long c3 = 0L;
               while (c3 < nEnd - nStart) {
-                if (byteAt(at + 128L + c3 * 8L) != byteAt(src + (nStart + c3) * 8L)) {
+                if (byteAt(at + 16L + c3) != byteAt(src + (nStart + c3))) {
                   same = 0L;
                 }
                 c3 = c3 + 1L;
               }
               if (same == 1L) {
-                obr::oct::put(st + scratch + expLen * 8L, 0L, 40L);
+                long bodyLen = obr::oct::le64(at + 8L);
+                if (bodyLen + 2L > 8000L - expLen) { writeErr("lex: expanded pattern is too long\n"); return finish(1L); }
+                obr::oct::put(st + scratch + expLen, 0L, 40L);
                 expLen = expLen + 1L;
-                obr::oct::copy(at + 640L, st + scratch + expLen * 8L, obr::oct::le64(at + 64L));
-                expLen = expLen + obr::oct::le64(at + 64L);
-                obr::oct::put(st + scratch + expLen * 8L, 0L, 41L);
+                obr::oct::copy(at + 80L, st + scratch + expLen, bodyLen);
+                expLen = expLen + bodyLen;
+                obr::oct::put(st + scratch + expLen, 0L, 41L);
                 expLen = expLen + 1L;
                 found = 1L;
               }
@@ -909,209 +818,203 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
             d = d + 1L;
           }
           if (found == 0L) {
-            writeErr(home, "lex: unknown definition\n");
-            return finish(home, 1L);
+            writeErr("lex: unknown definition\n");
+            return finish(1L);
           }
           m = nEnd + 1L;
           continue;
         }
       }
-      obr::oct::put(st + scratch + expLen * 8L, 0L, c);
+      obr::oct::put(st + scratch + expLen, 0L, c);
       expLen = expLen + 1L;
       m = m + 1L;
     }
-    if (expLen > 8000L) {
-      writeErr(home, "lex: out of memory\n");
-      return finish(home, 1L);
-    }
     /* 动作：| 继承下一条。 */
-    long ruleCount = obr::oct::le64(st + 64L);
+    long ruleCount = obr::oct::le64(st + 8L);
     if (ruleCount >= 64L) {
-      writeErr(home, "lex: out of memory\n");
-      return finish(home, 1L);
+      writeErr("lex: out of memory\n");
+      return finish(1L);
     }
-    obr::oct::le64(rulePc(st, ruleCount), obr::oct::le64(st + 128L));
+    obr::oct::le64(rulePc(st, ruleCount), obr::oct::le64(st + 16L));
     long ip = 0L;
     if (compileNode(st, st + scratch, expLen, &ip, 0L, 0L) != 0L || ip != expLen) {
-      writeErr(home, "lex: bad pattern\n");
-      return finish(home, 1L);
+      writeErr("lex: bad pattern\n");
+      return finish(1L);
     }
     emit(st, 5L, 0L, 0L);
     long share = 0L;
-    if (actEnd - actStart == 1L && byteAt(src + actStart * 8L) == 124L) {
+    if (actEnd - actStart == 1L && byteAt(src + actStart) == 124L) {
       share = 1L;
     }
     if (share == 1L && pendingAct < 0L) {
       pendingAct = ruleCount;
     } else {
       obr::oct::le64(actAt(st, ruleCount), actStart);
-      obr::oct::le64(actAt(st, ruleCount) + 64L, actEnd - actStart);
+      obr::oct::le64(actAt(st, ruleCount) + 8L, actEnd - actStart);
     }
-    obr::oct::le64(st + 64L, ruleCount + 1L);
+    obr::oct::le64(st + 8L, ruleCount + 1L);
     if (share == 0L && pendingAct >= 0L) {
       obr::oct::le64(actAt(st, pendingAct), actStart);
-      obr::oct::le64(actAt(st, pendingAct) + 64L, actEnd - actStart);
+      obr::oct::le64(actAt(st, pendingAct) + 8L, actEnd - actStart);
       pendingAct = -1L;
     }
   }
-  if (obr::oct::le64(st + 256L) != 0L) {
-    writeErr(home, "lex: pattern too complex\n");
-    return finish(home, 1L);
+  if (obr::oct::le64(st + 32L) != 0L) {
+    writeErr("lex: pattern too complex\n");
+    return finish(1L);
   }
-  long ruleCount = obr::oct::le64(st + 64L);
-  long instCount = obr::oct::le64(st + 128L);
+  long ruleCount = obr::oct::le64(st + 8L);
+  long instCount = obr::oct::le64(st + 16L);
   if (stats == 1L && quiet == 0L) {
     long sfd = 1L;
     if (toStdout == 1L) {
       sfd = 2L;
     }
-    writeStr(home, sfd, "lex: rules ");
-    writeNum(home, sfd, ruleCount);
-    writeStr(home, sfd, ", instructions ");
-    writeNum(home, sfd, instCount);
-    writeStr(home, sfd, "\n");
+    writeStr(sfd, "lex: rules ");
+    writeNum(sfd, ruleCount);
+    writeStr(sfd, ", instructions ");
+    writeNum(sfd, instCount);
+    writeStr(sfd, "\n");
   }
-  return lexGenerate(home, st, src, sec2, srcLen, outDefs, outDefsLen, prologue, prologueLen, toStdout, outPath);
+  return lexGenerate(st, src, sec2, srcLen, outDefs, outDefsLen, prologue, prologueLen, toStdout, outPath);
 }
 
 
-deRfun lexGenerate(long home, long st, long src, long sec2, long srcLen, long defs, long defsLen, long prologue, long prologueLen, long toStdout, string outPath): int {
+deRfun outputError(long fd): int {
+  if (fd != 1L) { obr::stream::close(fd); }
+  writeErr("lex: write error\n");
+  return finish(1L);
+}
+
+deRfun lexGenerate(long st, long src, long sec2, long srcLen, long defs, long defsLen, long prologue, long prologueLen, long toStdout, string outPath): int {
   long fd = 1L;
   if (toStdout == 0L) {
-    if (plantString(home, outPath) != 0L || obr::proc::open(home, 1L) != 0L) {
-      writeErr(home, "lex: cannot open ");
-      writeErr(home, outPath);
-      writeErr(home, "\n");
-      return finish(home, 1L);
+    fd = obr::stream::open(outPath, obr::stream::OpenWrite);
+    if (fd < 0L) {
+      writeErr("lex: cannot open ");
+      writeErr(outPath);
+      writeErr("\n");
+      return finish(1L);
     }
-    fd = obr::proc::slot(home, 192L);
   }
-  long off = 0L;
-  writeStr(home, fd, "/* generated by lex (ZerOS minimal subset) */\n");
-  writeStr(home, fd, "#include <stdio.h>\n#include <string.h>\n");
-  writeStr(home, fd, "static char yytext[8192];\nint yyleng = 0;\nFILE *yyin = 0;\n");
-  writeSpan(home, fd, 0L, defs, defsLen);
-  writeSpan(home, fd, 0L, prologue, prologueLen);
-  long ruleCount = obr::oct::le64(st + 64L);
-  long instCount = obr::oct::le64(st + 128L);
-  long classCount = obr::oct::le64(st + 192L);
+  if (writeStr(fd, "/* generated by lex (ZerOS minimal subset) */\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "#include <stdio.h>\n#include <string.h>\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "static char yytext[8192];\nint yyleng = 0;\nFILE *yyin = 0;\n") != 0L) { return outputError(fd); }
+  if (writeSpan(fd, defs, defsLen) != 0L) { return outputError(fd); }
+  if (writeSpan(fd, prologue, prologueLen) != 0L) { return outputError(fd); }
+  long ruleCount = obr::oct::le64(st + 8L);
+  long instCount = obr::oct::le64(st + 16L);
+  long classCount = obr::oct::le64(st + 24L);
   long rn = ruleCount;
-  long pn = instCount;
-  long kn = classCount;
   if (rn < 1L) {
     rn = 1L;
   }
-  if (pn < 1L) {
-    pn = 1L;
-  }
-  if (kn < 1L) {
-    kn = 1L;
-  }
-  writeStr(home, fd, "static const int yyrulepc[");
-  writeNum(home, fd, rn + 1L);
-  writeStr(home, fd, "] = {");
+  if (writeStr(fd, "static const int yyrulepc[") != 0L) { return outputError(fd); }
+  if (writeNum(fd, rn + 1L) != 0L) { return outputError(fd); }
+  if (writeStr(fd, "] = {") != 0L) { return outputError(fd); }
   long i = 0L;
   while (i < ruleCount) {
-    writeNum(home, fd, obr::oct::le64(rulePc(st, i)));
-    writeStr(home, fd, ",");
+    if (writeNum(fd, obr::oct::le64(rulePc(st, i))) != 0L) { return outputError(fd); }
+    if (writeStr(fd, ",") != 0L) { return outputError(fd); }
     i = i + 1L;
   }
-  writeNum(home, fd, instCount);
-  writeStr(home, fd, "};\n");
-  writeStr(home, fd, "static const int yypat[");
-  writeNum(home, fd, pn);
-  writeStr(home, fd, "][3] = {");
+  if (writeNum(fd, instCount) != 0L) { return outputError(fd); }
+  if (writeStr(fd, "};\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "static const int yypat[") != 0L) { return outputError(fd); }
+  if (writeNum(fd, instCount + 1L) != 0L) { return outputError(fd); }
+  if (writeStr(fd, "][3] = {") != 0L) { return outputError(fd); }
   i = 0L;
   while (i < instCount) {
-    writeStr(home, fd, "{");
-    writeNum(home, fd, obr::oct::le64(instAt(st, i)));
-    writeStr(home, fd, ",");
-    writeNum(home, fd, obr::oct::le64(instAt(st, i) + 64L));
-    writeStr(home, fd, ",");
-    writeNum(home, fd, obr::oct::le64(instAt(st, i) + 128L));
-    writeStr(home, fd, "},");
+    if (writeStr(fd, "{") != 0L) { return outputError(fd); }
+    if (writeNum(fd, obr::oct::le64(instAt(st, i))) != 0L) { return outputError(fd); }
+    if (writeStr(fd, ",") != 0L) { return outputError(fd); }
+    if (writeNum(fd, obr::oct::le64(instAt(st, i) + 8L)) != 0L) { return outputError(fd); }
+    if (writeStr(fd, ",") != 0L) { return outputError(fd); }
+    if (writeNum(fd, obr::oct::le64(instAt(st, i) + 16L)) != 0L) { return outputError(fd); }
+    if (writeStr(fd, "},") != 0L) { return outputError(fd); }
     i = i + 1L;
   }
-  writeStr(home, fd, "{0,0,0}};\n");
-  writeStr(home, fd, "static const unsigned char yyclass[");
-  writeNum(home, fd, kn);
-  writeStr(home, fd, "][32] = {");
+  if (writeStr(fd, "{0,0,0}};\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "static const unsigned char yyclass[") != 0L) { return outputError(fd); }
+  if (writeNum(fd, classCount + 1L) != 0L) { return outputError(fd); }
+  if (writeStr(fd, "][32] = {") != 0L) { return outputError(fd); }
   i = 0L;
   while (i < classCount) {
-    writeStr(home, fd, "{");
+    if (writeStr(fd, "{") != 0L) { return outputError(fd); }
     long b = 0L;
     while (b < 32L) {
-      writeNum(home, fd, obr::oct::le64(classAt(st, i) + b * 64L) % 256L);
-      writeStr(home, fd, ",");
+      if (writeNum(fd, obr::oct::le64(classAt(st, i) + b * 8L) % 256L) != 0L) { return outputError(fd); }
+      if (writeStr(fd, ",") != 0L) { return outputError(fd); }
       b = b + 1L;
     }
-    writeStr(home, fd, "},");
+    if (writeStr(fd, "},") != 0L) { return outputError(fd); }
     i = i + 1L;
   }
-  writeStr(home, fd, "{0}};\n");
-  writeStr(home, fd, "static int yymatch(int pc, const unsigned char *s, int n, int pos, int depth) {\n");
-  writeStr(home, fd, "  int op, a, b, r1, r2;\n");
-  writeStr(home, fd, "  if (depth > 4096) return -1;\n");
-  writeStr(home, fd, "  op = yypat[pc][0]; a = yypat[pc][1]; b = yypat[pc][2];\n");
-  writeStr(home, fd, "  if (op == 5) return pos;\n");
-  writeStr(home, fd, "  if (op == 4) return yymatch(a, s, n, pos, depth + 1);\n");
-  writeStr(home, fd, "  if (op == 3) { r1 = yymatch(a, s, n, pos, depth + 1); r2 = yymatch(b, s, n, pos, depth + 1); return r1 > r2 ? r1 : r2; }\n");
-  writeStr(home, fd, "  if (op == 6) { if (pos == 0 || s[pos - 1] == 10) return yymatch(pc + 1, s, n, pos, depth + 1); return -1; }\n");
-  writeStr(home, fd, "  if (op == 7) { if (pos == n || s[pos] == 10) return yymatch(pc + 1, s, n, pos, depth + 1); return -1; }\n");
-  writeStr(home, fd, "  if (pos >= n) return -1;\n");
-  writeStr(home, fd, "  if (op == 0) { if (s[pos] == a) return yymatch(pc + 1, s, n, pos + 1, depth + 1); return -1; }\n");
-  writeStr(home, fd, "  if (op == 1) { if (s[pos] != 10) return yymatch(pc + 1, s, n, pos + 1, depth + 1); return -1; }\n");
-  writeStr(home, fd, "  if (op == 2) { if (yyclass[a][s[pos] >> 3] & (1 << (s[pos] & 7))) return yymatch(pc + 1, s, n, pos + 1, depth + 1); return -1; }\n");
-  writeStr(home, fd, "  return -1;\n}\n");
-  writeStr(home, fd, "static unsigned char yybuf[1048576];\nstatic int yylen = 0;\nstatic int yypos = 0;\n");
-  writeStr(home, fd, "static void yyload(void) {\n  if (yyin == 0) yyin = stdin;\n  yylen = (int)fread(yybuf, 1, sizeof yybuf, yyin);\n  yypos = 0;\n}\n");
-  writeStr(home, fd, "int yylex(void) {\n  int best, bestRule, r, e;\n  if (yylen == 0) yyload();\n");
-  writeStr(home, fd, "  while (yypos < yylen) {\n    best = -1; bestRule = -1;\n");
-  writeStr(home, fd, "    for (r = 0; r < ");
-  writeNum(home, fd, ruleCount);
-  writeStr(home, fd, "; r += 1) {\n      e = yymatch(yyrulepc[r], yybuf, yylen, yypos, 0);\n      if (e > best) { best = e; bestRule = r; }\n    }\n");
-  writeStr(home, fd, "    if (best >= 0) {\n      yyleng = best - yypos;\n      memcpy(yytext, yybuf + yypos, (size_t)yyleng);\n      yytext[yyleng] = 0;\n      yypos = best;\n      switch (bestRule) {\n");
+  if (writeStr(fd, "{0}};\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "static int yymatch(int pc, const unsigned char *s, int n, int pos, int depth) {\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  int op, a, b, r1, r2;\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  if (depth > 4096) return -1;\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  op = yypat[pc][0]; a = yypat[pc][1]; b = yypat[pc][2];\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  if (op == 5) return pos;\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  if (op == 4) return yymatch(a, s, n, pos, depth + 1);\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  if (op == 3) { r1 = yymatch(a, s, n, pos, depth + 1); r2 = yymatch(b, s, n, pos, depth + 1); return r1 > r2 ? r1 : r2; }\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  if (op == 6) { if (pos == 0 || s[pos - 1] == 10) return yymatch(pc + 1, s, n, pos, depth + 1); return -1; }\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  if (op == 7) { if (pos == n || s[pos] == 10) return yymatch(pc + 1, s, n, pos, depth + 1); return -1; }\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  if (pos >= n) return -1;\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  if (op == 0) { if (s[pos] == a) return yymatch(pc + 1, s, n, pos + 1, depth + 1); return -1; }\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  if (op == 1) { if (s[pos] != 10) return yymatch(pc + 1, s, n, pos + 1, depth + 1); return -1; }\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  if (op == 2) { if (yyclass[a][s[pos] >> 3] & (1 << (s[pos] & 7))) return yymatch(pc + 1, s, n, pos + 1, depth + 1); return -1; }\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  return -1;\n}\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "static unsigned char yybuf[1048576];\nstatic int yylen = 0;\nstatic int yypos = 0;\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "static void yyload(void) {\n  if (yyin == 0) yyin = stdin;\n  yylen = (int)fread(yybuf, 1, sizeof yybuf, yyin);\n  yypos = 0;\n}\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "int yylex(void) {\n  int best, bestRule, r, e;\n  if (yylen == 0) yyload();\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "  while (yypos < yylen) {\n    best = -1; bestRule = -1;\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "    for (r = 0; r < ") != 0L) { return outputError(fd); }
+  if (writeNum(fd, ruleCount) != 0L) { return outputError(fd); }
+  if (writeStr(fd, "; r += 1) {\n      e = yymatch(yyrulepc[r], yybuf, yylen, yypos, 0);\n      if (e > best) { best = e; bestRule = r; }\n    }\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "    if (best > yypos && best - yypos < (int)sizeof yytext) {\n      yyleng = best - yypos;\n      memcpy(yytext, yybuf + yypos, (size_t)yyleng);\n      yytext[yyleng] = 0;\n      yypos = best;\n      switch (bestRule) {\n") != 0L) { return outputError(fd); }
   i = 0L;
   while (i < ruleCount) {
-    writeStr(home, fd, "      case ");
-    writeNum(home, fd, i);
-    writeStr(home, fd, ": ");
+    if (writeStr(fd, "      case ") != 0L) { return outputError(fd); }
+    if (writeNum(fd, i) != 0L) { return outputError(fd); }
+    if (writeStr(fd, ": ") != 0L) { return outputError(fd); }
     long aAt = obr::oct::le64(actAt(st, i));
-    long aLen = obr::oct::le64(actAt(st, i) + 64L);
+    long aLen = obr::oct::le64(actAt(st, i) + 8L);
     if (aLen < 1L) {
-      writeStr(home, fd, "{ fwrite(yytext, 1, (size_t)yyleng, stdout); }");
+      if (writeStr(fd, "{ fwrite(yytext, 1, (size_t)yyleng, stdout); }") != 0L) { return outputError(fd); }
     } else {
-      writeStr(home, fd, "{ ");
-      writeSpan(home, fd, 0L, aAt, aLen);
-      writeStr(home, fd, " }");
+      if (writeStr(fd, "{ ") != 0L) { return outputError(fd); }
+      if (writeSpan(fd, src + aAt, aLen) != 0L) { return outputError(fd); }
+      if (writeStr(fd, " }") != 0L) { return outputError(fd); }
     }
-    writeStr(home, fd, " break;\n");
+    if (writeStr(fd, " break;\n") != 0L) { return outputError(fd); }
     i = i + 1L;
   }
-  writeStr(home, fd, "      default: break;\n      }\n");
-  writeStr(home, fd, "    } else {\n      putchar(yybuf[yypos]);\n      yypos += 1;\n    }\n  }\n  return 0;\n}\n");
+  if (writeStr(fd, "      default: break;\n      }\n") != 0L) { return outputError(fd); }
+  if (writeStr(fd, "    } else {\n      putchar(yybuf[yypos]);\n      yypos += 1;\n    }\n  }\n  return 0;\n}\n") != 0L) { return outputError(fd); }
   /* 用户子程序段。 */
   long u = sec2 + 3L;
   if (u < srcLen) {
-    writeSpan(home, fd, 0L, src + u * 8L, srcLen - u);
-    writeStr(home, fd, "\n");
+    if (writeSpan(fd, src + u, srcLen - u) != 0L) { return outputError(fd); }
+    if (writeStr(fd, "\n") != 0L) { return outputError(fd); }
   }
   /* 没有 main 时给一个。 */
   long hasMain = 0L;
   long scan = u;
   while (scan + 4L < srcLen) {
-    if (byteAt(src + scan * 8L) == 109L && byteAt(src + (scan + 1L) * 8L) == 97L && byteAt(src + (scan + 2L) * 8L) == 105L && byteAt(src + (scan + 3L) * 8L) == 110L) {
+    if (byteAt(src + scan) == 109L && byteAt(src + (scan + 1L)) == 97L && byteAt(src + (scan + 2L)) == 105L && byteAt(src + (scan + 3L)) == 110L) {
       hasMain = 1L;
     }
     scan = scan + 1L;
   }
   if (hasMain == 0L) {
-    writeStr(home, fd, "int main(void) { yylex(); return 0; }\n");
+    if (writeStr(fd, "int main(void) { yylex(); return 0; }\n") != 0L) { return outputError(fd); }
   }
-  if (fd != 1L) {
-    obr::proc::close(home, fd);
+  if (fd != 1L && obr::stream::close(fd) != 0L) {
+    writeErr("lex: close error\n");
+    return finish(1L);
   }
-  return finish(home, 0L);
+  return finish(0L);
 }
 
 deRfun argAt(array[string] args, long index): string {
@@ -1125,54 +1028,42 @@ deRfun argAt(array[string] args, long index): string {
   }
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: lex [-c] [-t] [-n] [-v] [-o file] [file...]\n");
-  obr::print::text(home, "       lex -h\n");
-  obr::print::text(home, "       lex --help\n");
-  obr::print::text(home, "-c  C output; this program already writes C\n");
-  obr::print::text(home, "-t  write the generated text to standard output\n");
-  obr::print::text(home, "-n  do not write the summary\n");
-  obr::print::text(home, "-v  write the summary\n");
-  obr::print::text(home, "-o file  output path; the value is the next argument\n");
-  obr::print::text(home, "-h, --help  write this help to standard output and exit\n");
+deRfun usage(): void {
+  obr::stdout::text("usage: lex [-c] [-t] [-n] [-v] [-o file] [file...]\n");
+  obr::stdout::text("       lex -h\n");
+  obr::stdout::text("       lex --help\n");
+  obr::stdout::text("-c  C output; this program already writes C\n");
+  obr::stdout::text("-t  write the generated text to standard output\n");
+  obr::stdout::text("-n  do not write the summary\n");
+  obr::stdout::text("-v  write the summary\n");
+  obr::stdout::text("-o file  output path; the value is the next argument\n");
+  obr::stdout::text("-h, --help  write this help to standard output and exit\n");
 }
 
-deRfun readInto(long home, long fd, long src, long* srcLen): void {
+deRfun readSource(long fd, long src, long* srcLen): long {
   while (*srcLen < 65536L) {
-    long ask = 65536L - *srcLen;
-    if (ask > obr::proc::ioOctets()) {
-      ask = obr::proc::ioOctets();
-    }
-    if (obr::proc::read(home, fd, *srcLen, ask) != 0L) {
-      return;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got <= 0L) {
-      return;
-    }
-    if (got > ask) {
-      got = ask;
-    }
-    obr::oct::copy(obr::proc::bytes(home), src + *srcLen * 8L, got);
+    long got = obr::stream::read(fd, src + *srcLen, 65536L - *srcLen);
+    if (got < 0L) { return 1L; }
+    if (got == 0L) { return 0L; }
     *srcLen = *srcLen + got;
-    if (got < ask) {
-      return;
-    }
   }
+  long extra = 0L;
+  return obr::stream::read(fd, (long)&extra, 1L) == 0L ? 0L : 1L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 786432L);
-  long src = obr::proc::alloc(home, 524288L);
+  long st = obr::mem::alloc(98304L);
+  long src = obr::mem::alloc(65536L);
   if (st == 0L || src == 0L) {
-    writeErr(home, "lex: out of memory\n");
-    return finish(home, 1L);
+    writeErr("lex: out of memory\n");
+    return finish(1L);
   }
-  obr::oct::le64(st + 256L, 0L);
-  obr::oct::le64(st + 128L, 0L);
-  obr::oct::le64(st + 192L, 0L);
-  obr::oct::le64(st + 64L, 0L);
+  defer obr::mem::free(st, 98304L);
+  defer obr::mem::free(src, 65536L);
+  obr::oct::le64(st + 32L, 0L);
+  obr::oct::le64(st + 16L, 0L);
+  obr::oct::le64(st + 24L, 0L);
+  obr::oct::le64(st + 8L, 0L);
   int raw = length(args);
   long count = raw;
   long index = 1L;
@@ -1197,8 +1088,8 @@ deRfun main(array[string] args): int {
       continue;
     }
     if (ended == 0L && (item == "-h" || item == "--help")) {
-      usage(home);
-      return finish(home, 0L);
+      usage();
+      return finish(0L);
     }
     if (ended == 0L && item == "-c") {
       cOut = 1L;
@@ -1223,37 +1114,37 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "-o") {
       index = index + 1L;
       if (index >= count) {
-        writeErr(home, "lex: invalid option\n");
-        return finish(home, 1L);
+        writeErr("lex: invalid option\n");
+        return finish(1L);
       }
       outPath = argAt(args, index);
       index = index + 1L;
       continue;
     }
     if (ended == 0L && lead == 45L && n > 1) {
-      writeErr(home, "lex: invalid option\n");
-      return finish(home, 1L);
+      writeErr("lex: invalid option\n");
+      return finish(1L);
     }
     operands = operands + 1L;
     index = index + 1L;
-    if (n == 1 && lead == 45L) {
-      continue;
+    long fd = 0L;
+    if (item != "-") { fd = obr::stream::open(item, obr::stream::OpenRead); }
+    if (fd < 0L) {
+      writeErr("lex: ");
+      writeErr(item);
+      writeErr(": No such file or directory\n");
+      return finish(1L);
     }
-    if (plantString(home, item) != 0L || obr::proc::open(home, 0L) != 0L) {
-      writeErr(home, "lex: ");
-      writeErr(home, item);
-      writeErr(home, ": No such file or directory\n");
-      return finish(home, 1L);
-    }
-    long fd = obr::proc::slot(home, 192L);
-    readInto(home, fd, src, &srcLen);
-    obr::proc::close(home, fd);
+    long status = readSource(fd, src, &srcLen);
+    if (fd != 0L && obr::stream::close(fd) != 0L) { status = 1L; }
+    if (status != 0L) { writeErr("lex: cannot read input or input is too large\n"); return finish(1L); }
   }
-  if (operands == 0L) {
-    readInto(home, 0L, src, &srcLen);
+  if (operands == 0L && readSource(0L, src, &srcLen) != 0L) {
+    writeErr("lex: cannot read input or input is too large\n");
+    return finish(1L);
   }
   if (cOut == 0L) {
     cOut = 0L;
   }
-  return lexRun(home, st, src, srcLen, toStdout, quiet, stats, outPath);
+  return lexRun(st, src, srcLen, toStdout, quiet, stats, outPath);
 }

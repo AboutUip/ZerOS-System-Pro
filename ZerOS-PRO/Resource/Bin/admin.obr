@@ -3,7 +3,7 @@
    用法：admin [-h] [--help] [-n] [-i file] [-y comment] [-t file] [-f flag]
          [-m mod] [-a login] [-e login] [-d flag] [-q] [-p sid] [-r release]
          [--check] [--] s.file...
-   -n 建初始 delta，SID 缺省 1.1。-p 只接受 1.n。-i 的正文是下一项路径；
+   -n 建初始 delta，SID 缺省 1.1。-p 只接受 1.n。-i 接受 -ifile 或 -i file；
    没有 -i 时读去掉 s. 前缀的 g 文件，读不到就是空正文。没有 -n 时不改正文。
    -y 换注释。-t 把描述文件接到注释后面。注释最多 256 个标量。
    -f 追加 ^Af 行，-m 追加 ^Afm 行，-q 追加 ^Aq 行。-d 按标志首字母删 ^Af 行。
@@ -15,12 +15,12 @@
    还做不到，不要当成已经完成：
    -z 校验和。obr.fs、obr.text、obr.proc、obr.env、obr.stat 都没有 SCCS 校验。
    分支 SID（1.1.1.1）、锁、空 delta。-e 不会从用户表里摘掉一个已有登录名。
-   粘在旗标上的 -ifile、等号赋值都不认。值必须是下一项。
+   除 -i 外，带值的旗标仍需分离参数。
    正文必须是合法 UTF-8。标准输入不读。目录不是 s 文件。
    诊断英文 ASCII，描述符 2。-h 与 --help 把用法写到标准输出后退出 0。 */
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.env.args;
 import obr.env.env;
@@ -31,11 +31,7 @@ import obr.fs.item;
 import obr.time.clock;
 
 deRfun cmdErr(string text): void {
-  long home = obr::proc::home();
-  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (n > 0L) {
-    obr::proc::write(home, 2L, 0L, n);
-  }
+  obr::stderr::write(text);
 }
 
 deRfun cmdDie(string text): int {
@@ -45,9 +41,8 @@ deRfun cmdDie(string text): int {
 }
 
 deRfun cmdHelp(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: admin [-h] [--help] [-n] [-i file] [-y comment] [-t file] [-f flag] [-m mod] [-a login] [-e login] [-d flag] [-q] [-p sid] [-r release] [--check] [--] s.file...\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: admin [-h] [--help] [-n] [-ifile | -i file] [-y comment] [-t file] [-f flag] [-m mod] [-a login] [-e login] [-d flag] [-q] [-p sid] [-r release] [--check] [--] s.file...\n");
+  obr::stdout::flush();
   obr::exit::once(0L);
   return 0;
 }
@@ -464,6 +459,9 @@ deRfun main(array[string] args): int {
         makeNew = 1L;
       } else if (obr::text::same(item, "-q") == 1L) {
         late = late + mark + "q\n";
+      } else if (length(item) > 2 && item[1] == 'i') {
+        hasInput = 1L;
+        input = item.sub(2, length(item) - 2);
       } else if (obr::text::same(item, "-i") == 1L || obr::text::same(item, "-y") == 1L || obr::text::same(item, "-t") == 1L || obr::text::same(item, "-f") == 1L || obr::text::same(item, "-m") == 1L || obr::text::same(item, "-a") == 1L || obr::text::same(item, "-e") == 1L || obr::text::same(item, "-d") == 1L || obr::text::same(item, "-p") == 1L || obr::text::same(item, "-r") == 1L) {
         index = index + 1;
         if (index >= count) {
@@ -536,7 +534,11 @@ deRfun main(array[string] args): int {
     string body = "";
     if (makeNew == 1L) {
       if (hasInput == 1L) {
-        body = readText(input);
+        try {
+          body = obr::file::read(input);
+        } catch (fail missed) {
+          return cmdDie("admin: cannot read input file\n");
+        }
       } else {
         body = readText(gName(path));
       }

@@ -4,25 +4,22 @@
    一项一个参数。-px 不是 -p。不认 --name=value。下标 0 是程序名。
    -- 之后的第一项是实用程序，可以叫 -p。
    real 用 obr.time.clock 的 now 和 scale，包住 obr.proc.run。
-   user 和 sys 固定写 0.00。obr.time.beat 的后三个字由内核写成 0，
-   ticks 也不是这一次命令的用户时间，所以不拿来冒充 user 或 sys。
+   user 和 sys 固定写 0.00；本命令没有采集子进程 CPU 时间。
    名字里有斜杠就直接查看；否则按 PATH 逐段拼接，缺省 /bin:/os:/kernel。
-   obr.env.env 的清单含 ../text/num.obr，当前 obrc 报「清单路径不能包含 ..」，
-   所以 PATH 用 obr.text 读参数块已发布的那一截，不另写一套环境。
+   PATH 由 obr.env.env 查询。
    找不到退出 127。run 失败退出 126。成功时退出码是子进程的 0 到 255。
    库做不到、这里不假装：GNU 的 -f 格式串和 -o 输出文件。报告留在标准错误。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
+import obr.sys.stderr;
+import obr.env.env;
 import obr.fs.piece;
 import obr.stat.type;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.proc.run;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.text.cut;
 import obr.text.num;
-import obr.text.text;
 import obr.time.clock;
 
 deRfun stop(long code): int {
@@ -31,14 +28,7 @@ deRfun stop(long code): int {
 }
 
 deRfun sayErr(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-    long unused = ignored.code;
-    if (unused == unused) {
-      return;
-    }
-  }
+  obr::stderr::write(text);
 }
 
 deRfun tail(array[string] args, int start): array[string] {
@@ -57,9 +47,8 @@ deRfun tail(array[string] args, int start): array[string] {
 }
 
 deRfun help(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: time [-p] [-h] [--help] [--] utility [argument...]\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: time [-p] [-h] [--help] [--] utility [argument...]\n");
+  obr::stdout::flush();
   return stop(0L);
 }
 
@@ -91,36 +80,16 @@ deRfun hasSlash(string name): long {
   return 0L;
 }
 
-/* 参数块 +64 是环境条数，长度从 +8448 起，八位组从 +82176 起。和 obr.env.env 读的是同一截。 */
-deRfun pathValue(long home, long* found): string {
-  long base = obr::proc::args(home);
-  long count = obr::text::len(base + 64L);
+/* 读取进程环境中的 PATH，并区分不存在和空值。 */
+deRfun pathValue(long* found): string {
   *found = 0L;
-  if (count < 0L || count > 128L) {
+  try {
+    string path = obr::env::get("PATH")?;
+    *found = 1L;
+    return path;
+  } catch (fail missing) {
     return "";
   }
-  long filled = 0L;
-  long index = 0L;
-  while (index < count) {
-    long len = obr::text::len(base + 8448L + index * 64L);
-    if (len < 0L || filled + len > 16384L) {
-      return "";
-    }
-    long ok = 0L;
-    string entry = "";
-    if (len > 0L) {
-      entry = obr::text::decode(base + 82176L + filled * 8L, len, &ok);
-    } else {
-      ok = 1L;
-    }
-    filled = filled + len;
-    if (ok == 1L && length(entry) >= 5 && entry.sub(0, 5) == "PATH=") {
-      *found = 1L;
-      return entry.sub(5, length(entry) - 5);
-    }
-    index = index + 1L;
-  }
-  return "";
 }
 
 deRfun joinPath(string dir, string name): string {
@@ -141,7 +110,7 @@ deRfun joinPath(string dir, string name): string {
   }
 }
 
-deRfun resolve(long home, string name): string {
+deRfun resolve(string name): string {
   if (hasSlash(name) == 1L) {
     if (isFile(name) == 1L) {
       return name;
@@ -149,7 +118,7 @@ deRfun resolve(long home, string name): string {
     return "";
   }
   long found = 0L;
-  string pathEnv = pathValue(home, &found);
+  string pathEnv = pathValue(&found);
   if (found == 0L) {
     pathEnv = "/bin:/os:/kernel";
   }
@@ -207,8 +176,7 @@ deRfun main(array[string] args): int {
   }
   array[string] argv = tail(args, index);
   string name = argv[0];
-  long home = obr::proc::home();
-  string path = resolve(home, name);
+  string path = resolve(name);
   if (path == "") {
     sayErr("time: " + name + ": No such file or directory\n");
     return stop(127L);

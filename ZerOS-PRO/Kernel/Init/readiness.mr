@@ -38,7 +38,7 @@ enum ReadyState: long {
 
 /* 每格 64 位。前 16 格是头，接着 32 格设备状态，再 32 格设备依赖位图。 */
 enum ReadyLayout: long {
-  Base = 630060000,
+  Base = 78757500,
   Magic = 0,
   Version = 1,
   Mode = 2,

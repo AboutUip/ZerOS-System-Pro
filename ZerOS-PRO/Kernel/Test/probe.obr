@@ -1,0 +1,60 @@
+import probe;
+import kabi;
+import proc;
+import machine;
+import cpu;
+import fd;
+import vfs;
+import memory;
+
+deRfun probeStart(): long {
+  if (cpuApplyOnlineMask(MachineUserCoreMask) != 0L || vfsInit() != 0L) { return 0L; }
+  if (fdTableAlloc() != 0L || procAlloc(0L) != 1L) { return 0L; }
+  long pid = procAlloc(1L);
+  if (pid < 2L || procSetCurrent(pid) != 0L) { return 0L; }
+  long core = threadCore(threadPrimary(pid));
+  if (procBindCore(pid, core) != 0L || procByCore(core) != pid) { return 0L; }
+  long sq = kabiAlloc(512L);
+  if (sq > 0L) { kabiStore(sq + 24L, 0L); }
+  return sq;
+}
+
+/* CQ at +96, vectors at +160/+192, input at +256, output at +384.
+   Split inside the first word so callbacks must handle partial scalars. */
+deRfun probePair(long pair, long table, long data, long bytes): void {
+  if (bytes == 0L) { return; }
+  kabiStore(pair, table);
+  kabiStore(pair + 8L, bytes > 3L ? 2L : 1L);
+  kabiStore(table, data);
+  kabiStore(table + 8L, bytes > 3L ? 3L : bytes);
+  if (bytes > 3L) { kabiStore(table + 16L, data + 3L); kabiStore(table + 24L, bytes - 3L); }
+}
+
+deRfun probePrepare(long sq, long op, long input, long room, long a, long b, long c): void {
+  long tag = kabiLoad(sq + 24L) + 1L;
+  memory::repeat(sq, 0L, 384L);
+  memory::repeat(sq + 384L, 165L, 128L);
+  kabiStore(sq, 1L); kabiStore(sq + 8L, 1L); kabiStore(sq + 16L, 1L);
+  kabiStore(sq + 24L, tag); kabiStore(sq + 32L, op); kabiStore(sq + 88L, sq + 96L);
+  probePair(sq + 48L, sq + 160L, sq + 256L, input);
+  probePair(sq + 64L, sq + 192L, sq + 384L, room);
+  kabiStore(sq + 256L, a); kabiStore(sq + 264L, b); kabiStore(sq + 272L, c);
+}
+
+deRfun probeResult(long sq, long status, long used, long detail): boolean {
+  long pid = procCurrentPid();
+  if (kabiDispatch(procCore(pid), pid, sq) != status) { return false; }
+  for (long i = 0L; i < 32L; i += 8L) {
+    if (kabiLoad(sq + 96L + i) != kabiLoad(sq + i)) { return false; }
+  }
+  if (kabiLoad(sq + 128L) != status || kabiLoad(sq + 136L) != used || kabiLoad(sq + 144L) != detail) { return false; }
+  for (long i = used; i < 128L; i++) {
+    if ((long)(memory::loadOctet(sq + 384L + i) & 255L) != 165L) { return false; }
+  }
+  return true;
+}
+
+deRfun probeCall(long sq, long op, long input, long room, long a, long b, long c, long status, long used): boolean {
+  probePrepare(sq, op, input, room, a, b, c);
+  return probeResult(sq, status, used, 0L);
+}

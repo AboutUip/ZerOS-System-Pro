@@ -1,5 +1,5 @@
 /* 只观察自检里那一页因权限被拒绝的一次翻译。
-   先把调用方给的位址交给 iommumapReady。那个口返回 Closed、Rejected 或 NotReady 时，原样交回这个结果，不去读 FAULT_STATUS，也不读 FAULT_ADDR。
+   先把调用方给的字节地址交给 iommumapReady。那个口返回 Closed、Rejected 或 NotReady 时，原样交回这个结果，不去读 FAULT_STATUS，也不读 FAULT_ADDR。
    那个口返回 Ready 时也只交回 Ready。这一次还不读故障寄存器。
    宿主要在客程序交回 Ready 之后、客程序读故障之前，对已经坐上的那一台、域 0，只安装自检权限用例里被拒绝的那一页。
    那一页的 IOVA 是 SecondIova，也就是 GuardBytes 再加两页。物理页是 RamB。方向是 MapPerm.FromDevice。
@@ -11,7 +11,7 @@
    Valid 与 Permission 都在，OutOfRange 是 0，并且 FAULT_ADDR 等于这一页的 IOVA，才是 Denied。
    其余读回是 NotDenied。NotDenied 不是成功。
    不写故障中断使能，也不登记中断线。
-   窗口位址、八位组距和 32 位掩码仍用 iommuid 公布的那一份，这里不另写一个基址。
+   窗口字节地址、八位组距和 32 位掩码仍用 iommuid 公布的那一份，这里不另写一个基址。
    ziommu.obr 是软件域表，不驱动这一台设备。这一刀只观察这一笔权限故障，驱动阶段还没有做完。
 
    1. 结果
@@ -54,10 +54,10 @@ enum IommupermIova: long {
   Second = 73728
 }
 
-/* baseBit 交给 iommumapReady。上一口返回 Closed、Rejected 或 NotReady 时原样交回，并且不读故障寄存器。
+/* baseAddress 交给 iommumapReady。上一口返回 Closed、Rejected 或 NotReady 时原样交回，并且不读故障寄存器。
    上一口返回 Ready 时也只交回 Ready。status 留下上一口写下的 STATUS；没读到时是 0。
    故障寄存器要等宿主记下那一笔权限故障之后，再由 iommupermTake 来读。 */
-deRfun iommupermReady(long baseBit, long* status): long;
+deRfun iommupermReady(long baseAddress, long* status): long;
 
 /* 各读一次 FAULT_STATUS 和 FAULT_ADDR。
    Valid 与 Permission 同时置位，OutOfRange 没有置位，且地址等于 IommupermIova::Second，返回 Denied。

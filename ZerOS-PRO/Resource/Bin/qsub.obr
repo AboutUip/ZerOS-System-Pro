@@ -17,52 +17,39 @@
    sh 的入口没有参数，不能把作业文件当成脚本打开。-X 因此直接失败，不删已有作业。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.sys.oct;
+import obr.mem.heap;
 import obr.env.args;
 import obr.text.num;
 import obr.text.text;
 import obr.fs.file;
 import obr.fs.layer;
 
-deRfun err(long home, string text): void {
-  obr::print::flush(home);
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int n = total - at;
-    if (n > 512) {
-      n = 512;
-    }
-    string piece = text.sub(at, n);
-    long wrote = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), piece);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + n;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
   return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: qsub [-a time] [-A account] [-c interval] [-C prefix] [-e path] [-I] [-j join] [-k keep] [-l resource] [-m when] [-M list] [-N name] [-o path] [-p priority] [-P project] [-q dest] [-r y|n] [-S shell] [-u users] [-v vars] [-X] [-z] [--hold] [-h] [--help] [--] [script]\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: qsub [-a time] [-A account] [-c interval] [-C prefix] [-e path] [-I] [-j join] [-k keep] [-l resource] [-m when] [-M list] [-N name] [-o path] [-p priority] [-P project] [-q dest] [-r y|n] [-S shell] [-u users] [-v vars] [-X] [-z] [--hold] [-h] [--help] [--] [script]\n");
+  return stop(0L);
 }
 
-deRfun badOpt(long home): int {
-  err(home, "qsub: invalid option\n");
-  return stop(home, 1L);
+deRfun badOpt(): int {
+  err("qsub: invalid option\n");
+  return stop(1L);
 }
 
-deRfun needArg(long home): int {
-  err(home, "qsub: option requires an argument\n");
-  return stop(home, 1L);
+deRfun needArg(): int {
+  err("qsub: option requires an argument\n");
+  return stop(1L);
 }
 
 deRfun argAt(array[string] args, long index): string {
@@ -108,41 +95,35 @@ deRfun firstLine(string text): string {
   return text;
 }
 
-deRfun readIn(long home, ref long ok): string {
-  ok = 1L;
-  string all = "";
-  long offset = 0L;
-  long reading = 1L;
-  while (reading == 1L) {
-    if (obr::proc::read(home, 0L, offset, obr::proc::ioOctets()) != 0L) {
-      ok = 0L;
-      return "";
+deRfun readIn(ref long ok): string {
+  long cap = 4096L;
+  long buffer = obr::mem::alloc(cap);
+  if (buffer == 0L) { ok = 0L; return ""; }
+  defer obr::mem::free(buffer, cap);
+  long used = 0L;
+  while (true) {
+    if (used == cap) {
+      if (cap >= 2147483647L / 2L) { ok = 0L; return ""; }
+      long next = cap * 2L;
+      long grown = obr::mem::alloc(next);
+      if (grown == 0L) { ok = 0L; return ""; }
+      obr::oct::copy(buffer, grown, used);
+      obr::mem::free(buffer, cap);
+      buffer = grown;
+      cap = next;
     }
-    long got = obr::proc::slot(home, 320L);
-    if (got < 0L) {
-      ok = 0L;
-      return "";
-    }
-    if (got > obr::proc::ioOctets()) {
-      got = obr::proc::ioOctets();
-    }
-    if (got == 0L) {
-      reading = 0L;
-    } else {
-      long good = 0L;
-      string piece = obr::text::decode(obr::proc::bytes(home), got, &good);
-      if (good == 0L) {
-        ok = 0L;
-        return "";
-      }
-      all = all + piece;
-      offset = offset + got;
-      if (got < obr::proc::ioOctets()) {
-        reading = 0L;
-      }
-    }
+    long room = cap - used;
+    if (room > obr::stream::chunkOctets()) { room = obr::stream::chunkOctets(); }
+    long got = obr::stream::read(0L, buffer + used, room);
+    if (got < 0L) { ok = 0L; return ""; }
+    if (got == 0L) { break; }
+    used = used + got;
   }
-  return all;
+  long valid = 0L;
+  string value = obr::text::decode(buffer, used, &valid);
+  if (valid != 1L) { ok = 0L; return ""; }
+  ok = 1L;
+  return value;
 }
 
 deRfun addLine(string head, string key, string value, long have): string {
@@ -153,7 +134,6 @@ deRfun addLine(string head, string key, string value, long have): string {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long ended = 0L;
@@ -206,10 +186,10 @@ deRfun main(array[string] args): int {
       ended = 1L;
       index = index + 1;
     } else if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     } else if (item == "-I") {
-      err(home, "qsub: interactive jobs are not supported on this platform\n");
-      return stop(home, 1L);
+      err("qsub: interactive jobs are not supported on this platform\n");
+      return stop(1L);
     } else if (item == "-X") {
       runner = 1L;
       index = index + 1;
@@ -222,7 +202,7 @@ deRfun main(array[string] args): int {
     } else if (valued(item) == 1L) {
       index = index + 1;
       if (index >= count) {
-        return needArg(home);
+        return needArg();
       }
       string value = argAt(args, (long)index);
       if (item == "-a") {
@@ -285,11 +265,11 @@ deRfun main(array[string] args): int {
       }
       index = index + 1;
     } else if (length(item) > 1 && item[0] == '-') {
-      return badOpt(home);
+      return badOpt();
     } else {
       if (haveScript == 1L) {
-        err(home, "qsub: too many operands\n");
-        return stop(home, 1L);
+        err("qsub: too many operands\n");
+        return stop(1L);
       }
       scriptPath = item;
       haveScript = 1L;
@@ -303,12 +283,12 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (index < count) {
-    err(home, "qsub: too many operands\n");
-    return stop(home, 1L);
+    err("qsub: too many operands\n");
+    return stop(1L);
   }
   if (runner == 1L) {
-    err(home, "qsub: cannot feed a job script to the shell on this platform\n");
-    return stop(home, 1L);
+    err("qsub: cannot feed a job script to the shell on this platform\n");
+    return stop(1L);
   }
   string script = "";
   if (haveScript == 1L) {
@@ -317,16 +297,16 @@ deRfun main(array[string] args): int {
     } catch (fail missed) {
       long code = missed.code;
       if (code == code) {
-        err(home, "qsub: cannot read script\n");
-        return stop(home, 1L);
+        err("qsub: cannot read script\n");
+        return stop(1L);
       }
     }
   } else {
     long ok = 0L;
-    script = readIn(home, ok);
+    script = readIn(ok);
     if (ok == 0L) {
-      err(home, "qsub: cannot read script\n");
-      return stop(home, 1L);
+      err("qsub: cannot read script\n");
+      return stop(1L);
     }
   }
   try {
@@ -334,8 +314,8 @@ deRfun main(array[string] args): int {
   } catch (fail missed) {
     long code = missed.code;
     if (code == code) {
-      err(home, "qsub: cannot queue job\n");
-      return stop(home, 1L);
+      err("qsub: cannot queue job\n");
+      return stop(1L);
     }
   }
   long job = 1L;
@@ -366,8 +346,8 @@ deRfun main(array[string] args): int {
   } catch (fail missed) {
     long code = missed.code;
     if (code == code) {
-      err(home, "qsub: cannot queue job\n");
-      return stop(home, 1L);
+      err("qsub: cannot queue job\n");
+      return stop(1L);
     }
   }
   string state = "Q";
@@ -400,12 +380,12 @@ deRfun main(array[string] args): int {
   } catch (fail missed) {
     long code = missed.code;
     if (code == code) {
-      err(home, "qsub: cannot queue job\n");
-      return stop(home, 1L);
+      err("qsub: cannot queue job\n");
+      return stop(1L);
     }
   }
   if (quiet == 0L) {
-    obr::print::text(home, "job " + obr::num::text(job) + "\n");
+    obr::stdout::text("job " + obr::num::text(job) + "\n");
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

@@ -12,39 +12,27 @@
 #DYN
 import obr.env.args;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.sys.oct;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  int index = 0;
-  long dest = obr::proc::bytes(home);
-  while (index < raw) {
-    long at = index;
-    obr::oct::put(dest, at, text[index]);
-    index = index + 1;
-  }
-  if (raw > 0) {
-    long count = raw;
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: ipcrm [-q|-m|-s] id...\n");
-  obr::print::text(home, "       ipcrm -h\n");
-  obr::print::text(home, "       ipcrm --help\n");
-  obr::print::text(home, "-q  select message queue ids\n");
-  obr::print::text(home, "-m  select shared memory ids\n");
-  obr::print::text(home, "-s  select semaphore ids\n");
-  obr::print::text(home, "-h, --help  write this help to standard output and exit\n");
+deRfun usage(): void {
+  obr::stdout::text("usage: ipcrm [-q|-m|-s] id...\n");
+  obr::stdout::text("       ipcrm -h\n");
+  obr::stdout::text("       ipcrm --help\n");
+  obr::stdout::text("-q  select message queue ids\n");
+  obr::stdout::text("-m  select shared memory ids\n");
+  obr::stdout::text("-s  select semaphore ids\n");
+  obr::stdout::text("-h, --help  write this help to standard output and exit\n");
 }
 
 deRfun argAt(array[string] args, long index): string {
@@ -85,7 +73,6 @@ deRfun positiveId(string text, long* value): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int raw = length(args);
   long count = raw;
   long index = 1L;
@@ -103,34 +90,34 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (ended == 0L && (item == "-q" || item == "-m" || item == "-s")) {
       long picked = item[1];
       if (mode != 0L) {
-        writeErr(home, "ipcrm: only one of -q -m -s\n");
-        return stop(home, 1L);
+        writeErr("ipcrm: only one of -q -m -s\n");
+        return stop(1L);
       }
       mode = picked;
     } else if (ended == 0L && lead == 45L && n > 1) {
-      writeErr(home, "ipcrm: invalid option\n");
-      return stop(home, 1L);
+      writeErr("ipcrm: invalid option\n");
+      return stop(1L);
     } else {
       operands = operands + 1L;
       long value = 0L;
       if (positiveId(item, &value) == 0L) {
-        writeErr(home, "ipcrm: invalid id\n");
+        writeErr("ipcrm: invalid id\n");
         failed = 1L;
       } else {
-        writeErr(home, "ipcrm: " + item + ": invalid id\n");
+        writeErr("ipcrm: " + item + ": invalid id\n");
         failed = 1L;
       }
     }
     index = index + 1L;
   }
   if (operands == 0L) {
-    writeErr(home, "ipcrm: missing operand\n");
-    return stop(home, 1L);
+    writeErr("ipcrm: missing operand\n");
+    return stop(1L);
   }
-  return stop(home, failed);
+  return stop(failed);
 }

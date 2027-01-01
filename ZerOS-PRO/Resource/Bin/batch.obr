@@ -10,37 +10,36 @@
    库做不到、这里不假装的：没有邮寄，-m 不会发信。
    obr.proc.run 只按路径和参数启动，不能把正文接到子进程标准输入，也不能换一套环境。
    没有按系统负载自动到期的守护进程，也没有 at.allow、at.deny 和 -t 时间串。
-   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+   标准输出用 obr.sys.stdout 的 text。退出只用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
+import obr.sys.stderr;
+import obr.mem.heap;
+import obr.fs.stream;
+import obr.fs.directory;
+import obr.abi.core;
 import obr.fs.file;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.proc.run;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.text.find;
 import obr.text.lead;
 import obr.text.num;
 import obr.text.text;
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  obr::print::flush(obr::proc::home());
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
 deRfun usage(): void {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: batch [-f file] [-m] [-q letter] [-l] [-r job] [-v] [-X] [-h] [--help] [--]\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: batch [-f file] [-m] [-q letter] [-l] [-r job] [-v] [-X] [-h] [--help] [--]\n");
+  obr::stdout::flush();
 }
 
 deRfun isFlag(string item): long {
@@ -54,43 +53,18 @@ deRfun isFlag(string item): long {
 }
 
 deRfun say(string text): long {
-  long home = obr::proc::home();
-  if (obr::print::text(home, text) != 0L) {
+  if (obr::stdout::text(text) != 0L) {
     return 1L;
   }
   return 0L;
 }
 
 deRfun makeDir(string path): void {
-  long home = obr::proc::home();
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return;
-  }
-  obr::proc::mkdir(home);
+  obr::abi::makeDirectory(path, 0L, 0L);
 }
 
 deRfun dropPath(string path): long {
-  long home = obr::proc::home();
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1L;
-  }
-  if (obr::proc::unlink(home) != 0L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun dirName(long home): string {
-  long nlen = obr::proc::slot(home, 256L);
-  if (nlen < 1L) {
-    return "";
-  }
-  long ok = 0L;
-  string name = obr::text::decode(obr::proc::bytes(home), nlen, &ok);
-  if (ok != 1L) {
-    return "";
-  }
-  return name;
+  return obr::abi::remove(path);
 }
 
 deRfun join(string left, string right): string {
@@ -131,20 +105,24 @@ deRfun bodyOf(string text): string {
   }
 }
 
-deRfun readStdin(): string {
-  string all = "";
-  while (1L == 1L) {
-    try {
-      string chunk = obr::fd::read(0L, obr::proc::ioOctets());
-      if (length(chunk) == 0) {
-        break;
-      }
-      all = join(all, chunk);
-    } catch (fail ended) {
-      break;
-    }
+deRfun readStdin(long fd, long* ok): string {
+  long capacity = 1048576L;
+  long buffer = obr::mem::alloc(capacity);
+  *ok = 0L;
+  if (buffer == 0L) { return ""; }
+  long offset = 0L;
+  long got = 0L;
+  while (offset < capacity) {
+    long count = capacity - offset;
+    if (count > obr::stream::MaxBytes) { count = obr::stream::MaxBytes; }
+    got = obr::stream::read(fd, buffer + offset, count);
+    if (got <= 0L) { break; }
+    offset = offset + got;
   }
-  return all;
+  string text = "";
+  if (got >= 0L) { text = obr::text::decode(buffer, offset, ok); }
+  obr::mem::free(buffer, capacity);
+  return text;
 }
 
 deRfun leadingNumber(string text): long {
@@ -173,31 +151,15 @@ deRfun leadingNumber(string text): long {
   }
 }
 
-deRfun spoolOpen(long home): long {
-  if (obr::text::put(obr::proc::path(home), "/var/spool/at") != 0L) {
-    return 1L;
-  }
-  if (obr::proc::stat(home) != 0L) {
-    return 1L;
-  }
-  if (obr::text::put(obr::proc::path(home), "/var/spool/at") != 0L) {
-    return 1L;
-  }
-  return 0L;
-}
-
 deRfun listJobs(): int {
-  long home = obr::proc::home();
-  if (spoolOpen(home) != 0L) {
+  list[string] names = new list[string]();
+  try {
+    names = obr::directory::names("/var/spool/at")?;
+  } catch (fail bad) {
     err("batch: cannot list jobs\n");
     return stop(1L);
   }
-  long index = 0L;
-  while (index < 256L) {
-    if (obr::proc::readdir(home, index, 512L) != 0L) {
-      break;
-    }
-    string name = dirName(home);
+  for (string name in names) {
     string rest = jobRest(name);
     if (length(rest) > 0) {
       if (say(jobLine(rest)) != 0L) {
@@ -205,7 +167,6 @@ deRfun listJobs(): int {
         return stop(1L);
       }
     }
-    index = index + 1L;
   }
   return stop(0L);
 }
@@ -255,17 +216,14 @@ deRfun runOne(string name, string rest): int {
 }
 
 deRfun runJobs(): int {
-  long home = obr::proc::home();
-  if (spoolOpen(home) != 0L) {
+  list[string] names = new list[string]();
+  try {
+    names = obr::directory::names("/var/spool/at")?;
+  } catch (fail bad) {
     err("batch: cannot list jobs\n");
     return stop(1L);
   }
-  long index = 0L;
-  while (index < 256L) {
-    if (obr::proc::readdir(home, index, 512L) != 0L) {
-      break;
-    }
-    string name = dirName(home);
+  for (string name in names) {
     string rest = jobRest(name);
     if (length(rest) > 0) {
       int status = runOne(name, rest);
@@ -273,7 +231,6 @@ deRfun runJobs(): int {
         return status;
       }
     }
-    index = index + 1L;
   }
   return stop(0L);
 }
@@ -288,7 +245,12 @@ deRfun enqueue(string file, long mail, string queue, long verbose): int {
       return stop(1L);
     }
   } else {
-    body = readStdin();
+    long ok = 0L;
+    body = readStdin(obr::stream::StandardIn, &ok);
+    if (ok == 0L) {
+      err("batch: cannot read commands\n");
+      return stop(1L);
+    }
   }
   makeDir("/var");
   makeDir("/var/spool");

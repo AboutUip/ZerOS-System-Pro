@@ -1,18 +1,8 @@
-/* 壳的画面和标准输出。
-   只负责把调用方这一份工作区画出来。不解析命令，不派生进程，不读键盘，不切换窗口。
-   每个终端由自己的壳维护画面缓冲，提示符构造在 prompt.obr。
-   动态画面缓冲由 EditSurface 持有，screenAt 只存短标签。#DYN 程序和 .zdll 共用静态区，
-   同槽位会互相覆盖（见 work.obr 的布局注释）。
-   标准输出直接写描述符 1：内核的 write 按给出的位移写（pwrite），
-   fd 1 是普通文件时位移要接在文件已有内容之后，流位移记在工作区（outOffAt）。
-   不走 obr.sys.print：壳的输出横跨终端和重定向文件，库里那条流位移从进程启动累计，
-   拿它当文件位移会在文件里写出一截 0 洞；壳也不再挂 obr.sys.print.zdll。
-   键入、退格和提示符画完就交出，避免停在写上等下一行。
-   ANSI 序列只占字节，不占光标列。 */
 #DYN
+import Layout.span;
+/* Render the terminal edit surface and write commands through their logical streams. */
 import memory;
-import obr.proc.proc;
-import obr.sys.os;
+import obr.abi.core;
 import obr.text.width;
 import obr.text.line;
 import obr.sys.oct;
@@ -33,11 +23,11 @@ deRfun measureColumns(long addr, long count, long start): long {
   long index = 0L;
   long total = start;
   while (index < count) {
-    long value = octetAt(addr + index * 8L);
+    long value = octetAt(addr + index);
     long next = index + 1L;
-    if (value == 27L && next < count && octetAt(addr + next * 8L) == 91L) {
+    if (value == 27L && next < count && octetAt(addr + next) == 91L) {
       index += 2L;
-      while (index < count && octetAt(addr + index * 8L) < 64L) { index++; }
+      while (index < count && octetAt(addr + index) < 64L) { index++; }
       index++;
       continue;
     }
@@ -59,151 +49,41 @@ deRfun moveOctets(long from, long to, long count): void {
   memory::move(to, from, count);
 }
 
-/* 标准输出的写出：八位组先摆进派生窗口的字节区，一次交给描述符 1。
-   write 按位移写，位移从 outOffAt 起接续；一次写不完（环满、管道阻塞）就按
-   内核交回的个数续写。写失败就丢下没写走的部分：管道没有读者时字节就该丢，
-   不能像缓冲流那样留到下一次输出再冒出来。 */
-deRfun outSend(long home, long work, long count): void {
-  long place = (memory::load64(outOffAt(work)));
-  long offset = 0L;
-  while (offset < count) {
-    long left = count - offset;
-    if (obr::proc::writeFrom(home, 1L, place + offset, obr::proc::bytes(home) + offset * 8L, left) != 0L) {
-      return;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L || wrote > left) {
-      return;
-    }
-    offset = offset + wrote;
-  }
-  memory::store64(place + count, outOffAt(work));
+deRfun say(long streams, long work, string text): void { obr::abi::writeText(shFd(streams, 1L), text); }
+deRfun saySpan(long streams, long work, long addr, long count): void {
+  if (count > 0L) { obr::abi::writeAll(shFd(streams, 1L), addr, count); }
 }
-
-
-deRfun outText(long home, long work, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
-    index = index + 1L;
-  }
-  outSend(home, work, count);
+deRfun sayByte(long streams, long work, long value): void {
+  byte octet = (byte)value;
+  saySpan(streams, work, (long)&octet, 1L);
 }
-
-
-deRfun outSpan(long home, long work, long addr, long count): void {
-  while (count > 0L) {
-    long chunk = count < obr::proc::ioOctets() ? count : obr::proc::ioOctets();
-    memory::move(obr::proc::bytes(home), addr, chunk);
-    outSend(home, work, chunk);
-    addr += chunk * 8L;
-    count -= chunk;
-  }
+deRfun sayMissing(long streams, long work, string lead, long addr, long count, string tail): void {
+  say(streams, work, lead); saySpan(streams, work, addr, count); say(streams, work, tail);
 }
-
-/* 空 __zap__ 块是内联护栏：输出包装不参与内联。调用点上百处，
-   展开会把生成面（数据重定位）顶爆，导入调用也留在包装层。 */
-deRfun say(long home, long work, string text): void {
-  __zap__ {
-  }
-  outText(home, work, text);
+deRfun sayErr(long streams, string text): void { obr::abi::writeText(shFd(streams, 2L), text); }
+deRfun sayErrSpan(long streams, long addr, long count): void {
+  if (count > 0L) { obr::abi::writeAll(shFd(streams, 2L), addr, count); }
 }
-
-/* 空 __zap__ 块是内联护栏：输出包装不参与内联。 */
-deRfun saySpan(long home, long work, long addr, long count): void {
-  __zap__ {
-  }
-  if (count < 1L) {
-    return;
-  }
-  outSpan(home, work, addr, count);
+deRfun sayErrByte(long streams, long value): void {
+  byte octet = (byte)value;
+  sayErrSpan(streams, (long)&octet, 1L);
 }
-
-/* 空 __zap__ 块是内联护栏：输出包装不参与内联。 */
-deRfun sayByte(long home, long work, long value): void {
-  __zap__ {
-  }
-  memory::storeOctet(value, (obr::proc::bytes(home)) + (0L) * 8L);
-  outSend(home, work, 1L);
+deRfun sayErrMissing(long streams, string lead, long addr, long count, string tail): void {
+  sayErr(streams, lead); sayErrSpan(streams, addr, count); sayErr(streams, tail);
 }
-
-deRfun sayMissing(long home, long work, string lead, long addr, long count, string tail): void {
-  say(home, work, lead);
-  saySpan(home, work, addr, count);
-  say(home, work, tail);
+/* UI uses the inherited terminal stream. Render line breaks as CRLF in raw mode. */
+deRfun echoSpan(long streams, long addr, long count): void {
+  if (count > 0L) { obr::abi::writeAll(2L, addr, count); }
 }
-
-/* 标准错误：诊断直接写描述符 2，不经 obr.sys.print 的缓冲。 */
-deRfun errPut(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::writeFrom(home, 2L, offset, addr + offset * 8L, chunk) != 0L) { return; }
-    long sent = obr::proc::slot(home, 320L);
-    if (sent <= 0L || sent > chunk) { return; }
-    offset += sent;
-  }
-}
-
-deRfun sayErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  if (count > 2000L) {
-    count = 2000L;
-  }
-  if (count < 1L) {
-    return;
-  }
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
-    index = index + 1L;
-  }
-  obr::proc::write(home, 2L, 0L, count);
-}
-
-deRfun sayErrSpan(long home, long addr, long count): void {
-  if (count > 0L) {
-    errPut(home, addr, count);
-  }
-}
-
-deRfun sayErrByte(long home, long value): void {
-  memory::storeOctet(value, (obr::proc::bytes(home)) + (0L) * 8L);
-  obr::proc::write(home, 2L, 0L, 1L);
-}
-
-deRfun sayErrMissing(long home, string lead, long addr, long count, string tail): void {
-  sayErr(home, lead);
-  sayErrSpan(home, addr, count);
-  sayErr(home, tail);
-}
-
-/* 终端回显独立于命令标准流。每次只传尚未提交的尾部。 */
-deRfun echoSpan(long home, long addr, long count): void {
-  while (count > 0L) {
-    memory::store64(addr, home + 128L);
-    memory::store64(count, home + 192L);
-    long sent = obr::os::svc(172L);
-    if (sent <= 0L || sent > count) { return; }
-    addr += sent * 8L;
-    count -= sent;
-  }
-}
-
-deRfun echoText(long home, long work, string text): void {
-  long count = obr::text::encode(screenAt(work), 2048L, text);
-  echoSpan(home, screenAt(work), count);
-}
+deRfun echoText(long streams, long work, string text): void { obr::abi::writeText(2L, text); }
 
 /* anchor 只有在上一次编辑行仍在原位时才有效。换行列出候选和清屏都会使它失效。
    编辑重画不发布新的命令完成事件。 */
-deRfun paintEdit(long home, long state, long work): void {
+deRfun paintEdit(long streams, long state, long work): void {
+  paintEditorLine(streams, state, work, false);
+}
+
+deRfun paintEditorLine(long streams, long state, long work, boolean submit): void {
   EditSurface* s = surface(work);
   long prev = s.anchor == 0L ? 0L : memory::load64(prevAt(work));
   long skip = s.anchor == 0L ? 0L : s.lastStart;
@@ -216,58 +96,56 @@ deRfun paintEdit(long home, long state, long work): void {
   long pad = prev > shown ? prev - shown : 0L;
   long backs = pad + lineCols - cursorCols;
   long need = 1L + s.length - skip + lineLen + pad + backs;
+  if (submit) { need += 2L; }
   if (need > s.screenCap) {
     long size = 512L;
     while (size < need) { size *= 2L; }
-    long buf = obr::proc::alloc(home, size * 8L);
-    if (buf <= 0L) { echoText(home, work, "\nsh: out of memory\n"); s.anchor = 0L; return; }
-    if (s.screen > 0L) { obr::proc::free(home, s.screen, s.screenCap * 8L); }
+    long buf = shAlloc(size);
+    if (buf <= 0L) { echoText(streams, work, "\r\nsh: out of memory\r\n"); s.anchor = 0L; return; }
+    if (s.screen > 0L) { shFree(s.screen, s.screenCap); }
     s.screen = buf;
     s.screenCap = size;
   }
   long paint = s.screen;
   memory::storeOctet(13L, paint);
-  moveOctets(s.prompt + skip * 8L, paint + 8L, s.length - skip);
+  moveOctets(s.prompt + skip, paint + 1L, s.length - skip);
   long at = 1L + s.length - skip;
   if (lineLen > 0L) {
-    moveOctets(line, paint + at * 8L, lineLen);
+    moveOctets(line, paint + at, lineLen);
     /* 多行粘贴尚未确认，只显示单行预览；实际命令中的换行不变。 */
-    if (memory::scan(line, lineLen, 0L, 0L) > 0L) {
-      for (long j = 0L; j < lineLen; j++) {
-        if (octetAt(line + j * 8L) == 10L) { memory::storeOctet(59L, paint + (at + j) * 8L); }
-      }
+    for (long j = 0L; j < lineLen; j++) {
+      if (octetAt(line + j) == 10L) { memory::storeOctet(59L, paint + at + j); }
     }
   }
   at += lineLen;
-  if (pad > 0L) { memory::repeat(paint + at * 8L, 32L, pad); }
-  if (backs > 0L) { memory::repeat(paint + (at + pad) * 8L, 8L, backs); }
-  echoSpan(home, paint, need);
+  if (pad > 0L) { memory::repeat(paint + at, 32L, pad); }
+  if (backs > 0L) { memory::repeat(paint + (at + pad), 8L, backs); }
+  if (submit) {
+    memory::storeOctet(13L, paint + need - 2L);
+    memory::storeOctet(10L, paint + need - 1L);
+  }
+  echoSpan(streams, paint, need);
   s.anchor = 1L;
   memory::store64(shown, prevAt(work));
 }
 
-deRfun paintMark(long home, long work): void {
-  buildPrompt(home, work, true);
+deRfun paintMark(long streams, long work): void {
+  buildPrompt(streams, work, true);
   EditSurface* s = surface(work);
-  if (s.interactive == 2L) { errPut(home, s.prompt, s.length); return; }
-  echoSpan(home, s.prompt, s.length);
+  echoSpan(streams, s.prompt, s.length);
   s.anchor = 1L;
   memory::store64(s.columns, prevAt(work));
 }
 
-deRfun paintPrompt(long home, long work, long code): void {
+deRfun paintPrompt(long streams, long work, long code): void {
   EditSurface* s = surface(work);
   s.status = code;
-  buildPrompt(home, work, false);
-  if (s.interactive == 2L) { errPut(home, s.prompt, s.length); return; }
-  if (obr::proc::gridInfo(home) == 0L) {
-    s.width = obr::proc::slot(home, 128L);
-    s.height = obr::proc::slot(home, 192L);
-    if (obr::proc::slot(home, 320L) != 0L) { echoText(home, work, "\n"); }
-  }
-  echoSpan(home, s.prompt, s.length);
+  buildPrompt(streams, work, false);
+  long mode = 0L;
+  long group = 0L;
+  obr::abi::terminal(0L, &s.width, &s.height, &mode, &group);
+
+  echoSpan(streams, s.prompt, s.length);
   s.anchor = 1L;
   memory::store64(s.columns, prevAt(work));
-  /* 提示符画完再发服务 35。退出码在服务号高 16 位，宿主这时已经能看见。 */
-  obr::proc::prompt(home, code);
 }

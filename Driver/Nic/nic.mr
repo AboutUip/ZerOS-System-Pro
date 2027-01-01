@@ -1,6 +1,17 @@
-/* 网卡 API。函数体编成 /lib/nic.zdll。
-   驱动拥有完整的网络栈；这一层只把原始以太网帧交给内核网卡核心。 */
+/* Authorized ZNC2 channel. Frame addresses and lengths are bytes. */
+struct NicChannelInfo {
+  long kind;
+  long rxQueues;
+  long txQueues;
+  long mtu;
+  long mac;
+  long wireless;
+}
 namespace nic {
+deRfun link(long* mtu, long* mac, long* internal): long;
+/* Select a link for this lease. Queue counts become the ZNC2 binding limits. */
+deRfun attach(string linkName, long rxQueues, long txQueues, long timeoutMs, NicChannelInfo* info): long;
+deRfun close(): long;
 /* 探测网卡。0 是服务可达，2 是未就绪，7 是参数不合法。 */
 deRfun probe(): long;
 /* 发送一帧原始以太网报文。成功返回 0，失败返回负数状态。 */
@@ -9,7 +20,7 @@ deRfun send(long address, long length): long;
 deRfun recv(long address, long capacity): long;
 /* 事件等待取帧。waitMs=0 非阻塞，waitMs>0 等到帧到达立即返回，超时空返回 -1。 */
 deRfun recvWait(long address, long capacity, long waitMs): long;
-/* 指定发送/接收队列（1 起）。队列号与偏移布局由 niccore 校验。 */
+/* 指定发送/接收队列（1 起）。 */
 deRfun sendQueue(long queue, long address, long length): long;
 deRfun recvQueueWait(long queue, long address, long capacity, long waitMs): long;
 deRfun recvQueue(long queue, long address, long capacity): long;
@@ -17,18 +28,6 @@ deRfun recvQueue(long queue, long address, long capacity): long;
    成功返回帧数/批字节数，失败返回负数状态；不把外链 MTU 当作本 API 上限。 */
 deRfun sendBatch(long queue, long address, long length): long;
 deRfun recvBatch(long queue, long address, long capacity, long waitMs): long;
-/* 读取可用收发队列数。成功返回 0 并写入两个输出。 */
-deRfun queues(long* rxQueues, long* txQueues): long;
 /* 自检。0 是服务可达且能力字合法。 */
 deRfun selfCheck(): long;
-/* 读取能力。frameMax 是帧上界，queueDepth 是参考队列深度，wireKind 是线的种类。 */
-deRfun info(long* frameMax, long* queueDepth, long* wireKind): long;
-/* 配置线。mode 0 是 loopback，1 是 udp，2 是 virtual。address 是 IPv4 的 32 位值，
-   port 是 16 位端口。loopback/virtual 时后两项忽略。0 是成功。
-   裸 virtual 用 mode 2。段名不写进这 8 个八位组。 */
-deRfun configure(long mode, long address, long port): long;
-/* 把一段文本原样送进已有的字符串配置。控制字仍是 8 个八位组，正文不在里面。
-   virtual:NAME 选择虚拟段。radio、radio:scan、radio:link 是主机射频命令，三者必须整段相等。
-   0 成功，7 文本不是这条通道。 */
-deRfun configureText(string text): long;
 }

@@ -8,24 +8,25 @@
    -D 收下定义名但不往结果里插。反向、模糊匹配和 ed 脚本都没有。
    命令行上的文件操作数仍不使用，目标名来自补丁里的路径。
    打不开写 patch: 路径: No such file or directory。成功 0。诊断英文。
-   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+   标准输出用 obr.sys.stdout 的 text。退出只用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.sys.status;
+import obr.abi.core;
+import obr.mem.heap;
+import obr.fs.stream;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.sys.oct;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.text.text;
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun writeErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun isOpt(string item): long {
@@ -39,7 +40,7 @@ deRfun isOpt(string item): long {
   return 1L;
 }
 
-deRfun lay(long home, string text, long* addr, long* len): long {
+deRfun lay(string text, long* addr, long* len): long {
   long n = obr::text::span(text);
   if (n < 0L) {
     return 0L;
@@ -49,7 +50,7 @@ deRfun lay(long home, string text, long* addr, long* len): long {
     *len = 0L;
     return 1L;
   }
-  long buf = obr::proc::alloc(home, n * 8L);
+  long buf = obr::mem::alloc(n);
   if (buf == 0L) {
     return 0L;
   }
@@ -61,83 +62,63 @@ deRfun lay(long home, string text, long* addr, long* len): long {
   return 1L;
 }
 
-deRfun writeErrSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    long index = 0L;
-    while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
+deRfun writeErrSpan(long addr, long count): void {
+  obr::stream::writeAll(obr::stream::StandardErr, addr, count);
 }
 
-deRfun plant(long home, long addr, long count): void {
-  obr::oct::le64(obr::proc::path(home), count);
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+deRfun openPath(long addr, long count, long mode): long {
+  long valid = 0L;
+  string path = obr::text::decode(addr, count, &valid);
+  if (valid != 1L) { return (long)obr::status::Status::Invalid; }
+  return obr::stream::open(path, mode);
 }
 
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
+deRfun finish(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: patch [-b] [-c] [-d dir] [-D define] [-e] [-i patchfile] [-l] [-n] [-N] [-o outfile] [-p num] [-r rejectfile] [-R] [-u] [file]\n");
-  return finish(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: patch [-b] [-c] [-d dir] [-D define] [-e] [-i patchfile] [-l] [-n] [-N] [-o outfile] [-p num] [-r rejectfile] [-R] [-u] [file]\n");
+  return finish(0L);
 }
 
-deRfun miss(long home, long addr, long count): void {
-  writeErr(home, "patch: ");
+deRfun miss(long addr, long count): void {
+  writeErr("patch: ");
   if (count > 0L) {
-    writeErrSpan(home, addr, count);
+    writeErrSpan(addr, count);
   }
-  writeErr(home, ": No such file or directory\n");
+  writeErr(": No such file or directory\n");
 }
 
-deRfun readAll(long home, long fd, long* buf, long* len): long {
+deRfun readAll(long fd, long* buf, long* len): long {
+  long capacity = 65536L;
   long total = 0L;
-  long cap = obr::proc::ioOctets();
-  long block = obr::proc::alloc(home, cap * 8L);
-  if (block == 0L) {
-    return 1L;
-  }
-  while (1L == 1L) {
-    if (obr::proc::read(home, fd, total, obr::proc::ioOctets()) != 0L) {
+  long block = obr::mem::alloc(capacity);
+  if (block == 0L) { return 1L; }
+  while (1L) {
+    if (total == capacity) {
+      long grown = 0L;
+      if (capacity <= 4611686018427387903L) { grown = obr::mem::alloc(capacity * 2L); }
+      if (grown == 0L) {
+        obr::mem::free(block, capacity);
+        return 1L;
+      }
+      obr::oct::copy(block, grown, total);
+      obr::mem::free(block, capacity);
+      block = grown;
+      capacity = capacity * 2L;
+    }
+    long ask = capacity - total;
+    if (ask > obr::stream::MaxBytes) { ask = obr::stream::MaxBytes; }
+    long got = obr::stream::read(fd, block + total, ask);
+    if (got < 0L) {
+      obr::mem::free(block, capacity);
       return 1L;
     }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 1L) {
-      break;
-    }
-    if (n > obr::proc::ioOctets()) {
-      n = obr::proc::ioOctets();
-    }
-    if (total + n > cap) {
-      long ncap = cap;
-      while (ncap < total + n && ncap <= 4611686018427387903L) {
-        ncap = ncap * 2L;
-      }
-      if (ncap < total + n) {
-        return 1L;
-      }
-      long nblock = obr::proc::alloc(home, ncap * 8L);
-      if (nblock == 0L) {
-        return 1L;
-      }
-      obr::oct::copy(block, nblock, total);
-      block = nblock;
-      cap = ncap;
-    }
-    obr::oct::copy(obr::proc::bytes(home), block + total * 8L, n);
-    total = total + n;
+    if (got == 0L) { break; }
+    total = total + got;
   }
   *buf = block;
   *len = total;
@@ -149,7 +130,7 @@ deRfun lineStarts(long buf, long len, list[long] starts, long* lineCount): void 
   *lineCount = 1L;
   long i = 0L;
   while (i < len) {
-    if (u8(buf + i * 8L) == 10L) {
+    if (u8(buf + i) == 10L) {
       starts.push(i + 1L);
       *lineCount = *lineCount + 1L;
     }
@@ -160,7 +141,7 @@ deRfun lineStarts(long buf, long len, list[long] starts, long* lineCount): void 
 deRfun lineLen(long buf, long len, long start): long {
   long i = start;
   while (i < len) {
-    if (u8(buf + i * 8L) == 10L) {
+    if (u8(buf + i) == 10L) {
       return i - start;
     }
     i = i + 1L;
@@ -174,7 +155,7 @@ deRfun sameLine(long buf, long aStart, long aLen, long bStart, long bLen): long 
   }
   long i = 0L;
   while (i < aLen) {
-    if (u8(buf + (aStart + i) * 8L) != u8(bStart + i * 8L)) {
+    if (u8(buf + (aStart + i)) != u8(bStart + i)) {
       return 0L;
     }
     i = i + 1L;
@@ -186,7 +167,7 @@ deRfun stripPath(long at, long len, long strip, long* outAt, long* outLen): void
   long pos = 0L;
   long left = len;
   while (strip > 0L && left > 0L) {
-    if (u8(at + pos * 8L) == 47L) {
+    if (u8(at + pos) == 47L) {
       pos = pos + 1L;
       left = left - 1L;
       strip = strip - 1L;
@@ -194,16 +175,16 @@ deRfun stripPath(long at, long len, long strip, long* outAt, long* outLen): void
       break;
     }
   }
-  while (left > 0L && u8(at + pos * 8L) != 47L) {
+  while (left > 0L && u8(at + pos) != 47L) {
     pos = pos + 1L;
     left = left - 1L;
-    if (strip > 0L && left > 0L && u8(at + pos * 8L) == 47L) {
+    if (strip > 0L && left > 0L && u8(at + pos) == 47L) {
       pos = pos + 1L;
       left = left - 1L;
       strip = strip - 1L;
     }
   }
-  *outAt = at + pos * 8L;
+  *outAt = at + pos;
   *outLen = len - pos;
 }
 
@@ -211,7 +192,7 @@ deRfun parseNum(long at, long len, long* val): long {
   long i = 0L;
   long v = 0L;
   while (i < len) {
-    long ch = u8(at + i * 8L);
+    long ch = u8(at + i);
     if (ch < 48L || ch > 57L) {
       break;
     }
@@ -222,27 +203,27 @@ deRfun parseNum(long at, long len, long* val): long {
   return i;
 }
 
-deRfun applyNormal(long home, long fileBuf, long fileLen, list[long] lines, long patchBuf, long patchLen, long reverse, long* pos, long* reject): long {
+deRfun applyNormal(long fileBuf, long fileLen, list[long] lines, long patchBuf, long patchLen, long reverse, long* pos, long* reject): long {
   if (*pos >= patchLen) {
     return 0L;
   }
   long i = *pos;
   long leftNo = 0L;
   long rightNo = 0L;
-  long n = parseNum(patchBuf + i * 8L, patchLen - i, &leftNo);
+  long n = parseNum(patchBuf + i, patchLen - i, &leftNo);
   i = i + n;
   if (i >= patchLen) {
     return 0L;
   }
-  long kind = u8(patchBuf + i * 8L);
+  long kind = u8(patchBuf + i);
   i = i + 1L;
-  if (u8(patchBuf + i * 8L) == 44L) {
+  if (u8(patchBuf + i) == 44L) {
     i = i + 1L;
-    parseNum(patchBuf + i * 8L, patchLen - i, &leftNo);
+    parseNum(patchBuf + i, patchLen - i, &leftNo);
   }
-  n = parseNum(patchBuf + i * 8L, patchLen - i, &rightNo);
+  n = parseNum(patchBuf + i, patchLen - i, &rightNo);
   i = i + n;
-  while (i < patchLen && u8(patchBuf + i * 8L) != 10L) {
+  while (i < patchLen && u8(patchBuf + i) != 10L) {
     i = i + 1L;
   }
   if (i < patchLen) {
@@ -258,51 +239,20 @@ deRfun applyNormal(long home, long fileBuf, long fileLen, list[long] lines, long
   return 0L;
 }
 
-deRfun writeLines(long home, long fd, long buf, list[long] starts, long count, long bufLen): long {
+deRfun writeLines(long fd, long buf, list[long] starts, long count, long bufLen): long {
   long i = 0L;
-  long off = 0L;
   while (i < count) {
-    long st = starts[i];
-    long en = st;
-    if (i + 1L < count) {
-      en = starts[i + 1L] - 1L;
-    } else {
-      en = lineLen(buf, bufLen, st) + st;
-    }
-    long ln = en - st;
-    if (ln > 0L) {
-      long done = 0L;
-      while (done < ln) {
-        long chunk = ln - done;
-        if (chunk > obr::proc::ioOctets()) {
-          chunk = obr::proc::ioOctets();
-        }
-        if (obr::proc::writeFrom(home, fd, off, buf + (st + done) * 8L, chunk) != 0L) {
-          return 1L;
-        }
-        long wrote = obr::proc::slot(home, 320L);
-        if (wrote < 1L || wrote > chunk) {
-          return 1L;
-        }
-        off = off + wrote;
-        done = done + wrote;
-      }
-    }
-    obr::oct::put(obr::proc::bytes(home), 0L, 10L);
-    if (obr::proc::writeFrom(home, fd, off, obr::proc::bytes(home), 1L) != 0L) {
-      return 1L;
-    }
-    if (obr::proc::slot(home, 320L) != 1L) {
-      return 1L;
-    }
-    off = off + 1L;
+    long start = starts[i];
+    long end = i + 1L < count ? starts[i + 1L] - 1L : start + lineLen(buf, bufLen, start);
+    long size = end - start;
+    if (size > 0L && obr::stream::writeAll(fd, buf + start, size) != size) { return 1L; }
+    if (obr::stream::writeText(fd, "\n") != 1L) { return 1L; }
     i = i + 1L;
   }
   return 0L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long patchFd = 0L;
   long closePatch = 0L;
   long patchAt = 0L;
@@ -327,7 +277,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1;
     } else if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     } else if (isOpt(item) == 0L) {
       ended = 1;
     } else if (item == "-e") {
@@ -347,34 +297,32 @@ deRfun main(array[string] args): int {
     } else if (item == "-D" || item == "-d" || item == "-i" || item == "-o" || item == "-p" || item == "-r") {
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "patch: missing operand\n");
-        return finish(home, 1L);
+        writeErr("patch: missing operand\n");
+        return finish(1L);
       }
       string val = args[index];
       index = index + 1;
       long at = 0L;
       long len = 0L;
-      if (lay(home, val, &at, &len) == 0L) {
-        writeErr(home, "patch: out of memory\n");
-        return finish(home, 1L);
+      if (lay(val, &at, &len) == 0L) {
+        writeErr("patch: out of memory\n");
+        return finish(1L);
       }
       if (item == "-D") {
         sawDefine = 1L;
       } else if (item == "-d") {
-        plant(home, at, len);
-        if (obr::proc::chdir(home) != 0L) {
-          miss(home, at, len);
-          return finish(home, 1L);
+        if (obr::abi::chdir(val) != 0L) {
+          miss(at, len);
+          return finish(1L);
         }
       } else if (item == "-i") {
         patchAt = at;
         patchLen = len;
-        plant(home, at, len);
-        if (obr::proc::open(home, 0L) != 0L) {
-          miss(home, at, len);
-          return finish(home, 1L);
+        patchFd = openPath(at, len, obr::stream::OpenRead);
+        if (patchFd < 0L) {
+          miss(at, len);
+          return finish(1L);
         }
-        patchFd = obr::proc::slot(home, 192L);
         closePatch = 1L;
       } else if (item == "-o") {
         outAt = at;
@@ -383,22 +331,21 @@ deRfun main(array[string] args): int {
       } else if (item == "-p") {
         long v = 0L;
         if (parseNum(at, len, &v) < 1L) {
-          writeErr(home, "patch: invalid strip count\n");
-          return finish(home, 1L);
+          writeErr("patch: invalid strip count\n");
+          return finish(1L);
         }
         strip = v;
       } else {
-        plant(home, at, len);
-        if (obr::proc::open(home, 1L) != 0L) {
-          miss(home, at, len);
-          return finish(home, 1L);
+        rejectFd = openPath(at, len, obr::stream::OpenWrite);
+        if (rejectFd < 0L) {
+          miss(at, len);
+          return finish(1L);
         }
-        rejectFd = obr::proc::slot(home, 192L);
         haveReject = 1L;
       }
     } else {
-      writeErr(home, "patch: invalid option\n");
-      return finish(home, 1L);
+      writeErr("patch: invalid option\n");
+      return finish(1L);
     }
   }
   if (sawDefine == 2L) {
@@ -406,73 +353,72 @@ deRfun main(array[string] args): int {
     ignore = ignore;
   }
   if (edScript == 1L) {
-    writeErr(home, "patch: ed scripts not supported\n");
-    return finish(home, 1L);
+    writeErr("patch: ed scripts not supported\n");
+    return finish(1L);
   }
   long patchBuf = 0L;
   long patchSize = 0L;
   if (closePatch == 1L) {
-    if (readAll(home, patchFd, &patchBuf, &patchSize) != 0L) {
-      obr::proc::close(home, patchFd);
-      return finish(home, 1L);
+    if (readAll(patchFd, &patchBuf, &patchSize) != 0L) {
+      obr::stream::close(patchFd);
+      return finish(1L);
     }
-    obr::proc::close(home, patchFd);
+    obr::stream::close(patchFd);
   } else {
-    if (readAll(home, 0L, &patchBuf, &patchSize) != 0L) {
-      return finish(home, 1L);
+    if (readAll(0L, &patchBuf, &patchSize) != 0L) {
+      return finish(1L);
     }
   }
   long targetAt = 0L;
   long targetLen = 0L;
   long p = 0L;
   while (p < patchSize) {
-    if (u8(patchBuf + p * 8L) == 45L && u8(patchBuf + (p + 1L) * 8L) == 45L && u8(patchBuf + (p + 2L) * 8L) == 45L) {
+    if (p + 2L < patchSize && u8(patchBuf + p) == 45L && u8(patchBuf + (p + 1L)) == 45L && u8(patchBuf + (p + 2L)) == 45L) {
       p = p + 4L;
-      while (p < patchSize && u8(patchBuf + p * 8L) == 32L) {
+      while (p < patchSize && u8(patchBuf + p) == 32L) {
         p = p + 1L;
       }
       long start = p;
-      while (p < patchSize && u8(patchBuf + p * 8L) != 10L) {
+      while (p < patchSize && u8(patchBuf + p) != 10L) {
         p = p + 1L;
       }
-      stripPath(patchBuf + start * 8L, p - start, strip, &targetAt, &targetLen);
+      stripPath(patchBuf + start, p - start, strip, &targetAt, &targetLen);
       break;
     }
-    if (u8(patchBuf + p * 8L) == 60L && p + 1L < patchSize) {
+    if (u8(patchBuf + p) == 60L && p + 1L < patchSize) {
       break;
     }
     p = p + 1L;
   }
   if (targetLen < 1L) {
-    return finish(home, 0L);
+    return finish(0L);
   }
-  plant(home, targetAt, targetLen);
-  if (obr::proc::open(home, 0L) != 0L) {
-    miss(home, targetAt, targetLen);
-    return finish(home, 1L);
+  long inFd = openPath(targetAt, targetLen, obr::stream::OpenRead);
+  if (inFd < 0L) {
+    miss(targetAt, targetLen);
+    return finish(1L);
   }
-  long inFd = obr::proc::slot(home, 192L);
   long fileBuf = 0L;
   long fileLen = 0L;
-  if (readAll(home, inFd, &fileBuf, &fileLen) != 0L) {
-    obr::proc::close(home, inFd);
-    return finish(home, 1L);
+  if (readAll(inFd, &fileBuf, &fileLen) != 0L) {
+    obr::stream::close(inFd);
+    return finish(1L);
   }
-  obr::proc::close(home, inFd);
+  obr::stream::close(inFd);
   list[long] lines = new list[long]();
   long lineCount = 0L;
   lineStarts(fileBuf, fileLen, lines, &lineCount);
   long rejected = 0L;
   long pos = 0L;
   while (pos < patchSize) {
-    if (u8(patchBuf + pos * 8L) == 64L && u8(patchBuf + (pos + 1L) * 8L) == 64L) {
+    if (pos + 1L < patchSize && u8(patchBuf + pos) == 64L && u8(patchBuf + (pos + 1L)) == 64L) {
       pos = pos + 1L;
-      while (pos < patchSize && u8(patchBuf + pos * 8L) != 10L) {
+      while (pos < patchSize && u8(patchBuf + pos) != 10L) {
         pos = pos + 1L;
       }
       pos = pos + 1L;
       while (pos < patchSize) {
-        long ch = u8(patchBuf + pos * 8L);
+        long ch = u8(patchBuf + pos);
         if (ch == 64L || ch == 45L || ch == 42L) {
           break;
         }
@@ -482,7 +428,7 @@ deRfun main(array[string] args): int {
         }
         if (ch == 32L || ch == 43L || ch == 45L) {
           pos = pos + 1L;
-          while (pos < patchSize && u8(patchBuf + pos * 8L) != 10L) {
+          while (pos < patchSize && u8(patchBuf + pos) != 10L) {
             pos = pos + 1L;
           }
           if (pos < patchSize) {
@@ -498,61 +444,46 @@ deRfun main(array[string] args): int {
   }
   long outFd = 0L;
   if (haveOut == 1L) {
-    plant(home, outAt, outLen);
-    if (obr::proc::open(home, 1L) != 0L) {
-      miss(home, outAt, outLen);
-      return finish(home, 1L);
+    outFd = openPath(outAt, outLen, obr::stream::OpenWrite);
+    if (outFd < 0L) {
+      miss(outAt, outLen);
+      return finish(1L);
     }
-    outFd = obr::proc::slot(home, 192L);
   } else {
     if (backup == 1L) {
       long okName = 0L;
       string targetName = obr::text::decode(targetAt, targetLen, &okName);
       if (okName != 1L) {
-        writeErr(home, "patch: backup failed\n");
-        return finish(home, 1L);
+        writeErr("patch: backup failed\n");
+        return finish(1L);
       }
       string orig = targetName + ".orig";
-      if (obr::text::put(obr::proc::path(home), orig) != 0L) {
-        writeErr(home, "patch: backup failed\n");
-        return finish(home, 1L);
+      long bak = obr::stream::open(orig, obr::stream::OpenWrite);
+      if (bak < 0L) {
+        writeErr("patch: backup failed\n");
+        return finish(1L);
       }
-      if (obr::proc::open(home, 1L) != 0L) {
-        writeErr(home, "patch: backup failed\n");
-        return finish(home, 1L);
-      }
-      long bak = obr::proc::slot(home, 192L);
-      long off = 0L;
-      while (off < fileLen) {
-        long chunk = fileLen - off;
-        if (chunk > obr::proc::ioOctets()) {
-          chunk = obr::proc::ioOctets();
-        }
-        obr::oct::copy(fileBuf + off * 8L, obr::proc::bytes(home), chunk);
-        if (obr::proc::write(home, bak, off, chunk) != 0L) {
-          writeErr(home, "patch: backup failed\n");
-          return finish(home, 1L);
-        }
-        off = off + chunk;
-      }
-      if (bak > 2L) {
-        obr::proc::close(home, bak);
+      long wrote = obr::stream::writeAll(bak, fileBuf, fileLen);
+      long closed = obr::stream::close(bak);
+      if (wrote != fileLen || closed != 0L) {
+        writeErr("patch: backup failed\n");
+        return finish(1L);
       }
     }
-    plant(home, targetAt, targetLen);
-    if (obr::proc::open(home, 1L) != 0L) {
-      miss(home, targetAt, targetLen);
-      return finish(home, 1L);
+    outFd = openPath(targetAt, targetLen, obr::stream::OpenWrite);
+    if (outFd < 0L) {
+      miss(targetAt, targetLen);
+      return finish(1L);
     }
-    outFd = obr::proc::slot(home, 192L);
   }
-  if (writeLines(home, outFd, fileBuf, lines, lineCount, fileLen) != 0L) {
-    obr::proc::close(home, outFd);
-    return finish(home, 1L);
+  if (writeLines(outFd, fileBuf, lines, lineCount, fileLen) != 0L) {
+    obr::stream::close(outFd);
+    return finish(1L);
   }
-  obr::proc::close(home, outFd);
-  if (rejected == 1L) {
-    return finish(home, 1L);
+  long closed = obr::stream::close(outFd);
+  if (haveReject == 1L) { obr::stream::close(rejectFd); }
+  if (rejected == 1L || closed != 0L) {
+    return finish(1L);
   }
-  return finish(home, 0L);
+  return finish(0L);
 }

@@ -15,7 +15,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { isCliMain } from "./Build/CliMain.mjs";
 import { verifyStage } from "./release-check.mjs";
 import { extractZip } from "./release-zip.mjs";
 
@@ -270,7 +270,7 @@ function main(argv) {
 
 export { install, rollback, recover, status };
 
-if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliMain(import.meta)) {
   try {
     main(process.argv.slice(2));
   } catch (error) {

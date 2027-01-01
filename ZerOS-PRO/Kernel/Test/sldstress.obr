@@ -7,53 +7,17 @@ import lock;
 import sched;
 import proc;
 import cpu;
-import memory;
-import obr.sys.atomic;
-import obr.sys.os;
-
-deRfun sldStressOwner(long ctx, long t1, long t2, long t3, long t4, long t5, long t6, long t7, long t8): long {
-  if (ctx == 0L) return t1;
-  if (ctx == 1L) return t2;
-  if (ctx == 2L) return t3;
-  if (ctx == 3L) return t4;
-  if (ctx == 4L) return t5;
-  if (ctx == 5L) return t6;
-  if (ctx == 6L) return t7;
-  return t8;
-}
-
 deRfun sldStressRun(long cycles): long {
   long pid = procCurrentPid();
   if (pid < 1L) return -1L;
-  long mask = cpuApplyOnlineMask(254L);
-  if (mask != 0L) return -2L;
-  long t1 = threadCreate(pid);
-  long t2 = threadCreate(pid);
-  long t3 = threadCreate(pid);
-  long t4 = threadCreate(pid);
-  long t5 = threadCreate(pid);
-  long t6 = threadCreate(pid);
-  long t7 = threadCreate(pid);
-  long t8 = threadCreate(pid);
-  if (t1 < 1L || t2 < 1L || t3 < 1L || t4 < 1L
-      || t5 < 1L || t6 < 1L || t7 < 1L || t8 < 1L) {
-    return -3L;
+  long before = threadTotal();
+  array[long] owners = new array[long](8L);
+  for (long ctx = 0L; ctx < 8L; ctx++) {
+    long owner = threadCreate(pid);
+    if (owner < 1L || procCoreSchedulable(threadCore(owner)) != 1L || cpuOnline(threadCore(owner)) != 1L) { return -3L; }
+    owners[ctx] = owner;
   }
-  long c1 = threadCore(t1);
-  long c2 = threadCore(t2);
-  long c3 = threadCore(t3);
-  long c4 = threadCore(t4);
-  long c5 = threadCore(t5);
-  long c6 = threadCore(t6);
-  long c7 = threadCore(t7);
-  long c8 = threadCore(t8);
-  if (c1 < 0L || c1 >= 8L || c2 < 0L || c2 >= 8L
-      || c3 < 0L || c3 >= 8L || c4 < 0L || c4 >= 8L
-      || c5 < 0L || c5 >= 8L || c6 < 0L || c6 >= 8L
-      || c7 < 0L || c7 >= 8L || c8 < 0L || c8 >= 8L) {
-    return -4L;
-  }
-
+  long t1 = owners[0L];
   if (lockdepInit() != 0L) return -5L;
   long baseline = lockdepInversions();
   long errors = 0L;
@@ -61,7 +25,7 @@ deRfun sldStressRun(long cycles): long {
   while (i < cycles) {
     long ctx = 0L;
     while (ctx < 8L) {
-      long owner = sldStressOwner(ctx, t1, t2, t3, t4, t5, t6, t7, t8);
+      long owner = owners[ctx];
       long cls = 0L;
       while (cls < 8L) {
         long id = ctx * 8L + cls;
@@ -74,7 +38,7 @@ deRfun sldStressRun(long cycles): long {
 
     ctx = 0L;
     while (ctx < 8L) {
-      long owner = sldStressOwner(ctx, t1, t2, t3, t4, t5, t6, t7, t8);
+      long owner = owners[ctx];
       long cls = 8L;
       while (cls > 0L) {
         cls = cls - 1L;
@@ -109,13 +73,11 @@ deRfun sldStressRun(long cycles): long {
     if (lockdepEdgeClear(2L, 3L) != 0L) errors = errors + 1L;
     if (lockdepEdgeClear(3L, 4L) != 0L) errors = errors + 1L;
 
-    memory::store64(i + 1L, 1114112L + 201L * 64L);
-    memory::store64(errors, 1114112L + 204L * 64L);
-    memory::fence();
-    obr::os::dwell(100L);
-    i = i + 1L;
+    i++;
   }
-  if (lockdepCount() != 0L) errors = errors + 1L;
-  if (errors != 0L) return 0L - 30L - errors;
-  return 0L;
+  for (long ctx = 0L; ctx < 8L; ctx++) {
+    if (threadExit(owners[ctx]) != 0L) { return -6L; }
+  }
+  if (threadTotal() != before || lockdepCount() != 0L) { return -7L; }
+  return errors == 0L ? 0L : -30L - errors;
 }

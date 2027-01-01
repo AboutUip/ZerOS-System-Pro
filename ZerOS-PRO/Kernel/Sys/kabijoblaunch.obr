@@ -1,0 +1,133 @@
+import kabijoblaunch;
+import kabipty;
+import kabi;
+import proc;
+import sched;
+import entry;
+import terminals;
+import ptty;
+import Share;
+import memory;
+import obr.sys.os;
+
+/* A single supervisor serializes the entire transaction. No global staging
+   object survives this request. Only bounded offsets into the snapshot are
+   used after validation, including for unaligned stage lengths. */
+private deRfun jobValidate(long base, long bytes, long count): long {
+  long placement = kabiLoad(base); long tty = kabiLoad(base + 8L); long mode = kabiLoad(base + 16L);
+  if (count < 1L || count > 16L || placement < 0L || placement > 2L || mode < 0L || mode > 7L
+      || (placement != 2L && (tty != 0L || mode != 0L))) { return -22L; }
+  long offset = 32L;
+  for (long i = 0L; i < count; i++) {
+    if (bytes - offset < 8L) { return -22L; }
+    long size = kabiLoad(base + offset); offset += 8L;
+    if (size < 32L || size > bytes - offset) { return -22L; }
+    ProcLaunchInput stage;
+    long status = procLaunchInput(2L, base + offset, size, &stage);
+    if (status != 0L) { return status; }
+    offset += size;
+  }
+  return offset == bytes ? 0L : -22L;
+}
+
+private deRfun jobTransaction(long core, long pid, long sq, long base, long count, long buf): long {
+  long placement = kabiLoad(base); long tty = kabiLoad(base + 8L); long mode = kabiLoad(base + 16L);
+  long sid = procSid(pid); long original = procPgid(pid); long ctty = procCtty(pid);
+  long generation = procGeneration(pid); long epoch = procGroupGeneration(sid, original);
+  long uid = procUid(pid); long gid = procGid(pid); long euid = procEuid(pid); long egid = procEgid(pid);
+  long tag = kabiLoad(sq + 24L);
+  long tid = schedRunning(core);
+  long origin = procCoreHome(core); long span = procCoreSpan(core);
+  if (generation <= 0L || epoch <= 0L || procThreadPid(tid) != pid || procThreadResident(tid) != 1L
+      || threadCore(tid) != core || origin <= 0L || span <= 0L || origin != procWindowBase(pid)
+      || span != procWindowSpan(pid) || obr::os::request(core) != sq) { return -116L; }
+  if (ctty >= PtyFirstNode && ctty < PtyNodeLimit) {
+    long pty = ctty - PtyFirstNode;
+    long events = pttyEvents(pty, 1L);
+    if (pttyController(pty) != sid || events < 0L || (long)(events & 4L) != 0L) { return -13L; }
+  }
+  long id = -1L;
+  long status = kabiJobTerminal(pid, placement, tty, mode, &id);
+  if (status != 0L) { return status; }
+  /* A prepared foreground loan belongs to this exact owner. Identity cleanup
+     cancels its unused reservation without changing a valid active grant. */
+  long slot = procCtxSlotAlloc(tid);
+  if (slot < 0L) {
+    if (placement == 2L) { pttyJobIdentity(id, pid); }
+    return slot;
+  }
+  array[long, 16] children; array[long, 16] capabilities;
+  long group = placement == 0L ? original : 0L;
+  long made = 0L; long offset = 32L;
+  /* The pending SQ stays in the CPU snapshot, including all vector leases.
+     Borrowing this stopped core also works on a single eligible CPU. */
+  obr::os::capture(core, slot);
+  while (made < count) {
+    if (kabiExpired(sq)) { status = -110L; break; }
+    long size = kabiLoad(base + offset); offset += 8L;
+    long caps = 0L;
+    long child = spawnJobStage(pid, core, base + offset, size, group, &caps);
+    if (child <= 0L) { status = child < 0L ? child : -5L; break; }
+    if (group == 0L) { group = child; }
+    children[made] = child; capabilities[made] = caps;
+    made++; offset += size;
+  }
+  procBound(core, origin, span);
+  obr::os::restore(core, slot);
+  procCtxSlotRelease(slot);
+  if (status == 0L && (procGeneration(pid) != generation || procByCore(core) != pid || schedRunning(core) != tid
+      || obr::os::request(core) != sq || kabiLoad(sq + 24L) != tag
+      || procSid(pid) != sid || procPgid(pid) != original || procCtty(pid) != ctty
+      || procGroupGeneration(sid, original) != epoch || procUid(pid) != uid || procEuid(pid) != euid
+      || procGid(pid) != gid || procEgid(pid) != egid || procIsRestrictedDriver(pid) != 0L)) { status = -116L; }
+  if (status == 0L && placement == 1L) { status = pttyJobCheck(id, pid); }
+  if (status == 0L) {
+    for (long i = 0L; i < count; i++) {
+      long child = children[i];
+      procJobLink(child);
+      terminalInherit(child, pid);
+      kabiStore(buf + 16L + i * 16L, child);
+      kabiStore(buf + 24L + i * 16L, procGeneration(child));
+    }
+    long current = procGroupGeneration(sid, group);
+    if (current <= 0L || (placement == 0L && current != epoch)) { status = -116L; }
+    kabiStore(buf, group); kabiStore(buf + 8L, current);
+  }
+  if (status == 0L && kabiExpired(sq)) { status = -110L; }
+  if (status == 0L && placement == 2L) { status = kabiJobHandoff(pid, id, group, mode); }
+  if (status != 0L) {
+    if (placement == 2L) { pttyJobIdentity(id, pid); }
+    while (made > 0L) {
+      made--;
+      if (procJobAbort(children[made]) != 0L) { status = -5L; }
+    }
+    return status;
+  }
+  /* Queue positions are already reserved. The dispatcher publishes the
+     result and resumes the caller before any new guest can be dispatched. */
+  for (long i = 0L; i < count; i++) { procInstallFileCaps(children[i], capabilities[i]); }
+  for (long i = 0L; i < count; i++) { procJobCommit(children[i]); }
+  return 0L;
+}
+
+deRfun kabiLaunchJob(long core, long pid, long sq, long input, long room, long buf, long* used): long {
+  *used = 0L;
+  if (pid <= 0L || procCurrentPid() != pid || procByCore(core) != pid || procState(pid) != 1L
+      || procIsRestrictedDriver(pid) != 0L) { return 3L; }
+  if (input < 32L) { return 1L; }
+  if (input > 1048576L) { return 25L; }
+  long base = kabiAlloc(input);
+  if (base == 0L) { return 6L; }
+  defer kabiFree(base, input);
+  defer memory::repeat(base, 0L, input);
+  kabiCopy(sq + 48L, 0L, base, input, false);
+  long count = kabiLoad(base + 24L);
+  long status = jobValidate(base, input, count);
+  if (status != 0L) { return kabiStatus(status); }
+  long need = 16L + count * 16L;
+  if (room < need) { *used = need; return 11L; }
+  if (kabiExpired(sq)) { return 13L; }
+  status = jobTransaction(core, pid, sq, base, count, buf);
+  if (status == 0L) { *used = need; }
+  return kabiStatus(status);
+}

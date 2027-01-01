@@ -1,11 +1,8 @@
-/* 会话与进程的关联。网格和输入由 console 维护，不在这里存第二份。 */
-deRfun terminalSpawn(long slot, long parent, string path, string argLines, long uid, long gid): long;
-deRfun terminalPid(long slot): long;
-deRfun terminalIdle(): long;
-deRfun terminalShow(long slot): void;
-deRfun terminalSwitch(long caller, long path): long;
+/* 控制台路由按会话继承，槽从 0 起，-1 表示没有路由。 */
 deRfun terminalOf(long pid): long;
 deRfun terminalInherit(long pid, long parent): void;
-deRfun terminalIsShell(long pid): boolean;
+deRfun terminalOwns(long pid): boolean;
+deRfun terminalAttach(long pid, long slot): long;
+deRfun terminalSelect(long pid, long slot): long;
+deRfun terminalExec(long pid): void;
 deRfun terminalExit(long pid): void;
-deRfun terminalHandoff(long caller, long child): long;

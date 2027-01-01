@@ -61,6 +61,12 @@ export namespace ZerOS {
 
       /** 目录快照已过期或已经释放。 */
       export const NasStatusStale = 14;
+
+      /** 提交结果不确定，不得自动重试。 */
+      export const NasStatusLost = 15;
+
+      /** The file exists but the requested extended attribute does not. */
+      export const NasStatusNoData = 16;
     }
   }
 }

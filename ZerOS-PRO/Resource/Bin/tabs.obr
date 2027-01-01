@@ -10,36 +10,21 @@
    列表不合法，或 -n 后面没有列表，写 tabs: invalid tabs，退出 1。
    不以数字开头、又不是在 -n 之下的操作数，沿用原来的口径：忽略它，改用预设或 -s。
    库做不到、这里不做：-T（没有终端类型可套用制表位）、+m 和 +mn（没有页边可设）。
-   标准输出走 obr.sys.print 的 text。标准错误走描述符 2。退出走 obr.proc.exit 的 once。 */
+   标准输出走 obr.sys.stdout 的 text。标准错误走描述符 2。退出走 obr.proc.exit 的 once。 */
 #DYN
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.text.cut;
 import obr.text.num;
 import obr.text.swap;
-import obr.text.text;
 
-deRfun err(long home, string text): void {
-  obr::print::flush(home);
-  int count = length(text);
-  int done = 0;
-  while (done < count) {
-    int chunk = count - done;
-    if (chunk > 1024) {
-      chunk = 1024;
-    }
-    string part = text.sub(done, chunk);
-    long n = obr::text::encode(obr::proc::bytes(home), 8192L, part);
-    if (n > 0L) {
-      obr::proc::write(home, 2L, 0L, n);
-    }
-    done = done + chunk;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   if (code == 0L) {
     return 0;
@@ -47,17 +32,17 @@ deRfun stop(long home, long code): int {
   return 1;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: tabs [-a|-a2|-c|-c2|-c3|-f|-p|-s|-u|-n] [-h|--help] [--] [tablist]\n");
+deRfun usage(): void {
+  obr::stdout::text("usage: tabs [-a|-a2|-c|-c2|-c3|-f|-p|-s|-u|-n] [-h|--help] [--] [tablist]\n");
 }
 
 deRfun nth(array[string] args, int index): string {
   return args[index];
 }
 
-deRfun bad(long home): int {
-  err(home, "tabs: invalid tabs\n");
-  return stop(home, 1L);
+deRfun bad(): int {
+  err("tabs: invalid tabs\n");
+  return stop(1L);
 }
 
 /* 正十进制，不接受正负号，不接受前导 0。失败返回 -1。 */
@@ -298,7 +283,6 @@ deRfun leadDigit(string text): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -310,20 +294,20 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1;
     } else if (item == "-h" || item == "--help") {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (item == "-n") {
       wantList = 1;
       index = index + 1;
     } else if (isPreset(item) == 1L) {
       if (length(preset) != 0) {
-        return bad(home);
+        return bad();
       }
       preset = item;
       index = index + 1;
     } else if (length(item) >= 1 && item[0] == '-' && item != "-") {
-      err(home, "tabs: invalid option\n");
-      return stop(home, 1L);
+      err("tabs: invalid option\n");
+      return stop(1L);
     } else {
       ended = 1;
     }
@@ -343,7 +327,7 @@ deRfun main(array[string] args): int {
       while (index < count) {
         long num = parseStop(nth(args, index));
         if (num < 1L || num <= prev || filled >= 512) {
-          return bad(home);
+          return bad();
         }
         stops[filled] = num;
         prev = num;
@@ -351,21 +335,21 @@ deRfun main(array[string] args): int {
         index = index + 1;
       }
     } else if (wantList == 1) {
-      return bad(home);
+      return bad();
     } else if (length(preset) != 0) {
       filled = fillPreset(preset, stops);
     } else {
       filled = fillS(stops);
     }
   } else if (wantList == 1) {
-    return bad(home);
+    return bad();
   } else if (length(preset) != 0) {
     filled = fillPreset(preset, stops);
   } else {
     filled = fillS(stops);
   }
   if (filled < 1) {
-    return bad(home);
+    return bad();
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

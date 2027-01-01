@@ -1,4 +1,0 @@
-/* 清单校验测试用空驱动。 */
-deRfun main(): int {
-  return 0;
-}

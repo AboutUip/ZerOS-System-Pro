@@ -1,0 +1,465 @@
+/* A test supervisor. Real ROM, NAS, CPU, gate, context slots and guest code. */
+import board;
+import memory;
+import machine;
+import obr.sys.os;
+import obr.sys.nas;
+import obr.zcp3;
+
+deRfun fixture(string path, long at): long {
+  long handle = 0L;
+  long got = 0L;
+  if (obr::nas::open(path, 0L, &handle) != 0L) { return 0L; }
+  long status = obr::nas::read(handle, 0L, at, 4096L, &got);
+  obr::nas::close(handle);
+  return status == 0L ? got : 0L;
+}
+
+deRfun testModules(): int {
+  long client = MachineImageStageOriginBytes;
+  /* Library and name intentionally start at odd byte offsets. */
+  long library = client + 4097L;
+  long name = library + 4096L;
+  long a = fixture("/client", client);
+  long b = fixture("/libprobe.zdll", library);
+  if (a <= 0L || b <= 0L) { return 0; }
+  memory::store64(0x65626f727062696cL, name);
+  if (obr::os::attach(4L, library, b, name, 8L) != 0L || obr::os::attach(4L, library, b, 0L, 0L) != -22L) { return 0; }
+  if (obr::os::install(4L, client, a) != -8L) { return 0; }
+  if (obr::os::attach(4L, library, b, name, 8L) != 0L || obr::os::attach(4L, library, b, name, 8L) != -17L) { return 0; }
+  if (obr::os::install(4L, client, a) != -8L) { return 0; }
+  if (obr::os::attach(4L, library, b, name, 7L) != 0L || obr::os::install(4L, client, a) != -8L) { return 0; }
+  if (obr::os::attach(4L, library, b, name, 8L) != 0L || obr::os::install(4L, client, a - 1L) != -8L) { return 0; }
+  if (obr::os::install(4L, client, a) != -8L) { return 0; }
+  if (obr::os::attach(4L, library, b, name, 8L) != 0L || obr::os::install(4L, client, a) != 0L) { return 0; }
+  memory::store64(61L, 912L);
+  return 1;
+}
+
+deRfun loadWord(long address): long { return memory::load64(address); }
+deRfun putWord(long address, long data): void { memory::store64(data, address); }
+
+/* Wire.md remote frame over the board's Offer transport, with one input and output. */
+deRfun sandboxCall(long tag, long op, long bytes, long room, long deadline): long {
+  long base = MachineImageStageOriginBytes;
+  long reply = base + 1048576L;
+  putWord(base, 112L + bytes);
+  putWord(base + 8L, 5L); putWord(base + 16L, 1L);
+  putWord(base + 24L, 1L); putWord(base + 32L, tag);
+  putWord(base + 40L, op); putWord(base + 48L, 0L);
+  putWord(base + 56L, 0L); putWord(base + 64L, 1L);
+  putWord(base + 72L, 0L); putWord(base + 80L, 1L);
+  putWord(base + 88L, deadline); putWord(base + 96L, 0L);
+  putWord(base + 104L, bytes); putWord(base + 112L, room);
+  long got = offer(4L, base, 120L + bytes, reply, 72L + room);
+  if (got < 72L || loadWord(reply) != got - 8L || loadWord(reply + 32L) != tag
+      || loadWord(reply + 48L) != got - 72L) { return -1L; }
+  return loadWord(reply + 40L);
+}
+
+deRfun sandboxCheck(): int {
+  long base = MachineImageStageOriginBytes;
+  long reply = base + 1048576L;
+  long fd = 0L; long n = 0L;
+  if (obr::nas::open("/echo", 0L, &fd) != 0L) { return 0; }
+  long status = obr::nas::read(fd, 0L, (base + 136L), 65536L, &n);
+  obr::nas::close(fd);
+  if (status != 0L || n <= 0L) { return 0; }
+  putWord(base + 120L, 16777216L); putWord(base + 128L, n);
+  if (sandboxCall(1L, 1L, n + 16L, 8L, 0L) != 0L) { return 0; }
+  long job = loadWord(reply + 72L);
+  putWord(base + 120L, job); putWord(base + 128L, 8L); putWord(base + 136L, 0x210080ffada4b8e4L);
+  if (sandboxCall(2L, 2L, 24L, 24L, 0L) != 1L) { return 0; }
+  if (sandboxCall(3L, 2L, 24L, 24L, 1L) != 13L) { return 0; }
+  if (sandboxCall(4L, 2L, 24L, 24L, 9223372036854775807L) != 0L) { return 0; }
+  if (loadWord(reply + 72L) != 42L || loadWord(reply + 80L) != 8L || loadWord(reply + 88L) != 0x210080ffada4b8e4L) { return 0; }
+  if (sandboxCall(5L, 2L, 24L, 24L, 9223372036854775807L) != 9L) { return 0; }
+  if (sandboxCall(6L, 4L, 8L, 8L, 0L) != 0L) { return 0; }
+  memory::store64(63L, 912L);
+  return 1;
+}
+
+deRfun gpuTransfer(): int {
+  long base = MachineImageStageOriginBytes;
+  long reply = base + 256L;
+  if (obr::os::gpuQueue(1L, 0L, 0L, 0L) != -22L) { return 0; }
+  if (obr::os::gpuQueue(1L, 1L, 1L, 0L) != -22L) { return 0; }
+  if (obr::os::gpuQueue(1L, 1L, 0L, 0L) != 0L) { return 0; }
+  if (obr::os::gpuQueue(2L, 1L, base, 7L) != -22L) { return 0; }
+  if (obr::os::gpuQueue(2L, 1L, MachineRamBytes - 4L, 8L) != -14L) { return 0; }
+  if (obr::os::gpuQueue(3L, 1L, reply, 16L) != -11L) { return 0; }
+  putWord(base, 1L); putWord(base + 8L, 4096L);
+  putWord(reply, 999L); putWord(reply + 16L, 777L);
+  long epoch = query(1L, 21L, 0L);
+  if (obr::os::gpuQueue(2L, 1L, base, 16L) != 0L) { return 0; }
+  putWord(base, 999L);
+  if (obr::os::gpuQueue(2L, 1L, base, 16L) != -11L) { return 0; }
+  while (epoch == query(1L, 21L, 0L)) { obr::os::dwell(1L); }
+  if (obr::os::gpuQueue(3L, 1L, MachineRamBytes, 64L) != -14L) { return 0; }
+  if (obr::os::gpuQueue(3L, 1L, reply, 8L) != -34L || loadWord(reply) != 999L) { return 0; }
+  if (obr::os::gpuQueue(3L, 1L, reply, 64L) != 16L || loadWord(reply) != 0L
+      || loadWord(reply + 8L) == 0L || loadWord(reply + 16L) != 777L) { return 0; }
+  epoch = query(1L, 21L, 0L);
+  if (obr::os::gpuQueue(4L, 1L, 0L, 0L) != 0L) { return 0; }
+  while (epoch == query(1L, 21L, 0L)) { obr::os::dwell(1L); }
+  if (obr::os::gpuQueue(3L, 1L, reply, 64L) != -9L) { return 0; }
+  memory::store64(62L, 912L);
+  return 1;
+}
+deRfun waitFor(long cpu): long {
+  long note = 0L;
+  /* A longer allocation can cross a timer tick before the guest submits. */
+  while (obr::os::take(&note) == 0L || note == 0x11L) { obr::os::dwell(1L); }
+  if (note != cpu * 4294967296L) { return 0L; }
+  return obr::os::request(cpu);
+}
+
+const long AnonymousStart = 0x1000000000L;
+const long AnonymousEnd = 0x2000000000L;
+
+/* A second installation with its own physical window recreates the allocation
+   sequence that used to run out of image tail space on a 16 MiB bound. */
+deRfun anotherSpace(long mapped): int {
+  long origin = 335544320L;
+  long stage = MachineImageStageOriginBytes;
+  long handle = 0L; long got = 0L;
+  if (obr::nas::open("/guest", 0L, &handle) != 0L) { return 101; }
+  long status = obr::nas::read(handle, 0L, stage, 1048576L, &got);
+  obr::nas::close(handle);
+  if (status != 0L || got <= 0L) { return 102; }
+  obr::os::bound(6L, origin, 16777216L);
+  if (obr::os::install(6L, stage, got) != 0L) { return 103; }
+  long entry = origin + MachineTaskEntryOffsetBytes;
+  putWord(entry + 32L, entry + 40L);
+  putWord(entry + 40L, 1L); putWord(entry + 48L, 2L); putWord(entry + 56L, 3L);
+  if (obr::os::entry(6L, entry, 64L) != 0L) { return 104; }
+  obr::os::schedule(6L);
+  long sq = waitFor(6L);
+  if (sq == 0L || loadWord(sq + 32L) != 9876L) { return 105; }
+  long a = obr::os::mapRange(6L, 2L, 0L, 2621440L, 3L);
+  long b = obr::os::mapRange(6L, 2L, 0L, 131072L, 3L);
+  long c = obr::os::mapRange(6L, 2L, 0L, 6291456L, 3L);
+  if (a != mapped || b != a + 2621440L || c != b + 131072L) { return 106; }
+  putWord(stage, 0x1357L);
+  if (obr::os::taskTransfer(6L, 2L, a, stage, 8L) != 8L || obr::os::taskTransfer(6L, 2L, c + 6291448L, stage, 8L) != 8L
+      || obr::os::taskTransfer(6L, 3L, c + 6291448L, stage, 8L) != 8L || loadWord(stage) != 0x1357L
+      || obr::os::taskTransfer(4L, 3L, mapped, stage, 8L) != 8L || loadWord(stage) != 0L) { return 107; }
+  obr::os::release(6L);
+  if (obr::os::taskTransfer(6L, 1L, a, stage, 8L) != -116L) { return 108; }
+  return 0;
+}
+
+/* Keep the high parent SQ live through an incremental load and a second
+   packed request in the same physical window, including a slot migration. */
+deRfun concurrentHigh(long parent, long origin, long span, long mapped): int {
+  long source = MachineImageStageOriginBytes;
+  long name = source + 4096L;
+  long n = fixture("/branch.zdll", source);
+  putWord(name, 0x646e6f636573L);
+  long handle = obr::os::moduleCommit(5L, source, n, name, 6L);
+  putWord(name, 0x68636e617262L);
+  long pc = obr::os::moduleSymbol(5L, handle, name, 6L);
+  if (handle <= 0L || pc < origin || pc >= origin + span) { return 109; }
+  long stack = obr::os::mapRange(5L, 2L, 0L, 65536L, 3L);
+  long arg = obr::os::mapRange(5L, 2L, 0L, 4096L, 3L);
+  if (stack <= mapped || arg <= stack) { return 110; }
+  memory::repeat(source, 0L, 192L);
+  putWord(source, 1L); putWord(source + 8L, 2L); putWord(source + 16L, 3L);
+  putWord(source + 24L, 1L); putWord(source + 32L, 9992L); putWord(source + 88L, arg + 96L);
+  if (obr::os::taskTransfer(5L, 2L, arg, source, 192L) != 192L
+      || obr::os::taskBranch(5L, 10L, pc, stack + 65536L, arg) != 0L) { return 111; }
+  obr::os::bound(6L, origin, span); obr::os::restore(6L, 10L); obr::os::schedule(6L);
+  long other = waitFor(6L);
+  long parentEnd = loadWord(loadWord(parent + 64L) + 16L) + 8L;
+  if (other < parentEnd || other > origin + span - 160L || loadWord(other + 32L) != 9992L
+      || loadWord(parent + 32L) != 9883L || loadWord(parent + 24L) != 13L) { return 112; }
+  obr::os::capture(6L, 11L);
+  if (obr::os::taskTransfer(5L, 2L, arg, source, 8L) != -16L
+      || obr::os::taskTransfer(5L, 1L, mapped + 512L, other, 8L) != -16L) { return 113; }
+  obr::os::restore(6L, 11L);
+  if (obr::os::request(6L) != other || obr::os::request(5L) != parent) { return 114; }
+  obr::os::release(6L);
+  if (obr::os::mapRange(5L, 4L, arg, 4096L, 0L) != 0L || obr::os::mapRange(5L, 4L, stack, 65536L, 0L) != 0L) { return 115; }
+  return 0;
+}
+
+deRfun highRequests(long origin, long span, long mapped, long size): int {
+  long first = 0L;
+  long floor = origin + MachineTaskEntryLimitBytes;
+  long scratch = MachineImageStageOriginBytes;
+  for (long tag = 8L; tag <= 14L; tag++) {
+    long sq = waitFor(5L);
+    if (sq < floor || sq > origin + span - 96L || loadWord(sq + 24L) != tag || loadWord(sq + 32L) != 9883L) { return 91; }
+    if (first == 0L) { first = sq; }
+    if (sq != first || obr::os::mapRange(5L, 4L, mapped, size, 0L) != -16L) { return 92; }
+    if (tag == 13L) {
+      int concurrent = concurrentHigh(sq, origin, span, mapped);
+      if (concurrent != 0) { return concurrent; }
+    }
+    long cq = loadWord(sq + 88L);
+    if (cq < floor || cq > origin + span - 64L || loadWord(cq + 40L) != 0L) { return 93; }
+    for (long at = 48L; at <= 64L; at += 16L) {
+      long table = loadWord(sq + at);
+      long count = loadWord(sq + at + 8L);
+      if (count < 0L || count > 2L || (count == 0L && table != 0L)) { return 94; }
+      if (count > 0L && (table < floor || table > origin + span - count * 16L)) { return 95; }
+      for (long i = 0L; i < count; i++) {
+        long base = loadWord(table + i * 16L);
+        long bytes = loadWord(table + i * 16L + 8L);
+        if (bytes <= 0L || bytes > 8L || base < floor || base > origin + span - bytes) { return 96; }
+      }
+    }
+    long input = loadWord(sq + 48L); long output = loadWord(sq + 64L);
+    memory::move(cq, sq, 32L);
+    if (tag == 10L && loadWord(loadWord(input)) != 41L) { return 97; }
+    if (tag == 11L || tag == 12L) {
+      putWord(loadWord(output), 100L + tag); putWord(cq + 40L, 8L);
+    }
+    if (tag >= 13L) {
+      if (loadWord(sq + 56L) != 2L || loadWord(sq + 72L) != 2L || loadWord(input + 8L) != 4L
+          || memory::load32(loadWord(input)) != 0x12345678L || loadWord(loadWord(input + 16L)) != 112L) { return 98; }
+      if (obr::os::taskTransfer(5L, 1L, mapped + 160L, scratch, 8L) != -16L
+          || obr::os::taskTransfer(5L, 2L, mapped + 264L, scratch, 1L) != -16L
+          || obr::os::taskTransfer(5L, 1L, mapped + 512L, cq, 8L) != -16L) { return 99; }
+      putWord(scratch, 0x332211L); memory::move(loadWord(output), scratch, 3L);
+      putWord(loadWord(output + 16L), 0x7788L);
+      if (tag == 13L) {
+        putWord(cq + 40L, 5L);
+        /* Changing the mirror must not redirect the frozen output grant. */
+        putWord(output, AnonymousEnd);
+      } else {
+        putWord(loadWord(output + 16L), 999L); putWord(cq + 40L, 12L);
+      }
+    }
+    obr::os::pass(5L, 0L); putWord(cq + 40L, 999L); obr::os::schedule(5L);
+  }
+  long done = waitFor(5L);
+  if (done == 0L || loadWord(done + 32L) != 9884L || obr::os::mapRange(5L, 4L, mapped, size, 0L) != 0L) { return 100; }
+  long grant = loadWord(done + 48L);
+  if (done < floor || grant < floor || grant > origin + span - 16L || loadWord(grant) < floor
+      || loadWord(grant) > origin + span - 8L || loadWord(loadWord(grant)) != 1L
+      || loadWord(origin + MachineTaskEntryOffsetBytes + 40L) != 999L) { return 116; }
+  return 0;
+}
+
+deRfun branches(long parent, long entryBlock, long origin, long span): int {
+  long source = MachineImageStageOriginBytes;
+  long name = source + 4096L;
+  long scratch = name + 4096L;
+  long n = fixture("/branch.zdll", source);
+  if (n <= 0L) { return 41; }
+  long stack = obr::os::mapRange(4L, 2L, 0L, 65536L, 3L);
+  long arg = obr::os::mapRange(4L, 2L, 0L, 4096L, 3L);
+  if (stack != AnonymousStart || arg != stack + 65536L) { return 45; }
+  /* The anonymous backing can exceed the entire image window. It must not
+     move the module cursor or increase the budget for executable sections. */
+  long large = obr::os::mapRange(4L, 2L, 0L, span + 4096L, 3L);
+  if (large != arg + 4096L || obr::os::mapRange(4L, 2L, origin, 4096L, 3L) >= 0L
+      || obr::os::mapRange(4L, 2L, AnonymousEnd - 4096L, 8192L, 3L) != -12L
+      || obr::os::mapRange(4L, 2L, 0L, MachineRamBytes + 4096L, 3L) != -12L) { return 80; }
+  long last = AnonymousEnd - 4096L;
+  if (obr::os::mapRange(4L, 2L, last, 4096L, 3L) != last || obr::os::mapRange(4L, 2L, last, 4096L, 3L) != -17L
+      || obr::os::taskTransfer(4L, 2L, AnonymousEnd - 8L, scratch, 8L) != 8L
+      || obr::os::taskTransfer(4L, 2L, AnonymousEnd - 7L, scratch, 8L) >= 0L
+      || obr::os::mapRange(4L, 4L, last, 4096L, 0L) != 0L) { return 81; }
+  putWord(name, 0x68636e617262L);
+  if (obr::os::moduleCommit(4L, source, n - 1L, name, 6L) >= 0L) { return 42; }
+  long handle = obr::os::moduleCommit(4L, source, n, name, 6L);
+  if (handle <= 0L || obr::os::moduleCommit(4L, source, n, name, 6L) != handle) { return 43; }
+  long entryPc = obr::os::moduleSymbol(4L, handle, name, 6L);
+  if (entryPc <= 0L || obr::os::moduleSymbol(4L, handle + 500L, name, 6L) >= 0L
+      || obr::os::moduleSymbol(4L, handle, name, 5L) >= 0L) { return 44; }
+  if (entryPc < origin || entryPc >= origin + span || obr::os::mapRange(4L, 4L, large, span + 4096L, 0L) != 0L) { return 82; }
+  long top = stack + 65536L;
+  memory::repeat(scratch, 0L, 192L);
+  putWord(scratch, 1L); putWord(scratch + 8L, 2L); putWord(scratch + 16L, 3L);
+  putWord(scratch + 24L, 1L); putWord(scratch + 32L, 9990L); putWord(scratch + 88L, arg + 96L);
+  putWord(scratch + 184L, 999L);
+  if (obr::os::taskTransfer(4L, 2L, arg, scratch, 192L) != 192L) { return 46; }
+  if (obr::os::taskTransfer(4L, 2L, entryPc, scratch, 8L) >= 0L || obr::os::taskTransfer(4L, 1L, parent, scratch, 8L) >= 0L
+      || obr::os::taskTransfer(4L, 2L, arg + 4092L, scratch, 8L) >= 0L || obr::os::taskTransfer(4L, 3L, arg + 1L, scratch, 8L) >= 0L
+      || obr::os::taskTransfer(4L, 1L, arg, MachineRamBytes - 4L, 8L) >= 0L) { return 47; }
+  if (obr::os::taskBranch(4L, 7L, entryPc + 1L, top, arg) >= 0L || obr::os::taskBranch(4L, 7L, entryPc, top - 1L, arg) >= 0L
+      || obr::os::taskBranch(4L, 7L, arg, top, arg) >= 0L || obr::os::dropContext(7L) != -116L) { return 48; }
+  if (obr::os::taskBranch(4L, 7L, entryPc, top, arg) != 0L || obr::os::taskBranch(4L, 7L, entryPc, top, arg) >= 0L
+      || obr::os::dropContext(7L) != 0L || obr::os::dropContext(7L) != -116L) { return 49; }
+  if (obr::os::taskBranch(4L, 7L, entryPc, top, arg) != 0L) { return 50; }
+  if (obr::os::mapRange(4L, 4L, stack, 65536L, 0L) != -16L) { return 51; }
+  obr::os::bound(6L, origin, span);
+  obr::os::restore(6L, 7L);
+  if (obr::os::dropContext(7L) != -116L) { return 52; }
+  obr::os::schedule(6L);
+  long child = waitFor(6L);
+  if (child < origin || child > origin + span - 96L || child == parent || loadWord(child + 32L) != 9990L
+      || loadWord(child + 88L) < origin || loadWord(child + 88L) > origin + span - 64L) { return 53; }
+  if (obr::os::taskTransfer(4L, 1L, arg + 160L, scratch, 32L) != 32L || loadWord(scratch) != top - 16L
+      || loadWord(scratch + 8L) != top - 16L || loadWord(scratch + 16L) != entryBlock || loadWord(scratch + 24L) != 0L) { return 54; }
+  if (obr::os::taskTransfer(4L, 3L, arg + 160L, scratch, 8L) != 8L || loadWord(scratch) != top - 16L) { return 55; }
+  if (obr::os::taskTransfer(4L, 2L, arg, scratch, 8L) != -16L) { return 56; }
+  obr::os::release(6L);
+  if (obr::os::taskTransfer(6L, 1L, arg, scratch, 8L) != -116L || obr::os::moduleSymbol(6L, handle, name, 6L) != -116L) { return 57; }
+  long shared = obr::os::mapRange(4L, 2L, 0L, 8192L, 3L);
+  putWord(scratch, 71L); putWord(scratch + 8L, 1L); putWord(scratch + 16L, 4104L);
+  if (shared <= 0L || obr::os::taskTransfer(4L, 4L, shared, scratch, 8192L) != -22L) { return 71; }
+  putWord(scratch + 8L, 0L);
+  if (obr::os::taskTransfer(4L, 4L, shared, scratch, 8192L) != 8192L
+      || obr::os::taskTransfer(4L, 4L, shared, scratch, 8192L) >= 0L) { return 72; }
+  if (obr::os::taskBranch(4L, 9L, 0L, 0L, 0L) != 0L || obr::os::dropContext(9L) != 0L) { return 73; }
+  if (obr::os::taskBranch(4L, 8L, 0L, 0L, 0L) != 0L) { return 58; }
+  obr::os::bound(6L, origin, span);
+  obr::os::restore(6L, 8L);
+  obr::os::schedule(6L);
+  child = waitFor(6L);
+  if (child == 0L || child == parent || loadWord(child + 32L) != 9991L || loadWord(parent + 32L) != 9876L) { return 59; }
+  if (loadWord(loadWord(loadWord(child + 48L))) != 91L || loadWord(loadWord(loadWord(parent + 48L))) != 41L) { return 60; }
+  if (obr::os::moduleSymbol(6L, handle, name, 6L) != entryPc) { return 61; }
+  putWord(scratch + 32L, 987L);
+  if (obr::os::taskTransfer(6L, 2L, arg + 160L, scratch + 32L, 8L) != 8L
+      || obr::os::taskTransfer(4L, 3L, arg + 160L, scratch + 32L, 8L) != 8L || loadWord(scratch + 32L) != top - 16L
+      || obr::os::taskTransfer(6L, 3L, arg + 160L, scratch + 32L, 8L) != 8L || loadWord(scratch + 32L) != 987L) { return 83; }
+  long alias = obr::os::mapRange(6L, 2L, 0L, 4096L, 3L);
+  putWord(scratch + 8L, 4096L); putWord(scratch + 16L, 8L);
+  if (alias <= 0L || obr::os::mapRange(6L, 3L, alias, 4096L, 1L) != 0L
+      || obr::os::taskTransfer(6L, 4L, alias, scratch, 4096L) != 4096L) { return 74; }
+  if (obr::os::taskTransfer(6L, 2L, alias, scratch, 8L) >= 0L || obr::os::taskTransfer(6L, 1L, alias + 8L, scratch, 1L) >= 0L
+      || obr::os::mapRange(6L, 3L, alias, 4096L, 3L) != -13L) { return 75; }
+  if (obr::os::taskTransfer(6L, 2L, shared + 4096L, scratch, 8L) != 8L
+      || obr::os::taskTransfer(4L, 3L, shared + 4096L, scratch + 32L, 8L) != 8L || loadWord(scratch + 32L) != 71L) { return 76; }
+  if (obr::os::mapRange(6L, 4L, shared, 8192L, 0L) != 0L || obr::os::mapRange(4L, 4L, shared, 8192L, 0L) != 0L
+      || obr::os::taskTransfer(6L, 3L, alias, scratch + 40L, 8L) != 8L || loadWord(scratch + 40L) != 71L) { return 77; }
+  obr::os::release(6L);
+  long fresh = obr::os::mapRange(4L, 2L, 0L, 4096L, 3L);
+  if (obr::os::taskTransfer(4L, 4L, fresh, scratch, 4096L) != -116L
+      || obr::os::mapRange(4L, 4L, fresh, 4096L, 0L) != 0L) { return 78; }
+  memory::store64(65L, 912L);
+  if (obr::os::mapRange(4L, 4L, stack, 65536L, 0L) != 0L || obr::os::mapRange(4L, 4L, arg, 4096L, 0L) != 0L) { return 62; }
+  memory::store64(64L, 912L);
+  return 0;
+}
+
+deRfun main(): int {
+  if (obr::os::taskTransfer(4L, 4L, 4096L, 4096L, 4096L) != -13L) { return 79; }
+  if (obr::os::gpuQueue(1L, 1L, 0L, 0L) != -13L) { return 30; }
+  obr::os::gate();
+  if (gpuTransfer() != 1) { return 31; }
+  if (sandboxCheck() != 1) { return 32; }
+  obr::os::bound(4L, 268435456L, 33554432L);
+  if (query(1L, 8L, 4L) != 268435456L || query(1L, 9L, 4L) != 33554432L) { return 90; }
+  if (testModules() != 1) { return 28; }
+  long handle = 0L;
+  long got = 0L;
+  if (obr::nas::open("/guest", 0L, &handle) != 0L) { return 1; }
+  if (obr::nas::read(handle, 0L, MachineImageStageOriginBytes, 1048576L, &got) != 0L) { return 2; }
+  obr::nas::close(handle);
+  long origin = 268435456L;
+  long span = 33554432L;
+  long entry = origin + MachineTaskEntryOffsetBytes;
+  putWord(entry + 32L, entry + 40L);
+  putWord(entry + 40L, 1L); putWord(entry + 48L, 2L); putWord(entry + 56L, 3L);
+  obr::os::bound(4L, origin, MachineTaskWindowQuantumBytes);
+  if (obr::os::install(4L, MachineImageStageOriginBytes, got) >= 0L) { return 35; }
+  obr::os::bound(4L, origin, span);
+  if (obr::os::install(4L, MachineImageStageOriginBytes, got) != 0L) { return 24; }
+  if (obr::os::entry(4L, origin + MachineTaskEntryLimitBytes, 64L) >= 0L
+      || obr::os::entry(4L, origin + MachineTaskEntryLimitBytes - 56L, 64L) >= 0L) { return 3; }
+  if (obr::os::entry(4L, entry, 64L) != 0L || obr::os::entry(4L, entry, 64L) >= 0L) { return 4; }
+  if (obr::os::install(4L, MachineImageStageOriginBytes, got - 1L) != -8L) { return 25; }
+  if (obr::os::install(4L, MachineImageStageOriginBytes + 1L, got) != -8L) { return 26; }
+  putWord(entry + 40L, 999L);
+  memory::store64(55L, 912L);
+  obr::os::schedule(4L);
+  long sq = waitFor(4L);
+  if (sq == 0L) { return 5; }
+  if (loadWord(sq) != 1L) { return 36; }
+  if (loadWord(sq + 32L) != 9876L) { return 37; }
+  if (obr::os::install(4L, MachineImageStageOriginBytes, 64L) != -8L || obr::os::request(4L) != sq) { return 27; }
+  memory::store64(60L, 912L);
+  long input = loadWord(sq + 48L);
+  if (loadWord(loadWord(input)) != 41L || loadWord(loadWord(input + 16L)) != 42L) { return 6; }
+  int branch = branches(sq, entry, origin, span);
+  if (branch != 0) { return branch; }
+  memory::store64(56L, 912L);
+  long size = 3145728L;
+  if (obr::os::mapRange(4L, 4L, entry, 4096L, 0L) >= 0L) { return 12; }
+  if (obr::os::mapRange(4L, 2L, 0L, size, 7L) >= 0L) { return 13; }
+  long mapped = obr::os::mapRange(4L, 2L, 0L, size, 3L);
+  if (mapped != AnonymousStart || mapped % 4096L != 0L) { return 14; }
+  int other = anotherSpace(mapped);
+  if (other != 0) { return other; }
+  obr::os::capture(4L, 1L);
+  obr::os::release(4L);
+  obr::os::bound(5L, origin, span);
+  obr::os::restore(5L, 1L);
+  if (obr::os::request(4L) != 0L || obr::os::request(5L) != sq) { return 7; }
+  long output = loadWord(sq + 64L);
+  putWord(loadWord(output), mapped);
+  putWord(loadWord(output + 16L), 44L);
+  long cq = loadWord(sq + 88L);
+  memory::move(cq, sq, 32L);
+  putWord(cq + 40L, 9L);
+  putWord(cq + 56L, 1L);
+  obr::os::pass(5L, 0L);
+  putWord(loadWord(output), 999L);
+  putWord(cq + 40L, 0L);
+  obr::os::schedule(5L);
+  memory::store64(57L, 912L);
+  sq = waitFor(5L);
+  if (sq == 0L || loadWord(sq + 32L) != 9877L || loadWord(sq + 24L) != 2L) { return 8; }
+  if (obr::os::mapRange(5L, 4L, mapped, size, 0L) != -16L) { return 15; }
+  if (obr::os::mapRange(5L, 3L, mapped, size, 1L) != -16L) { return 16; }
+  long mirror = loadWord(sq + 48L);
+  if (mirror < origin || mirror > origin + span - 16L || loadWord(mirror) < origin || loadWord(mirror) > origin + span - 8L
+      || loadWord(mirror + 8L) != 8L || loadWord(loadWord(mirror)) != 123L) { return 17; }
+  cq = loadWord(sq + 88L);
+  memory::move(cq, sq, 32L);
+  putWord(cq + 32L, 2L);
+  putWord(cq + 56L, 2L);
+  obr::os::pass(5L, 2L);
+  obr::os::schedule(5L);
+  sq = waitFor(5L);
+  if (sq == 0L || loadWord(sq + 32L) != 9878L) { return 10; }
+  if (obr::os::mapRange(5L, 3L, mapped, size, 1L) != 0L) { return 18; }
+  if (obr::os::mapRange(5L, 3L, mapped, size, 3L) >= 0L) { return 19; }
+  /* A malformed completion must never copy a partial output. */
+  cq = loadWord(sq + 88L);
+  memory::move(cq, sq, 32L);
+  putWord(cq + 40L, 17L);
+  putWord(loadWord(loadWord(sq + 64L)), 999L);
+  obr::os::pass(5L, 0L);
+  obr::os::schedule(5L);
+  sq = waitFor(5L);
+  if (sq == 0L || loadWord(sq + 32L) != 9879L) { return 11; }
+  if (obr::os::mapRange(5L, 4L, mapped, size, 0L) != 0L) { return 20; }
+  if (obr::os::mapRange(5L, 4L, mapped, size, 0L) >= 0L) { return 21; }
+  if (obr::os::mapRange(5L, 2L, mapped, size, 3L) != mapped) { return 22; }
+  memory::store64(59L, 912L);
+  cq = loadWord(sq + 88L);
+  memory::move(cq, sq, 32L);
+  putWord(cq + 56L, 4L);
+  obr::os::pass(5L, 0L);
+  obr::os::schedule(5L);
+  sq = waitFor(5L);
+  if (sq == 0L || loadWord(sq + 32L) != 9880L) { return 23; }
+  cq = loadWord(sq + 88L);
+  memory::move(cq, sq, 32L);
+  putWord(cq + 32L, 4294967296L);
+  obr::os::pass(5L, 4294967296L);
+  obr::os::schedule(5L);
+  sq = waitFor(5L);
+  if (sq == 0L || loadWord(sq + 32L) != 9881L) { return 33; }
+  cq = loadWord(sq + 88L);
+  memory::move(cq, sq, 32L);
+  putWord(cq + 32L, 31L);
+  obr::os::pass(5L, 31L);
+  obr::os::schedule(5L);
+  sq = waitFor(5L);
+  if (sq == 0L || loadWord(sq + 32L) != 9882L) { return 34; }
+  cq = loadWord(sq + 88L); memory::move(cq, sq, 32L);
+  obr::os::pass(5L, 0L); obr::os::schedule(5L);
+  int checked = highRequests(origin, span, mapped, size);
+  if (checked != 0) { return checked; }
+  obr::os::release(5L);
+  if (obr::os::request(5L) != 0L) { return 9; }
+  memory::store64(58L, 912L);
+  return 0;
+}

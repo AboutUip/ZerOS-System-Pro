@@ -1,0 +1,34 @@
+/* Isolated standard input and standard output; no board or device imports. */
+import obr.zcp3;
+import memory;
+
+deRfun main(): int {
+  long start = memory::load64(obr::zcp3::threadBase());
+  long binding = memory::load64(start + 32L);
+  array[long, 12] sq;
+  array[long, 8] cq;
+  array[long, 4] input;
+  array[long, 2] output;
+  array[long, 2] args;
+  array[long, 5] data;
+  sq[0] = memory::load64(binding);
+  sq[1] = memory::load64(binding + 8L);
+  sq[2] = memory::load64(binding + 16L);
+  sq[3] = 1L; sq[4] = 7L; sq[5] = 0L;
+  sq[6] = (long)&input[0]; sq[7] = 1L;
+  sq[8] = (long)&output[0]; sq[9] = 1L;
+  sq[10] = 0L; sq[11] = (long)&cq[0];
+  input[0] = (long)&args[0]; input[1] = 16L;
+  output[0] = (long)&data[0]; output[1] = 40L;
+  args[0] = 0L; args[1] = 32L;
+  if (obr::zcp3::svc((long)&sq[0]) != 0L || cq[5] != data[0] + 8L) { return 10; }
+  long n = data[0];
+  if (n == 0L) { return 0; }
+  args[0] = 1L; args[1] = n;
+  input[2] = (long)&data[1]; input[3] = n;
+  sq[3] = 2L; sq[4] = 8L; sq[7] = 2L;
+  output[1] = 8L;
+  if (obr::zcp3::svc((long)&sq[0]) != 0L || data[0] != n) { return 11; }
+  memory::store64(2L, obr::zcp3::threadBase() + 8L);
+  return 42;
+}

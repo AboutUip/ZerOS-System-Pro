@@ -1,0 +1,112 @@
+import kabimanaged;
+import kabi;
+import proc;
+import entry;
+import user;
+import memory;
+import fd;
+import devicebus;
+import obr.sys.os;
+
+/* The dispatcher already validated the physical vector tables. Never inspect
+   an argument beyond the exact Wire record that authorizes it. */
+private deRfun managedWord(long sq, long offset): long {
+  long word = 0L;
+  kabiCopy(sq + 48L, offset, (long)&word, 8L, false);
+  return word;
+}
+
+deRfun managedPermit(long pid, long op, long sq, long input): boolean {
+  if (pid != procCurrentPid() || !procManagedActive(pid) || sq <= 0L || input < 0L) { return false; }
+  if (op == 29L || op == 49L) {
+    if (input != 16L) { return false; }
+    long member = managedWord(sq, 0L); long value = managedWord(sq, 8L);
+    if (!procManagedPeer(pid, member)) { return false; }
+    if (op == 29L) { return value >= 1L && value <= 4L; }
+    return (member == pid || procPpid(member) == pid) && procSid(member) == procSid(pid)
+        && (value == 0L || procManagedGroup(pid, value));
+  }
+  if (op == 47L) {
+    return input == 40L && procManagedGroup(pid, managedWord(sq, 32L));
+  }
+  if (op == 28L) {
+    if (input == 0L || input % 16L != 0L || input > 1048576L) { return false; }
+    for (long i = 0L; i < input; i += 16L) {
+      if (deviceChannelHandle(managedWord(sq, i)) != 0L) { return false; }
+    }
+    return true;
+  }
+  if (op == 18L) { return input == 40L && managedWord(sq, 0L) == 0L; }
+  /* Wire read-only is 1. Conversion to internal FD flags happens in kabiOpenAt. */
+  if (op == 5L) { return input >= 16L && managedWord(sq, 0L) == 1L; }
+  if (op == 93L) { return input >= 24L && managedWord(sq, 8L) == 1L; }
+  if (op >= 6L && op <= 12L) { return input >= 8L && deviceChannelHandle(managedWord(sq, 0L)) == 0L; }
+  /* No ambient device, account, IPC transfer, inspection, service, private
+     record, mount or controller operations. File checks remain in the VFS. */
+  return (op >= 1L && op <= 4L) || (op >= 13L && op <= 17L) || (op >= 19L && op <= 21L)
+      || (op >= 23L && op <= 27L) || op == 30L || op == 31L || (op >= 38L && op <= 41L)
+      || op == 44L || op == 46L || op == 50L || op == 51L || op == 55L || op == 56L
+      || (op >= 70L && op <= 74L) || op == 83L || op == 84L || op == 90L || op == 92L || op == 100L;
+}
+
+private deRfun managedPath(long body, long size): boolean {
+  if (size < 2L || size > 8192L || memory::loadOctet(body) != 47L || procEntryTextOk(body, size) == 0L) { return false; }
+  long start = 1L;
+  for (long i = 1L; i <= size; i++) {
+    long ch = i == size ? 47L : memory::loadOctet(body + i);
+    if (ch == 92L) { return false; }
+    if (ch != 47L) { continue; }
+    if (i == start || (memory::loadOctet(body + start) == 46L && (i == start + 1L
+        || (i == start + 2L && memory::loadOctet(body + start + 1L) == 46L)))) { return false; }
+    start = i + 1L;
+  }
+  return true;
+}
+
+private deRfun managedLaunch(long core, long pid, long sq, long base, long input, long buf): long {
+  long cwd = kabiLoad(base + 8L); long count = kabiLoad(base + 16L);
+  if (kabiLoad(base) != 0L || cwd < -1L || count < 1L || count > 16L) { return 1L; }
+  long offset = 24L;
+  for (long i = 0L; i < count; i++) {
+    if (input - offset < 8L) { return 1L; }
+    long n = kabiLoad(base + offset); offset += 8L;
+    if (n > input - offset || !managedPath(base + offset, n)) { return 1L; }
+    offset += n;
+  }
+  if (input - offset < 8L) { return 1L; }
+  long bytes = kabiLoad(base + offset); offset += 8L;
+  if (bytes < 32L || bytes != input - offset) { return 1L; }
+  long child = spawnManaged(core, pid, base + offset, bytes, cwd, base + 24L, count, sq);
+  if (child <= 0L) { return child == 0L ? 14L : kabiStatus(child); }
+  kabiStore(buf, procManagedObject(child)); kabiStore(buf + 8L, child); kabiStore(buf + 16L, procGeneration(child));
+  return 0L;
+}
+
+deRfun kabiManaged(long core, long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  *used = 0L;
+  if (op != 101L && op != 102L) { return 2L; }
+  if (pid != procCurrentPid() || procByCore(core) != pid || !procManagedEligible(pid)) { return 3L; }
+  if (sq <= 0L || obr::os::request(core) != sq || kabiLoad(sq + 32L) != op || kabiLoad(sq + 40L) != 0L) { return 9L; }
+  if (input > 1048576L) { return 25L; }
+  if (op == 101L ? input < 32L : input != 16L) { return 1L; }
+  long need = op == 101L ? 24L : 16L;
+  if (room < need) { *used = need; return 11L; }
+  long base = kabiAlloc(input);
+  if (base == 0L) { return 6L; }
+  defer kabiFree(base, input);
+  defer memory::repeat(base, 0L, input);
+  kabiCopy(sq + 48L, 0L, base, input, false);
+  if (kabiExpired(sq)) { return 13L; }
+  if (op == 101L) {
+    long status = managedLaunch(core, pid, sq, base, input, buf);
+    if (status != 0L) { return status; }
+  } else {
+    long action = kabiLoad(base); long code = 0L;
+    long state = procManagedControl(pid, action, kabiLoad(base + 8L), &code);
+    if (state < 0L) { return kabiStatus(state); }
+    if (state == 1L && action == 3L) { return UserBlocked; }
+    kabiStore(buf, state); kabiStore(buf + 8L, code);
+  }
+  *used = need;
+  return 0L;
+}

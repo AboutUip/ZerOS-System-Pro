@@ -1,7 +1,7 @@
 /**
  * 原生 CPU 对 trng0 的 32 位访问。
  * 用 esbuild 打一份临时脚本，跑完立刻删掉。
- * 记录留在 dev/Debug/rng-mmio-20261210/。不占用 5173 或 5181。
+ * 诊断输出写入独立临时目录。
  * 不把驱动阶段记成已经做完。
  */
 
@@ -14,8 +14,8 @@ const require = createRequire(import.meta.url);
 const esbuild = require("../../../../Toolchain/node_modules/esbuild/lib/main.js");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "../../../..");
-const outDir = path.join(repo, "dev", "Debug", "rng-mmio-20261210");
+import os from "node:os";
+const outDir = fs.mkdtempSync(path.join(process.env.ZEROS_TEST_TMP || os.tmpdir(), "TrngMmioCheck-"));
 const bundlePath = path.join(outDir, "trng-mmio-check.bundle.mjs");
 const logPath = path.join(outDir, "trng-mmio-check.log");
 const jsonPath = path.join(outDir, "trng-mmio-check.json");
@@ -64,7 +64,7 @@ const record = {
 fs.writeFileSync(jsonPath, `${JSON.stringify(record, null, 2)}\n`);
 
 const lines = [
-  "trng0 native MMIO",
+  "trng0 ZCP3 MMIO",
   record.passed ? "PASS" : "FAIL",
   "complete: false",
   "irqDelivered: false",

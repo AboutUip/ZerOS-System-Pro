@@ -60,15 +60,8 @@ deRfun expandMapping(Vim* v, int key): boolean {
     }
   }
   if (v.mode == Insert && length(v.imappings) > 0) {
-    int best = 0;
-    string match = "";
-    for (string lhs in v.sequences) {
-      int n = length(lhs);
-      if (n <= best || n - 1 > length(v.pendingText) || code(lhs, n - 1) != key || !v.imappings.has(lhs)) { continue; }
-      int j = 0;
-      while (j < n - 1 && (long)lhs[j] == v.pendingText[length(v.pendingText) - n + 1 + j]) { j++; }
-      if (j == n - 1) { best = n; match = lhs; }
-    }
+    string match = insertMapping(v, key);
+    int best = length(match);
     if (best > 0) {
       for (int i = 1; i < best; i++) {
         int c = (int)v.pendingText.pop();
@@ -81,8 +74,46 @@ deRfun expandMapping(Vim* v, int key): boolean {
   }
   return false;
 }
+private deRfun insertMapping(Vim* v, int key): string {
+  string match = "";
+  for (string lhs in v.sequences) {
+    int n = length(lhs);
+    if (n <= length(match) || n - 1 > length(v.pendingText) || code(lhs, n - 1) != key || !v.imappings.has(lhs)) { continue; }
+    int j = 0;
+    while (j < n - 1 && (long)lhs[j] == v.pendingText[length(v.pendingText) - n + 1 + j]) { j++; }
+    if (j == n - 1) { match = lhs; }
+  }
+  return match;
+}
+deRfun altBinding(Vim* v, int key): boolean {
+  if ((v.depth != 0 && !v.allowMaps) || v.prefix != 0 || v.literal || v.bracketed) { return false; }
+  if (v.mode == Insert) { return length(v.imappings) > 0 && insertMapping(v, key) != ""; }
+  if (v.mode != Normal || length(v.mappings) == 0) { return false; }
+  string seq = v.mapPrefix + (char)key;
+  for (string lhs in v.sequences) {
+    if (v.mappings.has(lhs) && part(lhs, 0, length(seq)) == seq) { return true; }
+  }
+  return false;
+}
+private deRfun keypadDefault(int key): int {
+  switch (key) {
+    case 57417: return Left;
+    case 57418: return Right;
+    case 57419: return Up;
+    case 57420: return Down;
+    case 57421: return PageUp;
+    case 57422: return PageDown;
+    case 57423: return Home;
+    case 57424: return End;
+    case 57425: return InsKey;
+    case 57426: return DeleteKey;
+  }
+  return key;
+}
+
 deRfun feedKey(Vim* v, int key): void {
-  if (v.mode == Confirm) { confirmKey(v, key); return; }
+  if (key >= AltKeyBase + 32 && key < AltKeyBase + 127 && !altBinding(v, key)) { return; }
+  if (v.mode == Confirm) { confirmKey(v, keypadDefault(key)); return; }
   if (v.mode != Prompt) { tell(v, ""); }
   if (v.recording != 0 && v.depth == 0) {
     if (v.mode == Normal && key == 113 && v.prefix == 0 && v.op == 0) {
@@ -93,8 +124,13 @@ deRfun feedKey(Vim* v, int key): void {
     }
     v.macro.push((long)key);
   }
-  if (v.mode == Prompt) { commandKey(v, key); previewSearch(v); return; }
+  if (v.mode == Prompt) { commandKey(v, keypadDefault(key)); previewSearch(v); return; }
   if ((v.depth == 0 || v.allowMaps) && v.prefix == 0 && !v.literal && !v.bracketed && expandMapping(v, key)) { return; }
+  key = keypadDefault(key);
+  if (key == 26 && !v.literal && v.prefix == 0 && (v.mode == Insert || v.mode == Replace)) {
+    suspendEditor(v);
+    return;
+  }
   if (v.mode == Insert || v.mode == Replace) {
     v.insertKeys.push((long)key);
     insertKey(v, key);
@@ -129,8 +165,20 @@ deRfun decodeKeys(string s): string {
           case "Right": c = Right;
           case "Up": c = Up;
           case "Down": c = Down;
+          case "kLeft": c = 57417;
+          case "kRight": c = 57418;
+          case "kUp": c = 57419;
+          case "kDown": c = 57420;
+          case "kPageUp": c = 57421;
+          case "kPageDown": c = 57422;
+          case "kHome": c = 57423;
+          case "kEnd": c = 57424;
+          case "kInsert": c = 57425;
+          case "kDel": c = 57426;
           default:
             if (length(token) == 3 && lower(token[0]) == 99 && (int)token[1] == 45) { c = upper(token[2]) & 31; }
+            if (length(token) == 3 && (lower(token[0]) == 109 || lower(token[0]) == 97) && (int)token[1] == 45
+                && (int)token[2] >= 32 && (int)token[2] < 127) { c = AltKeyBase + (int)token[2]; }
         }
         if (c != 60) { i = end; }
       }

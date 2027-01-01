@@ -11,28 +11,23 @@
    删不掉写 unget: cannot remove p file。没有 s.file 写 unget: missing operand。
    还没有：多条 delta 的 p 文件只看读出的前若干标量，不按空白切出第一词。
    p 文件经 obr.fs.fd 的 read 按 UTF-8 收成字符串。非法 UTF-8 是 Denied，这时若给了 -r 就当成 sid 不符。
-   标准输出只有用法，走 obr.sys.print 的 text。诊断在描述符 2。 */
+   标准输出只有用法，走 obr.sys.stdout 的 text。诊断在描述符 2。 */
 #DYN
 import obr.env.args;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.fs.fd;
-import obr.fs.name;
+import obr.fs.info;
+import obr.fs.ops;
+import obr.fs.stream;
+import obr.text.text;
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail bad) {
-    long code = bad.code;
-    if (code == 0L) {
-      return;
-    }
-  }
+  obr::stderr::write(text);
 }
 
-deRfun finish(long home, long code): int {
-  if (obr::print::flush(home) != 0L && code == 0L) {
+deRfun finish(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) {
     err("unget: write error\n");
     code = 1L;
   }
@@ -40,9 +35,9 @@ deRfun finish(long home, long code): int {
   return 0;
 }
 
-deRfun help(long home): int {
-  obr::print::text(home, "usage: unget [-n] [-r sid] [-s] s.file...\n");
-  return finish(home, 0L);
+deRfun help(): int {
+  obr::stdout::text("usage: unget [-n] [-r sid] [-s] s.file...\n");
+  return finish(0L);
 }
 
 /* 最后一个斜杠之前连同斜杠留下。没有斜杠得到空串。 */
@@ -104,7 +99,6 @@ deRfun sidSame(string got, string sid): int {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -122,12 +116,12 @@ deRfun main(array[string] args): int {
       ended = 1;
     } else if (n >= 2 && (long)item[0] == 45L) {
       if (item == "-h" || item == "--help") {
-        return help(home);
+        return help();
       } else if (item == "-r") {
         index = index + 1;
         if (index >= count) {
           err("unget: missing operand\n");
-          return finish(home, 1L);
+          return finish(1L);
         }
         sid = args[index];
         haveSid = 1;
@@ -140,7 +134,7 @@ deRfun main(array[string] args): int {
         index = index + 1;
       } else {
         err("unget: invalid option\n");
-        return finish(home, 1L);
+        return finish(1L);
       }
     } else {
       ended = 1;
@@ -154,79 +148,49 @@ deRfun main(array[string] args): int {
     string path = args[index];
     operands = operands + 1;
     string p = pFile(path);
-    long fd = -1L;
-    int opened = 0;
-    try {
-      fd = obr::fd::open(p);
-      opened = 1;
-    } catch (fail bad) {
-      long code = bad.code;
-      if (code == (long)obr::fd::Status::Missing || code != 0L) {
-        err("unget: " + path + ": no active deltas\n");
-        failed = 1;
-        index = index + 1;
-        continue;
-      }
-    }
-    if (opened == 0) {
+    long fd = obr::stream::open(p, obr::stream::OpenRead);
+    if (fd < 0L) {
       err("unget: " + path + ": no active deltas\n");
       failed = 1;
       index = index + 1;
       continue;
     }
     if (haveSid == 1) {
-      string got = "";
-      int readOk = 0;
-      try {
-        got = obr::fd::read(fd, 64L);
-        readOk = 1;
-      } catch (fail bad) {
-        long code = bad.code;
-        if (code == (long)obr::fd::Status::Denied || code != 0L) {
-          readOk = 0;
-        }
-      }
-      try {
-        obr::fd::shut(fd);
-      } catch (fail shutBad) {
-        long code = shutBad.code;
-        if (code != 0L) {
-          fd = -1L;
-        }
-      }
-      if (readOk == 0 || sidSame(got, sid) == 0) {
+      array[long, 8] buffer;
+      long address = (long)&buffer[0];
+      long bytes = obr::stream::readInto(fd, 0L, address, 64L);
+      obr::stream::close(fd);
+      long valid = 0L;
+      string got = obr::text::decode(address, bytes, &valid);
+      if (valid == 0L || sidSame(got, sid) == 0) {
         err("unget: " + sid + ": sid mismatch\n");
         failed = 1;
         index = index + 1;
         continue;
       }
     } else {
-      try {
-        obr::fd::shut(fd);
-      } catch (fail shutBad) {
-        long code = shutBad.code;
-        if (code != 0L) {
-          fd = -1L;
-        }
-      }
+      obr::stream::close(fd);
     }
     try {
-      obr::name::drop(p);
-    } catch (fail bad) {
-      long code = bad.code;
-      if (code == (long)obr::name::Status::Missing || code != 0L) {
+      obr::info::Info entry = obr::info::stat(p);
+      if (entry.kind == obr::info::Kind::Directory) {
         err("unget: cannot remove p file\n");
         failed = 1;
+      } else {
+        obr::ops::remove(p);
       }
+    } catch (fail bad) {
+      err("unget: cannot remove p file\n");
+      failed = 1;
     }
     index = index + 1;
   }
   if (operands == 0) {
     err("unget: missing operand\n");
-    return finish(home, 1L);
+    return finish(1L);
   }
   if (failed != 0) {
-    return finish(home, 1L);
+    return finish(1L);
   }
-  return finish(home, 0L);
+  return finish(0L);
 }

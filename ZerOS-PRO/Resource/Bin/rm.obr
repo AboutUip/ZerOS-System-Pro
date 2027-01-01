@@ -1,47 +1,32 @@
 /* 先解析所有选项，再处理路径。始终保护根目录和 .、..。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
 import obr.env.cli;
 import obr.text.num;
 import obr.text.text;
 import obr.fs.item;
 import obr.fs.dir;
 
-deRfun err(long home, string text): void {
-  obr::print::flush(home);
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int n = total - at;
-    if (n > 512) {
-      n = 512;
-    }
-    string piece = text.sub(at, n);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, piece);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + n;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
   return (int)code;
 }
 
-deRfun fail(long home, string message): int {
-  err(home, message);
-  return stop(home, 1L);
+deRfun fail(string message): int {
+  err(message);
+  return stop(1L);
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "Usage: rm [OPTION]... [FILE]...\n  -f, --force              ignore nonexistent files and arguments, never prompt\n  -i                       prompt before every removal\n  -I                       prompt once for recursive removal or more than three files\n      --interactive[=WHEN]  prompt never, once or always\n  -r, -R, --recursive      remove directories and their contents recursively\n  -d, --dir                remove empty directories\n  -v, --verbose            show removed paths\n      --help, --version    display help or version and exit\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("Usage: rm [OPTION]... [FILE]...\n  -f, --force              ignore nonexistent files and arguments, never prompt\n  -i                       prompt before every removal\n  -I                       prompt once for recursive removal or more than three files\n      --interactive[=WHEN]  prompt never, once or always\n  -r, -R, --recursive      remove directories and their contents recursively\n  -d, --dir                remove empty directories\n  -v, --verbose            show removed paths\n      --help, --version    display help or version and exit\n");
+  return stop(0L);
 }
 
 deRfun allSlash(string path): long {
@@ -106,31 +91,28 @@ deRfun childPath(string parent, string name): string {
   return parent + "/" + name;
 }
 
-deRfun diag(long home, string path, string suffix): void {
-  err(home, "rm: cannot remove '" + path + "'" + suffix);
+deRfun diag(string path, string suffix): void {
+  err("rm: cannot remove '" + path + "'" + suffix);
 }
 
-deRfun ask(long home, string prompt, ref long offset): long {
-  err(home, "rm: " + prompt + "? ");
+deRfun ask(string prompt, ref long offset): long {
+  long inputWord = 0L;
+  err("rm: " + prompt + "? ");
   long got = 0L;
   long have = 0L;
   string first = "";
   long reading = 1L;
   while (reading == 1L && got < 512L) {
-    if (obr::proc::read(home, 0L, offset, 1L) != 0L) {
-      err(home, "rm: read error\n");
-      return -1L;
-    }
-    long n = obr::proc::slot(home, 320L);
+    long n = obr::stream::read(0L, (long)&inputWord, 1L);
     if (n < 0L) {
-      err(home, "rm: read error\n");
+      err("rm: read error\n");
       return -1L;
     }
     if (n == 0L) {
       reading = 0L;
     } else {
       long good = 0L;
-      string ch = obr::text::decode(obr::proc::bytes(home), 1L, &good);
+      string ch = obr::text::decode((long)&inputWord, 1L, &good);
       if (have == 0L) {
         first = ch;
         have = 1L;
@@ -148,7 +130,7 @@ deRfun ask(long home, string prompt, ref long offset): long {
   return 0L;
 }
 
-deRfun removeOne(long home, string path, long force, long verbose, long directory): long {
+deRfun removeOne(string path, long force, long verbose, long directory): long {
   try {
     obr::item::remove(path);
   } catch (fail missed) {
@@ -157,41 +139,41 @@ deRfun removeOne(long home, string path, long force, long verbose, long director
       return 0L;
     }
     if (code == 2L) {
-      diag(home, path, ": No such file or directory\n");
+      diag(path, ": No such file or directory\n");
     } else if (code == 4L) {
-      diag(home, path, ": Is a directory\n");
+      diag(path, ": Is a directory\n");
     } else if (code == 12L) {
-      diag(home, path, ": Directory not empty\n");
+      diag(path, ": Directory not empty\n");
     } else if (code == -1L) {
-      diag(home, path, ": Permission denied\n");
+      diag(path, ": Permission denied\n");
     } else {
-      diag(home, path, ": Input/output error\n");
+      diag(path, ": Input/output error\n");
     }
     return 1L;
   }
   if (verbose == 1L) {
     string prefix = directory == 1L ? "removed directory '" : "removed '";
-    obr::print::text(home, prefix + path + "'\n");
+    obr::stdout::text(prefix + path + "'\n");
   }
   return 0L;
 }
 
 /* 0 成功，1 失败，2 用户跳过（保留父目录），-1 立即停止。 */
-deRfun descend(long home, string path, long depth, long force, long asking, long recur, long emptyOnly, long verbose, list[string] been, ref long offset): long {
+deRfun descend(string path, long depth, long force, long asking, long recur, long emptyOnly, long verbose, list[string] been, ref long offset): long {
   long octets = obr::text::span(path);
   if (octets < 0L || octets > 8192L) {
-    err(home, "rm: path too long\n");
+    err("rm: path too long\n");
     return 1L;
   }
   if (length(path) < 1) {
     if (force == 0L) {
-      diag(home, path, ": No such file or directory\n");
+      diag(path, ": No such file or directory\n");
       return 1L;
     }
     return 0L;
   }
   if (refuse(path) == 1L) {
-    diag(home, path, ": cannot remove\n");
+    diag(path, ": cannot remove\n");
     return 1L;
   }
   obr::item::Item info;
@@ -205,22 +187,22 @@ deRfun descend(long home, string path, long depth, long force, long asking, long
     if (status == obr::item::Status::Missing) {
       missing = 1L;
     } else if (status == obr::item::Status::Full) {
-      err(home, "rm: out of memory\n");
+      err("rm: out of memory\n");
       return -1L;
     } else {
-      diag(home, path, ": cannot remove\n");
+      diag(path, ": cannot remove\n");
       return 1L;
     }
   }
   if (missing == 1L) {
     if (force == 0L) {
-      diag(home, path, ": No such file or directory\n");
+      diag(path, ": No such file or directory\n");
       return 1L;
     }
     return 0L;
   }
   if (looked == 0L) {
-    diag(home, path, ": cannot remove\n");
+    diag(path, ": cannot remove\n");
     return 1L;
   }
   long directory = 0L;
@@ -228,15 +210,15 @@ deRfun descend(long home, string path, long depth, long force, long asking, long
     directory = 1L;
   }
   if (directory == 1L && seen(been, path) == 1L) {
-    diag(home, path, ": directory loop\n");
+    diag(path, ": directory loop\n");
     return 1L;
   }
   if (directory == 0L && path[length(path) - 1] == '/') {
-    diag(home, path, ": Not a directory\n");
+    diag(path, ": Not a directory\n");
     return 1L;
   }
   if (directory == 1L && recur == 0L && emptyOnly == 0L) {
-    diag(home, path, ": Is a directory\n");
+    diag(path, ": Is a directory\n");
     return 1L;
   }
   if (directory == 0L || recur == 0L) {
@@ -245,11 +227,11 @@ deRfun descend(long home, string path, long depth, long force, long asking, long
       if (directory == 0L && info.size == 0L) {
         kind = "regular empty file";
       }
-      long answer = ask(home, "remove " + kind + " '" + path + "'", offset);
+      long answer = ask("remove " + kind + " '" + path + "'", offset);
       if (answer < 0L) { return -1L; }
       if (answer == 0L) { return 2L; }
     }
-    return removeOne(home, path, force, verbose, directory);
+    return removeOne(path, force, verbose, directory);
   }
   been.push(path);
   list[string] names;
@@ -258,17 +240,17 @@ deRfun descend(long home, string path, long depth, long force, long asking, long
   } catch (fail missed) {
     var[obr::dir::Status] status = (obr::dir::Status)missed.code;
     if (status == obr::dir::Status::Full) {
-      err(home, "rm: out of memory\n");
+      err("rm: out of memory\n");
       return -1L;
     }
-    diag(home, path, ": cannot read\n");
+    diag(path, ": cannot read\n");
     return 1L;
   }
   long failed = 0L;
   int n = length(names);
   long skipped = 0L;
   if (asking == 1L && n > 0) {
-    long answer = ask(home, "descend into directory '" + path + "'", offset);
+    long answer = ask("descend into directory '" + path + "'", offset);
     if (answer < 0L) { return -1L; }
     if (answer == 0L) { return 2L; }
   }
@@ -277,11 +259,11 @@ deRfun descend(long home, string path, long depth, long force, long asking, long
     string name = names[i];
     if (name != "." && name != "..") {
       if (depth >= 32L) {
-        err(home, "rm: too deep\n");
+        err("rm: too deep\n");
         return 1L;
       }
       string child = childPath(path, name);
-      long sub = descend(home, child, depth + 1L, force, asking, recur, emptyOnly, verbose, been, offset);
+      long sub = descend(child, depth + 1L, force, asking, recur, emptyOnly, verbose, been, offset);
       if (sub < 0L) {
         return -1L;
       }
@@ -296,15 +278,14 @@ deRfun descend(long home, string path, long depth, long force, long asking, long
   if (failed != 0L) { return 1L; }
   if (skipped == 1L) { return 2L; }
   if (asking == 1L) {
-    long answer = ask(home, "remove directory '" + path + "'", offset);
+    long answer = ask("remove directory '" + path + "'", offset);
     if (answer < 0L) { return -1L; }
     if (answer == 0L) { return 2L; }
   }
-  return removeOne(home, path, force, verbose, 1L);
+  return removeOne(path, force, verbose, 1L);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long force = 0L;
   long asking = 0L;
   long once = 0L;
@@ -335,15 +316,15 @@ deRfun main(array[string] args): int {
         asking = 1L;
         once = 0L;
       } else {
-        return fail(home, "rm: invalid argument '" + when + "' for '--interactive'\n");
+        return fail("rm: invalid argument '" + when + "' for '--interactive'\n");
       }
     } else if (option.attached) {
-      return fail(home, obr::cli::unexpectedValue("rm", item));
+      return fail(obr::cli::unexpectedValue("rm", item));
     } else if (item == "--help") {
-      return usage(home);
+      return usage();
     } else if (item == "--version") {
-      obr::print::text(home, "rm (GNU coreutils) 8.32\n");
-      return stop(home, 0L);
+      obr::stdout::text("rm (GNU coreutils) 8.32\n");
+      return stop(0L);
     } else if (item == "-f" || item == "--force") {
       force = 1L;
       asking = 0L;
@@ -359,24 +340,24 @@ deRfun main(array[string] args): int {
     } else if (item == "-v" || item == "--verbose") {
       verbose = 1L;
     } else {
-      return fail(home, obr::cli::badOption("rm", item));
+      return fail(obr::cli::badOption("rm", item));
     }
   }
   int operands = length(ops);
   if (operands == 0 && force == 0L) {
-    return fail(home, obr::cli::optionError("rm", "missing operand"));
+    return fail(obr::cli::optionError("rm", "missing operand"));
   }
   long offset = 0L;
   if (once == 1L && (recur == 1L || operands > 3)) {
     string prompt = "remove ";
     prompt = prompt + obr::num::text((long)operands) + (operands == 1 ? " argument" : " arguments");
     if (recur == 1L) { prompt = prompt + " recursively"; }
-    long answer = ask(home, prompt, offset);
+    long answer = ask(prompt, offset);
     if (answer < 0L) {
-      return stop(home, 1L);
+      return stop(1L);
     }
     if (answer == 0L) {
-      return stop(home, 0L);
+      return stop(0L);
     }
   }
   long failed = 0L;
@@ -384,9 +365,9 @@ deRfun main(array[string] args): int {
   while (index < operands) {
     string path = ops[index];
     list[string] been = new list[string]();
-    long outcome = descend(home, path, 1L, force, asking, recur, emptyOnly, verbose, been, offset);
+    long outcome = descend(path, 1L, force, asking, recur, emptyOnly, verbose, been, offset);
     if (outcome < 0L) {
-      return stop(home, 1L);
+      return stop(1L);
     }
     if (outcome == 1L) {
       failed = 1L;
@@ -394,7 +375,7 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (failed != 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

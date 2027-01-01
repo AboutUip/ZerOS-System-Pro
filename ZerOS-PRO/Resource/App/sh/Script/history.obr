@@ -1,13 +1,15 @@
+#DYN
+import Layout.span;
 /* 每个交互会话只追加自己的新记录，避免多终端退出时互相覆盖历史。
    搜索使用独立字节串，取消时恢复搜索前的输入。 */
-#DYN
 import script;
 import work;
 import draw;
 import memory;
 import obr.text.text;
 import obr.text.line;
-import obr.proc.proc;
+import obr.abi.core;
+import obr.term.key;
 
 deRfun historyLoad(Script* sh): void {
   string file = shellValue(sh, "HISTFILE");
@@ -35,8 +37,8 @@ deRfun historyLoad(Script* sh): void {
     if (i < length(text) && (int)text[i] != 10) { continue; }
     if (i > begin) {
       string cmd = scriptSlice(text, begin, i);
-      long at = obr::proc::bytes(sh.home);
-      long n = obr::text::encode(at, obr::proc::ioOctets(), cmd);
+      long at = paintAt(sh.work);
+      long n = obr::text::encode(at, 8192L, cmd);
       if (n > 0L) { obr::line::historyAdd(sh.state, at, n); }
     }
     begin = i + 1;
@@ -50,32 +52,26 @@ deRfun historyRecord(Script* sh): void {
   long n = 0L;
   long src = obr::line::historyEntry(sh.state, count - 1L, &n);
   if (n < 1L || memory::loadOctet(src) == 32L) { return; }
-  long h = sh.home;
-  if (obr::text::put(obr::proc::path(h), sh.histFile) != 0L || obr::proc::open(h, 3L) != 0L) { return; }
-  long fd = obr::proc::slot(h, 192L);
-  if (count == 1L) { obr::proc::chmod(h, 384L); }
-  long tmp = obr::proc::alloc(h, (n + 1L) * 8L);
+  long fd = obr::abi::open(sh.histFile, 38L);
+  if (fd < 0L) { return; }
+  if (count == 1L) { obr::abi::fchmod(fd, 384L); }
+  long tmp = shAlloc(n + 1L);
   if (tmp > 0L) {
     memory::move(tmp, src, n);
-    memory::storeOctet(10L, tmp + n * 8L);
-    long done = 0L;
-    while (done <= n && obr::proc::writeFrom(h, fd, 0L, tmp + done * 8L, n + 1L - done) == 0L) {
-      long wrote = obr::proc::slot(h, 320L);
-      if (wrote <= 0L || wrote > n + 1L - done) { break; }
-      done += wrote;
-    }
-    obr::proc::free(h, tmp, (n + 1L) * 8L);
+    memory::storeOctet(10L, tmp + n);
+    obr::abi::writeAll(fd, tmp, n + 1L);
+    shFree(tmp, n + 1L);
   }
-  obr::proc::close(h, fd);
+  obr::abi::close(fd);
 }
 deRfun querySpace(Script* sh, long n): boolean {
   if (n <= sh.queryCap) { return true; }
   long cap = n * 2L + 64L;
-  long p = obr::proc::alloc(sh.home, cap * 8L);
+  long p = shAlloc(cap);
   if (p <= 0L) { return false; }
   if (sh.query > 0L) {
     memory::move(p, sh.query, sh.queryLen);
-    obr::proc::free(sh.home, sh.query, sh.queryCap * 8L);
+    shFree(sh.query, sh.queryCap);
   }
   sh.query = p; sh.queryCap = cap;
   return true;
@@ -94,14 +90,15 @@ deRfun historySearch(Script* sh, long unit): boolean {
   } else if (unit == 127L || unit == 8L) {
     while (sh.queryLen > 0L) {
       sh.queryLen--;
-      long c = memory::loadOctet(sh.query + sh.queryLen * 8L) & 255L;
+      long c = memory::loadOctet(sh.query + sh.queryLen) & 255L;
       if (c < 128L || c >= 192L) { break; }
     }
     sh.searchIndex = obr::line::editHistCount(state);
   } else if (unit >= 32L) {
-    if (!querySpace(sh, sh.queryLen + 1L)) { return true; }
-    memory::storeOctet(unit, sh.query + sh.queryLen * 8L);
-    sh.queryLen++;
+    if (!querySpace(sh, sh.queryLen + 4L)) { return true; }
+    long count = obr::term::key::encodeText(unit, (byte*)(sh.query + sh.queryLen), 4L);
+    if (count <= 0L) { return true; }
+    sh.queryLen += count;
     sh.searchIndex = obr::line::editHistCount(state);
   } else if (unit != 18L) {
     sh.searching = false;
@@ -116,7 +113,7 @@ deRfun historySearch(Script* sh, long unit): boolean {
     long n = 0L;
     long p = obr::line::historyEntry(state, i, &n);
     for (long j = 0L; j + sh.queryLen <= n; j++) {
-      if (sh.queryLen == 0L || memory::compare(p + j * 8L, sh.query, sh.queryLen) == 0L) {
+      if (sh.queryLen == 0L || memory::compare(p + j, sh.query, sh.queryLen) == 0L) {
         sh.searchIndex = i;
         obr::line::editSplice(state, 0L, obr::line::editLen(state), p, n);
         return true;

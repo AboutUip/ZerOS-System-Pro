@@ -6,80 +6,56 @@
    -s/--set=WxH、位置参数 WxH：设置固定分辨率；短选项可粘值（-s1280x720），长选项可用等号或下一项。
    短选项可组合（但设置/查询/列表/auto 冲突时报错）；-- 结束选项。
    分辨率边界与显卡、显示器一致：宽高各 1 到 32768 像素，总像素不超过 67108864。
-   合法值交给 panel::apply；成功后等待页面发布新面板尺寸并落盘，再打印新状态。
-   auto 调用 panel::follow；成功后等待 /boot/display 的模式字节变为 1 且面板尺寸同步。
+   用 ZKABI2 112 提交模式；用 111 和 /boot/display 确认面板尺寸与持久化状态。
    错误写标准错误：选项错误带 Try 'display --help'；分辨率语法/范围错误退出 1。
    成功退出 0；返回值由 obr::exit::once 交出，不靠停机。 */
 #VERSION 2
 #DYN
-import board;
-import gl;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.abi.core;
+import obr.sys.status;
 import memory;
-import panel;
-import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.os;
-import obr.sys.print;
+import obr.time.stamp;
 import obr.text.num;
 import obr.text.text;
 
 const long DisplayMaxEdge = 32768L;
 const long DisplayMaxPixels = 67108864L;
 
-deRfun writeErr(long home, string text): void {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + room;
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun sayText(long home, string text): long {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote < 0L) {
-      return 1L;
-    }
-    if (wrote > 0L) {
-      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
-        return 1L;
-      }
-    }
-    at = at + room;
-  }
-  return 0L;
+deRfun sayText(string text): long {
+  return obr::stdout::text(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) {
+    writeErr("display: write error\n");
+    return 1;
+  }
   return (int)code;
 }
 
-deRfun optionError(long home, string text): int {
-  writeErr(home, "display: " + text + "\nTry 'display --help' for more information.\n");
-  return stop(home, 1L);
+private deRfun showText(string text): int {
+  if (sayText(text) != 0L) {
+    writeErr("display: write error\n");
+    return stop(1L);
+  }
+  return stop(0L);
 }
 
-deRfun valueError(long home, string text): int {
-  writeErr(home, "display: " + text + "\nTry 'display --help' for more information.\n");
-  return stop(home, 1L);
+deRfun optionError(string text): int {
+  writeErr("display: " + text + "\nTry 'display --help' for more information.\n");
+  return stop(1L);
+}
+
+deRfun valueError(string text): int {
+  writeErr("display: " + text + "\nTry 'display --help' for more information.\n");
+  return stop(1L);
 }
 
 deRfun helpText(): string {
@@ -98,57 +74,64 @@ deRfun lowOctet(long addr): long {
   return value;
 }
 
-/* 读 /boot/display。4 个八位组是旧固定档；第 5 个是模式字节，1 为 auto，0 为固定。
-   返回 1 表示读到了至少 4 个八位组，宽高已填；模式只认 1，其余按固定。 */
-deRfun readBoot(long home, long* mode, long* width, long* height): long {
+/* 4 个八位组是旧固定档；第 5 个是模式字节，1 为 auto，0 为固定。 */
+deRfun readBoot(long* mode, long* width, long* height): long {
   *mode = 0L;
   *width = 0L;
   *height = 0L;
-  if (obr::text::put(obr::proc::path(home), "/boot/display") != 0L) {
-    return 0L;
+  long fd = obr::stream::open("/boot/display", obr::stream::OpenRead);
+  if (fd < 0L) {
+    return fd;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 0L;
+  long bytes = 0L;
+  long base = (long)&bytes;
+  long got = 0L;
+  while (got < 5L) {
+    long amount = obr::stream::readInto(fd, got, base + got, 5L - got);
+    if (amount <= 0L) {
+      if (amount < 0L) { got = amount; }
+      break;
+    }
+    got = got + amount;
   }
-  long fd = obr::proc::slot(home, 192L);
-  long status = obr::proc::read(home, fd, 0L, 5L);
-  long got = obr::proc::slot(home, 320L);
-  obr::proc::close(home, fd);
-  if (status != 0L || got < 4L) {
-    return 0L;
-  }
-  long base = obr::proc::bytes(home);
+  long closed = obr::stream::close(fd);
+  if (got < 0L) { return got; }
+  if (closed != 0L) { return closed; }
+  if (got < 4L) { return (long)obr::status::Status::Again; }
   long b0 = lowOctet(base);
-  long b1 = lowOctet(base + 8L);
-  long b2 = lowOctet(base + 16L);
-  long b3 = lowOctet(base + 24L);
+  long b1 = lowOctet(base + 1L);
+  long b2 = lowOctet(base + 2L);
+  long b3 = lowOctet(base + 3L);
   *width = b0 + b1 * 256L;
   *height = b2 + b3 * 256L;
-  if (got >= 5L && lowOctet(base + 32L) == 1L) {
-    *mode = 1L;
-  }
-  return 1L;
+  if (got == 5L) { *mode = lowOctet(base + 4L); }
+  if (*mode > 1L || *width <= 0L || *height <= 0L) { return (long)obr::status::Status::Io; }
+  return 0L;
 }
 
-deRfun currentSize(long* width, long* height): void {
-  long panelWidth = query(4L, 0L, 0L);
-  long panelHeight = query(4L, 1L, 0L);
-  if (panelWidth > 0L && panelHeight > 0L) {
-    *width = panelWidth;
-    *height = panelHeight;
-    return;
-  }
-  *width = query(3L, 0L, 0L);
-  *height = query(3L, 1L, 0L);
+deRfun readSize(long seat, long* width, long* height): long {
+  long status = obr::abi::hardwareInfo(seat, 0L, 0L, width);
+  if (status != 0L) { return status; }
+  return obr::abi::hardwareInfo(seat, 1L, 0L, height);
 }
 
-deRfun printState(long home, long width, long height, long mode): long {
+deRfun currentSize(long* width, long* height): long {
+  long status = readSize(4L, width, height);
+  if (status != 0L) { return status; }
+  if (*width > 0L && *height > 0L) { return 0L; }
+  status = readSize(3L, width, height);
+  if (status != 0L) { return status; }
+  if (*width <= 0L || *height <= 0L) { return (long)obr::status::Status::Io; }
+  return 0L;
+}
+
+deRfun printState(long width, long height, long mode): long {
   string label = "fixed";
   if (mode == 1L) {
     label = "auto";
   }
-  if (sayText(home, obr::num::text(width) + "x" + obr::num::text(height) + " " + label + "\n") != 0L) {
-    writeErr(home, "display: write error\n");
+  if (sayText(obr::num::text(width) + "x" + obr::num::text(height) + " " + label + "\n") != 0L) {
+    writeErr("display: write error\n");
     return 1L;
   }
   return 0L;
@@ -231,100 +214,100 @@ deRfun longMatch(string name): long {
   return -1L;
 }
 
-deRfun waitFixed(long home, long wantWidth, long wantHeight): long {
-  long round = 0L;
-  while (round < 400L) {
-    if (query(4L, 0L, 0L) == wantWidth && query(4L, 1L, 0L) == wantHeight) {
-      long mode = 0L;
-      long fw = 0L;
-      long fh = 0L;
-      if (readBoot(home, &mode, &fw, &fh) == 1L && mode == 0L && fw == wantWidth && fh == wantHeight) {
-        return 1L;
-      }
-    }
-    obr::os::dwell(10L);
-    round = round + 1L;
-  }
-  return 0L;
-}
-
-deRfun waitAuto(long home): long {
+deRfun waitMode(long wanted, long* width, long* height): long {
   long round = 0L;
   while (round < 400L) {
     long mode = 0L;
     long w = 0L;
     long h = 0L;
-    if (readBoot(home, &mode, &w, &h) == 1L && mode == 1L && w > 0L && h > 0L
-        && query(4L, 0L, 0L) == w && query(4L, 1L, 0L) == h) {
-      return 1L;
+    long status = readBoot(&mode, &w, &h);
+    /* The device can truncate the record before its replacement is written. */
+    if (status != 0L && status != (long)obr::status::Status::Again
+        && status != (long)obr::status::Status::Missing) { return status; }
+    if (status == 0L && mode == wanted && (wanted == 1L || (w == *width && h == *height))) {
+      long panelW = 0L;
+      long panelH = 0L;
+      status = readSize(4L, &panelW, &panelH);
+      if (status != 0L) { return status; }
+      if (panelW == w && panelH == h) {
+        *width = w;
+        *height = h;
+        return 0L;
+      }
     }
-    obr::os::dwell(10L);
+    try {
+      obr::stamp::sleepMilliseconds(10L)?;
+    } catch (fail interrupted) {
+      return interrupted.code;
+    }
     round = round + 1L;
   }
-  return 0L;
+  return (long)obr::status::Status::Timeout;
 }
 
-deRfun applyFixed(long home, string shown, long width, long height): int {
-  long status = panel::apply(width, height);
+deRfun applyFixed(string shown, long width, long height): int {
+  long status = obr::abi::displayMode(0L, width, height);
   if (status != 0L) {
-    writeErr(home, "display: cannot set resolution '" + shown + "' (status " + obr::num::text(status) + ")\n");
-    return stop(home, 1L);
+    writeErr("display: cannot set resolution '" + shown + "' (status " + obr::num::text(status) + ")\n");
+    return stop(1L);
   }
-  if (waitFixed(home, width, height) == 0L) {
-    writeErr(home, "display: display did not apply resolution '" + shown + "'\n");
-    return stop(home, 1L);
+  status = waitMode(0L, &width, &height);
+  if (status != 0L) {
+    writeErr("display: display did not apply resolution '" + shown + "' (status " + obr::num::text(status) + ")\n");
+    return stop(1L);
   }
-  if (printState(home, width, height, 0L) != 0L) {
-    return stop(home, 1L);
+  if (printState(width, height, 0L) != 0L) {
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }
 
-deRfun applyAuto(long home): int {
-  long status = panel::follow();
+deRfun applyAuto(): int {
+  long status = obr::abi::displayMode(1L, 0L, 0L);
   if (status != 0L) {
-    writeErr(home, "display: cannot enter auto mode (status " + obr::num::text(status) + ")\n");
-    return stop(home, 1L);
-  }
-  if (waitAuto(home) == 0L) {
-    writeErr(home, "display: display did not enter auto mode\n");
-    return stop(home, 1L);
+    writeErr("display: cannot enter auto mode (status " + obr::num::text(status) + ")\n");
+    return stop(1L);
   }
   long width = 0L;
   long height = 0L;
-  currentSize(&width, &height);
-  if (printState(home, width, height, 1L) != 0L) {
-    return stop(home, 1L);
+  status = waitMode(1L, &width, &height);
+  if (status != 0L) {
+    writeErr("display: display did not enter auto mode (status " + obr::num::text(status) + ")\n");
+    return stop(1L);
   }
-  return stop(home, 0L);
+  if (printState(width, height, 1L) != 0L) {
+    return stop(1L);
+  }
+  return stop(0L);
 }
 
-deRfun showQuery(long home): int {
+deRfun showQuery(): int {
   long width = 0L;
   long height = 0L;
-  currentSize(&width, &height);
+  long status = currentSize(&width, &height);
+  if (status != 0L) {
+    writeErr("display: cannot read display size (status " + obr::num::text(status) + ")\n");
+    return stop(1L);
+  }
   long mode = 0L;
   long fw = 0L;
   long fh = 0L;
-  if (readBoot(home, &mode, &fw, &fh) == 0L) {
-    mode = 0L;
+  status = readBoot(&mode, &fw, &fh);
+  if (status != 0L) {
+    writeErr("display: cannot read /boot/display (status " + obr::num::text(status) + ")\n");
+    return stop(1L);
   }
-  if (printState(home, width, height, mode) != 0L) {
-    return stop(home, 1L);
+  if (printState(width, height, mode) != 0L) {
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }
 
-deRfun showList(long home): int {
-  if (sayText(home, "640x480\n800x600\n1024x768\n1280x720\n1920x1080\nauto\n") != 0L) {
-    writeErr(home, "display: write error\n");
-    return stop(home, 1L);
-  }
-  return stop(home, 0L);
+deRfun showList(): int {
+  return showText("640x480\n800x600\n1024x768\n1280x720\n1920x1080\nauto\n");
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long ended = 0L;
@@ -359,31 +342,29 @@ deRfun main(array[string] args): int {
       long which = longMatch(name);
       if (which == 4L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option '--help' doesn't allow an argument");
+          return optionError("option '--help' doesn't allow an argument");
         }
-        sayText(home, helpText());
-        return stop(home, 0L);
+        return showText(helpText());
       }
       if (which == 5L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option '--version' doesn't allow an argument");
+          return optionError("option '--version' doesn't allow an argument");
         }
-        sayText(home, versionText());
-        return stop(home, 0L);
+        return showText(versionText());
       }
       if (which == 0L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option '--query' doesn't allow an argument");
+          return optionError("option '--query' doesn't allow an argument");
         }
         wantQuery = 1L;
       } else if (which == 1L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option '--list' doesn't allow an argument");
+          return optionError("option '--list' doesn't allow an argument");
         }
         wantList = 1L;
       } else if (which == 3L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option '--auto' doesn't allow an argument");
+          return optionError("option '--auto' doesn't allow an argument");
         }
         wantAuto = 1L;
       } else if (which == 2L) {
@@ -391,14 +372,14 @@ deRfun main(array[string] args): int {
         if (hasAttached == 0L) {
           index = index + 1;
           if (index >= count) {
-            return optionError(home, "option '--set' requires an argument");
+            return optionError("option '--set' requires an argument");
           }
           raw = args[index];
         }
         setValue = raw;
         wantSet = 1L;
       } else {
-        return optionError(home, "unrecognized option '--" + name + "'");
+        return optionError("unrecognized option '--" + name + "'");
       }
       index = index + 1;
     } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
@@ -407,11 +388,9 @@ deRfun main(array[string] args): int {
       while (pos < length(item) && stopCluster == 0L) {
         char ch = item[pos];
         if (ch == 'h') {
-          sayText(home, helpText());
-          return stop(home, 0L);
+          return showText(helpText());
         } else if (ch == 'V') {
-          sayText(home, versionText());
-          return stop(home, 0L);
+          return showText(versionText());
         } else if (ch == 'q') {
           wantQuery = 1L;
           pos = pos + 1;
@@ -428,7 +407,7 @@ deRfun main(array[string] args): int {
           } else {
             index = index + 1;
             if (index >= count) {
-              return optionError(home, "option requires an argument -- 's'");
+              return optionError("option requires an argument -- 's'");
             }
             raw = args[index];
           }
@@ -436,13 +415,13 @@ deRfun main(array[string] args): int {
           wantSet = 1L;
           stopCluster = 1L;
         } else {
-          return optionError(home, "invalid option -- '" + (char)ch + "'");
+          return optionError("invalid option -- '" + (char)ch + "'");
         }
       }
       index = index + 1;
     } else {
       if (havePos != 0L) {
-        return optionError(home, "too many arguments");
+        return optionError("too many arguments");
       }
       positional = item;
       havePos = 1L;
@@ -451,60 +430,54 @@ deRfun main(array[string] args): int {
   }
   if (wantList != 0L) {
     if (wantQuery != 0L || wantAuto != 0L || wantSet != 0L || havePos != 0L) {
-      return optionError(home, "conflicting options");
+      return optionError("conflicting options");
     }
-    return showList(home);
+    return showList();
   }
   if (wantQuery != 0L) {
     if (wantAuto != 0L || wantSet != 0L || havePos != 0L) {
-      return optionError(home, "conflicting options");
+      return optionError("conflicting options");
     }
-    return showQuery(home);
+    return showQuery();
   }
   if (wantAuto != 0L) {
     if (wantSet != 0L || havePos != 0L) {
-      return optionError(home, "conflicting options");
+      return optionError("conflicting options");
     }
-    return applyAuto(home);
+    return applyAuto();
   }
   if (wantSet != 0L) {
     if (havePos != 0L) {
-      return optionError(home, "conflicting options");
+      return optionError("conflicting options");
     }
     if (setValue == "auto") {
-      return applyAuto(home);
+      return applyAuto();
     }
     long width = 0L;
     long height = 0L;
     long parsed = parseResolution(setValue, &width, &height);
     if (parsed == 0L) {
-      return valueError(home, "invalid resolution '" + setValue + "'");
+      return valueError("invalid resolution '" + setValue + "'");
     }
     if (parsed == 2L) {
-      return valueError(home, "resolution '" + setValue + "' is out of range");
+      return valueError("resolution '" + setValue + "' is out of range");
     }
-    if (panel::valid(width, height) == 0L) {
-      return valueError(home, "resolution '" + setValue + "' is out of range");
-    }
-    return applyFixed(home, setValue, width, height);
+    return applyFixed(setValue, width, height);
   }
   if (havePos != 0L) {
     if (positional == "auto") {
-      return applyAuto(home);
+      return applyAuto();
     }
     long width = 0L;
     long height = 0L;
     long parsed = parseResolution(positional, &width, &height);
     if (parsed == 0L) {
-      return valueError(home, "invalid resolution '" + positional + "'");
+      return valueError("invalid resolution '" + positional + "'");
     }
     if (parsed == 2L) {
-      return valueError(home, "resolution '" + positional + "' is out of range");
+      return valueError("resolution '" + positional + "' is out of range");
     }
-    if (panel::valid(width, height) == 0L) {
-      return valueError(home, "resolution '" + positional + "' is out of range");
-    }
-    return applyFixed(home, positional, width, height);
+    return applyFixed(positional, width, height);
   }
-  return showQuery(home);
+  return showQuery();
 }

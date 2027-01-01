@@ -6,16 +6,34 @@ import obr.text.text;
 
 deRfun piTermInit(PiTerminal* t): void {
   t.code = 0L; t.output = ""; t.error = ""; t.truncated = false;
-  t.session = 0L; t.master = -1L; t.sessionCwd = ""; t.utf8Tail = 0L;
+  t.interactive = false; t.reason = "";
+  t.session = 0L; t.object = 0L; t.master = -1L; t.slave = -1L; t.sessionCwd = ""; t.utf8Tail = 0L;
   t.protectedFiles = false; t.protectionReady = false;
   t.protectedConfig = ""; t.protectedExternal = "";
   string cwd = "";
   obr::abi::cwd(&cwd); t.cwd = cwd;
 }
-/* Keep only caller-owned strings across Pi arena compaction. Rebuild all
-   expanded paths just before each job, including the atomic staging name. */
+private deRfun piTermPath(string path): boolean {
+  int size = length(path);
+  if (size < 2 || path[0] != '/' || obr::text::span(path) > 8192L) { return false; }
+  int start = 1;
+  for (int i = 1; i <= size; i++) {
+    if (i < size && path[i] != '/') {
+      if ((int)path[i] < 32 || (int)path[i] == 127) { return false; }
+      continue;
+    }
+    int width = i - start;
+    if (width == 0 || (width == 1 && path[start] == '.') ||
+        (width == 2 && path[start] == '.' && path[start + 1] == '.')) { return false; }
+    start = i + 1;
+  }
+  return true;
+}
+
+/* Validate the denial list before advertising tools; managedLaunch checks
+   and installs the actual file restrictions before any child can run. */
 deRfun piTermPolicy(PiTerminal* t, obr::job::Job* j): boolean {
-  if (!t.protectedFiles) { return true; }
+  if (!t.protectedFiles) { return false; }
   string home = "";
   if (!t.protectionReady || obr::abi::envGet("HOME", &home) != 0L || home == "" || home[0] != '/') { return false; }
   string dir = home + "/.pi/";
@@ -32,12 +50,14 @@ deRfun piTermPolicy(PiTerminal* t, obr::job::Job* j): boolean {
   paths[2] = dir + "config.json";
   if (external != "") { paths[--count] = external; }
   if (count == 4) { paths[3] = t.protectedConfig; }
+  for (string path in paths) { if (!piTermPath(path)) { return false; } }
   return obr::job::protect(j, paths);
 }
 
 deRfun piTermProtect(PiTerminal* t, string config, string external): boolean {
   /* Retire a live session before changing its file set or refreshing IDs. */
   piTermClose(t);
+  if (piTermActive(t)) { t.protectionReady = false; return false; }
   t.protectedFiles = true; t.protectionReady = true;
   t.protectedConfig = config; t.protectedExternal = external;
   obr::job::Job j;
@@ -46,50 +66,96 @@ deRfun piTermProtect(PiTerminal* t, string config, string external): boolean {
   return t.protectionReady;
 }
 
-deRfun piTermBlocked(PiTerminal* t): void {
-  t.code = 125L; t.output = ""; t.error = "cannot protect terminal files"; t.truncated = false;
+private deRfun piTermBlocked(PiTerminal* t, string reason, string message): void {
+  t.code = 125L; t.output = ""; t.error = message; t.truncated = false; t.reason = reason;
+}
+
+private deRfun piTermPrepare(PiTerminal* t, obr::job::Job* j): boolean {
+  if (piTermActive(t)) {
+    if (t.interactive) {
+      piTermBlocked(t, "session_busy", "Interactive PTY already open. Use read, write or stop.");
+      return false;
+    }
+    // Retry only disposal of our own previous managed job. Never signal a
+    // numeric PID, reuse a lingering PTY, or replay the previous command.
+    piTermClose(t);
+    if (piTermActive(t)) {
+      piTermBlocked(t, "cleanup_pending", "Previous job cleanup unconfirmed. No new launch; use /stop.");
+      return false;
+    }
+  }
+  if (!piTermPolicy(t, j)) {
+    piTermBlocked(t, "isolation_failed", "Protected launch unavailable. Nothing executed.");
+    return false;
+  }
+  return true;
 }
 deRfun piTermArgs(string command): array[string] {
   array[string] argv = new array[string](3);
   argv[0] = "/os/sh"; argv[1] = "-c"; argv[2] = command;
   return argv;
 }
-deRfun piTermResult(PiTerminal* t, obr::job::Job* j): void {
+deRfun piTermResult(PiTerminal* t, obr::job::Job* j, boolean keep): void {
   t.code = j.code; t.output = j.output; t.error = j.error;
   t.truncated = j.truncated; t.cwd = j.cwd;
+  t.session = j.pid; t.object = j.object; t.master = j.master; t.slave = j.slave;
+  t.sessionCwd = j.cwd; t.utf8Tail = j.utf8Tail;
+  t.interactive = keep && j.object > 0L;
+  t.reason = "";
+  if (!t.interactive && piTermActive(t)) { t.reason = "cleanup_pending"; }
+  else if (j.error == "Protected launch unavailable" || j.error == "Cannot launch protected PTY job") { t.reason = "isolation_failed"; }
+  else if (j.error == "No active PTY") { t.reason = "no_session"; }
+  else if (j.code == 124L && j.error == "Job timed out") { t.reason = "timeout"; }
+  else if (j.error != "") { t.reason = "pty_error"; }
+  else if (j.code == 127L || j.code == 126L) { t.reason = "command_unavailable"; }
+  else if (j.code != 0L) { t.reason = "command_failed"; }
 }
 deRfun piTermRun(PiTerminal* t, string command, string cwd, long timeoutMs): void {
   obr::job::Job j;
   obr::job::init(&j);
-  if (!piTermPolicy(t, &j)) { piTermBlocked(t); return; }
+  if (!piTermPrepare(t, &j)) { return; }
+  long started = obr::job::now();
   obr::job::run(&j, "/os/sh", piTermArgs(command), cwd, timeoutMs);
-  piTermResult(t, &j);
+  piTermResult(t, &j, false);
+  if (t.reason == "cleanup_pending" && started >= 0L && timeoutMs > 0L && obr::job::now() - started >= timeoutMs) {
+    t.reason = "timeout_cleanup";
+  }
 }
 deRfun piTermInteract(PiTerminal* t, string action, string input, long waitMs): void {
   obr::job::Job j;
   obr::job::init(&j);
-  j.pid = t.session; j.master = t.master; j.cwd = t.sessionCwd;
-  j.utf8Tail = t.utf8Tail;
   if (obr::text::same(action, "start") == 1L) {
-    if (!piTermPolicy(t, &j)) { piTermBlocked(t); return; }
+    if (!piTermPrepare(t, &j)) { return; }
     /* A bare interactive shell owns the session directly, so its cwd,
        foreground group and exit status belong to the returned pid. */
     if (input == "/os/sh -i" || input == "sh -i") {
       array[string] argv = new array[string](2);
       argv[0] = "/os/sh"; argv[1] = "-i";
-      obr::job::start(&j, "/os/sh", argv, t.cwd, waitMs);
-    } else { obr::job::start(&j, "/os/sh", piTermArgs(input), t.cwd, waitMs); }
-  } else if (obr::text::same(action, "write") == 1L) {
-    obr::job::exchange(&j, input, waitMs);
-  } else if (obr::text::same(action, "read") == 1L) {
-    obr::job::exchange(&j, "", waitMs);
-  } else if (obr::text::same(action, "stop") == 1L) {
+      obr::job::start(&j, "/os/sh", argv, "", waitMs);
+    } else { obr::job::start(&j, "/os/sh", piTermArgs(input), "", waitMs); }
+    // Ownership comes from the requested action, never from an exit code.
+    // Even a failed first exchange can still own the user's interactive PTY.
+    piTermResult(t, &j, true);
+    return;
+  }
+  if (t.object <= 0L && t.session > 0L) {
+    piTermBlocked(t, "cleanup_pending", "Missing managed object; refusing PID-only control."); return;
+  }
+  if (!piTermActive(t) || (action != "stop" && (!t.interactive || t.object <= 0L))) {
+    piTermBlocked(t, "no_session", "No interactive session. Use start first."); return;
+  }
+  j.pid = t.session; j.object = t.object; j.master = t.master; j.slave = t.slave; j.cwd = t.sessionCwd;
+  j.utf8Tail = t.utf8Tail;
+  if (action == "write" || action == "read") {
+    obr::job::exchange(&j, action == "write" ? input : "", waitMs);
+  } else if (action == "stop") {
     obr::job::stop(&j);
   } else { j.code = 2L; j.error = "unknown terminal action"; }
-  t.session = j.pid; t.master = j.master; t.sessionCwd = j.cwd;
-  t.utf8Tail = j.utf8Tail;
-  piTermResult(t, &j);
+  piTermResult(t, &j, action != "stop");
+}
+deRfun piTermActive(PiTerminal* t): boolean {
+  return t.object > 0L || t.session > 0L || t.master >= 0L || t.slave >= 0L;
 }
 deRfun piTermClose(PiTerminal* t): void {
-  if (t.session > 0L || t.master >= 0L) { piTermInteract(t, "stop", "", 0L); }
+  if (piTermActive(t)) { piTermInteract(t, "stop", "", 0L); }
 }

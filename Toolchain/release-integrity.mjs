@@ -16,6 +16,157 @@ import os from "node:os";
 import path from "node:path";
 import { extractZip, readZipDirectory } from "./release-zip.mjs";
 import { inspectImageBytes } from "./image-contract-host.mjs";
+import { FirmwareStages, inspectProvisionedImages, isInstalledImagePath } from "../ZerOS-PRO/Hardware/Nas/Server/provision-images.mjs";
+
+export const ReleaseGuestImages = {
+  exec: ["kernel/start", "os/sh", "bin/login", "bin/term", "bin/ime", "bin/ls", "bin/true"],
+  library: ["nic", "time", "obr.input", "obr.input.layout", "obr.term.key", "obr.keymap", "obr.clipboard", "obr.ime"]
+    .map(module => `lib/${module}.zdll`),
+};
+
+const guestVolume = "ZerOS-PRO/Hardware/Nas/Root";
+const seedDirectory = "ZerOS-PRO/Resource/Etc";
+const accountSeeds = new Set(["etc/passwd", "etc/shadow", "etc/group", "etc/sudoers"]);
+const retiredImages = new Set(["ZPB1", "ZNB1", "ZLO1", "ZLA1", "ZZAP"]);
+const privateName = /^(?:\.rime|rime|\.ime(?:-.*)?|\.ssh|\.gnupg|\.npmrc|\.netrc|\.env(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|user\.db|installation\.yaml|user\.yaml|[^/]+\.(?:dict\.yaml|userdb(?:\.txt)?|rime(?:db)?|ime|table\.bin|prism\.bin|reverse\.bin|key|pfx|p12|ppk))$/i;
+const runtimeData = /^(?:home|root|temp|tmp|var\/(?:log|tmp))(?:\/|$)/i;
+const runtimeDirectories = new Set(["home", "home/root", "home/guest", "temp", "tmp", "var/log", "var/tmp"]);
+const diagnosticName = /^(?:big512\.bin|zxd2-data\.txt|boot\.log|crash\.log|start\.p0)$/i;
+const localDirs = new Set([".git", ".cache", ".cursor", ".vscode", ".idea", ".vs", ".vite", ".vite-temp", "__pycache__"]);
+const intermediate = /\.(?:iso|o|obj|pdb|ilk|exp|zap|zla|zlo|debug|pyc|pyo|tar\.gz|tgz|zip|log)(?:\.sha256)?$/i;
+const compilerProduct = /^Compiler\/ObrCompiler\/(?:obrc|obrld|obrar|zbin-tool|zcp3-tool)\.exe$|^Compiler\/ObrCompiler\/(?:libgcc_s_seh-1|libstdc\+\+-6|libwinpthread-1)\.dll$/i;
+const privateKey = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/u;
+
+function filePrefix(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const bytes = Buffer.allocUnsafe(8192);
+    return bytes.subarray(0, fs.readSync(fd, bytes));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function payloadProblem(name, stat, prefix, guestPath = null) {
+  const parts = name.split("/");
+  const base = parts.at(-1);
+  if (parts.some(part => /^\.zeros-private\.json(?:\.cache)?(?:\.tmp-.*)?$/i.test(part))) return "private data in volume metadata";
+  if (parts.some(part => privateName.test(part) || /[<>:"|?*\x00-\x1f\\]|[ .]$/u.test(part))) return "private data or unsupported Windows path";
+  if (guestPath !== null && runtimeData.test(guestPath) && (!stat.isDirectory() || !runtimeDirectories.has(guestPath))) return "guest runtime data";
+  if (diagnosticName.test(base)) return "diagnostic-only ZXD2 fixture or runtime residue";
+  if (!stat.isFile()) return null;
+  const publicCa = name === `${seedDirectory}/ssl/ca-bundle.pem` || guestPath === "etc/ssl/certs/ca-bundle.pem";
+  if (/\.pem$/i.test(base) && !publicCa) return "local credential data";
+  const magic = prefix.toString("latin1", 0, 4);
+  if (retiredImages.has(magic)) return "retired image (expected a ZBIN image at executable paths)";
+  // imeLoadFinish checks little-endian 0x31454D49, independent of the index filename.
+  if (magic === "IME1" || magic === "ZIM1" || /^data\.idx$/i.test(base)) return "input method index data";
+  const text = prefix.toString("utf8");
+  if (privateKey.test(text)) return "local credential data";
+  if (/^\s*#\s*Rime dictionary\b/im.test(text) ||
+      /(?:^|\n)---[^\S\r\n]*\r?\n[\s\S]*?\n(?:sort:\s*(?:by_weight|original)|use_preset_vocabulary:|import_tables:)/i.test(text)) return "input method dictionary data";
+  if (intermediate.test(base) || guestPath === null && /\.(?:zo|zbin|zdll)$/i.test(base)) return "build or test residue";
+  if (guestPath !== null && magic === "ZBIN" && prefix.length >= 8 && prefix.readUInt16LE(6) > 3) return "non-loadable guest build artifact";
+  if (magic === "ZBIN" && (guestPath === null ? !/^Toolchain\/Zap\/(?:Logo|Bios|Load)$/u.test(name) :
+    !isInstalledImagePath(guestPath))) return "unexpected compiled guest image";
+  return null;
+}
+
+function visitReleaseTree(root, relative, visit, exclude = () => false) {
+  if (exclude(relative)) return;
+  const full = path.join(root, relative);
+  const stat = fs.lstatSync(full);
+  if (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1)) throw new Error("release input contains a link or special entry");
+  if (visit(full, relative, stat) !== false && stat.isDirectory()) {
+    for (const name of fs.readdirSync(full).sort()) visitReleaseTree(root, relative ? `${relative}/${name}` : name, visit, exclude);
+  }
+}
+
+export function copyReleaseSources(repo, target, { products = false, guest } = {}) {
+  const excludedRoots = [target, guest, process.env.ZEROS_GUEST_ROOT].filter(Boolean).map(dir => rel(repo, path.resolve(dir)).toLowerCase());
+  const exclude = name => {
+    const lower = name.toLowerCase();
+    return excludedRoots.includes(lower) || lower === guestVolume.toLowerCase() || lower === "toolchain/zap" ||
+      /^(?:compiler\/installer\/(?:out|work)|compiler\/obrcompiler\/(?:build|build-lib|next|out)|zeros-pro\/hardware\/nic\/server\/target)$/i.test(name) ||
+      name.split("/").some(part => localDirs.has(part.toLowerCase()) || part.toLowerCase() === "dev") ||
+      (!products && lower === "toolchain/dist");
+  };
+  const entries = ["Documents", "Driver", "Toolchain", "ZerOS-PRO", "LICENSE", "README.md", "package.json", "eslint.config.js",
+    ...(products ? ["Compiler/Debugger", "Compiler/ObrCompiler", "Compiler/ObrLanguageTools"] : ["Compiler", "Release"])];
+  for (const entry of entries) visitReleaseTree(repo, entry, (file, name, stat) => {
+    if (payloadProblem(name, stat, Buffer.alloc(0)) || /(?:^|\/)(?:home|\.local\/share)(?:\/|$)/i.test(name)) return false;
+    if (stat.isFile()) {
+      const prefix = filePrefix(file);
+      if (payloadProblem(name, stat, prefix)) return false;
+      if (name === `${seedDirectory}/ssl/ca-bundle.pem` && privateKey.test(fs.readFileSync(file, "utf8"))) return false;
+      if (/\.vsix$/i.test(name) || /^Compiler\/ObrCompiler\/(?:obrc|obrld|obrar|zbin-tool|zcp3-tool)$/i.test(name)) return;
+      const bundled = /^Toolchain\/node_modules\//.test(name) || products && compilerProduct.test(name);
+      if (!bundled && (/\.(?:exe|dll|so|zbin|zdll|zo)$/i.test(name) || prefix.toString("latin1", 0, 2) === "MZ" ||
+          prefix.toString("latin1", 0, 4) === "\x7fELF")) return;
+    }
+    const dest = path.join(target, name);
+    if (stat.isDirectory()) fs.mkdirSync(dest, { recursive: true });
+    else {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(file, dest);
+    }
+  }, exclude);
+}
+
+function checkPayload(root, { guest = false, seedRoot } = {}) {
+  const problems = new Set();
+  try {
+    visitReleaseTree(root, "", (file, name, stat) => {
+      if (!name) return;
+      const guestPath = guest ? name : name.toLowerCase().startsWith(`${guestVolume.toLowerCase()}/`) ? name.slice(guestVolume.length + 1) : null;
+      const problem = payloadProblem(name, stat, Buffer.alloc(0), guestPath) ??
+        (stat.isFile() ? payloadProblem(name, stat, filePrefix(file), guestPath) : null);
+      if (problem) problems.add(problem === "retired image (expected a ZBIN image at executable paths)" && guestPath?.startsWith("bin/") ?
+        `${guestPath}: expected a ZBIN image (retired image)` : problem);
+      if (problem) return false;
+      const caBundle = guestPath === "etc/ssl/certs/ca-bundle.pem";
+      const account = accountSeeds.has(guestPath?.toLowerCase());
+      if (stat.isFile() && (caBundle || name === `${seedDirectory}/ssl/ca-bundle.pem`) && privateKey.test(fs.readFileSync(file, "utf8"))) {
+        problems.add("local credential data in public CA bundle");
+      }
+      if (stat.isFile() && seedRoot && (account || caBundle)) {
+        const seed = path.join(seedRoot, seedDirectory, caBundle ? "ssl/ca-bundle.pem" : path.basename(guestPath.toLowerCase()));
+        if (!fs.lstatSync(seed, { throwIfNoEntry: false })?.isFile() || sha256File(file) !== sha256File(seed)) {
+          problems.add(caBundle ? "guest public CA bundle differs from source seed" : "guest account database differs from source seed");
+        }
+      }
+      if (stat.isFile() && guestPath === ".zeros-meta.json") {
+        let metadata;
+        try { metadata = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/u, "")); }
+        catch { problems.add("guest volume metadata is invalid JSON"); }
+        for (const key of Object.keys(metadata ?? {})) {
+          const relative = key.replace(/^\//u, "");
+          if (runtimeData.test(relative) && !runtimeDirectories.has(relative)) problems.add("guest metadata contains runtime data");
+        }
+      }
+      if (!guest && guestPath === null && /(?:^|\/)(?:home|\.local\/share)(?:\/|$)/i.test(name)) problems.add("source contains user home data");
+      if (!guest && guestPath === null && stat.isFile() && /\.vsix$/i.test(name) &&
+          !/^(?:Compiler\/ObrLanguageTools|SDK\/language-tools)\/objective-r-file-support-[\w.-]+\.vsix$/u.test(name)) {
+        problems.add("unexpected VSIX artifact");
+      }
+    });
+  } catch (error) {
+    problems.add(error.code === "ENOENT" ? "release payload missing" : error.code ? "release payload unreadable" : error.message);
+  }
+  return [...problems];
+}
+
+export function inspectReleaseGuest(root, { seedRoot } = {}) {
+  const payload = checkPayload(root, { guest: true, seedRoot });
+  if (payload.length) return { ok: false, problems: payload, checked: 0, formats: {}, requiredMissing: [], requiredChecked: false };
+  // Use provisioning for the full image/role/dependency and driver index scan.
+  // The release boot set is the terminal-based layout listed above.
+  const inspected = inspectProvisionedImages(root, { required: false });
+  const requiredMissing = Object.values(ReleaseGuestImages).flat()
+    .filter(name => !fs.statSync(path.join(root, name), { throwIfNoEntry: false })?.isFile());
+  const problems = [...inspected.problems, ...requiredMissing.map(name => `required image missing: ${name}`)];
+  return { ...inspected, ok: problems.length === 0, problems, requiredMissing, requiredChecked: true };
+}
 
 export function sha256Bytes(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
@@ -44,218 +195,40 @@ function safeRelative(relative) {
   return parts.every((part) => part.length > 0 && part !== "." && part !== "..");
 }
 
-function readName(bytes, at, limit, label) {
-  if (at >= limit) throw new Error(`${label} name missing`);
-  const length = bytes[at];
-  if (length < 1 || length > 64) throw new Error(`${label} name length ${length}`);
-  if (at + 1 + length > limit) throw new Error(`${label} name truncated`);
-  let name = "";
-  for (let index = 0; index < length; index += 1) {
-    const code = bytes[at + 1 + index];
-    if (code < 0x21 || code > 0x7e) throw new Error(`${label} name has non-printable byte`);
-    name += String.fromCharCode(code);
-  }
-  return { name, next: at + 1 + length };
-}
-
-/**
- * Parse and validate a ZBIN/ZPB1/ZNB1/ZZAP program image.
- * ZBIN is delegated to the shared product ImageContract; ZPB1 v3 carries the
- * instruction byte span, so every link directory field and relocation can be
- * checked without executing instructions.
- */
-export function parseProgramImage(bytes) {
-  if (bytes.length < 12) throw new Error("image shorter than 12 bytes");
-  const magic = bytes.subarray(0, 4).toString("latin1");
-  if (magic === "ZBIN") {
-    const inspected = inspectImageBytes(bytes, { role: "any" });
-    if (inspected.format !== "ZBIN" || inspected.zbin === null) {
-      throw new Error("invalid ZBIN image");
-    }
-    const zbin = inspected.zbin;
-    const symbols = zbin.exports.map((item) => ({
-      name: item.name,
-      index: item.sectionIndex ?? 0,
-    }));
-    const imports = zbin.imports.map((item) => ({
-      name: item.name,
-      module: item.moduleName ?? "",
-      site: item.sectionIndex ?? 0,
-    }));
-    const relocs = zbin.relocations.map((item) => ({
-      index: item.sectionIndex,
-      field: item.sectionType === 1 ? 1 : 0,
-      addend: item.addend,
-    }));
-    const code = zbin.sections.find((section) => section.type === 1);
-    return {
-      format: "ZBIN",
-      version: inspected.version,
-      kind: inspected.kind,
-      codeBytes: code === undefined ? 0 : Number(code.fileSize),
-      steps: 0,
-      symbols,
-      imports,
-      relocs,
-      relocFields: {
-        0: relocs.filter((item) => item.field === 0).length,
-        1: relocs.filter((item) => item.field === 1).length,
-      },
-      effectiveImageBytes: inspected.effectiveImageBytes,
-    };
-  }
-  if (magic === "ZZAP") {
-    const inspected = inspectImageBytes(bytes, { role: "any" });
-    if (inspected.format !== "ZZAP" || inspected.zap === null) {
-      throw new Error("invalid ZZAP image");
-    }
-    return {
-      format: "ZZAP",
-      version: inspected.version,
-      kind: 1,
-      codeBytes: bytes.length - 64,
-      steps: inspected.zap.lines.length,
-      symbols: [],
-      imports: [],
-      relocs: [],
-      relocFields: { 0: 0, 1: 0 },
-      effectiveImageBytes: inspected.effectiveImageBytes,
-    };
-  }
-  if (magic === "ZNB1") {
-    const version = bytes.readUInt16LE(4);
-    const flags = bytes.readUInt16LE(6);
-    const codeLength = bytes.readUInt32LE(8);
-    if (version !== 1 || flags !== 0) throw new Error(`bad ZNB1 header version=${version} flags=${flags}`);
-    if (codeLength < 1 || 12 + codeLength > bytes.length) throw new Error(`ZNB1 code length ${codeLength} out of bounds`);
-    let cursor = 12 + codeLength;
-    let symbols = [];
-    if (cursor !== bytes.length) {
-      if (cursor + 4 > bytes.length) throw new Error("ZNB1 symbol table truncated");
-      const count = bytes.readUInt32LE(cursor);
-      cursor += 4;
-      if (count > 65536) throw new Error(`ZNB1 symbol count ${count} too large`);
-      const seen = new Set();
-      for (let index = 0; index < count; index += 1) {
-        const parsed = readName(bytes, cursor, bytes.length, "ZNB1 symbol");
-        const name = parsed.name;
-        cursor = parsed.next;
-        if (cursor + 4 > bytes.length) throw new Error("ZNB1 symbol offset truncated");
-        const offset = bytes.readUInt32LE(cursor);
-        cursor += 4;
-        if (offset >= codeLength) throw new Error(`ZNB1 symbol ${name} offset ${offset} out of code`);
-        if (seen.has(name)) throw new Error(`ZNB1 duplicate export ${name}`);
-        seen.add(name);
-        symbols.push({ name, offset });
-      }
-      if (cursor + 8 > bytes.length) throw new Error("ZNB1 trailer truncated");
-      const reserved0 = bytes.readUInt32LE(cursor);
-      const reserved1 = bytes.readUInt32LE(cursor + 4);
-      cursor += 8;
-      if (reserved0 !== 0 || reserved1 !== 0) throw new Error("ZNB1 trailing reserved words non-zero");
-    }
-    if (cursor !== bytes.length) throw new Error(`ZNB1 trailing bytes at ${cursor} of ${bytes.length}`);
-    return {
-      format: "ZNB1",
-      version,
-      kind: 1,
-      codeBytes: codeLength,
-      steps: 0,
-      symbols,
-      imports: [],
-      relocs: [],
-      relocFields: { 0: 0, 1: 0 },
-    };
-  }
-  if (magic !== "ZPB1") throw new Error(`unknown image magic ${JSON.stringify(magic)}`);
-  if (bytes.length < 16) throw new Error("ZPB1 image too short");
-  const version = bytes.readUInt16LE(4);
-  const endian = bytes.readUInt16LE(6);
-  if (endian !== 1) throw new Error(`ZPB1 unsupported endian ${endian}`);
-  if (version !== 1 && version !== 2 && version !== 3) throw new Error(`ZPB1 unsupported version ${version}`);
-  const steps = bytes.readUInt32LE(8);
-  if (version !== 3) {
-    throw new Error(`ZPB1 v${version} has no instruction span for relocation validation`);
-  }
-  const span = bytes.readUInt32LE(12);
-  if (span > bytes.length - 16) throw new Error(`ZPB1 instruction span ${span} exceeds file`);
-  let cursor = 16 + span;
-  const kind = bytes.readUInt16LE(cursor);
-  const flags = bytes.readUInt16LE(cursor + 2);
-  if ((kind !== 1 && kind !== 2) || flags !== 0) {
-    throw new Error(`ZPB1 bad link directory kind=${kind} flags=${flags}`);
-  }
-  cursor += 4;
-  const exportCount = bytes.readUInt32LE(cursor);
-  const importCount = bytes.readUInt32LE(cursor + 4);
-  const relocCount = bytes.readUInt32LE(cursor + 8);
-  cursor += 12;
-  if (exportCount > 65536 || importCount > 65536 || relocCount > 65536) {
-    throw new Error(`ZPB1 directory count out of range exports=${exportCount} imports=${importCount} relocs=${relocCount}`);
-  }
-  const symbols = [];
-  const exportNames = new Set();
-  for (let index = 0; index < exportCount; index += 1) {
-    const parsed = readName(bytes, cursor, bytes.length, "ZPB1 export");
-    cursor = parsed.next;
-    if (cursor + 4 > bytes.length) throw new Error("ZPB1 export index truncated");
-    const site = bytes.readUInt32LE(cursor);
-    cursor += 4;
-    if (site >= steps) throw new Error(`ZPB1 export ${parsed.name} site ${site} >= steps ${steps}`);
-    if (exportNames.has(parsed.name)) throw new Error(`ZPB1 duplicate export ${parsed.name}`);
-    exportNames.add(parsed.name);
-    symbols.push({ name: parsed.name, index: site });
-  }
-  const imports = [];
-  for (let index = 0; index < importCount; index += 1) {
-    const symbol = readName(bytes, cursor, bytes.length, "ZPB1 import symbol");
-    cursor = symbol.next;
-    const module = readName(bytes, cursor, bytes.length, "ZPB1 import module");
-    cursor = module.next;
-    if (cursor + 4 > bytes.length) throw new Error("ZPB1 import site truncated");
-    const site = bytes.readUInt32LE(cursor);
-    cursor += 4;
-    if (site >= steps) throw new Error(`ZPB1 import ${symbol.name} site ${site} >= steps ${steps}`);
-    if (!/^[A-Za-z0-9_.-]+$/.test(module.name)) throw new Error(`ZPB1 bad module name ${JSON.stringify(module.name)}`);
-    imports.push({ name: symbol.name, module: module.name, site });
-  }
-  const relocs = [];
-  const relocFields = { 0: 0, 1: 0 };
-  for (let index = 0; index < relocCount; index += 1) {
-    if (cursor + 14 > bytes.length) throw new Error("ZPB1 relocation truncated");
-    const site = bytes.readUInt32LE(cursor);
-    const field = bytes[cursor + 4];
-    const pad = bytes[cursor + 5];
-    const addend = bytes.readBigInt64LE(cursor + 6);
-    cursor += 14;
-    if (site >= steps) throw new Error(`ZPB1 relocation site ${site} >= steps ${steps}`);
-    if ((field !== 0 && field !== 1) || pad !== 0) {
-      throw new Error(`ZPB1 bad relocation field=${field} pad=${pad}`);
-    }
-    if (field === 0) {
-      if (addend <= 0n) throw new Error(`ZPB1 data relocation addend ${String(addend)} not positive`);
-    } else if (addend < 0n || addend >= BigInt(steps)) {
-      throw new Error(`ZPB1 code relocation addend ${String(addend)} outside steps ${steps}`);
-    }
-    relocFields[field] += 1;
-    relocs.push({ index: site, field, addend });
-  }
-  if (cursor !== bytes.length) throw new Error(`ZPB1 trailing bytes at ${cursor} of ${bytes.length}`);
+/** Release payloads use ZBIN; delegate structural and optional load-role checks to ImageContract. */
+export function parseProgramImage(bytes, options = {}) {
+  const octets = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  if (octets.toString("latin1", 0, 4) !== "ZBIN") throw new Error("expected a ZBIN image");
+  const inspected = inspectImageBytes(octets, options);
+  if (inspected.format !== "ZBIN" || inspected.zbin === null) throw new Error("invalid ZBIN image");
+  const zbin = inspected.zbin;
+  const symbols = zbin.exports.map(item => ({ name: item.name, index: item.sectionIndex ?? 0 }));
+  const imports = zbin.imports.map(item => ({ name: item.name, module: item.moduleName ?? "" }));
+  const relocs = zbin.relocations.map(item => ({
+    index: item.sectionIndex,
+    field: item.sectionType === 1 ? 1 : 0,
+    addend: item.addend,
+  }));
+  const codeBytes = Number(zbin.sections.find(section => section.type === 1)?.fileSize ?? 0n);
   return {
-    format: "ZPB1",
-    version,
-    kind,
-    codeBytes: span,
-    steps,
+    format: inspected.format,
+    version: inspected.version,
+    kind: inspected.kind,
+    codeBytes,
+    steps: codeBytes / 16,
     symbols,
     imports,
     relocs,
-    relocFields,
+    relocFields: {
+      0: relocs.filter(item => item.field === 0).length,
+      1: relocs.filter(item => item.field === 1).length,
+    },
+    effectiveImageBytes: inspected.effectiveImageBytes,
   };
 }
 
-export function readImageFile(file) {
-  return parseProgramImage(fs.readFileSync(file));
+export function readImageFile(file, options) {
+  return parseProgramImage(fs.readFileSync(file), options);
 }
 
 function listFiles(dir, out = []) {
@@ -274,6 +247,8 @@ function rel(root, file) {
 
 function checkRootfs(root, problems, summary) {
   const rootDir = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root");
+  const contract = inspectReleaseGuest(rootDir, { seedRoot: root });
+  for (const problem of contract.problems) problems.push(`image: ${problem}`);
   const libDir = path.join(rootDir, "lib");
   const metaPath = path.join(rootDir, ".zeros-meta.json");
   if (!fs.existsSync(metaPath)) {
@@ -289,22 +264,6 @@ function checkRootfs(root, problems, summary) {
     }
   }
   const modules = new Map();
-  const requiredRoot = [
-    "kernel/start",
-    "kernel/init",
-    "os/sh",
-    "os/display",
-    "os/session",
-    "bin/ls",
-    "bin/true",
-    "lib/nic.zdll",
-    "lib/time.zdll",
-  ];
-  for (const name of requiredRoot) {
-    if (!fs.existsSync(path.join(rootDir, ...name.split("/")))) {
-      problems.push(`rootfs missing required image ${name}`);
-    }
-  }
   /* Shared libraries first so imports can be resolved against real exports. */
   if (fs.existsSync(libDir)) {
     for (const entry of fs.readdirSync(libDir, { withFileTypes: true })) {
@@ -313,10 +272,7 @@ function checkRootfs(root, problems, summary) {
       const moduleName = entry.name.slice(0, -".zdll".length);
       try {
         const image = readImageFile(full);
-        const sharedLibrary = (image.format === "ZPB1" || image.format === "ZBIN") && image.kind === 2;
-        if (!sharedLibrary) {
-          problems.push(`rootfs library ${entry.name} is not a shared library (format=${image.format} kind=${image.kind})`);
-        }
+        if (image.kind !== 2) continue;
         modules.set(moduleName, {
           name: moduleName,
           path: `ZerOS-PRO/Hardware/Nas/Root/lib/${entry.name}`,
@@ -330,47 +286,29 @@ function checkRootfs(root, problems, summary) {
     }
   }
   const binaries = [];
-  const addBinary = (full, expected) => {
-    if (!fs.existsSync(full)) return null;
-    if (!fs.statSync(full).isFile()) return null;
+  const addBinary = (full, expectedKind) => {
     try {
       const image = readImageFile(full);
-      const relative = rel(root, full);
-      if (expected.kind !== undefined && image.kind !== expected.kind) {
-        const driverZbin = relative.includes("/drivers/") && image.format === "ZBIN" && image.kind === 3;
-        if (!driverZbin) {
-          problems.push(`${relative} expected link kind ${expected.kind}, got ${image.kind}`);
-        }
-      }
-      if (expected.format !== undefined && image.format !== expected.format) {
-        problems.push(`${relative} expected format ${expected.format}, got ${image.format}`);
-      }
-      binaries.push({ path: relative, image });
-      return image;
-    } catch (error) {
-      problems.push(`${rel(root, full)}: ${error instanceof Error ? error.message : String(error)}`);
-      return null;
-    }
+      if (image.kind === expectedKind) binaries.push({ path: rel(root, full), image });
+    } catch { /* The provisioning contract reports malformed files and role errors. */ }
   };
-  const walkBinaryDir = (dir, expected, filter = () => true) => {
+  const walkBinaryDir = (dir, filter = () => true) => {
     const base = path.join(rootDir, dir);
     if (!fs.existsSync(base)) return;
+    const expectedKind = dir === "kernel/drv" || dir.startsWith("kernel/drv/") ||
+      dir === "drivers" || dir.startsWith("drivers/") ? 3 : 1;
     for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
       if (entry.isDirectory()) {
-        /* kernel/drv contains pulse-style binaries; recursion is intended. */
-        walkBinaryDir(path.join(dir, entry.name).replace(/\\/g, "/"), expected, filter);
+        walkBinaryDir(`${dir}/${entry.name}`, filter);
         continue;
       }
-      if (!entry.isFile() || !filter(entry.name)) continue;
-      addBinary(path.join(base, entry.name), expected);
+      if (!entry.isFile() || /\.(?:debug|manifest|json|obrmeta|drvmeta)$/u.test(entry.name) || !filter(entry.name)) continue;
+      addBinary(path.join(base, entry.name), expectedKind);
     }
   };
-  walkBinaryDir("kernel", {});
-  walkBinaryDir("os", {});
-  walkBinaryDir("app", {});
-  walkBinaryDir("bin", {});
-  walkBinaryDir("drivers", { kind: 1 }, (name) => name.endsWith(".zo"));
-  for (const [moduleName, info] of modules) {
+  for (const dir of ["kernel", "os", "app", "bin"]) walkBinaryDir(dir);
+  walkBinaryDir("drivers", name => name.endsWith(".zo"));
+  for (const info of modules.values()) {
     /* Shared library exports already validated by parser; keep summary deterministic. */
     info.exports.sort();
   }
@@ -398,18 +336,20 @@ function checkRootfs(root, problems, summary) {
   }
   for (const item of unresolved) problems.push(item);
   const firmware = {};
-  for (const name of ["Logo", "Bios", "Load"]) {
-    const full = path.join(root, "Toolchain", "Zap", name);
+  const zapDir = path.join(root, "Toolchain", "Zap");
+  if (fs.existsSync(zapDir)) {
+    for (const entry of fs.readdirSync(zapDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !FirmwareStages.includes(entry.name)) problems.push(`unexpected firmware payload Toolchain/Zap/${entry.name}`);
+    }
+  }
+  for (const name of FirmwareStages) {
+    const full = path.join(zapDir, name);
     if (!fs.existsSync(full)) {
       problems.push(`firmware image Toolchain/Zap/${name} missing`);
       continue;
     }
     try {
-      const image = readImageFile(full);
-      if (image.format !== "ZPB1" && image.format !== "ZNB1" && image.format !== "ZBIN" && image.format !== "ZZAP") {
-        throw new Error("not a ZAP image");
-      }
-      if (image.kind !== 1) throw new Error(`expected executable kind 1, got ${image.kind}`);
+      const image = readImageFile(full, { role: "exec" });
       firmware[name] = {
         format: image.format,
         version: image.version,
@@ -439,8 +379,10 @@ function checkRootfs(root, problems, summary) {
     .sort((left, right) => left.name.localeCompare(right.name, "en"));
   const dependencyDigest = sha256Bytes(Buffer.from(JSON.stringify(moduleClosure), "utf8"));
   summary.rootfs = {
-    requiredMissing: requiredRoot.filter((name) => !fs.existsSync(path.join(rootDir, ...name.split("/")))),
-    executableImages: binaries.length,
+    requiredMissing: contract.requiredMissing,
+    executableImages: binaries.filter(item => item.image.kind === 1).length,
+    driverImages: binaries.filter(item => item.image.kind === 3).length,
+    checkedImages: contract.checked,
     sharedLibraries: modules.size,
     imports: imports.length,
     unresolvedImports: unresolved.length,
@@ -454,7 +396,7 @@ function checkRootfs(root, problems, summary) {
     imports: imports.length,
     exports: [...modules.values()].reduce((sum, info) => sum + info.exports.length, 0),
   };
-  summary.relocation = { total: relocTotal, data: field0, code: field1, valid: unresolved.length === 0 };
+  summary.relocation = { total: relocTotal, data: field0, code: field1, valid: contract.ok && unresolved.length === 0 };
   summary.dependencyClosure = {
     modules: moduleClosure.length,
     imports: imports.length,
@@ -590,7 +532,7 @@ export function computeProtocolFingerprint(rootInput) {
   };
 }
 
-function checkLanguageTools(root, version, problems, summary) {
+function checkLanguageTools(root, problems, summary) {
   const toolsDir = path.join(root, "Compiler", "ObrLanguageTools");
   const packagePath = path.join(toolsDir, "package.json");
   if (!fs.existsSync(packagePath)) {
@@ -620,6 +562,21 @@ function checkLanguageTools(root, version, problems, summary) {
   } else if (sha256File(sdkVsix) !== vsixSha) {
     problems.push("SDK language tools VSIX differs from Compiler/ObrLanguageTools copy");
   }
+  const listing = inspectLanguageToolsArchive(toolsDir, pkg, vsixPath, problems);
+  if (!listing) return;
+  summary.languageTools = {
+    name: pkg.name,
+    version: pkg.version,
+    vsix: vsixName,
+    sha256: vsixSha,
+    entries: listing.entries.length,
+    files: listing.fileCount,
+    directories: listing.directoryCount,
+    sdkCopyMatches: fs.existsSync(sdkVsix) && sha256File(sdkVsix) === vsixSha,
+  };
+}
+
+export function inspectLanguageToolsArchive(toolsDir, pkg, vsixPath, problems) {
   let listing;
   try {
     listing = readZipDirectory(vsixPath);
@@ -634,6 +591,11 @@ function checkLanguageTools(root, version, problems, summary) {
     "[Content_Types].xml",
     "extension/package.json",
     `extension/${String(pkg.main ?? "").replace(/^\.\//, "")}`,
+    "extension/src/compiler.js",
+    "extension/src/preview.js",
+    "extension/src/protocolConstants.generated.js",
+    "extension/codecs/zbinView.js",
+    "extension/codecs/debugSidecar.js",
     "extension/language.json",
     "extension/theme.json",
     "extension/syntaxes/obr.tmLanguage.json",
@@ -646,6 +608,22 @@ function checkLanguageTools(root, version, problems, summary) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-vsix-check-"));
   try {
     extractZip(vsixPath, temp);
+    for (const problem of checkPayload(temp)) problems.push(`language tools VSIX: ${problem}`);
+    for (const dir of ["src", "codecs"]) {
+      const source = listFiles(path.join(toolsDir, dir));
+      const prefix = `extension/${dir}/`;
+      const expected = new Set(source.map(file => `extension/${rel(toolsDir, file)}`));
+      for (const name of entries) {
+        if (name.startsWith(prefix) && !expected.has(name)) problems.push(`language tools VSIX unexpected ${name}`);
+      }
+      for (const file of source) {
+        const name = `extension/${rel(toolsDir, file)}`;
+        const full = path.join(temp, name);
+        if (!entries.has(name) || sha256File(file) !== sha256File(full)) {
+          problems.push(`language tools VSIX differs from source ${name}`);
+        }
+      }
+    }
     const innerPackagePath = path.join(temp, "extension", "package.json");
     if (fs.existsSync(innerPackagePath)) {
       const inner = JSON.parse(fs.readFileSync(innerPackagePath, "utf8"));
@@ -653,8 +631,12 @@ function checkLanguageTools(root, version, problems, summary) {
       if (inner.name !== pkg.name || inner.version !== pkg.version || inner.publisher !== pkg.publisher) {
         problems.push("language tools VSIX manifest identity differs from source package.json");
       }
+      if (JSON.stringify(inner.contributes) !== JSON.stringify(pkg.contributes)) {
+        problems.push("language tools VSIX contributions differ from source package.json");
+      }
       const main = typeof inner.main === "string" ? inner.main.replace(/^\.\//, "") : "";
       if (!main || !entries.has(`extension/${main}`)) problems.push(`language tools VSIX main missing ${main}`);
+      if (inner.main !== pkg.main) problems.push("language tools VSIX entry point differs from source package.json");
       const contrib = inner.contributes ?? {};
       for (const language of contrib.languages ?? []) {
         if (typeof language.configuration === "string" && !entries.has(`extension/${language.configuration.replace(/^\.\//, "")}`)) {
@@ -691,16 +673,7 @@ function checkLanguageTools(root, version, problems, summary) {
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
-  summary.languageTools = {
-    name: pkg.name,
-    version: pkg.version,
-    vsix: vsixName,
-    sha256: vsixSha,
-    entries: listing.entries.length,
-    files: listing.fileCount,
-    directories: listing.directoryCount,
-    sdkCopyMatches: fs.existsSync(sdkVsix) && sha256File(sdkVsix) === vsixSha,
-  };
+  return listing;
 }
 
 function checkSdk(root, version, problems, summary) {
@@ -719,6 +692,9 @@ function checkSdk(root, version, problems, summary) {
   }
   if (manifest.schema !== "zeros.sdk.manifest/1") problems.push(`SDK manifest schema ${String(manifest.schema)}`);
   if (manifest.version !== version) problems.push(`SDK manifest version ${String(manifest.version)} != release ${version}`);
+  if (manifest.dependencies?.protocolFingerprint !== summary.protocol?.fingerprint) {
+    problems.push("SDK manifest protocol fingerprint differs from the release registry");
+  }
   if (!Array.isArray(manifest.files)) {
     problems.push("SDK manifest files missing");
     return;
@@ -772,21 +748,52 @@ function checkSdk(root, version, problems, summary) {
   const treeSha = hash.digest("hex");
   if (manifest.treeSha256 !== treeSha) problems.push(`SDK tree digest ${treeSha} != ${String(manifest.treeSha256)}`);
   if (manifest.languageTools?.vsixSha256 !== undefined) {
-    const sdkVsix = path.join(sdkDir, "language-tools", `${manifest.languageTools.name ?? "objective-r-file-support"}-${manifest.languageTools.version ?? "1.0.0"}.vsix`);
-    if (!fs.existsSync(sdkVsix) || sha256File(sdkVsix) !== manifest.languageTools.vsixSha256) {
+    const name = manifest.languageTools.vsix;
+    const sdkVsix = path.join(sdkDir, "language-tools", typeof name === "string" ? path.basename(name) : "");
+    if (name !== summary.languageTools?.vsix || !fs.existsSync(sdkVsix) || sha256File(sdkVsix) !== manifest.languageTools.vsixSha256) {
       problems.push("SDK manifest languageTools.vsixSha256 mismatch");
     }
+  } else {
+    problems.push("SDK manifest languageTools.vsixSha256 missing");
   }
   for (const required of ["bin/obrc.exe", "bin/obrld.exe", "bin/obrar.exe", "include/memory.mr", "lib/obr/sys/nas.mr"]) {
     if (!fs.existsSync(path.join(sdkDir, ...required.split("/")))) problems.push(`SDK missing ${required}`);
   }
-  for (const exe of ["obrc.exe", "obrld.exe", "obrar.exe"]) {
+  for (const exe of ["obrc.exe", "obrld.exe", "obrar.exe", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"]) {
     const sdkExe = path.join(sdkDir, "bin", exe);
     const relExe = path.join(root, "Compiler", "ObrCompiler", exe);
     if (fs.existsSync(sdkExe) && fs.existsSync(relExe) && sha256File(sdkExe) !== sha256File(relExe)) {
       problems.push(`SDK ${exe} differs from Compiler/ObrCompiler/${exe}`);
     }
   }
+  function checkSourceCopies(prefix, sources, label) {
+    for (const name of actualFiles.filter(name => name.startsWith(`${prefix}/`))) {
+      const relative = name.slice(prefix.length + 1);
+      const source = sources.get(relative);
+      if (!source || sha256File(path.join(sdkDir, name)) !== sha256File(source)) {
+        problems.push(`SDK ${label} differs from staged sources`);
+        return;
+      }
+      sources.delete(relative);
+    }
+    if (sources.size) problems.push(`SDK ${label} is missing staged source files`);
+  }
+  for (const [prefix, sourcePath, label] of [["lib", "Compiler/ObrCompiler/lib", "library"], ["docs", "Documents", "documentation"]]) {
+    const source = path.join(root, sourcePath);
+    checkSourceCopies(prefix, new Map(listFiles(source).map(file => [rel(source, file), file])), label);
+  }
+  const headers = new Map();
+  for (const directory of ["ZerOS-PRO/Hardware", "Driver", "ZerOS-PRO/Boot"]) {
+    if (!fs.existsSync(path.join(root, directory))) continue;
+    visitReleaseTree(root, directory, (file, name, stat) => {
+      if (stat.isFile() && path.extname(name) === ".mr") {
+        const basename = path.basename(name);
+        if (headers.has(basename)) problems.push("duplicate staged SDK header basename");
+        headers.set(basename, file);
+      }
+    }, name => name === guestVolume);
+  }
+  checkSourceCopies("include", headers, "headers");
   summary.sdk = {
     version: manifest.version,
     files: manifest.files.length,
@@ -838,8 +845,9 @@ function checkRelocationScan(root, problems, summary) {
 
 export function verifyReleaseIntegrity(stageDirInput, options = {}) {
   const root = path.resolve(stageDirInput);
-  const problems = [];
+  const problems = checkPayload(root);
   const summary = {};
+  if (problems.includes("release input contains a link or special entry")) return { ok: false, problems, summary };
   try {
     checkRootfs(root, problems, summary);
   } catch (error) {
@@ -864,7 +872,7 @@ export function verifyReleaseIntegrity(stageDirInput, options = {}) {
     problems.push(`protocol check failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   try {
-    checkLanguageTools(root, options.version ?? "1.0.0", problems, summary);
+    checkLanguageTools(root, problems, summary);
   } catch (error) {
     problems.push(`language tools check failed: ${error instanceof Error ? error.message : String(error)}`);
   }

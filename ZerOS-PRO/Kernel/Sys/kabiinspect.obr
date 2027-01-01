@@ -1,0 +1,238 @@
+/* Public process records, completed-request audit and binding limits. No
+   argv, input bytes, handles or credentials are copied to the audit ring. */
+import kabi;
+import kabiinspect;
+import session;
+import vm;
+import charge;
+import kabimem;
+import syscall;
+import fd;
+import opens;
+import proc;
+import clk;
+import pipe;
+import vfs;
+import loader;
+import machine;
+import memory;
+import obr.text.text;
+
+const long KabiAuditCapacity = 256L;
+
+deRfun kabiResources(long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  *used = 0L;
+  if (op == 114L || op == 116L) {
+    if (input != (op == 116L ? 32L : 16L)) { return 1L; }
+    kabiCopy(sq + 48L, 0L, buf, input, false);
+    long member = kabiLoad(buf); long generation = kabiLoad(buf + 8L);
+    if (member <= 0L || generation <= 0L) { return 1L; }
+    if (op == 116L) {
+      long tid = kabiLoad(buf + 16L); long tidGeneration = kabiLoad(buf + 24L);
+      if (tid < 0L || tidGeneration < 0L || (tid == 0L ? tidGeneration != 0L : tidGeneration == 0L)) { return 1L; }
+      return procThreadSnapshot(pid, member, generation, tid, tidGeneration, buf, room, used);
+    }
+    return procResourceSnapshot(pid, member, generation, buf, room, used);
+  }
+  if (op != 113L || input != 0L) { return 1L; }
+  long status = procResourceSnapshot(pid, 0L, 0L, buf, room, used);
+  if (status != 0L) { return status; }
+  /* Same physical page budget and reservation deductions as operation 75. */
+  long total = vmTotalPages(); long free = chargeAvailable();
+  if (total < 0L || total > 0x7FFFFFFFFFFFFFFFL / MachineVmPageBytes) { total = -1L; }
+  kabiStore(buf + 16L, total < 0L ? -1L : total * MachineVmPageBytes);
+  kabiStore(buf + 24L, free < 0L || free > total ? -1L : free * MachineVmPageBytes);
+  kabiStore(buf + 56L, sessionCount());
+  return 0L;
+}
+deRfun kabiAuditWords(): array[long] {
+  static array[long] ring = new array[long](KabiAuditCapacity * 6L);
+  return ring;
+}
+deRfun kabiSequence(boolean append): long {
+  static var[long] last = 0L;
+  if (append) {
+    if (last == 0x7FFFFFFFFFFFFFFFL) { return 0L; }
+    last++;
+  }
+  return last;
+}
+deRfun kabiAuditRecord(long pid, long uid, long op, long status): void {
+  long mono = 0L;
+  if (clkMonotonic(&mono) != 0L) { return; }
+  long seq = kabiSequence(true);
+  if (seq == 0L) { return; }
+  long at = ((seq - 1L) % KabiAuditCapacity) * 6L;
+  array[long] ring = kabiAuditWords();
+  ring[at] = seq; ring[at + 1L] = mono; ring[at + 2L] = pid;
+  ring[at + 3L] = uid; ring[at + 4L] = op; ring[at + 5L] = status;
+}
+
+deRfun kabiAuditPage(long pid, long cursor, long room, long buf, long* used): long {
+  if (procEuid(pid) != 0L || procCap(pid, CapFsEtc) != 1L) { return 3L; }
+  long last = kabiSequence(false);
+  if (cursor < 0L || cursor > last) { return 9L; }
+  if (last - cursor > KabiAuditCapacity) {
+    if (cursor != 0L) { return 5L; }
+    cursor = last - KabiAuditCapacity;
+  }
+  *used = cursor == last ? 16L : 64L;
+  if (room < *used) { return 11L; }
+  array[long] ring = kabiAuditWords();
+  long size = 16L;
+  while (cursor < last && room - size >= 48L) {
+    long at = (cursor % KabiAuditCapacity) * 6L;
+    cursor++;
+    if (ring[at] != cursor) { return 5L; }
+    for (long j = 0L; j < 6L; j++) { kabiStore(buf + size + j * 8L, ring[at + j]); }
+    size += 48L;
+  }
+  kabiStore(buf, cursor); kabiStore(buf + 8L, cursor == last ? 1L : 0L);
+  *used = size; return 0L;
+}
+
+class KabiCursor {
+  long token;
+  long index;
+  long epoch;
+  long euid;
+}
+deRfun kabiCursors(long pid): array[KabiCursor] {
+  static array[KabiCursor] slots = new array[KabiCursor](8L);
+  if (pid >= (long)length(slots)) {
+    array[KabiCursor] grown = new array[KabiCursor](procCapacity() + 1L);
+    for (long i = 0L; i < (long)length(slots); i++) { grown[i] = slots[i]; }
+    slots = grown;
+  }
+  return slots;
+}
+deRfun kabiDropCursor(long pid): void {
+  array[KabiCursor] slots = kabiCursors(0L);
+  if (pid <= 0L || pid >= (long)length(slots) || slots[pid] == null) { return; }
+  KabiCursor page = slots[pid];
+  page.epoch = 0L; page.token = 0L;
+}
+
+deRfun kabiProcessPage(long pid, long cursor, long room, long buf, long* used): long {
+  static var[long] serial = 0L;
+  array[KabiCursor] slots = kabiCursors(pid);
+  if (slots[pid] == null) { slots[pid] = new KabiCursor(); }
+  KabiCursor page = slots[pid];
+  long epoch = procKabiEpoch(); long capacity = procCapacity(); long uid = procEuid(pid);
+  long index = 1L;
+  if (cursor != 0L) {
+    if (cursor != page.token || epoch == 0L || page.epoch != epoch || page.euid != uid) { return 9L; }
+    index = page.index;
+  }
+  long size = 16L;
+  while (index <= capacity) {
+    long bytes = 0L;
+    long status = procKabiRecord(pid, index, false, buf + size, room - size, &bytes);
+    if (status == -2L) { index++; continue; }
+    if (status == -105L) {
+      if (size == 16L) { *used = size + bytes; return 11L; }
+      break;
+    }
+    if (status != 0L) { return kabiStatus(status); }
+    size += bytes; index++;
+  }
+  if (size > room) { *used = size; return 11L; }
+  if (index <= capacity) {
+    if (epoch == 0L || serial == 0x7FFFFFFFFFFFFFFFL) { return 6L; }
+    serial++; page.token = serial; page.index = index; page.epoch = epoch; page.euid = uid;
+  } else { kabiDropCursor(pid); }
+  kabiStore(buf, page.token); kabiStore(buf + 8L, index > capacity ? 1L : 0L);
+  *used = size; return 0L;
+}
+
+/* The current supervisor transport accepts one MiB per direction. The
+   largest common I/O header is pwrite's three words. ZBIN symbols are 48 B.
+   Values tied to the platform contract are checked in the isolated test. */
+const long KabiTransferBytes = 1048576L;
+const long KabiStagedLibraries = 64L;
+const long KabiSymbolBytes = 48L;
+const long KabiMaxArguments = 128L;
+const long KabiEnvironmentBytes = 16384L;
+
+deRfun kabiConfigured(long pid, long field): long {
+  if (field == 0L) {
+    long soft = 0L; long hard = 0L;
+    limitRead(pid, 6L, &soft, &hard);
+    return soft < MachineTaskCount ? soft : MachineTaskCount;
+  }
+  if (field == 1L) { return MachineThreadLimit; }
+  if (field == 2L) { return fdWireLimit(pid); }
+  if (field == 3L) {
+    long arena = MachineConsoleArenaBytes - 56L;
+    long bytes = KabiTransferBytes - 24L;
+    return bytes < arena ? bytes : arena;
+  }
+  if (field == 4L) { return VfsPathMax; }
+  if (field == 5L) { return KabiArgumentBytes; }
+  if (field == 6L) { return KabiMaxArguments; }
+  if (field == 7L) { return KabiEnvironmentBytes; }
+  if (field == 8L || field == 9L) { return PipeInitialOctets; }
+  if (field == 10L) { return kabiMapLimit(pid); }
+  if (field == 11L) { return KabiStagedLibraries; }
+  if (field == 12L) { return loaderImageBudget() / KabiSymbolBytes; }
+  if (field == 13L) { return loaderImageBudget(); }
+  return -22L;
+}
+
+deRfun kabiRemaining(long pid, long field, long configured): long {
+  long consumed = 0L;
+  if (field == 0L) { consumed = procCount(); }
+  if (field == 1L) {
+    for (long i = 1L; i <= procCapacity(); i++) {
+      if (procState(i) == 1L) { consumed += threadCount(i); }
+    }
+  }
+  if (field == 2L) { consumed = fdWireUsed(procFdTable(pid)); }
+  if (field == 10L) { return kabiMapRemaining(pid, configured); }
+  return consumed >= configured ? 0L : configured - consumed;
+}
+
+deRfun kabiInspect(long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  if (op == 44L) {
+    if (input != 0L) { return 1L; }
+    *used = 24L;
+    if (room < *used) { return 11L; }
+    long run = 0L; long blocked = 0L; long committed = 0L;
+    long status = procKabiUsage(pid, &run, &blocked, &committed);
+    if (status != 0L) { return kabiStatus(status); }
+    kabiStore(buf, run); kabiStore(buf + 8L, blocked); kabiStore(buf + 16L, committed);
+    return 0L;
+  }
+  if (input != (op == 53L ? 16L : 8L)) { return 1L; }
+  kabiCopy(sq + 48L, 0L, buf, input, false);
+  long arg = kabiLoad(buf);
+  if (op == 54L) { return kabiAuditPage(pid, arg, room, buf, used); }
+  if (op == 52L) { return kabiProcessPage(pid, arg, room, buf, used); }
+  if (op == 99L) { return opensPage(pid, arg, room, buf, used); }
+  if (op == 89L) {
+    if (arg == 0L) { return 1L; }
+    long status = procKabiRecord(pid, arg, true, buf, room, used);
+    return status == -105L ? 11L : kabiStatus(status);
+  }
+  if (arg != kabiLoad(sq)) { return 3L; }
+  if (op == 53L) {
+    long field = kabiLoad(buf + 8L);
+    long value = kabiConfigured(pid, field);
+    if (value < 0L) { return 1L; }
+    *used = 16L;
+    if (room < *used) { return 11L; }
+    kabiStore(buf, value); kabiStore(buf + 8L, kabiRemaining(pid, field, value));
+    return 0L;
+  }
+  *used = 142L;
+  if (room < *used) { return 11L; }
+  kabiStore(buf, 6L);
+  if (obr::text::encode(buf + 8L, 6L, "ZKABI2") != 6L) { return 14L; }
+  kabiStore(buf + 14L, arg); kabiStore(buf + 22L, kabiLoad(sq + 8L));
+  for (long i = 0L; i < 14L; i++) {
+    long value = kabiConfigured(pid, i);
+    if (value <= 0L) { return 6L; }
+    kabiStore(buf + 30L + i * 8L, value);
+  }
+  return 0L;
+}

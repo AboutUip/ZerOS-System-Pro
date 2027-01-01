@@ -1,0 +1,2 @@
+/* Borrowed byte-addressed startup arguments and environment. */
+deRfun envLookup(long name, long nameLen, long* value, long* valueLen): long;

@@ -1,193 +1,129 @@
-/* 客机 ZGP2 纹理与索引三角形服务验收：在客机内存放一张 2x2 RGBA8 纹理和
-   一个屏幕坐标三角形，调用 obr.gpu::texture / triangles 后显式读回三个代表像素。 */
-#VERSION 2
+/* ZGP2 offscreen texture, geometry and instance composition probe. */
+import gpuchannel;
+import obr.abi.core;
+import obr.text.num;
 import memory;
-import obr.gpu;
-import obr.proc.proc;
-import obr.sys.print;
 
-deRfun putNum(long home, long value): void {
-  if (value < 0L) {
-    obr::print::byte(home, 45L);
-    value = 0L - value;
+const long Edge = 128L;
+const long Red = 255L;
+const long Green = 65280L;
+const long Blue = 16711680L;
+const long White = 16777215L;
+const long Opaque = 4278190080L;
+const long F4 = 1082130432L;
+const long F12 = 1094713344L;
+const long F20 = 1101004800L;
+const long F28 = 1105199104L;
+const long F60 = 1114636288L;
+const long F1 = 1065353216L;
+
+deRfun fail(string phase, long actual, long wanted): int {
+  obr::abi::writeText(2L, "gpudraw fail " + phase + " got=" + obr::num::text(actual)
+    + " want=" + obr::num::text(wanted) + "\n");
+  return 1;
+}
+
+deRfun vertex(long at, long x, long y, long u, long v, long rgb): void {
+  memory::store32(x, at);
+  memory::store32(y, at + 4L);
+  memory::store32(0L, at + 8L);
+  memory::store32(u, at + 12L);
+  memory::store32(v, at + 16L);
+  memory::store32(Opaque | rgb, at + 20L);
+}
+
+deRfun triangle(long at, long x, long y, long right, long bottom, long color): void {
+  vertex(at, x, y, 0L, 0L, color);
+  vertex(at + 24L, right, y, F1, 0L, color);
+  vertex(at + 48L, x, bottom, 0L, F1, color);
+}
+
+deRfun draw(long fd, long target, long verts, long indices, long texture, long count): long {
+  array[long, 12] commands;
+  commands[0] = 1L; commands[1] = 2L; // clear
+  commands[2] = target; commands[3] = Opaque;
+  commands[4] = 7L; commands[5] = 6L; // indexed triangles
+  commands[6] = target; commands[7] = verts; commands[8] = indices;
+  commands[9] = count; commands[10] = texture; commands[11] = 0L;
+  long fence = 0L;
+  long status = gpuchannel::batch(fd, (long)&commands[0], 96L, &fence);
+  if (status != 0L) return status;
+  return gpuchannel::wait(fd, fence);
+}
+
+deRfun pixel(long fd, long target, long x, long y, long expected, string label): boolean {
+  long pixel = 0L;
+  long read = gpuchannel::download(fd, target, (y * Edge + x) * 4L, (long)&pixel, 4L);
+  if (read != 4L) {
+    fail(label + " readback", read, 4L);
+    return false;
   }
-  long div = 1L;
-  while (div < 1000000000L && value / div >= 10L) {
-    div = div * 10L;
+  long rgba = pixel & 4294967295L;
+  long wanted = Opaque | expected;
+  if (rgba == wanted) return true;
+  fail(label, rgba, wanted);
+  return false;
+}
+
+deRfun verify(long fd): int {
+  long target = 0L; long texture = 0L; long verts = 0L; long indices = 0L;
+  long status = gpuchannel::surface(fd, Edge, Edge, &target);
+  if (status != 0L) return fail("surface", status, 0L);
+  status = gpuchannel::surface(fd, 2L, 2L, &texture);
+  if (status != 0L) return fail("texture", status, 0L);
+  status = gpuchannel::buffer(fd, 144L, &verts);
+  if (status != 0L) return fail("vertices", status, 0L);
+  status = gpuchannel::buffer(fd, 24L, &indices);
+  if (status != 0L) return fail("indices", status, 0L);
+
+  array[long, 2] colors;
+  long data = (long)&colors[0];
+  memory::store32(Opaque | Red, data);
+  memory::store32(Opaque | Green, data + 4L);
+  memory::store32(Opaque | Blue, data + 8L);
+  memory::store32(Opaque | White, data + 12L);
+  status = gpuchannel::upload(fd, texture, 0L, data, 16L);
+  if (status != 16L) return fail("upload-texture", status, 16L);
+  array[long, 3] indexBytes;
+  data = (long)&indexBytes[0];
+  for (long i = 0L; i < 6L; i++) memory::store32(i, data + i * 4L);
+  status = gpuchannel::upload(fd, indices, 0L, data, 24L);
+  if (status != 24L) return fail("upload-indices", status, 24L);
+
+  array[long, 18] vertexBytes;
+  data = (long)&vertexBytes[0];
+  for (long phase = 0L; phase < 2L; phase++) {
+    // Add one binary32 exponent step for the second, doubled triangle.
+    long delta = phase * 8388608L;
+    triangle(data, F4 + delta, F4 + delta, F60 + delta, F60 + delta, White);
+    status = gpuchannel::upload(fd, verts, 0L, data, 72L);
+    if (status != 72L) return fail("upload-triangle", status, 72L);
+    status = draw(fd, target, verts, indices, texture, 3L);
+    if (status != 0L) return fail("triangles", status, 0L);
+    long edge = phase == 0L ? 50L : 100L;
+    if (!pixel(fd, target, 10L, 10L, Red, "red") || !pixel(fd, target, edge, 10L, Green, "green")
+      || !pixel(fd, target, 10L, edge, Blue, "blue") || !pixel(fd, target, edge, edge, 0L, "black")) return 1;
   }
-  while (div > 0L) {
-    obr::print::byte(home, 48L + (value / div) % 10L);
-    div = div / 10L;
-  }
-}
 
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
-  obr::proc::exit(home, code);
-  return (int)code;
-}
+  // Expand the same 8px triangle into the two translated and tinted instances.
+  triangle(data, F4, F4, F12, F12, Red);
+  triangle(data + 72L, F20, F4, F28, F12, Blue);
+  status = gpuchannel::upload(fd, verts, 0L, data, 144L);
+  if (status != 144L) return fail("upload-instances", status, 144L);
+  status = draw(fd, target, verts, indices, 0L, 6L);
+  if (status != 0L) return fail("instances", status, 0L);
+  if (!pixel(fd, target, 5L, 5L, Red, "inst-red") || !pixel(fd, target, 21L, 5L, Blue, "inst-blue")
+    || !pixel(fd, target, 15L, 5L, 0L, "inst-black")) return 1;
 
-deRfun putByte(long at, long value): void {
-  memory::storeOctet(value, at);
-}
-
-deRfun putVertex(long at, long xBits, long yBits, long uBits, long vBits, long red, long green, long blue, long alpha): void {
-  memory::store32(xBits, at);
-  memory::store32(yBits, at + 32L);
-  memory::store32(0L, at + 64L);
-  memory::store32(uBits, at + 96L);
-  memory::store32(vBits, at + 128L);
-  putByte(at + 160L, red);
-  putByte(at + 168L, green);
-  putByte(at + 176L, blue);
-  putByte(at + 184L, alpha);
-}
-
-/* 客机用 Obr 整数运算缩放正规格化 f32 坐标：每乘 2 阶码加 1。 */
-deRfun scaleF32(long bits, long power): long {
-  return bits + power * 8388608L;
-}
-
-deRfun putInstance(long at, long txBits, long tyBits, long sxBits, long syBits, long red, long green, long blue, long alpha): void {
-  memory::store32(txBits, at);
-  memory::store32(tyBits, at + 32L);
-  memory::store32(sxBits, at + 64L);
-  memory::store32(syBits, at + 96L);
-  putByte(at + 128L, red);
-  putByte(at + 136L, green);
-  putByte(at + 144L, blue);
-  putByte(at + 152L, alpha);
-  memory::store32(0L, at + 160L);
-}
-
-deRfun failValue(long home, string label, long actual, long expected): int {
-  obr::print::text(home, "gpudraw fail ");
-  obr::print::text(home, label);
-  obr::print::text(home, " got=");
-  putNum(home, actual);
-  obr::print::text(home, " want=");
-  putNum(home, expected);
-  obr::print::text(home, "\n");
-  return finish(home, 1L);
+  return obr::abi::writeText(1L, "gpudraw ok texture=" + obr::num::text(texture)
+    + " rgb=16711680/65280/255 scaled=16711680/65280/255 inst=16711680/255\n") < 0L ? 1 : 0;
 }
 
 deRfun main(): int {
-  long home = obr::proc::home();
-  long base = obr::proc::bytes(home);
-  /* 先把整帧清黑，后面读回的留白像素才有确定背景。 */
-  gpu::accel(3L, 0.0, 0.0, 0.0, 1.0);
-  gpu::accel(5L, 1.0, 0.0, 0.0, 0.0);
-  long tex = base;
-  /* 2x2 RGBA8: TL red, TR green, BL blue, BR white. */
-  putByte(tex, 255L); putByte(tex + 8L, 0L); putByte(tex + 16L, 0L); putByte(tex + 24L, 255L);
-  putByte(tex + 32L, 0L); putByte(tex + 40L, 255L); putByte(tex + 48L, 0L); putByte(tex + 56L, 255L);
-  putByte(tex + 64L, 0L); putByte(tex + 72L, 0L); putByte(tex + 80L, 255L); putByte(tex + 88L, 255L);
-  putByte(tex + 96L, 255L); putByte(tex + 104L, 255L); putByte(tex + 112L, 255L); putByte(tex + 120L, 255L);
-  long textureId = obr::gpu::texture(2L, 2L, tex, 0L);
-  if (textureId < 1L) {
-    return failValue(home, "texture", textureId, 1L);
-  }
-  long verts = base + 256L;
-  /* f32 bits: 4.0=1082130432, 60.0=1114636288, 1.0=1065353216, 0.0=0. */
-  putVertex(verts, 1082130432L, 1082130432L, 0L, 0L, 255L, 255L, 255L, 255L);
-  putVertex(verts + 192L, 1114636288L, 1082130432L, 1065353216L, 0L, 255L, 255L, 255L, 255L);
-  putVertex(verts + 384L, 1082130432L, 1114636288L, 0L, 1065353216L, 255L, 255L, 255L, 255L);
-  long indices = base + 1024L;
-  memory::store32(0L, indices);
-  memory::store32(1L, indices + 32L);
-  memory::store32(2L, indices + 64L);
-  long drew = obr::gpu::triangles(verts, indices, 3L, 3L, textureId);
-  if (drew != 0L) {
-    return failValue(home, "triangles", drew, 0L);
-  }
-  long red = obr::gpu::pixel(10L, 10L);
-  if (red != 16711680L) {
-    return failValue(home, "red", red, 16711680L);
-  }
-  long green = obr::gpu::pixel(50L, 10L);
-  if (green != 65280L) {
-    return failValue(home, "green", green, 65280L);
-  }
-  long blue = obr::gpu::pixel(10L, 50L);
-  if (blue != 255L) {
-    return failValue(home, "blue", blue, 255L);
-  }
-  long black = obr::gpu::pixel(50L, 50L);
-  if (black != 0L) {
-    return failValue(home, "black", black, 0L);
-  }
-  /* 第二阶段：客机几何变换把 4..60 的三角形放大 2 倍成 8..120 后重画。 */
-  gpu::accel(5L, 1.0, 0.0, 0.0, 0.0);
-  long s4 = scaleF32(1082130432L, 1L);
-  long s60 = scaleF32(1114636288L, 1L);
-  putVertex(verts, s4, s4, 0L, 0L, 255L, 255L, 255L, 255L);
-  putVertex(verts + 192L, s60, s4, 1065353216L, 0L, 255L, 255L, 255L, 255L);
-  putVertex(verts + 384L, s4, s60, 0L, 1065353216L, 255L, 255L, 255L, 255L);
-  long redrew = obr::gpu::triangles(verts, indices, 3L, 3L, textureId);
-  if (redrew != 0L) {
-    return failValue(home, "scaled-triangles", redrew, 0L);
-  }
-  long scaledRed = obr::gpu::pixel(10L, 10L);
-  if (scaledRed != 16711680L) {
-    return failValue(home, "scaled-red", scaledRed, 16711680L);
-  }
-  long scaledGreen = obr::gpu::pixel(100L, 10L);
-  if (scaledGreen != 65280L) {
-    return failValue(home, "scaled-green", scaledGreen, 65280L);
-  }
-  long scaledBlue = obr::gpu::pixel(10L, 100L);
-  if (scaledBlue != 255L) {
-    return failValue(home, "scaled-blue", scaledBlue, 255L);
-  }
-  long scaledBlack = obr::gpu::pixel(100L, 100L);
-  if (scaledBlack != 0L) {
-    return failValue(home, "scaled-black", scaledBlack, 0L);
-  }
-  /* 第三阶段：同一小三角形用实例合成画两次（红在 4,4；蓝在 20,4）。 */
-  gpu::accel(5L, 1.0, 0.0, 0.0, 0.0);
-  putVertex(verts, 0L, 0L, 0L, 0L, 255L, 255L, 255L, 255L);
-  putVertex(verts + 192L, 1090519040L, 0L, 1065353216L, 0L, 255L, 255L, 255L, 255L);
-  putVertex(verts + 384L, 0L, 1090519040L, 0L, 1065353216L, 255L, 255L, 255L, 255L);
-  memory::store32(0L, indices);
-  memory::store32(1L, indices + 32L);
-  memory::store32(2L, indices + 64L);
-  long instanceTable = indices + 96L;
-  putInstance(instanceTable, 1082130432L, 1082130432L, 1065353216L, 1065353216L, 255L, 0L, 0L, 255L);
-  putInstance(instanceTable + 192L, 1101004800L, 1082130432L, 1065353216L, 1065353216L, 0L, 0L, 255L, 255L);
-  long inst = obr::gpu::instances(verts, indices, 3L, 3L, 2L, 0L);
-  if (inst != 0L) {
-    return failValue(home, "instances", inst, 0L);
-  }
-  long instRed = obr::gpu::pixel(5L, 5L);
-  if (instRed != 16711680L) {
-    return failValue(home, "inst-red", instRed, 16711680L);
-  }
-  long instBlue = obr::gpu::pixel(21L, 5L);
-  if (instBlue != 255L) {
-    return failValue(home, "inst-blue", instBlue, 255L);
-  }
-  long instBlack = obr::gpu::pixel(15L, 5L);
-  if (instBlack != 0L) {
-    return failValue(home, "inst-black", instBlack, 0L);
-  }
-  obr::print::text(home, "gpudraw ok texture=");
-  putNum(home, textureId);
-  obr::print::text(home, " rgb=");
-  putNum(home, red);
-  obr::print::text(home, "/");
-  putNum(home, green);
-  obr::print::text(home, "/");
-  putNum(home, blue);
-  obr::print::text(home, " scaled=");
-  putNum(home, scaledRed);
-  obr::print::text(home, "/");
-  putNum(home, scaledGreen);
-  obr::print::text(home, "/");
-  putNum(home, scaledBlue);
-  obr::print::text(home, " inst=");
-  putNum(home, instRed);
-  obr::print::text(home, "/");
-  putNum(home, instBlue);
-  obr::print::text(home, "\n");
-  return finish(home, 0L);
+  long fd = gpuchannel::open();
+  if (fd < 0L) return fail("device", fd, 1L);
+  int result = verify(fd);
+  long status = obr::abi::close(fd);
+  if (result == 0 && status != 0L) return fail("close", status, 0L);
+  return result;
 }

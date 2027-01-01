@@ -1,0 +1,362 @@
+#VERSION 2
+#DYN
+import termime;
+import termwire;
+import obr.ime;
+import obr.keymap;
+import obr.abi.core;
+import memory;
+
+const long ImeWait = 500000000L;
+const long ImeStartupLimit = 600000000000L;
+const long ImeStartupPending = -115L;
+
+deRfun termImeInit(TermIme* i): void {
+  i.authorized = false;
+  i.client.request = -1L; i.client.reply = -1L; i.client.pending = 0L;
+  i.probe.request = -1L; i.probe.reply = -1L; i.probeFrame = 0L; i.probeUntil = 0L;
+  i.probeRemaining = 0L; i.probeLimit = 0L;
+  i.probeTicket = 0L; i.probeNext = 0L;
+  i.probeDeferred = false;
+  i.switchNext = 0L; i.switchTicket = 0L; i.switchLimit = 0L;
+  i.frame = 0L; i.controlFrame = 0L;
+  i.manageSend = -1L; i.manageReceive = -1L; i.manageOp = 0L; i.manageUntil = 0L;
+  i.manageForwarded = false; i.manageOffset = 0L; i.manageBytes = 0L;
+  i.loadTicket = 0L; i.loadNext = 0L; i.loadEpoch = 0L;
+  i.epoch = 0L; i.until = 0L; i.reset = false; i.focused = false; i.attempted = false;
+  i.flags = 0L; i.toggle = 0L; i.dict = 0L; i.scheme = 0L;
+  i.shiftTap = 0L; i.shiftToken = obr::keymap::event(1114112L + 225L, 0L, 3L);
+  i.heldCount = 0L;
+  i.revision = 0L; i.shown = 0L; i.composing = false;
+  i.fallbackKey = 0L; i.fallbackText = 0L;
+}
+
+deRfun termImeCloseManagement(TermIme* i): void {
+  // A lost grant must also withdraw an unsent Install. A partially written
+  // frame cannot be cancelled in-band. Drain only a fully sent request.
+  if (i.manageForwarded && i.client.pending >= 16L && i.client.sent < obr::ime::HeaderBytes) {
+    if (i.client.sent == 0L) obr::ime::cancelQueued(&i.client);
+    else obr::ime::disconnect(&i.client);
+    i.until = 0L;
+    termImeReset(i);
+  }
+  if (i.manageSend >= 0L) obr::abi::close(i.manageSend);
+  if (i.manageReceive >= 0L) obr::abi::close(i.manageReceive);
+  if (i.controlFrame != 0L) memory::repeat(i.controlFrame, 0L, 128L);
+  i.manageSend = -1L; i.manageReceive = -1L; i.manageUntil = 0L;
+  i.manageOp = 0L; i.manageOffset = 0L; i.manageBytes = 0L;
+  i.manageForwarded = false;
+  i.loadTicket = 0L; i.loadNext = 0L; i.loadEpoch = 0L;
+}
+
+deRfun termImeReset(TermIme* i): void {
+  i.shiftTap = 0L;
+  i.heldCount = 0L;
+  memory::repeat(i.heldKeys, 0L, 256L);
+  // Only an established focus or a published Focus can leave a live text
+  // context at the peer. Job/loss/OSC notices often describe the same cut.
+  // Do not manufacture an idle Blur for each notice, especially while an
+  // authenticated management offer is still waiting to be read.
+  boolean revoke = i.reset || i.focused || i.client.allowedContext > 0L
+      || (i.client.pending == 1L && i.client.sent > 0L) || i.client.pending == 2L
+      || i.client.pending >= 19L;
+  // A partial Focus/Blur contains no key or control command. Invalidate its
+  // result, and finish framing only after authorization is available again.
+  boolean switching = i.switchNext >= 20L && i.client.pending == i.switchNext;
+  i.switchNext = 0L; i.switchTicket = 0L; i.switchLimit = 0L;
+  if (((i.client.pending >= 1L && i.client.pending <= 7L) || switching) && i.client.sent < obr::ime::HeaderBytes
+      && (i.client.sent == 0L || i.client.pending >= 3L)) {
+    if (i.client.sent == 0L) obr::ime::cancelQueued(&i.client);
+    else obr::ime::disconnect(&i.client);
+    i.until = 0L;
+  }
+  if (i.client.request >= 0L) {
+    obr::ime::invalidate(&i.client);
+    // A fully transmitted Blur has already revoked this context. A second
+    // off/job notification must not enqueue another idle transaction.
+    i.reset = revoke && i.client.pending != 2L;
+  }
+  i.focused = false; i.attempted = false; i.composing = false; i.revision = 0L; i.shown = 0L;
+  i.fallbackKey = 0L; i.fallbackText = 0L;
+}
+
+deRfun termImeClose(TermIme* i): void {
+  i.authorized = false;
+  i.probeDeferred = false;
+  if (i.client.request >= 0L || i.client.reply >= 0L) obr::ime::disconnect(&i.client);
+  termImeCloseProbe(i);
+  termImeCloseManagement(i);
+  i.until = 0L; i.reset = false;
+  termImeReset(i);
+}
+
+// Failure of the old data pair does not revoke a separately authenticated
+// replacement probe or an as-yet unforwarded management request. Never
+// forward an already dispatched operation to a replacement resident.
+deRfun termImeDropClient(TermIme* i): void {
+  if (i.client.request >= 0L || i.client.reply >= 0L) obr::ime::disconnect(&i.client);
+  if (i.manageForwarded || i.loadNext != 0L) termImeCloseManagement(i);
+  i.until = 0L; i.reset = false; i.flags = 0L;
+  termImeReset(i);
+}
+
+// A group with no live members cannot attest a UID. Keep the login-owned
+// stream idle; a real end of grant revokes its handles in the supervisor.
+deRfun termImeSuspend(TermIme* i): void {
+  i.authorized = false;
+  termImeCloseManagement(i);
+  if (i.probeUntil > 0L) {
+    long now = termNow();
+    if (now < 0L || now >= i.probeUntil) termImeCloseProbe(i);
+    else {
+      i.probeRemaining = i.probeUntil - now;
+      i.probeUntil = 0L;
+    }
+  }
+  if (i.client.pending >= 16L && i.client.sent < obr::ime::HeaderBytes) {
+    if (i.client.sent == 0L) obr::ime::cancelQueued(&i.client);
+    else obr::ime::disconnect(&i.client);
+    i.until = 0L;
+  }
+  termImeReset(i);
+}
+
+deRfun termImeAuthorize(TermIme* i, long uid): boolean {
+  if (uid == -1L) { termImeSuspend(i); return false; }
+  if (uid < 0L || (i.client.request >= 0L && uid != i.uid)) {
+    termImeClose(i);
+    return false;
+  }
+  if (i.probe.request >= 0L && uid != i.probeUid) termImeCloseProbe(i);
+  if (i.probeRemaining > 0L) {
+    long now = termNow();
+    if (now < 0L || now >= i.probeLimit) termImeCloseProbe(i);
+    else {
+      long left = i.probeLimit - now;
+      i.probeUntil = now + (i.probeRemaining < left ? i.probeRemaining : left);
+      i.probeRemaining = 0L;
+    }
+  }
+  if (i.manageReceive >= 0L && uid != i.manageUid) termImeCloseManagement(i);
+  i.authorized = true;
+  return true;
+}
+
+deRfun termImeCloseProbe(TermIme* i): void {
+  if (i.probe.request >= 0L || i.probe.reply >= 0L) obr::ime::disconnect(&i.probe);
+  i.probeUntil = 0L;
+  i.probeRemaining = 0L; i.probeLimit = 0L;
+}
+
+deRfun termImeProbeReply(TermIme* i, long master, boolean eligible): boolean {
+  if (i.probe.pending != 0L) {
+    long status = 0L;
+    long step = obr::ime::receiveStep(&i.probe, 0L, 0L, true, &status);
+    if (step == 0L) return false;
+    if (step < 0L) { termImeCloseProbe(i); return false; }
+    i.probeNext = 0L;
+    if (status < 0L) {
+      // A damaged startup index does not mean an absent resident. Never
+      // displace a working peer with it. With no peer, require Status to
+      // confirm the error-reporting service before attaching its pipes.
+      if (i.client.request >= 0L || i.probeCheckingError) { termImeCloseProbe(i); return false; }
+      i.probeCheckingError = true;
+      i.probeTicket = 0L;
+      i.probeNext = 16L;
+    } else if (i.probeCheckingError && memory::load64(i.probe.frame + 48L) < 4L) {
+      termImeCloseProbe(i); return false;
+    } else if (status > 0L) {
+      long ticket = memory::load64(i.probe.frame + 48L);
+      if (ticket <= i.probeTicket) { termImeCloseProbe(i); return false; }
+      i.probeTicket = ticket;
+      i.probeNext = status == obr::ime::Prepared ? 21L : 20L;
+    }
+  }
+  long uid = termForegroundUid(master);
+  if (eligible && uid == -1L) { termImeSuspend(i); return false; }
+  if (!eligible || uid != i.probeUid) {
+    termImeCloseProbe(i);
+    return false;
+  }
+  long now = termNow();
+  if (now < 0L || now >= i.probeUntil) { termImeCloseProbe(i); return false; }
+  if (i.probeNext != 0L) {
+    long left = i.probeLimit - now;
+    i.probeUntil = now + (left < ImeWait ? left : ImeWait);
+    if (obr::ime::queue(&i.probe, i.probeNext, 0L, 0L, i.probeTicket, 0L) != 0L) termImeCloseProbe(i);
+    return false;
+  }
+  termImeReset(i);
+  if (i.manageForwarded || i.loadNext != 0L) termImeCloseManagement(i);
+  if (i.client.request >= 0L) obr::ime::disconnect(&i.client);
+  long spare = i.frame;
+  i.frame = i.probeFrame; i.probeFrame = spare;
+  i.client = i.probe;
+  i.probe.request = -1L; i.probe.reply = -1L; i.probeUntil = 0L;
+  i.probeRemaining = 0L; i.probeLimit = 0L;
+  i.uid = i.probeUid; i.epoch = 0L; i.flags = 0L; i.reset = false; i.until = 0L;
+  return true;
+}
+
+private deRfun termImeReject(long* pair): void {
+  if (pair[0] >= 0L) obr::abi::close(pair[0]);
+  if (pair[1] >= 0L && pair[1] != pair[0]) obr::abi::close(pair[1]);
+}
+
+deRfun termImeAcquire(TermIme* i, long master, long now): void {
+  array[long, 3] pair;
+  long uid = termForegroundUid(master);
+  if (!termImeAuthorize(i, uid)) {
+    if (uid < 0L) return;
+    // A new identity may have an independent offer in this same notice.
+    i.authorized = true;
+  }
+  // Let already forwarded management finish against its original resident.
+  // A queued offer is still in the supervisor; take it only on a fresh check.
+  i.probeDeferred = i.probe.request < 0L && (i.manageForwarded || i.loadNext != 0L);
+  if (i.probe.request < 0L && !i.probeDeferred && termTakeStreams(master, obr::ime::ClientChannel, &pair[0]) == 0L) {
+    if (pair[2] != uid) termImeReject(&pair[0]);
+    else {
+      if (i.probeFrame == 0L) i.probeFrame = obr::abi::alloc(obr::ime::FrameBytes);
+      if (now > 9223372036854775807L - ImeStartupLimit || i.probeFrame == 0L
+          || obr::ime::connect(&i.probe, pair[0], pair[1], i.probeFrame) != 0L) termImeReject(&pair[0]);
+      else {
+        i.probeUid = uid; i.probeUntil = now + ImeWait;
+        i.probeLimit = now + ImeStartupLimit;
+        i.probeTicket = 0L; i.probeNext = 0L; i.probeCheckingError = false;
+        if (obr::ime::queue(&i.probe, 19L, 0L, 0L, 0L, 0L) != 0L) termImeCloseProbe(i);
+      }
+    }
+  }
+  if (i.manageReceive < 0L && termTakeStreams(master, obr::ime::ControlChannel, &pair[0]) == 0L) {
+    if (pair[2] != uid || pair[0] < 0L || pair[1] < 0L || pair[0] == pair[1]) termImeReject(&pair[0]);
+    else {
+      if (i.controlFrame == 0L) i.controlFrame = obr::abi::alloc(128L);
+      if (i.controlFrame == 0L) termImeReject(&pair[0]);
+      else {
+        i.manageSend = pair[0]; i.manageReceive = pair[1]; i.manageUid = uid;
+        i.manageUntil = now + ImeWait; i.manageOffset = 0L;
+      }
+    }
+  }
+}
+
+deRfun termImeRequest(TermIme* i, long op, long arg, long extra, long now): boolean {
+  if (!i.authorized || i.client.request < 0L || i.client.pending != 0L || (op >= 3L && op <= 7L && !i.focused)) return false;
+  long context = op == 2L || op >= 16L ? 0L : 1L;
+  long epoch = op >= 16L ? 0L : i.epoch;
+  i.until = now + ImeWait;
+  if (obr::ime::queue(&i.client, op, context, epoch, arg, extra) != 0L) {
+    termImeClose(i);
+    return false;
+  }
+  if (op == 3L && extra == 1L) {
+    i.switchNext = 3L; i.switchTicket = 0L;
+    i.switchLimit = now > 9223372036854775807L - ImeStartupLimit ? 9223372036854775807L : now + ImeStartupLimit;
+    i.composing = false; i.shown = 0L; i.revision = 0L;
+  }
+  return true;
+}
+
+deRfun termImeDrive(TermIme* i, boolean eligible, long scope, long job, long now): void {
+  if (!i.authorized) return;
+  if (i.manageOp != 0L && i.manageBytes == 0L && !i.manageForwarded
+      && ((i.probe.request >= 0L && i.probeUid == i.manageUid && i.probeUntil > now)
+          || (i.switchNext != 0L && i.uid == i.manageUid && i.switchLimit > now))) {
+    if (now >= i.manageUntil) termImeCloseManagement(i);
+    else termImeFinishManagement(i, ImeStartupPending);
+    if (i.switchNext == 0L) return;
+  }
+  if (i.client.pending != 0L) return;
+  if (i.switchNext != 0L) {
+    if (!eligible || !i.focused || i.reset || i.scope != scope || i.job != job || now >= i.switchLimit) termImeReset(i);
+    else if (termImeRequest(i, i.switchNext, i.switchTicket, 0L, now)) {
+      if (i.until > i.switchLimit) i.until = i.switchLimit;
+      return;
+    }
+  }
+  if (i.manageOp != 0L && i.manageBytes == 0L) {
+    if (now >= i.manageUntil) { termImeCloseManagement(i); return; }
+    if (i.probe.request >= 0L) return;
+    if (i.client.request < 0L || i.uid != i.manageUid) termImeFinishManagement(i, -2L);
+    else if (i.loadTicket != 0L && i.loadEpoch != i.epoch) termImeCloseManagement(i);
+    else if (termImeRequest(i, i.manageOp, i.loadTicket, 0L, now)) {
+      i.manageForwarded = true;
+      if (i.manageOp == 19L) i.loadEpoch = i.epoch;
+      if (i.manageOp != 16L && i.manageOp < 20L) termImeReset(i);
+    }
+    return;
+  }
+  if (i.client.request < 0L || i.loadNext != 0L || i.manageOp >= 19L) return;
+  if (i.reset || (eligible && !i.attempted)) {
+    i.epoch += 1L;
+    i.scope = scope; i.job = job;
+    i.reset = false;
+    i.attempted = eligible;
+    termImeRequest(i, eligible ? 1L : 2L, eligible ? 1L : 0L, 0L, now);
+  }
+}
+
+deRfun termImeReadManagement(TermIme* i, long now): void {
+  long n = obr::abi::readUntil(i.manageReceive, i.controlFrame + i.manageOffset, 64L - i.manageOffset, i.manageUntil);
+  if (n == -11L) return;
+  if (n <= 0L) { termImeCloseManagement(i); return; }
+  i.manageOffset += n;
+  if (i.manageOffset != 64L) return;
+  long frame = i.controlFrame;
+  long op = memory::load64(frame + 8L);
+  if (op < 16L || op > 21L || memory::load64(frame) != 0x314d495aL
+      || (i.loadNext == 0L ? op > 19L : op != i.loadNext)) { termImeCloseManagement(i); return; }
+  i.manageOp = op;
+  for (long at = 16L; at < 64L; at += 8L) {
+    if (memory::load64(frame + at) != (at == 40L ? i.loadTicket : 0L)) { termImeFinishManagement(i, -22L); return; }
+  }
+  if (op < 19L) i.manageUntil = now + ImeWait;
+}
+
+deRfun termImeFinishManagement(TermIme* i, long status): void {
+  if (i.manageSend < 0L || i.manageOp == 0L) return;
+  // -2 is reserved on channel 2 for an absent peer. A resident that could
+  // not open its replacement index is still alive with its previous index.
+  if (status == -2L && i.manageForwarded) status = -116L;
+  long extra = 0L;
+  long bytes = 0L;
+  i.loadNext = 0L;
+  if ((i.manageOp == 19L || i.manageOp == 20L) && status > 0L) {
+    long ticket = memory::load64(i.client.frame + 48L);
+    if (ticket <= i.loadTicket || i.loadEpoch != i.epoch) status = -116L;
+    else {
+      i.loadTicket = ticket;
+      i.loadNext = status == obr::ime::Prepared ? 21L : 20L;
+      extra = ticket;
+    }
+  }
+  if (status == 0L && i.manageOp != 18L) {
+    long alias = 0L;
+    extra = obr::ime::serviceState(&i.client, &alias, &bytes);
+    if (extra < 0L || bytes < 0L || bytes > 64L) { status = -74L; extra = 0L; bytes = 0L; }
+    else if (bytes > 0L) memory::moveBytes(i.controlFrame + 64L, alias, bytes);
+  }
+  obr::ime::frameHeader(i.controlFrame, i.manageOp + 128L, 0L, 0L, 0L, status, extra, bytes);
+  i.manageOffset = 0L;
+  i.manageBytes = 64L + bytes;
+  i.manageNarrow = false;
+}
+
+deRfun termImeWriteManagement(TermIme* i, long deadline): void {
+  long n = obr::ime::writeFragment(i.manageSend, i.controlFrame + i.manageOffset,
+      i.manageBytes - i.manageOffset, deadline, &i.manageNarrow);
+  if (n < 0L) { termImeCloseManagement(i); return; }
+  i.manageOffset += n;
+  if (i.manageOffset == i.manageBytes) {
+    if (i.loadNext == 0L) termImeCloseManagement(i);
+    else {
+      // The request/reply is complete. Only the next single-use ticket is
+      // accepted on this same authenticated, foreground-owned pipe pair.
+      long now = termNow();
+      if (now < 0L || now >= i.manageUntil) { termImeCloseManagement(i); return; }
+      i.manageUntil = now + ImeWait;
+      i.manageOp = 0L; i.manageOffset = 0L; i.manageBytes = 0L; i.manageForwarded = false;
+    }
+  }
+}

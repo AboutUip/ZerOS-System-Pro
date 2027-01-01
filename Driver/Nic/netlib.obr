@@ -1,4 +1,4 @@
-/* 楂樺眰缃戠粶鑳藉姏搴?netlib 鐨勫疄鐜般€傜紪璇戣繘 /lib/netlib.zdll銆?   鍏紑闈㈣ netlib.mr锛涜繖閲屼笉鎶?raw frame/mailbox/闃熷垪/home 鍋忕Щ鏆撮湶缁欒皟鐢ㄨ€呫€?   绉佹湁宸ヤ綔鍖哄湪杩涚▼绐楀彛鍐呭浐瀹氫綅缃紙4 MiB 瀛楄妭璧凤級锛屼笉涓?NIC/TCP/HTTP/TLS 鐨?   鐜版湁缂撳啿閲嶅彔锛涜皟鐢ㄨ€呭彧閫氳繃鍏紑鍙ユ焺鍜?buffer/out 鍙傛暟浜や簰銆?*/
+/* 楂樺眰缃戠粶鑳藉姏搴?netlib 鐨勫疄鐜般€傜紪璇戣繘 /lib/netlib.zdll銆?   鍏紑闈㈣ netlib.mr锛涜繖閲屼笉鎶?raw frame/mailbox/闃熷垪/workspace 鍋忕Щ鏆撮湶缁欒皟鐢ㄨ€呫€?   绉佹湁宸ヤ綔鍖哄湪杩涚▼绐楀彛鍐呭浐瀹氫綅缃紙4 MiB 瀛楄妭璧凤級锛屼笉涓?NIC/TCP/HTTP/TLS 鐨?   鐜版湁缂撳啿閲嶅彔锛涜皟鐢ㄨ€呭彧閫氳繃鍏紑鍙ユ焺鍜?buffer/out 鍙傛暟浜や簰銆?*/
 
 import netlib;
 import net;
@@ -9,18 +9,18 @@ import tcp;
 import http;
 import https;
 import tls;
+import networkspace;
 import memory;
+import obr.abi.core;
 import board;
-import obr.sys.os;
-import obr.proc.proc;
 
 /* ------------------------------------------------------------------ */
-/* 绉佹湁宸ヤ綔鍖猴紙浣嶅亸绉伙紝鐩稿璋冪敤鑰?home锛?                             */
+/* 绉佹湁宸ヤ綔鍖猴紙浣嶅亸绉伙紝鐩稿璋冪敤鑰?workspace锛?                             */
 /* ------------------------------------------------------------------ */
 
-const long NlStateAt = 33554432L;          /* 4 MiB 瀛楄妭 */
+const long NlStateAt = 4194304L;          /* 4 MiB 瀛楄妭 */
 const long NlMetaWords = 64L;
-const long NlOptAt = NlStateAt + 4096L;
+const long NlOptAt = NlStateAt + 512L;
 const long NlOptBytes = 2048L;
 const long NlOptMagic = 778899001L;
 const long NlOptVerifyOff = 16L;
@@ -33,21 +33,21 @@ const long NlOptCaOff = 1072L;
 const long NlOptBatchOff = 1584L;
 const long NlOptKeepOff = 1592L;
 const long NlOptTextMax = 512L;
-const long NlHeaderAt = NlOptAt + NlOptBytes * 8L;
+const long NlHeaderAt = NlOptAt + NlOptBytes;
 const long NlHeaderBytes = 2048L;
-const long NlHandleAt = NlHeaderAt + NlHeaderBytes * 8L;
+const long NlHandleAt = NlHeaderAt + NlHeaderBytes;
 const long NlHandleWords = 64L;
 const long NlHandleCount = 8L;
-const long NlHandleStride = NlHandleWords * 64L;
+const long NlHandleStride = NlHandleWords * 8L;
 const long NlPingSeqAt = NlHandleAt + NlHandleCount * NlHandleStride;
 const long NlPingSlots = 128L;
 const long NlPingSlotWords = 4L;
-const long NlPingStride = NlPingSlots * NlPingSlotWords * 64L;
+const long NlPingStride = NlPingSlots * NlPingSlotWords * 8L;
 const long NlScratchAt = NlPingSeqAt + NlHandleCount * NlPingStride;
 const long NlScratchBytes = 98304L;
-const long NlPendingAt = NlScratchAt + NlScratchBytes * 8L;
+const long NlPendingAt = NlScratchAt + NlScratchBytes;
 const long NlPendingBytes = 16384L;
-const long NlPendingStride = NlPendingBytes * 8L;
+const long NlPendingStride = NlPendingBytes;
 const long NlHeaderMaxQueue = 65536L;
 const long NlHeaderMaxBlock = 262144L;
 const long NlPendingMax = 524288L;
@@ -145,8 +145,8 @@ const long NlPSSeq = 1L;
 const long NlPSSendMs = 2L;
 const long NlPSState = 3L;
 
-const long NlStationFrameAt = 262144L;
-const long NlCheckDeliverAt = 262144L;
+const long NlStationBatchAt = 917504L;
+const long NlStationFrameAt = 32768L;
 
 /* ------------------------------------------------------------------ */
 /* 鍩虹瀛楄妭/缃戠粶杈呭姪                                                  */
@@ -161,11 +161,11 @@ deRfun nlPut8(long base, long offset, long value): void {
   if (octet < 0L) {
     octet = octet + 256L;
   }
-  memory::storeOctet(octet, base + offset * 8L);
+  memory::storeOctet(octet, base + offset);
 }
 
 deRfun nlGet16(long base, long offset): long {
-  return nlU8(base + offset * 8L) * 256L + nlU8(base + (offset + 1L) * 8L);
+  return nlU8(base + offset) * 256L + nlU8(base + (offset + 1L));
 }
 
 deRfun nlPut16(long base, long offset, long value): void {
@@ -174,10 +174,10 @@ deRfun nlPut16(long base, long offset, long value): void {
 }
 
 deRfun nlGet32(long base, long offset): long {
-  return nlU8(base + offset * 8L) * 16777216L
-    + nlU8(base + (offset + 1L) * 8L) * 65536L
-    + nlU8(base + (offset + 2L) * 8L) * 256L
-    + nlU8(base + (offset + 3L) * 8L);
+  return nlU8(base + offset) * 16777216L
+    + nlU8(base + (offset + 1L)) * 65536L
+    + nlU8(base + (offset + 2L)) * 256L
+    + nlU8(base + (offset + 3L));
 }
 
 deRfun nlPut32(long base, long offset, long value): void {
@@ -200,14 +200,14 @@ deRfun nlGetMac(long base, long offset): long {
   long value = 0L;
   long index = 0L;
   while (index < 6L) {
-    value = value * 256L + nlU8(base + (offset + index) * 8L);
+    value = value * 256L + nlU8(base + (offset + index));
     index = index + 1L;
   }
   return value;
 }
 
 deRfun nlChecksum(long base, long offset, long count): long {
-  return 65535L - memory::sum16(base + offset * 8L, count, 0L);
+  return 65535L - memory::sum16(base + offset, count, 0L);
 }
 
 deRfun nlFold(long sum): long {
@@ -224,30 +224,20 @@ deRfun nlNeg(long status): long {
   return status;
 }
 
-deRfun nlHome(): long {
-  long value = query(1L, 8L, obr::os::core());
-  long tries = 0L;
-  while (value == 0L && tries < 20L) {
-    obr::os::dwell(5L);
-    value = query(1L, 8L, obr::os::core());
-    tries = tries + 1L;
-  }
-  if (value == 0L) {
-    value = obr::os::svc(65L);
-  }
-  return value;
+private deRfun nlSpan(long address, long bytes): boolean {
+  return address >= 0L && bytes >= 0L && bytes <= 9223372036854775807L - address;
 }
 
-deRfun nlNow(long home): long {
-  long status = obr::os::svc(30L);
-  if (status != 0L) {
-    return 0L;
-  }
-  return memory::load64(home + 128L);
+deRfun nlWorkspace(): long {
+  return network::workspace();
 }
 
-deRfun nlLeft(long deadline, long home): long {
-  long left = deadline - nlNow(home);
+deRfun nlNow(long workspace): long {
+  return obr::abi::monotonicMs();
+}
+
+deRfun nlLeft(long deadline, long workspace): long {
+  long left = deadline - nlNow(workspace);
   if (left < 0L) {
     return 0L;
   }
@@ -256,32 +246,32 @@ deRfun nlLeft(long deadline, long home): long {
 
 deRfun nlCopy(long to, long from, long count): void {
   if (count > 0L) {
-    memory::move(to, from, count);
+    memory::moveBytes(to, from, count);
   }
 }
 
-deRfun nlAlloc(long home, long bytes): long {
-  if (home <= 0L || bytes <= 0L || bytes > 33554432L) {
+deRfun nlAlloc(long workspace, long bytes): long {
+  if (workspace <= 0L || bytes <= 0L || bytes > 33554432L) {
     return 0L;
   }
-  long block = obr::proc::alloc(home, bytes * 8L);
-  if (block == 0L || block < home) {
+  long block = obr::abi::alloc(bytes);
+  if (block == 0L || block < 0L) {
     return 0L;
   }
   return block;
 }
 
-deRfun nlFree(long home, long block, long bytes): void {
-  if (home > 0L && block != 0L && block >= home && bytes > 0L) {
-    obr::proc::free(home, block, bytes * 8L);
+deRfun nlFree(long workspace, long block, long bytes): void {
+  if (workspace > 0L && block != 0L && block > 0L && bytes > 0L) {
+    obr::abi::free(block, bytes);
   }
 }
 
-deRfun nlGrow(long home, long oldPtr, long oldCap, long used, long need, long maxCap, long* outCap): long {
+deRfun nlGrow(long workspace, long oldPtr, long oldCap, long used, long need, long maxCap, long* outCap): long {
   if (need < 0L || need > maxCap) {
     return 0L;
   }
-  if (oldPtr != 0L && oldPtr >= home && oldCap > 0L && oldCap >= need) {
+  if (oldPtr != 0L && oldPtr > 0L && oldCap > 0L && oldCap >= need) {
     *outCap = oldCap;
     return oldPtr;
   }
@@ -302,15 +292,15 @@ deRfun nlGrow(long home, long oldPtr, long oldCap, long used, long need, long ma
   if (next > maxCap) {
     next = maxCap;
   }
-  long block = nlAlloc(home, next);
+  long block = nlAlloc(workspace, next);
   if (block == 0L) {
     return 0L;
   }
-  if (used > 0L && oldPtr != 0L && oldPtr >= home) {
-    memory::move(block, oldPtr, used);
+  if (used > 0L && oldPtr != 0L && oldPtr > 0L) {
+    memory::moveBytes(block, oldPtr, used);
   }
-  if (oldPtr != 0L && oldPtr >= home && oldCap > 0L) {
-    nlFree(home, oldPtr, oldCap);
+  if (oldPtr != 0L && oldPtr > 0L && oldCap > 0L) {
+    nlFree(workspace, oldPtr, oldCap);
   }
   *outCap = next;
   return block;
@@ -320,24 +310,24 @@ deRfun nlGrow(long home, long oldPtr, long oldCap, long used, long need, long ma
 /* 鐘舵€?                                                              */
 /* ------------------------------------------------------------------ */
 
-deRfun nlMeta(long home, long index): long {
-  return memory::load64(home + NlStateAt + index * 64L);
+deRfun nlMeta(long workspace, long index): long {
+  return memory::load64(workspace + NlStateAt + index * 8L);
 }
 
-deRfun nlSetMeta(long home, long index, long value): void {
-  memory::store64(value, home + NlStateAt + index * 64L);
+deRfun nlSetMeta(long workspace, long index, long value): void {
+  memory::store64(value, workspace + NlStateAt + index * 8L);
 }
 
-deRfun nlHandleBase(long home, long index): long {
-  return home + NlHandleAt + index * NlHandleStride;
+deRfun nlHandleBase(long workspace, long index): long {
+  return workspace + NlHandleAt + index * NlHandleStride;
 }
 
-deRfun nlHandleGet(long home, long index, long word): long {
-  return memory::load64(nlHandleBase(home, index) + word * 64L);
+deRfun nlHandleGet(long workspace, long index, long word): long {
+  return memory::load64(nlHandleBase(workspace, index) + word * 8L);
 }
 
-deRfun nlHandleSet(long home, long index, long word, long value): void {
-  memory::store64(value, nlHandleBase(home, index) + word * 64L);
+deRfun nlHandleSet(long workspace, long index, long word, long value): void {
+  memory::store64(value, nlHandleBase(workspace, index) + word * 8L);
 }
 
 deRfun nlHandleIndex(long handle): long {
@@ -347,17 +337,17 @@ deRfun nlHandleIndex(long handle): long {
   return handle - 1L;
 }
 
-deRfun nlHandleAlloc(long home, long kind): long {
+deRfun nlHandleAlloc(long workspace, long kind): long {
   long index = 0L;
   while (index < NlHandleCount) {
-    if (nlHandleGet(home, index, NlHKind) == 0L) {
-      long base = nlHandleBase(home, index);
+    if (nlHandleGet(workspace, index, NlHKind) == 0L) {
+      long base = nlHandleBase(workspace, index);
       long word = 0L;
       while (word < NlHandleWords) {
-        memory::store64(0L, base + word * 64L);
+        memory::store64(0L, base + word * 8L);
         word = word + 1L;
       }
-      nlHandleSet(home, index, NlHKind, kind);
+      nlHandleSet(workspace, index, NlHKind, kind);
       return index;
     }
     index = index + 1L;
@@ -365,32 +355,32 @@ deRfun nlHandleAlloc(long home, long kind): long {
   return -1L;
 }
 
-deRfun nlHandleFree(long home, long index): void {
-  nlHandleSet(home, index, NlHKind, 0L);
+deRfun nlHandleFree(long workspace, long index): void {
+  nlHandleSet(workspace, index, NlHKind, 0L);
 }
 
-deRfun nlHxReleaseData(long home, long index): void {
-  long p = nlHandleGet(home, index, NlHPendingPtr);
-  long pc = nlHandleGet(home, index, NlHPendingCap);
-  if (p != 0L && p >= home && pc > 0L && pc <= NlPendingMax) {
-    nlFree(home, p, pc);
+deRfun nlHxReleaseData(long workspace, long index): void {
+  long p = nlHandleGet(workspace, index, NlHPendingPtr);
+  long pc = nlHandleGet(workspace, index, NlHPendingCap);
+  if (p != 0L && pc > 0L && pc <= NlPendingMax) {
+    nlFree(workspace, p, pc);
   }
-  nlHandleSet(home, index, NlHPendingPtr, 0L);
-  nlHandleSet(home, index, NlHPendingCap, 0L);
-  nlHandleSet(home, index, NlHPendingBytes, 0L);
-  long h = nlHandleGet(home, index, NlHHdrPtr);
-  long hc = nlHandleGet(home, index, NlHHdrCap);
-  if (h != 0L && h >= home && hc > 0L && hc <= NlHeaderMaxBlock) {
-    nlFree(home, h, hc);
+  nlHandleSet(workspace, index, NlHPendingPtr, 0L);
+  nlHandleSet(workspace, index, NlHPendingCap, 0L);
+  nlHandleSet(workspace, index, NlHPendingBytes, 0L);
+  long h = nlHandleGet(workspace, index, NlHHdrPtr);
+  long hc = nlHandleGet(workspace, index, NlHHdrCap);
+  if (h != 0L && hc > 0L && hc <= NlHeaderMaxBlock) {
+    nlFree(workspace, h, hc);
   }
-  nlHandleSet(home, index, NlHHdrPtr, 0L);
-  nlHandleSet(home, index, NlHHdrCap, 0L);
-  nlHandleSet(home, index, NlHHdrBytes, 0L);
-  nlHandleSet(home, index, NlHHdrCount, 0L);
+  nlHandleSet(workspace, index, NlHHdrPtr, 0L);
+  nlHandleSet(workspace, index, NlHHdrCap, 0L);
+  nlHandleSet(workspace, index, NlHHdrBytes, 0L);
+  nlHandleSet(workspace, index, NlHHdrCount, 0L);
 }
 
-deRfun nlPendingAddr(long home, long index): long {
-  return home + NlPendingAt + index * NlPendingStride;
+deRfun nlPendingAddr(long workspace, long index): long {
+  return workspace + NlPendingAt + index * NlPendingStride;
 }
 
 deRfun nlMacOk(long mac): long {
@@ -419,73 +409,59 @@ deRfun nlPrefixFromMask(long mask): long {
   return bits;
 }
 
-deRfun nlWireFromNicKind(long kind): long {
-  if (kind == 0L) return netlib::WireLoopback;
-  if (kind == 1L) return netlib::WireUdp;
-  if (kind == 2L) return netlib::WireVirtual;
-  if (kind == 3L) return netlib::WireRadio;
-  return -1L;
+private deRfun nlWireText(boolean set, string value): string {
+  static string text = "";
+  if (set) text = value;
+  return text;
 }
 
-deRfun nlVerifyWire(long wire): long {
-  long frameMax = 0L;
-  long queue = 0L;
-  long kind = 0L;
-  long status = nic::info(&frameMax, &queue, &kind);
-  if (status != 0L) {
-    return nlNeg(status);
-  }
-  if (nlWireFromNicKind(kind) != wire) {
-    return netlib::ErrIo;
-  }
-  return 0L;
-}
-
-deRfun nlCfg(long home): NetConfig {
+deRfun nlCfg(long workspace): NetConfig {
   NetConfig cfg;
   cfg.ok = 1L;
-  cfg.mac = nlMeta(home, NlMMac);
-  cfg.ip = nlMeta(home, NlMIp);
-  cfg.prefix = nlMeta(home, NlMPrefix);
-  cfg.gateway = nlMeta(home, NlMGateway);
-  cfg.wire = nlMeta(home, NlMWire);
-  cfg.host = nlMeta(home, NlMHost);
-  cfg.port = nlMeta(home, NlMPort);
-  cfg.wireText = "";
-  cfg.dhcp = nlMeta(home, NlMDhcp);
-  cfg.dns = nlMeta(home, NlMDns);
+  cfg.mac = nlMeta(workspace, NlMMac);
+  cfg.ip = nlMeta(workspace, NlMIp);
+  cfg.prefix = nlMeta(workspace, NlMPrefix);
+  cfg.gateway = nlMeta(workspace, NlMGateway);
+  cfg.wire = nlMeta(workspace, NlMWire);
+  cfg.host = nlMeta(workspace, NlMHost);
+  cfg.port = nlMeta(workspace, NlMPort);
+  cfg.wireText = nlWireText(false, "");
+  cfg.dhcp = nlMeta(workspace, NlMDhcp);
+  cfg.dns = nlMeta(workspace, NlMDns);
   return cfg;
 }
 
-deRfun nlSaveCfg(long home, NetConfig cfg): void {
-  nlSetMeta(home, NlMWire, cfg.wire);
-  nlSetMeta(home, NlMMac, cfg.mac);
-  nlSetMeta(home, NlMIp, cfg.ip);
-  nlSetMeta(home, NlMPrefix, cfg.prefix);
-  nlSetMeta(home, NlMGateway, cfg.gateway);
-  nlSetMeta(home, NlMHost, cfg.host);
-  nlSetMeta(home, NlMPort, cfg.port);
-  nlSetMeta(home, NlMDns, cfg.dns);
-  nlSetMeta(home, NlMDhcp, cfg.dhcp);
+deRfun nlSaveCfg(long workspace, NetConfig cfg): void {
+  nlWireText(true, cfg.wireText);
+  nlSetMeta(workspace, NlMWire, cfg.wire);
+  nlSetMeta(workspace, NlMMac, cfg.mac);
+  nlSetMeta(workspace, NlMIp, cfg.ip);
+  nlSetMeta(workspace, NlMPrefix, cfg.prefix);
+  nlSetMeta(workspace, NlMGateway, cfg.gateway);
+  nlSetMeta(workspace, NlMHost, cfg.host);
+  nlSetMeta(workspace, NlMPort, cfg.port);
+  nlSetMeta(workspace, NlMDns, cfg.dns);
+  nlSetMeta(workspace, NlMDhcp, cfg.dhcp);
 }
 
-deRfun nlFail(long home, long status, long stage): long {
-  nlSetMeta(home, NlMReady, 0L);
-  nlSetMeta(home, NlMStatus, status);
-  nlSetMeta(home, NlMStage, stage);
+deRfun nlFail(long workspace, long status, long stage): long {
+  nic::close();
+  nlSetMeta(workspace, NlMReady, 0L);
+  nlSetMeta(workspace, NlMStatus, status);
+  nlSetMeta(workspace, NlMStage, stage);
   return status;
 }
 
-deRfun nlReadyDone(long home): long {
-  nlSetMeta(home, NlMReady, 1L);
-  nlSetMeta(home, NlMStatus, 0L);
-  nlSetMeta(home, NlMStage, 5L);
+deRfun nlReadyDone(long workspace): long {
+  nlSetMeta(workspace, NlMReady, 1L);
+  nlSetMeta(workspace, NlMStatus, 0L);
+  nlSetMeta(workspace, NlMStage, 5L);
   return 0L;
 }
 
-deRfun nlStateReady(long home): long {
-  if (nlMeta(home, NlMReady) != 1L) {
-    long status = nlMeta(home, NlMStatus);
+deRfun nlStateReady(long workspace): long {
+  if (nlMeta(workspace, NlMReady) != 1L) {
+    long status = nlMeta(workspace, NlMStatus);
     if (status < 0L) {
       return status;
     }
@@ -498,90 +474,15 @@ deRfun nlStateReady(long home): long {
 /* 绾胯矾涓?DHCP                                                        */
 /* ------------------------------------------------------------------ */
 
-deRfun nlStation(long home, long timeoutMs, long* mac): long {
-  long status = nic::configureText("radio:link");
-  if (status != 0L) {
-    return nlNeg(status);
-  }
-  long budget = timeoutMs;
-  if (budget <= 0L) {
-    budget = 8000L;
-  }
-  long deadline = nlNow(home) + budget;
-  long frame = home + NlStationFrameAt;
-  long batch = net::receiveBatch(-1L);
-  long first = 1L;
-  while (true) {
-    long wait = nlLeft(deadline, home);
-    if (first == 0L && wait == 0L) return netlib::ErrTimeout;
-    first = 0L;
-    long got = 0L;
-    if (batch == 1L) {
-      long base = home + net::BatchAt;
-      got = nic::recvBatch(1L, base, net::BatchBytes, wait);
-      if (got > net::BatchBytes) return netlib::ErrIo;
-      long pos = 0L;
-      while (pos < got) {
-        if (got - pos < 8L) return netlib::ErrIo;
-        long size = memory::load64(base + pos * 8L);
-        pos += 8L;
-        if (size < 1L || size > got - pos) return netlib::ErrIo;
-        if (size == 8L && nlU8(base + pos * 8L) == 4L && nlU8(base + pos * 8L + 8L) == 0L) {
-          frame = base + pos * 8L;
-          got = 8L;
-          break;
-        }
-        pos += size;
-      }
-    } else {
-      got = nic::recvWait(frame, 512L, wait);
-    }
-    if (got == 8L && nlU8(frame) == 4L && nlU8(frame + 8L) == 0L) {
-      long value = 0L;
-      long index = 0L;
-      while (index < 6L) {
-        value = value * 256L + nlU8(frame + 16L + index * 8L);
-        index = index + 1L;
-      }
-      if (nlMacOk(value) == 0L) {
-        return netlib::ErrArg;
-      }
-      *mac = value;
-      return 0L;
-    }
-    if (got > 0L) {
-      continue;
-    }
-    if (got < 0L && got != -1L && got != -4L) {
-      return got;
-    }
-    if (nlNow(home) >= deadline) {
-      return netlib::ErrTimeout;
-    }
-  }
-  return netlib::ErrTimeout;
-}
-
-deRfun nlApplyStatic(long home, NetConfig cfg): long {
-  if (cfg.wire == netlib::WireRadio) {
-    long mac = 0L;
-    long station = nlStation(home, 8000L, &mac);
-    if (station != 0L) {
-      return station;
-    }
-    cfg.mac = mac;
-    nlSetMeta(home, NlMMac, mac);
-    return nlVerifyWire(netlib::WireRadio);
-  }
-  long status = net::ready(home, cfg);
-  if (status != 0L) {
-    return nlNeg(status);
-  }
-  return 0L;
+deRfun nlAttach(long workspace, NetConfig cfg, long timeout): long {
+  long mac = 0L;
+  long status = net::attach(cfg, timeout, &mac);
+  if (status == 0L) nlSetMeta(workspace, NlMMac, mac);
+  return status;
 }
 
 /* 鍦ㄥ凡缁忛厤濂界殑绾夸笂璺?DHCP锛岀粨鏋滃啓鍏ョ姸鎬併€俥xplicitDns 闈?0 浼樺厛銆?*/
-deRfun nlDhcpLease(long home, long timeoutMs, long explicitDns): long {
+deRfun nlDhcpLease(long workspace, long timeoutMs, long explicitDns): long {
   if (timeoutMs < 0L) {
     return netlib::ErrArg;
   }
@@ -589,29 +490,29 @@ deRfun nlDhcpLease(long home, long timeoutMs, long explicitDns): long {
   if (budget == 0L) {
     budget = 8000L;
   }
-  NetConfig cfg = nlCfg(home);
+  NetConfig cfg = nlCfg(workspace);
   long ip = 0L;
   long mask = 0L;
   long gateway = 0L;
   long dns = 0L;
-  nlSetMeta(home, NlMStage, 3L);
-  long status = dhcp::lease(home, cfg.mac, budget, &ip, &mask, &gateway, &dns);
+  nlSetMeta(workspace, NlMStage, 3L);
+  long status = dhcp::lease(workspace, cfg.mac, budget, &ip, &mask, &gateway, &dns);
   if (status != 0L) {
-    return nlFail(home, status, 3L);
+    return nlFail(workspace, status, 3L);
   }
   if (ip <= 0L) {
-    return nlFail(home, netlib::ErrFormat, 3L);
+    return nlFail(workspace, netlib::ErrFormat, 3L);
   }
   long prefix = nlPrefixFromMask(mask);
   long chosen = dns;
   if (explicitDns > 0L) {
     chosen = explicitDns;
   }
-  nlSetMeta(home, NlMIp, ip);
-  nlSetMeta(home, NlMPrefix, prefix);
-  nlSetMeta(home, NlMGateway, gateway);
-  nlSetMeta(home, NlMDns, chosen);
-  nlSetMeta(home, NlMDhcp, 1L);
+  nlSetMeta(workspace, NlMIp, ip);
+  nlSetMeta(workspace, NlMPrefix, prefix);
+  nlSetMeta(workspace, NlMGateway, gateway);
+  nlSetMeta(workspace, NlMDns, chosen);
+  nlSetMeta(workspace, NlMDhcp, 1L);
   return 0L;
 }
 
@@ -619,51 +520,53 @@ deRfun nlDhcpLease(long home, long timeoutMs, long explicitDns): long {
 /* 鍏紑锛氬垵濮嬪寲                                                       */
 /* ------------------------------------------------------------------ */
 
-deRfun nlDiscard(long home, long conn, long isTls): void {
-  if (isTls == 1L) tls::abort(home, conn);
-  tcp::abort(home, conn);
+deRfun nlDiscard(long workspace, long conn, long isTls): void {
+  if (isTls == 1L) tls::abort(workspace, conn);
+  tcp::abort(conn);
 }
 
-deRfun nlForget(long home): void {
-  long idle = nlMeta(home, NlMIdle);
-  if (idle > 0L && idle <= 4L) nlDiscard(home, idle - 1L, nlMeta(home, NlMIdleTls));
-  nlSetMeta(home, NlMIdle, 0L);
-  nlSetMeta(home, NlMOwner, 0L);
-  long bytes = nlMeta(home, NlMKeyBytes);
+deRfun nlForget(long workspace): void {
+  long idle = nlMeta(workspace, NlMIdle);
+  if (idle > 0L && idle <= 4L) nlDiscard(workspace, idle - 1L, nlMeta(workspace, NlMIdleTls));
+  nlSetMeta(workspace, NlMIdle, 0L);
+  nlSetMeta(workspace, NlMOwner, 0L);
+  long bytes = nlMeta(workspace, NlMKeyBytes);
   long at = 0L;
   while (at < bytes && at < NlHeaderBytes) {
-    memory::store64(0L, home + NlHeaderAt + at * 8L);
+    memory::store64(0L, workspace + NlHeaderAt + at);
     at = at + 8L;
   }
-  nlSetMeta(home, NlMKeyBytes, 0L);
+  nlSetMeta(workspace, NlMKeyBytes, 0L);
 }
 
 export deRfun netlib::reset(): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  nlForget(home);
-  long qptr = nlMeta(home, NlMHeaderPtr);
-  long qcap = nlMeta(home, NlMHeaderCap);
-  if (qptr != 0L && qptr >= home && qcap > 0L && qcap <= NlHeaderMaxQueue) {
-    nlFree(home, qptr, qcap);
+  nlForget(workspace);
+  long qptr = nlMeta(workspace, NlMHeaderPtr);
+  long qcap = nlMeta(workspace, NlMHeaderCap);
+  if (qptr != 0L && qcap > 0L && qcap <= NlHeaderMaxQueue) {
+    nlFree(workspace, qptr, qcap);
   }
   long index = 0L;
   while (index < NlHandleCount) {
-    long kind = nlHandleGet(home, index, NlHKind);
+    long kind = nlHandleGet(workspace, index, NlHKind);
     if (kind == 2L || kind == 3L) {
-      nlDiscard(home, nlHandleGet(home, index, NlHConn), nlHandleGet(home, index, NlHIsTls));
-      nlHxReleaseData(home, index);
+      nlDiscard(workspace, nlHandleGet(workspace, index, NlHConn), nlHandleGet(workspace, index, NlHIsTls));
+      nlHxReleaseData(workspace, index);
     }
-    nlHandleFree(home, index);
+    nlHandleFree(workspace, index);
     index = index + 1L;
   }
   long word = 0L;
   while (word < NlMetaWords) {
-    memory::store64(0L, home + NlStateAt + word * 64L);
+    memory::store64(0L, workspace + NlStateAt + word * 8L);
     word = word + 1L;
   }
+  nic::close();
+  nlWireText(true, "");
   return 0L;
 }
 
@@ -675,8 +578,8 @@ export deRfun netlib::startFile(string path, long timeoutMs): long {
   if (timeoutMs < 0L || (long)length(path) < 1L) {
     return netlib::ErrArg;
   }
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
   netlib::reset();
@@ -684,60 +587,37 @@ export deRfun netlib::startFile(string path, long timeoutMs): long {
   if (budget == 0L) {
     budget = 8000L;
   }
-  nlSetMeta(home, NlMStage, 1L);
-  NetConfig cfg = net::load(home, path);
+  nlSetMeta(workspace, NlMStage, 1L);
+  long configStage = 0L;
+  long configStatus = 0L;
+  NetConfig cfg = net::loadChecked(path, &configStage, &configStatus);
   if (cfg.ok == 0L) {
-    return nlFail(home, netlib::ErrArg, 1L);
+    return nlFail(workspace, configStatus, 1L);
   }
-  nlSaveCfg(home, cfg);
-  nlSetMeta(home, NlMStage, 2L);
+  nlSaveCfg(workspace, cfg);
+  nlSetMeta(workspace, NlMStage, 2L);
 
-  if (cfg.wire == netlib::WireRadio) {
-    long mac = 0L;
-    long station = nlStation(home, budget, &mac);
-    if (station != 0L) {
-      return nlFail(home, station, 2L);
-    }
-    cfg.mac = mac;
-    nlSetMeta(home, NlMMac, mac);
-    long wireCheck = nlVerifyWire(netlib::WireRadio);
-    if (wireCheck != 0L) {
-      return nlFail(home, wireCheck, 2L);
-    }
-    if (cfg.dhcp != 0L) {
-      nlSetMeta(home, NlMStage, 3L);
-      long leased = nlDhcpLease(home, budget, cfg.dns);
-      if (leased != 0L) {
-        return leased;
-      }
-      return nlReadyDone(home);
-    }
-    if (cfg.ip <= 0L || cfg.prefix > 32L) {
-      return nlFail(home, netlib::ErrArg, 2L);
-    }
-    return nlReadyDone(home);
-  }
-
-  long ready = net::ready(home, cfg);
+  long deadline = nlNow(workspace) + budget;
+  long ready = nlAttach(workspace, cfg, budget);
   if (ready != 0L) {
-    return nlFail(home, nlNeg(ready), 2L);
+    return nlFail(workspace, ready, 2L);
   }
   if (cfg.dhcp != 0L) {
-    long leased = nlDhcpLease(home, budget, cfg.dns);
+    long leased = nlDhcpLease(workspace, nlLeft(deadline, workspace), cfg.dns);
     if (leased != 0L) {
       return leased;
     }
-    return nlReadyDone(home);
+    return nlReadyDone(workspace);
   }
   if (cfg.ip <= 0L || cfg.prefix > 32L) {
-    return nlFail(home, netlib::ErrArg, 2L);
+    return nlFail(workspace, netlib::ErrArg, 2L);
   }
-  return nlReadyDone(home);
+  return nlReadyDone(workspace);
 }
 
 export deRfun netlib::useStatic(long wire, long mac, long ip, long prefix, long gateway, long dns): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
   if (wire != netlib::WireVirtual && wire != netlib::WireLoopback && wire != netlib::WireRadio) {
@@ -753,7 +633,7 @@ export deRfun netlib::useStatic(long wire, long mac, long ip, long prefix, long 
     mac = 2199023255553L;
   }
   netlib::reset();
-  nlSetMeta(home, NlMStage, 2L);
+  nlSetMeta(workspace, NlMStage, 2L);
   NetConfig cfg;
   cfg.ok = 1L;
   cfg.mac = mac;
@@ -766,25 +646,25 @@ export deRfun netlib::useStatic(long wire, long mac, long ip, long prefix, long 
   cfg.wireText = "";
   cfg.dhcp = 0L;
   cfg.dns = dns;
-  nlSaveCfg(home, cfg);
-  long status = nlApplyStatic(home, cfg);
+  nlSaveCfg(workspace, cfg);
+  long status = nlAttach(workspace, cfg, 8000L);
   if (status != 0L) {
-    return nlFail(home, status, 2L);
+    return nlFail(workspace, status, 2L);
   }
-  nlSetMeta(home, NlMDns, dns);
-  return nlReadyDone(home);
+  nlSetMeta(workspace, NlMDns, dns);
+  return nlReadyDone(workspace);
 }
 
 export deRfun netlib::useVirtualNamed(string name, long mac, long ip, long prefix, long gateway, long dns): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
   if ((long)length(name) < 1L || prefix < 0L || prefix > 32L || ip <= 0L || nlMacOk(mac) == 0L) {
     return netlib::ErrArg;
   }
   netlib::reset();
-  nlSetMeta(home, NlMStage, 2L);
+  nlSetMeta(workspace, NlMStage, 2L);
   NetConfig cfg;
   cfg.ok = 1L;
   cfg.mac = mac;
@@ -797,27 +677,27 @@ export deRfun netlib::useVirtualNamed(string name, long mac, long ip, long prefi
   cfg.wireText = "virtual:" + name;
   cfg.dhcp = 0L;
   cfg.dns = dns;
-  nlSaveCfg(home, cfg);
-  long ready = net::ready(home, cfg);
+  nlSaveCfg(workspace, cfg);
+  long ready = net::ready(cfg);
   if (ready != 0L) {
-    return nlFail(home, nlNeg(ready), 2L);
+    return nlFail(workspace, nlNeg(ready), 2L);
   }
-  return nlReadyDone(home);
+  return nlReadyDone(workspace);
 }
 
 export deRfun netlib::useUdp(long host, long port, long mac, long ip, long prefix, long gateway, long dns): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  if (host <= 0L || host >= 4294967295L || port < 0L || port > 65535L) {
+  if (host <= 0L || host >= 4294967295L || port < 1L || port > 65535L) {
     return netlib::ErrArg;
   }
   if (nlMacOk(mac) == 0L || ip <= 0L || prefix < 0L || prefix > 32L) {
     return netlib::ErrArg;
   }
   netlib::reset();
-  nlSetMeta(home, NlMStage, 2L);
+  nlSetMeta(workspace, NlMStage, 2L);
   NetConfig cfg;
   cfg.ok = 1L;
   cfg.mac = mac;
@@ -830,17 +710,17 @@ export deRfun netlib::useUdp(long host, long port, long mac, long ip, long prefi
   cfg.wireText = "";
   cfg.dhcp = 0L;
   cfg.dns = dns;
-  nlSaveCfg(home, cfg);
-  long ready = net::ready(home, cfg);
+  nlSaveCfg(workspace, cfg);
+  long ready = net::ready(cfg);
   if (ready != 0L) {
-    return nlFail(home, nlNeg(ready), 2L);
+    return nlFail(workspace, nlNeg(ready), 2L);
   }
-  return nlReadyDone(home);
+  return nlReadyDone(workspace);
 }
 
 export deRfun netlib::useDhcp(long wire, long mac, long timeoutMs): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
   if (timeoutMs < 0L) {
@@ -853,7 +733,7 @@ export deRfun netlib::useDhcp(long wire, long mac, long timeoutMs): long {
     return netlib::ErrArg;
   }
   netlib::reset();
-  nlSetMeta(home, NlMStage, 2L);
+  nlSetMeta(workspace, NlMStage, 2L);
   NetConfig cfg;
   cfg.ok = 1L;
   cfg.mac = mac;
@@ -866,28 +746,29 @@ export deRfun netlib::useDhcp(long wire, long mac, long timeoutMs): long {
   cfg.wireText = "";
   cfg.dhcp = 1L;
   cfg.dns = 0L;
-  nlSaveCfg(home, cfg);
-  long status = nlApplyStatic(home, cfg);
+  nlSaveCfg(workspace, cfg);
+  long deadline = nlNow(workspace) + timeoutMs;
+  long status = nlAttach(workspace, cfg, timeoutMs);
   if (status != 0L) {
-    return nlFail(home, status, 2L);
+    return nlFail(workspace, status, 2L);
   }
-  long leased = nlDhcpLease(home, timeoutMs, 0L);
+  long leased = nlDhcpLease(workspace, nlLeft(deadline, workspace), 0L);
   if (leased != 0L) {
     return leased;
   }
-  return nlReadyDone(home);
+  return nlReadyDone(workspace);
 }
 
 export deRfun netlib::useDhcpNamed(string name, long mac, long timeoutMs): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
   if (timeoutMs < 0L || (long)length(name) < 1L || nlMacOk(mac) == 0L) {
     return netlib::ErrArg;
   }
   netlib::reset();
-  nlSetMeta(home, NlMStage, 2L);
+  nlSetMeta(workspace, NlMStage, 2L);
   NetConfig cfg;
   cfg.ok = 1L;
   cfg.mac = mac;
@@ -900,72 +781,37 @@ export deRfun netlib::useDhcpNamed(string name, long mac, long timeoutMs): long 
   cfg.wireText = "virtual:" + name;
   cfg.dhcp = 1L;
   cfg.dns = 0L;
-  nlSaveCfg(home, cfg);
-  long ready = net::ready(home, cfg);
+  nlSaveCfg(workspace, cfg);
+  long ready = net::ready(cfg);
   if (ready != 0L) {
-    return nlFail(home, nlNeg(ready), 2L);
+    return nlFail(workspace, nlNeg(ready), 2L);
   }
-  long leased = nlDhcpLease(home, timeoutMs, 0L);
+  long leased = nlDhcpLease(workspace, timeoutMs, 0L);
   if (leased != 0L) {
     return leased;
   }
-  return nlReadyDone(home);
+  return nlReadyDone(workspace);
 }
 
 export deRfun netlib::useRadio(long timeoutMs): long {
-  long home = nlHome();
-  if (home <= 0L) {
-    return netlib::ErrArg;
-  }
-  if (timeoutMs < 0L) {
-    return netlib::ErrArg;
-  }
-  netlib::reset();
-  nlSetMeta(home, NlMStage, 2L);
-  long mac = 0L;
-  long station = nlStation(home, timeoutMs, &mac);
-  if (station != 0L) {
-    return nlFail(home, station, 2L);
-  }
-  long wireCheck = nlVerifyWire(netlib::WireRadio);
-  if (wireCheck != 0L) {
-    return nlFail(home, wireCheck, 2L);
-  }
-  NetConfig cfg;
-  cfg.ok = 1L;
-  cfg.mac = mac;
-  cfg.ip = 0L;
-  cfg.prefix = 0L;
-  cfg.gateway = 0L;
-  cfg.wire = netlib::WireRadio;
-  cfg.host = 0L;
-  cfg.port = 0L;
-  cfg.wireText = "";
-  cfg.dhcp = 1L;
-  cfg.dns = 0L;
-  nlSaveCfg(home, cfg);
-  long leased = nlDhcpLease(home, timeoutMs, 0L);
-  if (leased != 0L) {
-    return leased;
-  }
-  return nlReadyDone(home);
+  return netlib::useDhcp(netlib::WireRadio, 0L, timeoutMs);
 }
 
 export deRfun netlib::snapshot(NetState* out): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  out.ok = nlMeta(home, NlMReady);
-  out.status = nlMeta(home, NlMStatus);
-  out.wire = nlMeta(home, NlMWire);
-  out.mac = nlMeta(home, NlMMac);
-  out.ip = nlMeta(home, NlMIp);
-  out.prefix = nlMeta(home, NlMPrefix);
-  out.gateway = nlMeta(home, NlMGateway);
-  out.dns = nlMeta(home, NlMDns);
-  out.dhcp = nlMeta(home, NlMDhcp);
-  out.stage = nlMeta(home, NlMStage);
+  out.ok = nlMeta(workspace, NlMReady);
+  out.status = nlMeta(workspace, NlMStatus);
+  out.wire = nlMeta(workspace, NlMWire);
+  out.mac = nlMeta(workspace, NlMMac);
+  out.ip = nlMeta(workspace, NlMIp);
+  out.prefix = nlMeta(workspace, NlMPrefix);
+  out.gateway = nlMeta(workspace, NlMGateway);
+  out.dns = nlMeta(workspace, NlMDns);
+  out.dhcp = nlMeta(workspace, NlMDhcp);
+  out.stage = nlMeta(workspace, NlMStage);
   if (out.ok == 1L) {
     return 0L;
   }
@@ -1033,14 +879,14 @@ deRfun nlIsLiteralIp(string host): long {
 }
 
 export deRfun netlib::resolve(string host, long timeoutMs, long* ip): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
   if (timeoutMs < 0L || (long)length(host) < 1L) {
     return netlib::ErrArg;
   }
-  long ready = nlStateReady(home);
+  long ready = nlStateReady(workspace);
   if (ready != 0L) {
     return ready;
   }
@@ -1049,9 +895,9 @@ export deRfun netlib::resolve(string host, long timeoutMs, long* ip): long {
     *ip = literal;
     return 0L;
   }
-  NetConfig cfg = nlCfg(home);
+  NetConfig cfg = nlCfg(workspace);
   long found = 0L;
-  long status = dns::resolveEx(home, cfg, nlMeta(home, NlMDns), host, timeoutMs, &found);
+  long status = dns::resolveEx(workspace, cfg, nlMeta(workspace, NlMDns), host, timeoutMs, &found);
   if (status == 1L) {
     if (found <= 0L) {
       return netlib::ErrUnresolved;
@@ -1075,20 +921,20 @@ export deRfun netlib::resolve(string host, long timeoutMs, long* ip): long {
 /* 璇锋眰澶撮槦鍒?                                                        */
 /* ------------------------------------------------------------------ */
 
-deRfun nlHeaderBase(long home): long {
-  long ptr = nlMeta(home, NlMHeaderPtr);
-  if (ptr <= 0L || ptr < home) {
+deRfun nlHeaderBase(long workspace): long {
+  long ptr = nlMeta(workspace, NlMHeaderPtr);
+  if (ptr <= 0L || ptr < 0L) {
     return 0L;
   }
   return ptr;
 }
 
-deRfun nlHeaderLen(long home): long {
-  return nlMeta(home, NlMHeaderLen);
+deRfun nlHeaderLen(long workspace): long {
+  return nlMeta(workspace, NlMHeaderLen);
 }
 
-deRfun nlHeaderSetLen(long home, long length): void {
-  nlSetMeta(home, NlMHeaderLen, length);
+deRfun nlHeaderSetLen(long workspace, long length): void {
+  nlSetMeta(workspace, NlMHeaderLen, length);
 }
 
 deRfun nlNameOk(string name): long {
@@ -1144,55 +990,55 @@ deRfun nlValueOk(string value): long {
   return 1L;
 }
 
-deRfun nlHdrEnsure(long home, long need): long {
+deRfun nlHdrEnsure(long workspace, long need): long {
   if (need < 0L || need > NlHeaderMaxQueue) {
     return netlib::ErrTooLarge;
   }
-  long length = nlHeaderLen(home);
-  long ptr = nlMeta(home, NlMHeaderPtr);
-  long cap = nlMeta(home, NlMHeaderCap);
-  if (ptr <= 0L || ptr < home) {
+  long length = nlHeaderLen(workspace);
+  long ptr = nlMeta(workspace, NlMHeaderPtr);
+  long cap = nlMeta(workspace, NlMHeaderCap);
+  if (ptr <= 0L || ptr < 0L) {
     ptr = 0L;
     cap = 0L;
     if (length != 0L) {
       length = 0L;
-      nlHeaderSetLen(home, 0L);
+      nlHeaderSetLen(workspace, 0L);
     }
-    nlSetMeta(home, NlMHeaderPtr, 0L);
-    nlSetMeta(home, NlMHeaderCap, 0L);
+    nlSetMeta(workspace, NlMHeaderPtr, 0L);
+    nlSetMeta(workspace, NlMHeaderCap, 0L);
   }
   if (ptr != 0L && cap >= need) {
     return 0L;
   }
   long nextCap = cap;
-  long block = nlGrow(home, ptr, cap, length, need, NlHeaderMaxQueue, &nextCap);
+  long block = nlGrow(workspace, ptr, cap, length, need, NlHeaderMaxQueue, &nextCap);
   if (block == 0L) {
     return netlib::ErrTooLarge;
   }
-  nlSetMeta(home, NlMHeaderPtr, block);
-  nlSetMeta(home, NlMHeaderCap, nextCap);
+  nlSetMeta(workspace, NlMHeaderPtr, block);
+  nlSetMeta(workspace, NlMHeaderCap, nextCap);
   return 0L;
 }
 
 export deRfun netlib::clearHeaders(): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  nlHeaderSetLen(home, 0L);
-  https::clearHeaders(home);
+  nlHeaderSetLen(workspace, 0L);
+  https::clearHeaders(workspace);
   return 0L;
 }
 
 export deRfun netlib::header(string name, string value): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
   if (nlNameOk(name) == 0L || nlValueOk(value) == 0L) {
     return netlib::ErrArg;
   }
-  long have = nlHeaderLen(home);
+  long have = nlHeaderLen(workspace);
   if (have < 0L || have > NlHeaderMaxQueue) {
     return netlib::ErrTooLarge;
   }
@@ -1202,12 +1048,12 @@ export deRfun netlib::header(string name, string value): long {
   if (add < 0L || have > NlHeaderMaxQueue - add) {
     return netlib::ErrTooLarge;
   }
-  long ensured = nlHdrEnsure(home, have + add);
+  long ensured = nlHdrEnsure(workspace, have + add);
   if (ensured != 0L) {
     return ensured;
   }
-  long base = nlMeta(home, NlMHeaderPtr);
-  if (base <= 0L || base < home) {
+  long base = nlMeta(workspace, NlMHeaderPtr);
+  if (base <= 0L) {
     return netlib::ErrTooLarge;
   }
   long at = have;
@@ -1228,7 +1074,7 @@ export deRfun netlib::header(string name, string value): long {
   }
   nlPut8(base, at, 13L);
   nlPut8(base, at + 1L, 10L);
-  nlHeaderSetLen(home, have + add);
+  nlHeaderSetLen(workspace, have + add);
   return 0L;
 }
 
@@ -1237,41 +1083,41 @@ deRfun nlTextAt(long base, long start, long count): string {
   string out = "";
   long index = 0L;
   while (index < count) {
-    out = out + (char)nlU8(base + (start + index) * 8L);
+    out = out + (char)nlU8(base + (start + index));
     index = index + 1L;
   }
   return out;
 }
 
 /* 鎶?netlib 闃熷垪閲岀殑澶撮€愭潯鎺ㄨ繘 https 鐨勮姹傚ご闃熷垪銆?*/
-deRfun nlPushHeadersHttps(long home): long {
-  long length = nlHeaderLen(home);
+deRfun nlPushHeadersHttps(long workspace): long {
+  long length = nlHeaderLen(workspace);
   if (length <= 0L) {
     return 0L;
   }
-  long base = nlHeaderBase(home);
+  long base = nlHeaderBase(workspace);
   long at = 0L;
   while (at < length) {
     long lineEnd = at;
-    while (lineEnd + 1L < length && !(nlU8(base + lineEnd * 8L) == 13L && nlU8(base + (lineEnd + 1L) * 8L) == 10L)) {
+    while (lineEnd + 1L < length && !(nlU8(base + lineEnd) == 13L && nlU8(base + (lineEnd + 1L)) == 10L)) {
       lineEnd = lineEnd + 1L;
     }
     if (lineEnd + 1L >= length) {
       break;
     }
     long colon = at;
-    while (colon < lineEnd && nlU8(base + colon * 8L) != 58L) {
+    while (colon < lineEnd && nlU8(base + colon) != 58L) {
       colon = colon + 1L;
     }
     if (colon < lineEnd) {
       long nameLen = colon - at;
       long valueStart = colon + 1L;
-      if (valueStart < lineEnd && nlU8(base + valueStart * 8L) == 32L) {
+      if (valueStart < lineEnd && nlU8(base + valueStart) == 32L) {
         valueStart = valueStart + 1L;
       }
       string name = nlTextAt(base, at, nameLen);
       string value = nlTextAt(base, valueStart, lineEnd - valueStart);
-      long status = https::header(home, name, value);
+      long status = https::header(workspace, name, value);
       if (status != 0L) {
         return status;
       }
@@ -1289,27 +1135,27 @@ export deRfun netlib::tcpConnectIp(long ip, long port, long timeoutMs): long {
   if (timeoutMs < 0L || port < 1L || port > 65535L || ip <= 0L || ip >= 4294967295L) {
     return netlib::ErrArg;
   }
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  long ready = nlStateReady(home);
+  long ready = nlStateReady(workspace);
   if (ready != 0L) {
     return ready;
   }
-  NetConfig cfg = nlCfg(home);
-  long conn = tcp::connect(home, cfg, ip, port, timeoutMs);
+  NetConfig cfg = nlCfg(workspace);
+  long conn = tcp::connect(cfg, ip, port, timeoutMs);
   if (conn < 0L) {
     return conn;
   }
-  long index = nlHandleAlloc(home, 1L);
+  long index = nlHandleAlloc(workspace, 1L);
   if (index < 0L) {
-    tcp::closeTimeout(home, conn, 0L);
+    tcp::closeTimeout(conn, 0L);
     return netlib::ErrBusy;
   }
-  nlHandleSet(home, index, NlHConn, conn);
-  nlHandleSet(home, index, NlHPeerIp, ip);
-  nlHandleSet(home, index, NlHPeerPort, port);
+  nlHandleSet(workspace, index, NlHConn, conn);
+  nlHandleSet(workspace, index, NlHPeerIp, ip);
+  nlHandleSet(workspace, index, NlHPeerPort, port);
   return index + 1L;
 }
 
@@ -1317,26 +1163,27 @@ export deRfun netlib::tcpConnect(string host, long port, long timeoutMs): long {
   if (timeoutMs < 0L || port < 1L || port > 65535L || (long)length(host) < 1L) {
     return netlib::ErrArg;
   }
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  long deadline = nlNow(home) + timeoutMs;
+  long deadline = nlNow(workspace) + timeoutMs;
   long ip = 0L;
-  long status = netlib::resolve(host, nlLeft(deadline, home), &ip);
+  long status = netlib::resolve(host, nlLeft(deadline, workspace), &ip);
   if (status != 0L) {
     return status;
   }
-  return netlib::tcpConnectIp(ip, port, nlLeft(deadline, home));
+  return netlib::tcpConnectIp(ip, port, nlLeft(deadline, workspace));
 }
 
 export deRfun netlib::tcpSend(long handle, long data, long length, long timeoutMs): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  if (!nlSpan(data, length)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
   long index = nlHandleIndex(handle);
-  if (index < 0L || nlHandleGet(home, index, NlHKind) != 1L) {
+  if (index < 0L || nlHandleGet(workspace, index, NlHKind) != 1L) {
     return netlib::ErrArg;
   }
   if (data < 0L || length < 0L || length > 1048576L || timeoutMs < 0L) {
@@ -1345,90 +1192,91 @@ export deRfun netlib::tcpSend(long handle, long data, long length, long timeoutM
   if (length == 0L) {
     return 0L;
   }
-  long conn = nlHandleGet(home, index, NlHConn);
-  long status = tcp::sendTimeout(home, conn, data, length, timeoutMs);
+  long conn = nlHandleGet(workspace, index, NlHConn);
+  long status = tcp::sendTimeout(conn, data, length, timeoutMs);
   if (status != 0L) {
     return nlNeg(status);
   }
   return 0L;
 }
 
-deRfun nlPendingShift(long home, long index, long drop): long {
-  long length = nlHandleGet(home, index, NlHPendingLen);
+deRfun nlPendingShift(long workspace, long index, long drop): long {
+  long length = nlHandleGet(workspace, index, NlHPendingLen);
   if (drop <= 0L) {
     return length;
   }
   if (drop >= length) {
-    nlHandleSet(home, index, NlHPendingLen, 0L);
+    nlHandleSet(workspace, index, NlHPendingLen, 0L);
     return 0L;
   }
   long rest = length - drop;
-  long base = nlPendingAddr(home, index);
-  long scratch = home + NlScratchAt;
-  memory::move(scratch, base + drop * 8L, rest);
-  memory::move(base, scratch, rest);
-  nlHandleSet(home, index, NlHPendingLen, rest);
+  long base = nlPendingAddr(workspace, index);
+  long scratch = workspace + NlScratchAt;
+  memory::moveBytes(scratch, base + drop, rest);
+  memory::moveBytes(base, scratch, rest);
+  nlHandleSet(workspace, index, NlHPendingLen, rest);
   return rest;
 }
 
 export deRfun netlib::tcpRecv(long handle, long buffer, long capacity, long timeoutMs): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  if (!nlSpan(buffer, capacity)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
   long index = nlHandleIndex(handle);
-  if (index < 0L || nlHandleGet(home, index, NlHKind) != 1L) {
+  if (index < 0L || nlHandleGet(workspace, index, NlHKind) != 1L) {
     return netlib::ErrArg;
   }
   if (buffer <= 0L || capacity < 1L || timeoutMs < 0L) {
     return netlib::ErrArg;
   }
-  long pending = nlHandleGet(home, index, NlHPendingLen);
+  long pending = nlHandleGet(workspace, index, NlHPendingLen);
   if (pending > 0L) {
     long take = capacity;
     if (take > pending) {
       take = pending;
     }
-    long base = nlPendingAddr(home, index);
-    memory::move(buffer, base, take);
-    nlPendingShift(home, index, take);
+    long base = nlPendingAddr(workspace, index);
+    memory::moveBytes(buffer, base, take);
+    nlPendingShift(workspace, index, take);
     return take;
   }
-  long conn = nlHandleGet(home, index, NlHConn);
-  long got = tcp::recv(home, conn, timeoutMs);
+  long conn = nlHandleGet(workspace, index, NlHConn);
+  long got = tcp::recv(conn, timeoutMs);
   if (got <= 0L) {
     return got;
   }
-  long delivery = home + NlCheckDeliverAt;
+  long delivery = tcp::received(conn);
   long take = capacity;
   if (take > got) {
     take = got;
   }
-  memory::move(buffer, delivery, take);
+  memory::moveBytes(buffer, delivery, take);
   if (got > take) {
     long rest = got - take;
-    long base = nlPendingAddr(home, index);
-    memory::move(base, delivery + take * 8L, rest);
-    nlHandleSet(home, index, NlHPendingLen, rest);
+    long base = nlPendingAddr(workspace, index);
+    memory::moveBytes(base, delivery + take, rest);
+    nlHandleSet(workspace, index, NlHPendingLen, rest);
   }
   return take;
 }
 
 export deRfun netlib::tcpCloseTimeout(long handle, long timeoutMs): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
   long index = nlHandleIndex(handle);
-  if (index < 0L || nlHandleGet(home, index, NlHKind) != 1L) {
+  if (index < 0L || nlHandleGet(workspace, index, NlHKind) != 1L) {
     return netlib::ErrArg;
   }
   if (timeoutMs < 0L) {
     return netlib::ErrArg;
   }
-  long conn = nlHandleGet(home, index, NlHConn);
-  nlHandleFree(home, index);
-  long status = tcp::closeTimeout(home, conn, timeoutMs);
+  long conn = nlHandleGet(workspace, index, NlHConn);
+  nlHandleFree(workspace, index);
+  long status = tcp::closeTimeout(conn, timeoutMs);
   if (status != 0L) {
     return nlNeg(status);
   }
@@ -1440,32 +1288,33 @@ export deRfun netlib::tcpClose(long handle): long {
 }
 
 export deRfun netlib::udpSend(string host, long srcPort, long dstPort, long payload, long length, long timeoutMs): long {
+  if (!nlSpan(payload, length)) return netlib::ErrArg;
   if (timeoutMs < 0L || srcPort < 0L || srcPort > 65535L || dstPort < 0L || dstPort > 65535L) {
     return netlib::ErrArg;
   }
   if (length < 0L || length > 65507L || (length > 0L && payload <= 0L)) {
     return netlib::ErrArg;
   }
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  long ready = nlStateReady(home);
+  long ready = nlStateReady(workspace);
   if (ready != 0L) {
     return ready;
   }
-  long deadline = nlNow(home) + timeoutMs;
+  long deadline = nlNow(workspace) + timeoutMs;
   long ip = 0L;
-  long status = netlib::resolve(host, nlLeft(deadline, home), &ip);
+  long status = netlib::resolve(host, nlLeft(deadline, workspace), &ip);
   if (status != 0L) {
     return status;
   }
-  long scratch = home + NlScratchAt;
+  long scratch = workspace + NlScratchAt;
   if (length > 0L) {
-    memory::move(scratch, payload, length);
+    memory::moveBytes(scratch, payload, length);
   }
-  NetConfig cfg = nlCfg(home);
-  long sent = net::udpSendTimeout(home, cfg, ip, srcPort, dstPort, scratch, length, nlLeft(deadline, home));
+  NetConfig cfg = nlCfg(workspace);
+  long sent = net::udpSendTimeout(cfg, ip, srcPort, dstPort, scratch, length, nlLeft(deadline, workspace));
   if (sent != 0L) {
     return nlNeg(sent);
   }
@@ -1473,19 +1322,20 @@ export deRfun netlib::udpSend(string host, long srcPort, long dstPort, long payl
 }
 
 export deRfun netlib::udpRecv(long localPort, long buffer, long capacity, long timeoutMs, long* srcIp, long* srcPort): long {
+  if (!nlSpan(buffer, capacity)) return netlib::ErrArg;
   if (timeoutMs < 0L || localPort < 0L || localPort > 65535L || buffer <= 0L || capacity < 0L) {
     return netlib::ErrArg;
   }
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  long ready = nlStateReady(home);
+  long ready = nlStateReady(workspace);
   if (ready != 0L) {
     return ready;
   }
-  NetConfig cfg = nlCfg(home);
-  long got = net::udpRecv(home, cfg, localPort, timeoutMs);
+  NetConfig cfg = nlCfg(workspace);
+  long got = net::udpRecv(cfg, localPort, timeoutMs);
   if (got < 0L) {
     return nlNeg(got);
   }
@@ -1493,10 +1343,10 @@ export deRfun netlib::udpRecv(long localPort, long buffer, long capacity, long t
     return netlib::ErrTooLarge;
   }
   if (got > 0L) {
-    memory::move(buffer, home + net::UdpPayloadAt, got);
+    memory::moveBytes(buffer, net::udpData(), got);
   }
-  *srcIp = memory::load64(home + 200832L);
-  *srcPort = memory::load64(home + 200896L);
+  *srcIp = net::udpSourceIp();
+  *srcPort = net::udpSourcePort();
   return got;
 }
 
@@ -1504,24 +1354,24 @@ export deRfun netlib::udpRecv(long localPort, long buffer, long capacity, long t
 /* ping                                                               */
 /* ------------------------------------------------------------------ */
 
-deRfun nlPingSlotBase(long home, long index, long slot): long {
-  return home + NlPingSeqAt + index * NlPingStride + slot * (NlPingSlotWords * 64L);
+deRfun nlPingSlotBase(long workspace, long index, long slot): long {
+  return workspace + NlPingSeqAt + index * NlPingStride + slot * (NlPingSlotWords * 8L);
 }
 
-deRfun nlPingSlotGet(long home, long index, long slot, long word): long {
-  return memory::load64(nlPingSlotBase(home, index, slot) + word * 64L);
+deRfun nlPingSlotGet(long workspace, long index, long slot, long word): long {
+  return memory::load64(nlPingSlotBase(workspace, index, slot) + word * 8L);
 }
 
-deRfun nlPingSlotSet(long home, long index, long slot, long word, long value): void {
-  memory::store64(value, nlPingSlotBase(home, index, slot) + word * 64L);
+deRfun nlPingSlotSet(long workspace, long index, long slot, long word, long value): void {
+  memory::store64(value, nlPingSlotBase(workspace, index, slot) + word * 8L);
 }
 
-deRfun nlPingHandle(long home, long handle): long {
+deRfun nlPingHandle(long workspace, long handle): long {
   long index = nlHandleIndex(handle);
   if (index < 0L) {
     return -1L;
   }
-  if (nlHandleGet(home, index, NlHKind) != 4L) {
+  if (nlHandleGet(workspace, index, NlHKind) != 4L) {
     return -1L;
   }
   return index;
@@ -1600,12 +1450,12 @@ deRfun nlMaskFromPrefix(long prefix): long {
   return mask;
 }
 
-deRfun nlPingOutstandingCount(long home, long index): long {
+deRfun nlPingOutstandingCount(long workspace, long index): long {
   long count = 0L;
   long slot = 0L;
   while (slot < NlPingSlots) {
-    if (nlPingSlotGet(home, index, slot, NlPSValid) == 1L
-        && nlPingSlotGet(home, index, slot, NlPSState) == 0L) {
+    if (nlPingSlotGet(workspace, index, slot, NlPSValid) == 1L
+        && nlPingSlotGet(workspace, index, slot, NlPSState) == 0L) {
       count = count + 1L;
     }
     slot = slot + 1L;
@@ -1621,7 +1471,7 @@ export deRfun netlib::pingDefaults(PingOptions* out): long {
   return 0L;
 }
 
-deRfun nlPingCreate(long home, long targetIp, PingOptions* options, string pattern): long {
+deRfun nlPingCreate(long workspace, long targetIp, PingOptions* options, string pattern): long {
   if (targetIp <= 0L || targetIp >= 4294967295L) {
     return netlib::ErrArg;
   }
@@ -1647,35 +1497,35 @@ deRfun nlPingCreate(long home, long targetIp, PingOptions* options, string patte
   if (patLen < 0L) {
     return netlib::ErrArg;
   }
-  long ready = nlStateReady(home);
+  long ready = nlStateReady(workspace);
   if (ready != 0L) {
     return ready;
   }
-  long index = nlHandleAlloc(home, 4L);
+  long index = nlHandleAlloc(workspace, 4L);
   if (index < 0L) {
     return netlib::ErrBusy;
   }
-  nlHandleSet(home, index, NlHPingTarget, targetIp);
-  nlHandleSet(home, index, NlHPingId, 19968L + index);
-  nlHandleSet(home, index, NlHPingNextSeq, 0L);
-  nlHandleSet(home, index, NlHPingPayload, size);
-  nlHandleSet(home, index, NlHPingTtl, ttl);
-  nlHandleSet(home, index, NlHPingTimeout, timeout);
-  nlHandleSet(home, index, NlHPingFlags, flags);
-  nlHandleSet(home, index, NlHPingPatLen, patLen);
-  nlHandleSet(home, index, NlHPingPat0, pat0);
-  nlHandleSet(home, index, NlHPingPat1, pat1);
-  nlHandleSet(home, index, NlHPingSent, 0L);
-  nlHandleSet(home, index, NlHPingReceived, 0L);
-  nlHandleSet(home, index, NlHPingDuplicates, 0L);
-  nlHandleSet(home, index, NlHPingTimeouts, 0L);
-  nlHandleSet(home, index, NlHPingUnreachable, 0L);
-  nlHandleSet(home, index, NlHPingErrors, 0L);
-  nlHandleSet(home, index, NlHPingMin, 0L);
-  nlHandleSet(home, index, NlHPingMax, 0L);
-  nlHandleSet(home, index, NlHPingSum, 0L);
-  nlHandleSet(home, index, NlHPingLast, 0L);
-  nlHandleSet(home, index, NlHPingPeerMacValid, 0L);
+  nlHandleSet(workspace, index, NlHPingTarget, targetIp);
+  nlHandleSet(workspace, index, NlHPingId, 19968L + index);
+  nlHandleSet(workspace, index, NlHPingNextSeq, 0L);
+  nlHandleSet(workspace, index, NlHPingPayload, size);
+  nlHandleSet(workspace, index, NlHPingTtl, ttl);
+  nlHandleSet(workspace, index, NlHPingTimeout, timeout);
+  nlHandleSet(workspace, index, NlHPingFlags, flags);
+  nlHandleSet(workspace, index, NlHPingPatLen, patLen);
+  nlHandleSet(workspace, index, NlHPingPat0, pat0);
+  nlHandleSet(workspace, index, NlHPingPat1, pat1);
+  nlHandleSet(workspace, index, NlHPingSent, 0L);
+  nlHandleSet(workspace, index, NlHPingReceived, 0L);
+  nlHandleSet(workspace, index, NlHPingDuplicates, 0L);
+  nlHandleSet(workspace, index, NlHPingTimeouts, 0L);
+  nlHandleSet(workspace, index, NlHPingUnreachable, 0L);
+  nlHandleSet(workspace, index, NlHPingErrors, 0L);
+  nlHandleSet(workspace, index, NlHPingMin, 0L);
+  nlHandleSet(workspace, index, NlHPingMax, 0L);
+  nlHandleSet(workspace, index, NlHPingSum, 0L);
+  nlHandleSet(workspace, index, NlHPingLast, 0L);
+  nlHandleSet(workspace, index, NlHPingPeerMacValid, 0L);
   return index + 1L;
 }
 
@@ -1683,8 +1533,8 @@ export deRfun netlib::pingOpen(string target, PingOptions* options, string patte
   if ((long)length(target) < 1L) {
     return netlib::ErrArg;
   }
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
   long wait = 1000L;
@@ -1696,7 +1546,7 @@ export deRfun netlib::pingOpen(string target, PingOptions* options, string patte
   if (status != 0L) {
     return status;
   }
-  long handle = nlPingCreate(home, ip, options, pattern);
+  long handle = nlPingCreate(workspace, ip, options, pattern);
   if (handle < 0L) {
     return handle;
   }
@@ -1705,35 +1555,35 @@ export deRfun netlib::pingOpen(string target, PingOptions* options, string patte
 }
 
 export deRfun netlib::pingOpenIp(long targetIp, PingOptions* options, string pattern): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  return nlPingCreate(home, targetIp, options, pattern);
+  return nlPingCreate(workspace, targetIp, options, pattern);
 }
 
 export deRfun netlib::pingSend(long handle): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  long index = nlPingHandle(home, handle);
+  long index = nlPingHandle(workspace, handle);
   if (index < 0L) {
     return netlib::ErrArg;
   }
-  long ready = nlStateReady(home);
+  long ready = nlStateReady(workspace);
   if (ready != 0L) {
     return ready;
   }
-  long seq = nlHandleGet(home, index, NlHPingNextSeq);
+  long seq = nlHandleGet(workspace, index, NlHPingNextSeq);
   long slot = seq % NlPingSlots;
-  if (nlPingSlotGet(home, index, slot, NlPSValid) == 1L
-      && nlPingSlotGet(home, index, slot, NlPSSeq) != seq
-      && nlPingSlotGet(home, index, slot, NlPSState) == 0L) {
+  if (nlPingSlotGet(workspace, index, slot, NlPSValid) == 1L
+      && nlPingSlotGet(workspace, index, slot, NlPSSeq) != seq
+      && nlPingSlotGet(workspace, index, slot, NlPSState) == 0L) {
     return netlib::ErrBusy;
   }
-  NetConfig cfg = nlCfg(home);
-  long target = nlHandleGet(home, index, NlHPingTarget);
+  NetConfig cfg = nlCfg(workspace);
+  long target = nlHandleGet(workspace, index, NlHPingTarget);
   long hop = target;
   long prefix = cfg.prefix;
   if (prefix > 0L && prefix < 32L) {
@@ -1745,27 +1595,27 @@ export deRfun netlib::pingSend(long handle): long {
       }
     }
   }
-  long timeout = nlHandleGet(home, index, NlHPingTimeout);
+  long timeout = nlHandleGet(workspace, index, NlHPingTimeout);
   long arpWait = timeout;
   if (arpWait <= 0L) {
     arpWait = 1000L;
   }
   long mac = 0L;
-  long arp = net::arpResolve(home, cfg, hop, arpWait, &mac);
+  long arp = net::arpResolve(cfg, hop, arpWait, &mac);
   if (arp != 0L) {
     return nlNeg(arp);
   }
-  nlHandleSet(home, index, NlHPingPeerMac, mac);
-  nlHandleSet(home, index, NlHPingPeerMacValid, 1L);
-  nlHandleSet(home, index, NlHPingHop, hop);
-  long size = nlHandleGet(home, index, NlHPingPayload);
-  long ttl = nlHandleGet(home, index, NlHPingTtl);
-  long id = nlHandleGet(home, index, NlHPingId);
-  long patLen = nlHandleGet(home, index, NlHPingPatLen);
-  long pat0 = nlHandleGet(home, index, NlHPingPat0);
-  long pat1 = nlHandleGet(home, index, NlHPingPat1);
-  long flags = nlHandleGet(home, index, NlHPingFlags);
-  long frame = home + NlScratchAt;
+  nlHandleSet(workspace, index, NlHPingPeerMac, mac);
+  nlHandleSet(workspace, index, NlHPingPeerMacValid, 1L);
+  nlHandleSet(workspace, index, NlHPingHop, hop);
+  long size = nlHandleGet(workspace, index, NlHPingPayload);
+  long ttl = nlHandleGet(workspace, index, NlHPingTtl);
+  long id = nlHandleGet(workspace, index, NlHPingId);
+  long patLen = nlHandleGet(workspace, index, NlHPingPatLen);
+  long pat0 = nlHandleGet(workspace, index, NlHPingPat0);
+  long pat1 = nlHandleGet(workspace, index, NlHPingPat1);
+  long flags = nlHandleGet(workspace, index, NlHPingFlags);
+  long frame = workspace + NlScratchAt;
   nlPutMac(frame, 0L, mac);
   nlPutMac(frame, 6L, cfg.mac);
   nlPut16(frame, 12L, 2048L);
@@ -1808,42 +1658,42 @@ export deRfun netlib::pingSend(long handle): long {
     }
     length = 60L;
   }
-  long sent = nic::send(frame, length);
+  long sent = nic::send((frame), length);
   if (sent != 0L) {
-    nlHandleSet(home, index, NlHPingErrors, nlHandleGet(home, index, NlHPingErrors) + 1L);
+    nlHandleSet(workspace, index, NlHPingErrors, nlHandleGet(workspace, index, NlHPingErrors) + 1L);
     return nlNeg(sent);
   }
-  long now = nlNow(home);
-  nlPingSlotSet(home, index, slot, NlPSValid, 1L);
-  nlPingSlotSet(home, index, slot, NlPSSeq, seq);
-  nlPingSlotSet(home, index, slot, NlPSSendMs, now);
-  nlPingSlotSet(home, index, slot, NlPSState, 0L);
-  nlHandleSet(home, index, NlHPingNextSeq, seq + 1L);
-  nlHandleSet(home, index, NlHPingSent, nlHandleGet(home, index, NlHPingSent) + 1L);
+  long now = nlNow(workspace);
+  nlPingSlotSet(workspace, index, slot, NlPSValid, 1L);
+  nlPingSlotSet(workspace, index, slot, NlPSSeq, seq);
+  nlPingSlotSet(workspace, index, slot, NlPSSendMs, now);
+  nlPingSlotSet(workspace, index, slot, NlPSState, 0L);
+  nlHandleSet(workspace, index, NlHPingNextSeq, seq + 1L);
+  nlHandleSet(workspace, index, NlHPingSent, nlHandleGet(workspace, index, NlHPingSent) + 1L);
   return seq;
 }
 
-deRfun nlPingMiss(long home, long index, long slot, PingReply* out): void {
+deRfun nlPingMiss(long workspace, long index, long slot, PingReply* out): void {
   out.status = netlib::PingStatusTimeout;
-  out.seq = nlPingSlotGet(home, index, slot, NlPSSeq);
+  out.seq = nlPingSlotGet(workspace, index, slot, NlPSSeq);
   out.bytes = 0L;
   out.ttl = 0L;
   out.rttMs = 0L;
-  out.peerIp = nlHandleGet(home, index, NlHPingTarget);
-  out.sendMs = nlPingSlotGet(home, index, slot, NlPSSendMs);
-  out.recvMs = nlNow(home);
+  out.peerIp = nlHandleGet(workspace, index, NlHPingTarget);
+  out.sendMs = nlPingSlotGet(workspace, index, slot, NlPSSendMs);
+  out.recvMs = nlNow(workspace);
 }
 
 /* 1 表示事件已写进 out 并从在途表结清；0 不是本 ping 的帧。 */
-deRfun nlPingTake(long home, long index, long rx, long got, PingReply* out): long {
+deRfun nlPingTake(long workspace, long index, long rx, long got, PingReply* out): long {
   if (got < 42L) {
     return 0L;
   }
-  NetConfig cfg = nlCfg(home);
+  NetConfig cfg = nlCfg(workspace);
   if (nlGet16(rx, 12L) != 2048L) {
     return 0L;
   }
-  if (nlU8(rx + 14L * 8L) != 69L) {
+  if (nlU8(rx + 14L) != 69L) {
     return 0L;
   }
   long total = nlGet16(rx, 16L);
@@ -1865,12 +1715,12 @@ deRfun nlPingTake(long home, long index, long rx, long got, PingReply* out): lon
     return 0L;
   }
   long src = nlGet32(rx, 26L);
-  long target = nlHandleGet(home, index, NlHPingTarget);
-  long id = nlHandleGet(home, index, NlHPingId);
-  long kind = nlU8(rx + 34L * 8L);
-  long now = nlNow(home);
+  long target = nlHandleGet(workspace, index, NlHPingTarget);
+  long id = nlHandleGet(workspace, index, NlHPingId);
+  long kind = nlU8(rx + 34L);
+  long now = nlNow(workspace);
   if (kind == 0L) {
-    if (nlU8(rx + 35L * 8L) != 0L || src != target) {
+    if (nlU8(rx + 35L) != 0L || src != target) {
       return 0L;
     }
     if (nlGet16(rx, 38L) != id) {
@@ -1878,41 +1728,41 @@ deRfun nlPingTake(long home, long index, long rx, long got, PingReply* out): lon
     }
     long seq = nlGet16(rx, 40L);
     long slot = seq % NlPingSlots;
-    if (nlPingSlotGet(home, index, slot, NlPSValid) != 1L
-        || nlPingSlotGet(home, index, slot, NlPSSeq) != seq) {
+    if (nlPingSlotGet(workspace, index, slot, NlPSValid) != 1L
+        || nlPingSlotGet(workspace, index, slot, NlPSSeq) != seq) {
       return 0L;
     }
-    long state = nlPingSlotGet(home, index, slot, NlPSState);
-    long sentAt = nlPingSlotGet(home, index, slot, NlPSSendMs);
+    long state = nlPingSlotGet(workspace, index, slot, NlPSState);
+    long sentAt = nlPingSlotGet(workspace, index, slot, NlPSSendMs);
     long rtt = now - sentAt;
     if (rtt < 0L) {
       rtt = 0L;
     }
     out.seq = seq;
     out.bytes = icmpLen - 8L;
-    out.ttl = nlU8(rx + 22L * 8L);
+    out.ttl = nlU8(rx + 22L);
     out.peerIp = src;
     out.sendMs = sentAt;
     out.recvMs = now;
     if (state != 0L) {
       out.status = netlib::PingStatusDuplicate;
       out.rttMs = 0L;
-      nlHandleSet(home, index, NlHPingDuplicates, nlHandleGet(home, index, NlHPingDuplicates) + 1L);
+      nlHandleSet(workspace, index, NlHPingDuplicates, nlHandleGet(workspace, index, NlHPingDuplicates) + 1L);
       return 1L;
     }
-    nlPingSlotSet(home, index, slot, NlPSState, 1L);
+    nlPingSlotSet(workspace, index, slot, NlPSState, 1L);
     out.status = netlib::PingStatusOk;
     out.rttMs = rtt;
-    nlHandleSet(home, index, NlHPingReceived, nlHandleGet(home, index, NlHPingReceived) + 1L);
-    nlHandleSet(home, index, NlHPingLast, rtt);
-    long sum = nlHandleGet(home, index, NlHPingSum) + rtt;
-    nlHandleSet(home, index, NlHPingSum, sum);
-    long count = nlHandleGet(home, index, NlHPingReceived);
-    if (count == 1L || nlHandleGet(home, index, NlHPingMin) > rtt) {
-      nlHandleSet(home, index, NlHPingMin, rtt);
+    nlHandleSet(workspace, index, NlHPingReceived, nlHandleGet(workspace, index, NlHPingReceived) + 1L);
+    nlHandleSet(workspace, index, NlHPingLast, rtt);
+    long sum = nlHandleGet(workspace, index, NlHPingSum) + rtt;
+    nlHandleSet(workspace, index, NlHPingSum, sum);
+    long count = nlHandleGet(workspace, index, NlHPingReceived);
+    if (count == 1L || nlHandleGet(workspace, index, NlHPingMin) > rtt) {
+      nlHandleSet(workspace, index, NlHPingMin, rtt);
     }
-    if (count == 1L || rtt > nlHandleGet(home, index, NlHPingMax)) {
-      nlHandleSet(home, index, NlHPingMax, rtt);
+    if (count == 1L || rtt > nlHandleGet(workspace, index, NlHPingMax)) {
+      nlHandleSet(workspace, index, NlHPingMax, rtt);
     }
     return 1L;
   }
@@ -1920,10 +1770,10 @@ deRfun nlPingTake(long home, long index, long rx, long got, PingReply* out): lon
     if (got < 70L) {
       return 0L;
     }
-    if (nlU8(rx + 42L * 8L) != 69L || nlU8(rx + 42L * 8L + 9L * 8L) != 1L) {
+    if (nlU8(rx + 42L) != 69L || nlU8(rx + 42L + 9L) != 1L) {
       return 0L;
     }
-    long target = nlHandleGet(home, index, NlHPingTarget);
+    long target = nlHandleGet(workspace, index, NlHPingTarget);
     if (nlGet32(rx, 42L + 12L) != cfg.ip || nlGet32(rx, 42L + 16L) != target) {
       return 0L;
     }
@@ -1932,23 +1782,23 @@ deRfun nlPingTake(long home, long index, long rx, long got, PingReply* out): lon
     }
     long seq = nlGet16(rx, 68L);
     long slot = seq % NlPingSlots;
-    if (nlPingSlotGet(home, index, slot, NlPSValid) != 1L
-        || nlPingSlotGet(home, index, slot, NlPSSeq) != seq) {
+    if (nlPingSlotGet(workspace, index, slot, NlPSValid) != 1L
+        || nlPingSlotGet(workspace, index, slot, NlPSSeq) != seq) {
       return 0L;
     }
-    long state = nlPingSlotGet(home, index, slot, NlPSState);
+    long state = nlPingSlotGet(workspace, index, slot, NlPSState);
     if (state != 0L) {
       return 0L;
     }
-    long sentAt = nlPingSlotGet(home, index, slot, NlPSSendMs);
+    long sentAt = nlPingSlotGet(workspace, index, slot, NlPSSendMs);
     long rtt = now - sentAt;
     if (rtt < 0L) rtt = 0L;
-    nlPingSlotSet(home, index, slot, NlPSState, 2L);
-    nlHandleSet(home, index, NlHPingUnreachable, nlHandleGet(home, index, NlHPingUnreachable) + 1L);
+    nlPingSlotSet(workspace, index, slot, NlPSState, 2L);
+    nlHandleSet(workspace, index, NlHPingUnreachable, nlHandleGet(workspace, index, NlHPingUnreachable) + 1L);
     out.status = netlib::PingStatusUnreachable;
     out.seq = seq;
     out.bytes = 0L;
-    out.ttl = nlU8(rx + 22L * 8L);
+    out.ttl = nlU8(rx + 22L);
     out.rttMs = rtt;
     out.peerIp = src;
     out.sendMs = sentAt;
@@ -1962,33 +1812,33 @@ export deRfun netlib::pingPoll(long handle, long waitMs, PingReply* out): long {
   if (waitMs < 0L) {
     return netlib::ErrArg;
   }
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  long index = nlPingHandle(home, handle);
+  long index = nlPingHandle(workspace, handle);
   if (index < 0L) {
     return netlib::ErrArg;
   }
-  long ready = nlStateReady(home);
+  long ready = nlStateReady(workspace);
   if (ready != 0L) {
     return ready;
   }
-  long deadline = nlNow(home) + waitMs;
-  long rx = home + 262144L;
+  long deadline = nlNow(workspace) + waitMs;
+  long rx = workspace + 32768L;
   while (true) {
-    long now = nlNow(home);
-    long timeout = nlHandleGet(home, index, NlHPingTimeout);
+    long now = nlNow(workspace);
+    long timeout = nlHandleGet(workspace, index, NlHPingTimeout);
     long expireAt = -1L;
     long expireSlot = -1L;
     long slot = 0L;
     while (slot < NlPingSlots) {
-      if (nlPingSlotGet(home, index, slot, NlPSValid) == 1L
-          && nlPingSlotGet(home, index, slot, NlPSState) == 0L) {
-        long sentAt = nlPingSlotGet(home, index, slot, NlPSSendMs);
+      if (nlPingSlotGet(workspace, index, slot, NlPSValid) == 1L
+          && nlPingSlotGet(workspace, index, slot, NlPSState) == 0L) {
+        long sentAt = nlPingSlotGet(workspace, index, slot, NlPSSendMs);
         long at = sentAt + timeout;
         if (expireAt < 0L || at < expireAt
-            || (at == expireAt && nlPingSlotGet(home, index, slot, NlPSSeq) < nlPingSlotGet(home, index, expireSlot, NlPSSeq))) {
+            || (at == expireAt && nlPingSlotGet(workspace, index, slot, NlPSSeq) < nlPingSlotGet(workspace, index, expireSlot, NlPSSeq))) {
           expireAt = at;
           expireSlot = slot;
         }
@@ -2008,7 +1858,7 @@ export deRfun netlib::pingPoll(long handle, long waitMs, PingReply* out): long {
         wait = untilExpire;
       }
     }
-    long got = nic::recvWait(rx, 1600L, wait);
+    long got = nic::recvWait((rx), 1600L, wait);
     if (got == 0L || got == -4L) {
       /* Host/port wait cancelled early (terminal break / EINTR) or an
          oversized non-ping frame was dropped; legal no-event return so
@@ -2020,11 +1870,11 @@ export deRfun netlib::pingPoll(long handle, long waitMs, PingReply* out): long {
       out.rttMs = 0L;
       out.peerIp = 0L;
       out.sendMs = 0L;
-      out.recvMs = nlNow(home);
+      out.recvMs = nlNow(workspace);
       return 0L;
     }
     if (got > 0L) {
-      long event = nlPingTake(home, index, rx, got, out);
+      long event = nlPingTake(workspace, index, rx, got, out);
       if (event != 0L) {
         return 1L;
       }
@@ -2033,11 +1883,11 @@ export deRfun netlib::pingPoll(long handle, long waitMs, PingReply* out): long {
     if (got < 0L && got != -1L && got != -4L) {
       return got;
     }
-    now = nlNow(home);
+    now = nlNow(workspace);
     if (expireSlot >= 0L && now >= expireAt) {
-      nlPingSlotSet(home, index, expireSlot, NlPSState, 2L);
-      nlHandleSet(home, index, NlHPingTimeouts, nlHandleGet(home, index, NlHPingTimeouts) + 1L);
-      nlPingMiss(home, index, expireSlot, out);
+      nlPingSlotSet(workspace, index, expireSlot, NlPSState, 2L);
+      nlHandleSet(workspace, index, NlHPingTimeouts, nlHandleGet(workspace, index, NlHPingTimeouts) + 1L);
+      nlPingMiss(workspace, index, expireSlot, out);
       return 1L;
     }
     if (now >= deadline) {
@@ -2056,32 +1906,32 @@ export deRfun netlib::pingPoll(long handle, long waitMs, PingReply* out): long {
 }
 
 export deRfun netlib::pingOutstanding(long handle): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  long index = nlPingHandle(home, handle);
+  long index = nlPingHandle(workspace, handle);
   if (index < 0L) {
     return netlib::ErrArg;
   }
-  return nlPingOutstandingCount(home, index);
+  return nlPingOutstandingCount(workspace, index);
 }
 
 export deRfun netlib::pingOldestSeq(long handle): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  long index = nlPingHandle(home, handle);
+  long index = nlPingHandle(workspace, handle);
   if (index < 0L) {
     return netlib::ErrArg;
   }
   long found = -1L;
   long slot = 0L;
   while (slot < NlPingSlots) {
-    if (nlPingSlotGet(home, index, slot, NlPSValid) == 1L
-        && nlPingSlotGet(home, index, slot, NlPSState) == 0L) {
-      long seq = nlPingSlotGet(home, index, slot, NlPSSeq);
+    if (nlPingSlotGet(workspace, index, slot, NlPSValid) == 1L
+        && nlPingSlotGet(workspace, index, slot, NlPSState) == 0L) {
+      long seq = nlPingSlotGet(workspace, index, slot, NlPSSeq);
       if (found < 0L || seq < found) {
         found = seq;
       }
@@ -2092,26 +1942,26 @@ export deRfun netlib::pingOldestSeq(long handle): long {
 }
 
 export deRfun netlib::pingStats(long handle, PingStats* out): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  long index = nlPingHandle(home, handle);
+  long index = nlPingHandle(workspace, handle);
   if (index < 0L) {
     return netlib::ErrArg;
   }
-  out.sent = nlHandleGet(home, index, NlHPingSent);
-  out.received = nlHandleGet(home, index, NlHPingReceived);
-  out.duplicates = nlHandleGet(home, index, NlHPingDuplicates);
-  out.timeouts = nlHandleGet(home, index, NlHPingTimeouts);
-  out.unreachable = nlHandleGet(home, index, NlHPingUnreachable);
-  out.errors = nlHandleGet(home, index, NlHPingErrors);
-  out.pending = nlPingOutstandingCount(home, index);
-  out.minRttMs = nlHandleGet(home, index, NlHPingMin);
-  out.maxRttMs = nlHandleGet(home, index, NlHPingMax);
-  out.lastRttMs = nlHandleGet(home, index, NlHPingLast);
+  out.sent = nlHandleGet(workspace, index, NlHPingSent);
+  out.received = nlHandleGet(workspace, index, NlHPingReceived);
+  out.duplicates = nlHandleGet(workspace, index, NlHPingDuplicates);
+  out.timeouts = nlHandleGet(workspace, index, NlHPingTimeouts);
+  out.unreachable = nlHandleGet(workspace, index, NlHPingUnreachable);
+  out.errors = nlHandleGet(workspace, index, NlHPingErrors);
+  out.pending = nlPingOutstandingCount(workspace, index);
+  out.minRttMs = nlHandleGet(workspace, index, NlHPingMin);
+  out.maxRttMs = nlHandleGet(workspace, index, NlHPingMax);
+  out.lastRttMs = nlHandleGet(workspace, index, NlHPingLast);
   if (out.received > 0L) {
-    out.avgRttMs = nlHandleGet(home, index, NlHPingSum) / out.received;
+    out.avgRttMs = nlHandleGet(workspace, index, NlHPingSum) / out.received;
   } else {
     out.avgRttMs = 0L;
   }
@@ -2119,15 +1969,15 @@ export deRfun netlib::pingStats(long handle, PingStats* out): long {
 }
 
 export deRfun netlib::pingClose(long handle): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  long index = nlPingHandle(home, handle);
+  long index = nlPingHandle(workspace, handle);
   if (index < 0L) {
     return netlib::ErrArg;
   }
-  nlHandleFree(home, index);
+  nlHandleFree(workspace, index);
   return 0L;
 }
 
@@ -2325,8 +2175,8 @@ deRfun nlHttpKeyLine(string keyName, string keyValue): string {
   return line + "\r\n";
 }
 
-/* 把 HTTP/1.1 请求头写进 home + NlScratchAt，返回头长度（或负错误码）。 */
-deRfun nlBuildHttpRequest(long home, string method, string host, long port, long defaultPort, string path, string keyName, string keyValue, long bodyLen): long {
+/* 把 HTTP/1.1 请求头写进 workspace + NlScratchAt，返回头长度（或负错误码）。 */
+deRfun nlBuildHttpRequest(long workspace, string method, string host, long port, long defaultPort, string path, string keyName, string keyValue, long bodyLen): long {
   if (nlMethodOk(method) == 0L) {
     return netlib::ErrArg;
   }
@@ -2335,7 +2185,7 @@ deRfun nlBuildHttpRequest(long home, string method, string host, long port, long
       return netlib::ErrArg;
     }
   }
-  long base = home + NlScratchAt;
+  long base = workspace + NlScratchAt;
   long at = 0L;
   at = nlAppendText(base, at, method + " " + path + " HTTP/1.1\r\n");
   if (at < 0L) return at;
@@ -2353,7 +2203,7 @@ deRfun nlBuildHttpRequest(long home, string method, string host, long port, long
     at = nlAppendText(base, at, nlHttpKeyLine(keyName, keyValue));
     if (at < 0L) return at;
   }
-  long have = nlHeaderLen(home);
+  long have = nlHeaderLen(workspace);
   if (have > 0L) {
     if (have > NlHeaderBytes) {
       return netlib::ErrTooLarge;
@@ -2361,7 +2211,7 @@ deRfun nlBuildHttpRequest(long home, string method, string host, long port, long
     if (at + have > NlScratchBytes) {
       return netlib::ErrTooLarge;
     }
-    memory::move(base + at * 8L, nlHeaderBase(home), have);
+    memory::moveBytes(base + at, nlHeaderBase(workspace), have);
     at = at + have;
   }
   at = nlAppendText(base, at, "\r\n");
@@ -2375,7 +2225,7 @@ deRfun nlBuildHttpRequest(long home, string method, string host, long port, long
 deRfun nlFindCrlf(long base, long length, long start): long {
   long index = start;
   while (index + 1L < length) {
-    if (nlU8(base + index * 8L) == 13L && nlU8(base + (index + 1L) * 8L) == 10L) {
+    if (nlU8(base + index) == 13L && nlU8(base + (index + 1L)) == 10L) {
       return index;
     }
     index = index + 1L;
@@ -2386,8 +2236,8 @@ deRfun nlFindCrlf(long base, long length, long start): long {
 deRfun nlFindBlank(long base, long length): long {
   long index = 0L;
   while (index + 3L < length) {
-    if (nlU8(base + index * 8L) == 13L && nlU8(base + (index + 1L) * 8L) == 10L
-        && nlU8(base + (index + 2L) * 8L) == 13L && nlU8(base + (index + 3L) * 8L) == 10L) {
+    if (nlU8(base + index) == 13L && nlU8(base + (index + 1L)) == 10L
+        && nlU8(base + (index + 2L)) == 13L && nlU8(base + (index + 3L)) == 10L) {
       return index;
     }
     index = index + 1L;
@@ -2412,7 +2262,7 @@ deRfun nlHeaderContains(long base, long length, string needle): long {
     long matched = 1L;
     long step = 0L;
     while (step < nlen) {
-      if (nlLower(nlU8(base + (index + step) * 8L)) != nlLower((long)needle[step])) {
+      if (nlLower(nlU8(base + (index + step))) != nlLower((long)needle[step])) {
         matched = 0L;
         step = nlen;
       } else {
@@ -2427,14 +2277,14 @@ deRfun nlHeaderContains(long base, long length, string needle): long {
   return 0L;
 }
 
-deRfun nlParseDecBits(long base, long length, long* out): long {
+deRfun nlParseDecBytes(long base, long length, long* out): long {
   if (length < 1L) {
     return 0L;
   }
   long value = 0L;
   long index = 0L;
   while (index < length) {
-    long ch = nlU8(base + index * 8L);
+    long ch = nlU8(base + index);
     if (ch < 48L || ch > 57L) {
       return 0L;
     }
@@ -2448,29 +2298,29 @@ deRfun nlParseDecBits(long base, long length, long* out): long {
   return 1L;
 }
 
-deRfun nlReadTcpIntoPending(long home, long index, long deadline): long {
-  long length = nlHandleGet(home, index, NlHPendingLen);
+deRfun nlReadTcpIntoPending(long workspace, long index, long deadline): long {
+  long length = nlHandleGet(workspace, index, NlHPendingLen);
   if (length > NlPendingBytes - 8192L) {
     return netlib::ErrTooLarge;
   }
-  long conn = nlHandleGet(home, index, NlHConn);
-  long got = tcp::recv(home, conn, nlLeft(deadline, home));
+  long conn = nlHandleGet(workspace, index, NlHConn);
+  long got = tcp::recv(conn, nlLeft(deadline, workspace));
   if (got <= 0L) {
     if (got == -4L) {
       return netlib::ErrTimeout;
     }
     return got;
   }
-  long base = nlPendingAddr(home, index);
-  memory::move(base + length * 8L, home + NlCheckDeliverAt, got);
-  nlHandleSet(home, index, NlHPendingLen, length + got);
+  long base = nlPendingAddr(workspace, index);
+  memory::moveBytes(base + length, tcp::received(conn), got);
+  nlHandleSet(workspace, index, NlHPendingLen, length + got);
   return got;
 }
 
-deRfun nlHttpReadHeaders(long home, long index, long deadline): long {
-  long base = nlPendingAddr(home, index);
+deRfun nlHttpReadHeaders(long workspace, long index, long deadline): long {
+  long base = nlPendingAddr(workspace, index);
   while (true) {
-    long length = nlHandleGet(home, index, NlHPendingLen);
+    long length = nlHandleGet(workspace, index, NlHPendingLen);
     long blank = nlFindBlank(base, length);
     if (blank >= 0L) {
       long headerLen = blank + 4L;
@@ -2488,7 +2338,7 @@ deRfun nlHttpReadHeaders(long home, long index, long deadline): long {
       } else {
         hit = http::headerValue(base, headerLen, "Content-Length", &addr, &vlen);
         if (hit == 0L) {
-          if (nlParseDecBits(addr, vlen, &need) == 0L) {
+          if (nlParseDecBytes(addr, vlen, &need) == 0L) {
             return netlib::ErrFormat;
           }
           mode = 1L;
@@ -2497,19 +2347,19 @@ deRfun nlHttpReadHeaders(long home, long index, long deadline): long {
           need = -1L;
         }
       }
-      nlPendingShift(home, index, headerLen);
-      nlHandleSet(home, index, NlHHttpStatus, status);
-      nlHandleSet(home, index, NlHFrameMode, mode);
-      nlHandleSet(home, index, NlHRemaining, need);
-      nlHandleSet(home, index, NlHChunkState, 0L);
-      nlHandleSet(home, index, NlHChunkLeft, 0L);
-      nlHandleSet(home, index, NlHHttpDone, 0L);
+      nlPendingShift(workspace, index, headerLen);
+      nlHandleSet(workspace, index, NlHHttpStatus, status);
+      nlHandleSet(workspace, index, NlHFrameMode, mode);
+      nlHandleSet(workspace, index, NlHRemaining, need);
+      nlHandleSet(workspace, index, NlHChunkState, 0L);
+      nlHandleSet(workspace, index, NlHChunkLeft, 0L);
+      nlHandleSet(workspace, index, NlHHttpDone, 0L);
       return 0L;
     }
     if (length > 8192L) {
       return netlib::ErrFormat;
     }
-    long got = nlReadTcpIntoPending(home, index, deadline);
+    long got = nlReadTcpIntoPending(workspace, index, deadline);
     if (got == 0L) {
       return netlib::ErrFormat;
     }
@@ -2520,10 +2370,10 @@ deRfun nlHttpReadHeaders(long home, long index, long deadline): long {
   return netlib::ErrFormat;
 }
 
-deRfun nlHttpChunkLine(long home, long index, long deadline): long {
-  long base = nlPendingAddr(home, index);
+deRfun nlHttpChunkLine(long workspace, long index, long deadline): long {
+  long base = nlPendingAddr(workspace, index);
   while (true) {
-    long length = nlHandleGet(home, index, NlHPendingLen);
+    long length = nlHandleGet(workspace, index, NlHPendingLen);
     long lineEnd = nlFindCrlf(base, length, 0L);
     if (lineEnd >= 0L) {
       if (lineEnd < 1L || lineEnd > 64L) {
@@ -2533,7 +2383,7 @@ deRfun nlHttpChunkLine(long home, long index, long deadline): long {
       long digits = 0L;
       long at = 0L;
       while (at < lineEnd) {
-        long ch = nlU8(base + at * 8L);
+        long ch = nlU8(base + at);
         if (ch == 59L) {
           at = lineEnd;
         } else {
@@ -2549,13 +2399,13 @@ deRfun nlHttpChunkLine(long home, long index, long deadline): long {
       if (digits < 1L) {
         return netlib::ErrFormat;
       }
-      nlPendingShift(home, index, lineEnd + 2L);
+      nlPendingShift(workspace, index, lineEnd + 2L);
       return value;
     }
     if (length > 64L) {
       return netlib::ErrFormat;
     }
-    long got = nlReadTcpIntoPending(home, index, deadline);
+    long got = nlReadTcpIntoPending(workspace, index, deadline);
     if (got == 0L) {
       return netlib::ErrFormat;
     }
@@ -2566,42 +2416,42 @@ deRfun nlHttpChunkLine(long home, long index, long deadline): long {
   return netlib::ErrFormat;
 }
 
-deRfun nlHttpReadBody(long home, long index, long outBody, long capacity, long timeoutMs): long {
+deRfun nlHttpReadBody(long workspace, long index, long outBody, long capacity, long timeoutMs): long {
   if (timeoutMs < 0L || capacity < 0L) {
     return netlib::ErrArg;
   }
-  if (nlHandleGet(home, index, NlHHttpDone) == 1L) {
+  if (nlHandleGet(workspace, index, NlHHttpDone) == 1L) {
     return 0L;
   }
   if (capacity == 0L) {
     return 0L;
   }
-  long deadline = nlNow(home) + timeoutMs;
-  long base = nlPendingAddr(home, index);
+  long deadline = nlNow(workspace) + timeoutMs;
+  long base = nlPendingAddr(workspace, index);
   while (true) {
-    long mode = nlHandleGet(home, index, NlHFrameMode);
+    long mode = nlHandleGet(workspace, index, NlHFrameMode);
     if (mode == 1L) {
-      long remaining = nlHandleGet(home, index, NlHRemaining);
+      long remaining = nlHandleGet(workspace, index, NlHRemaining);
       if (remaining <= 0L) {
-        nlHandleSet(home, index, NlHHttpDone, 1L);
+        nlHandleSet(workspace, index, NlHHttpDone, 1L);
         return 0L;
       }
-      long pending = nlHandleGet(home, index, NlHPendingLen);
+      long pending = nlHandleGet(workspace, index, NlHPendingLen);
       if (pending > 0L) {
         long take = pending;
         if (take > remaining) take = remaining;
         if (take > capacity) take = capacity;
         if (take <= 0L) return 0L;
-        memory::move(outBody, base, take);
-        nlPendingShift(home, index, take);
-        nlHandleSet(home, index, NlHRemaining, remaining - take);
+        memory::moveBytes(outBody, base, take);
+        nlPendingShift(workspace, index, take);
+        nlHandleSet(workspace, index, NlHRemaining, remaining - take);
         if (remaining - take == 0L) {
-          nlHandleSet(home, index, NlHHttpDone, 1L);
+          nlHandleSet(workspace, index, NlHHttpDone, 1L);
         }
         return take;
       }
-      long conn = nlHandleGet(home, index, NlHConn);
-      long got = tcp::recv(home, conn, nlLeft(deadline, home));
+      long conn = nlHandleGet(workspace, index, NlHConn);
+      long got = tcp::recv(conn, nlLeft(deadline, workspace));
       if (got == 0L) {
         return netlib::ErrFormat;
       }
@@ -2612,34 +2462,34 @@ deRfun nlHttpReadBody(long home, long index, long outBody, long capacity, long t
       long take = got;
       if (take > remaining) take = remaining;
       if (take > capacity) take = capacity;
-      memory::move(outBody, home + NlCheckDeliverAt, take);
+      memory::moveBytes(outBody, tcp::received(conn), take);
       long after = remaining - take;
       if (after > 0L && got > take) {
         long rest = got - take;
         if (rest > NlPendingBytes) rest = NlPendingBytes;
-        memory::move(base, home + NlCheckDeliverAt + take * 8L, rest);
-        nlHandleSet(home, index, NlHPendingLen, rest);
+        memory::moveBytes(base, tcp::received(conn) + take, rest);
+        nlHandleSet(workspace, index, NlHPendingLen, rest);
       }
-      nlHandleSet(home, index, NlHRemaining, after);
+      nlHandleSet(workspace, index, NlHRemaining, after);
       if (after == 0L) {
-        nlHandleSet(home, index, NlHHttpDone, 1L);
+        nlHandleSet(workspace, index, NlHHttpDone, 1L);
       }
       return take;
     }
     if (mode == 0L) {
-      long pending = nlHandleGet(home, index, NlHPendingLen);
+      long pending = nlHandleGet(workspace, index, NlHPendingLen);
       if (pending > 0L) {
         long take = pending;
         if (take > capacity) take = capacity;
         if (take <= 0L) return 0L;
-        memory::move(outBody, base, take);
-        nlPendingShift(home, index, take);
+        memory::moveBytes(outBody, base, take);
+        nlPendingShift(workspace, index, take);
         return take;
       }
-      long conn = nlHandleGet(home, index, NlHConn);
-      long got = tcp::recv(home, conn, nlLeft(deadline, home));
+      long conn = nlHandleGet(workspace, index, NlHConn);
+      long got = tcp::recv(conn, nlLeft(deadline, workspace));
       if (got == 0L) {
-        nlHandleSet(home, index, NlHHttpDone, 1L);
+        nlHandleSet(workspace, index, NlHHttpDone, 1L);
         return 0L;
       }
       if (got < 0L) {
@@ -2648,43 +2498,43 @@ deRfun nlHttpReadBody(long home, long index, long outBody, long capacity, long t
       }
       long take = got;
       if (take > capacity) take = capacity;
-      memory::move(outBody, home + NlCheckDeliverAt, take);
+      memory::moveBytes(outBody, tcp::received(conn), take);
       if (got > take) {
         long rest = got - take;
         if (rest > NlPendingBytes) rest = NlPendingBytes;
-        memory::move(base, home + NlCheckDeliverAt + take * 8L, rest);
-        nlHandleSet(home, index, NlHPendingLen, rest);
+        memory::moveBytes(base, tcp::received(conn) + take, rest);
+        nlHandleSet(workspace, index, NlHPendingLen, rest);
       }
       return take;
     }
     /* mode == 2: chunked */
-    long state = nlHandleGet(home, index, NlHChunkState);
+    long state = nlHandleGet(workspace, index, NlHChunkState);
     if (state == 4L) {
-      nlHandleSet(home, index, NlHHttpDone, 1L);
+      nlHandleSet(workspace, index, NlHHttpDone, 1L);
       return 0L;
     }
     if (state == 0L) {
-      long size = nlHttpChunkLine(home, index, deadline);
+      long size = nlHttpChunkLine(workspace, index, deadline);
       if (size < 0L) {
         return size;
       }
       if (size == 0L) {
-        nlHandleSet(home, index, NlHChunkState, 3L);
+        nlHandleSet(workspace, index, NlHChunkState, 3L);
       } else {
-        nlHandleSet(home, index, NlHChunkLeft, size);
-        nlHandleSet(home, index, NlHChunkState, 1L);
+        nlHandleSet(workspace, index, NlHChunkLeft, size);
+        nlHandleSet(workspace, index, NlHChunkState, 1L);
       }
       continue;
     }
     if (state == 1L) {
-      long left = nlHandleGet(home, index, NlHChunkLeft);
+      long left = nlHandleGet(workspace, index, NlHChunkLeft);
       if (left <= 0L) {
-        nlHandleSet(home, index, NlHChunkState, 2L);
+        nlHandleSet(workspace, index, NlHChunkState, 2L);
         continue;
       }
-      long pending = nlHandleGet(home, index, NlHPendingLen);
+      long pending = nlHandleGet(workspace, index, NlHPendingLen);
       if (pending <= 0L) {
-        long got = nlReadTcpIntoPending(home, index, deadline);
+        long got = nlReadTcpIntoPending(workspace, index, deadline);
         if (got == 0L) {
           return netlib::ErrFormat;
         }
@@ -2697,50 +2547,50 @@ deRfun nlHttpReadBody(long home, long index, long outBody, long capacity, long t
       if (take > left) take = left;
       if (take > capacity) take = capacity;
       if (take <= 0L) return 0L;
-      memory::move(outBody, base, take);
-      nlPendingShift(home, index, take);
-      nlHandleSet(home, index, NlHChunkLeft, left - take);
+      memory::moveBytes(outBody, base, take);
+      nlPendingShift(workspace, index, take);
+      nlHandleSet(workspace, index, NlHChunkLeft, left - take);
       if (left - take == 0L) {
-        nlHandleSet(home, index, NlHChunkState, 2L);
+        nlHandleSet(workspace, index, NlHChunkState, 2L);
       }
       return take;
     }
     if (state == 2L) {
-      long pending = nlHandleGet(home, index, NlHPendingLen);
+      long pending = nlHandleGet(workspace, index, NlHPendingLen);
       while (pending < 2L) {
-        long got = nlReadTcpIntoPending(home, index, deadline);
+        long got = nlReadTcpIntoPending(workspace, index, deadline);
         if (got == 0L) {
           return netlib::ErrFormat;
         }
         if (got < 0L) {
           return got;
         }
-        pending = nlHandleGet(home, index, NlHPendingLen);
+        pending = nlHandleGet(workspace, index, NlHPendingLen);
       }
-      if (nlU8(base) != 13L || nlU8(base + 8L) != 10L) {
+      if (nlU8(base) != 13L || nlU8(base + 1L) != 10L) {
         return netlib::ErrFormat;
       }
-      nlPendingShift(home, index, 2L);
-      nlHandleSet(home, index, NlHChunkState, 0L);
+      nlPendingShift(workspace, index, 2L);
+      nlHandleSet(workspace, index, NlHChunkState, 0L);
       continue;
     }
     if (state == 3L) {
-      long pending = nlHandleGet(home, index, NlHPendingLen);
-      if (pending >= 2L && nlU8(base) == 13L && nlU8(base + 8L) == 10L) {
-        nlPendingShift(home, index, 2L);
-        nlHandleSet(home, index, NlHChunkState, 4L);
-        nlHandleSet(home, index, NlHHttpDone, 1L);
+      long pending = nlHandleGet(workspace, index, NlHPendingLen);
+      if (pending >= 2L && nlU8(base) == 13L && nlU8(base + 1L) == 10L) {
+        nlPendingShift(workspace, index, 2L);
+        nlHandleSet(workspace, index, NlHChunkState, 4L);
+        nlHandleSet(workspace, index, NlHHttpDone, 1L);
         return 0L;
       }
       long lineEnd = nlFindCrlf(base, pending, 0L);
       if (lineEnd >= 0L) {
-        nlPendingShift(home, index, lineEnd + 2L);
+        nlPendingShift(workspace, index, lineEnd + 2L);
         continue;
       }
       if (pending > 4096L) {
         return netlib::ErrFormat;
       }
-      long got = nlReadTcpIntoPending(home, index, deadline);
+      long got = nlReadTcpIntoPending(workspace, index, deadline);
       if (got == 0L) {
         return netlib::ErrFormat;
       }
@@ -2755,16 +2605,8 @@ deRfun nlHttpReadBody(long home, long index, long outBody, long capacity, long t
 }
 
 /* ================================================================== */
-/* HTTP/HTTPS v2 core (generic HTTP/1.1 client + streaming upload)     */
+/* HTTP/HTTPS core (HTTP/1.1 client + streaming upload)               */
 /* ================================================================== */
-
-/* TLS verification hook.  Legacy netlib exports pass verify=0 (preserving
-   legacy behavior); new v2 paths pass HttpOptVerifyTls (default 1) and
-   HttpOptCaBundle.  ErrVerify (-13) and all other negative TLS statuses
-   pass through unmodified. */
-deRfun nlTlsHandshake(long home, long conn, string host, long timeoutMs, long verify, string caPath): long {
-  return tls::handshakeEx(home, conn, host, timeoutMs, verify, caPath);
-}
 
 deRfun nlHxIsToken(long ch): long {
   if (ch >= 48L && ch <= 57L) return 1L;
@@ -2793,20 +2635,20 @@ deRfun nlHxErr(long status): long {
   return status;
 }
 
-deRfun nlHxSendConn(long home, long conn, long isTls, long data, long length, long deadline): long {
+deRfun nlHxSendConn(long workspace, long conn, long isTls, long data, long length, long deadline): long {
   if (length <= 0L) return 0L;
   long offset = 0L;
   while (offset < length) {
     long chunk = length - offset;
     if (chunk > NlSendChunk) chunk = NlSendChunk;
-    long left = nlLeft(deadline, home);
+    long left = nlLeft(deadline, workspace);
     long status = 0L;
     if (tcp::interrupted()) return netlib::ErrInterrupted;
     if (left <= 0L) return netlib::ErrTimeout;
     if (isTls == 1L) {
-      status = tls::sendTimeout(home, conn, data + offset * 8L, chunk, left);
+      status = tls::sendTimeout(workspace, conn, data + offset, chunk, left);
     } else {
-      status = tcp::sendTimeout(home, conn, data + offset * 8L, chunk, left);
+      status = tcp::sendTimeout(conn, data + offset, chunk, left);
     }
     if (status != 0L) return nlHxErr(status);
     offset = offset + chunk;
@@ -2816,33 +2658,33 @@ deRfun nlHxSendConn(long home, long conn, long isTls, long data, long length, lo
 
 /* ---- per-process options (fixed workspace block, survives reset) ---- */
 
-deRfun nlOptBase(long home): long {
-  return home + NlOptAt;
+deRfun nlOptBase(long workspace): long {
+  return workspace + NlOptAt;
 }
 
-deRfun nlOptEnsure(long home): long {
-  long base = nlOptBase(home);
-  if (memory::load64(base) != NlOptMagic || memory::load64(base + 8L * 8L) != home) {
+deRfun nlOptEnsure(long workspace): long {
+  long base = nlOptBase(workspace);
+  if (memory::load64(base) != NlOptMagic || memory::load64(base + 8L) != workspace) {
     long index = 0L;
     while (index < NlOptBytes / 8L) {
-      memory::store64(0L, base + index * 64L);
+      memory::store64(0L, base + index * 8L);
       index = index + 1L;
     }
     memory::store64(NlOptMagic, base);
-    memory::store64(home, base + 8L * 8L);
-    memory::store64(1L, base + NlOptVerifyOff * 8L);
+    memory::store64(workspace, base + 8L);
+    memory::store64(1L, base + NlOptVerifyOff);
   }
   return base;
 }
 
-deRfun nlOptVerify(long home): long {
-  long base = nlOptEnsure(home);
-  return memory::load64(base + NlOptVerifyOff * 8L);
+deRfun nlOptVerify(long workspace): long {
+  long base = nlOptEnsure(workspace);
+  return memory::load64(base + NlOptVerifyOff);
 }
 
-deRfun nlOptSetVerify(long home, long value): long {
-  long base = nlOptEnsure(home);
-  memory::store64(value, base + NlOptVerifyOff * 8L);
+deRfun nlOptSetVerify(long workspace, long value): long {
+  long base = nlOptEnsure(workspace);
+  memory::store64(value, base + NlOptVerifyOff);
   return 0L;
 }
 
@@ -2858,23 +2700,23 @@ deRfun nlOptDataOff(long which): long {
   return NlOptCaOff;
 }
 
-deRfun nlOptRawLen(long home, long which): long {
+deRfun nlOptRawLen(long workspace, long which): long {
   if (which < 0L || which > 2L) return 0L;
-  long base = nlOptEnsure(home);
-  long length = memory::load64(base + nlOptLenOff(which) * 8L);
+  long base = nlOptEnsure(workspace);
+  long length = memory::load64(base + nlOptLenOff(which));
   if (length < 0L || length > NlOptTextMax) return 0L;
   return length;
 }
 
-deRfun nlOptText(long home, long which): string {
+deRfun nlOptText(long workspace, long which): string {
   if (which < 0L || which > 2L) return "";
-  long base = nlOptEnsure(home);
-  long length = nlOptRawLen(home, which);
+  long base = nlOptEnsure(workspace);
+  long length = nlOptRawLen(workspace, which);
   if (length <= 0L) return "";
   return nlTextAt(base, nlOptDataOff(which), length);
 }
 
-deRfun nlOptSetText(long home, long which, string value): long {
+deRfun nlOptSetText(long workspace, long which, string value): long {
   if (which < 0L || which > 2L) return netlib::ErrArg;
   long count = (long)length(value);
   if (count < 0L || count > NlOptTextMax) return netlib::ErrArg;
@@ -2884,146 +2726,146 @@ deRfun nlOptSetText(long home, long which, string value): long {
     if (ch < 32L || ch > 126L) return netlib::ErrArg;
     index = index + 1L;
   }
-  long base = nlOptEnsure(home);
+  long base = nlOptEnsure(workspace);
   long off = nlOptDataOff(which);
   index = 0L;
   while (index < count) {
     nlPut8(base, off + index, (long)value[index]);
     index = index + 1L;
   }
-  memory::store64(count, base + nlOptLenOff(which) * 8L);
+  memory::store64(count, base + nlOptLenOff(which));
   return 0L;
 }
 
 /* ---- dynamic pending / response header storage per handle ---- */
 
-deRfun nlHxPendingEnsure(long home, long index, long need): long {
+deRfun nlHxPendingEnsure(long workspace, long index, long need): long {
   if (need < 0L || need > NlPendingMax) return netlib::ErrTooLarge;
-  long ptr = nlHandleGet(home, index, NlHPendingPtr);
-  long cap = nlHandleGet(home, index, NlHPendingCap);
-  long used = nlHandleGet(home, index, NlHPendingBytes);
-  if (ptr <= 0L || ptr < home) {
+  long ptr = nlHandleGet(workspace, index, NlHPendingPtr);
+  long cap = nlHandleGet(workspace, index, NlHPendingCap);
+  long used = nlHandleGet(workspace, index, NlHPendingBytes);
+  if (ptr <= 0L || ptr < 0L) {
     ptr = 0L;
     cap = 0L;
     used = 0L;
-    nlHandleSet(home, index, NlHPendingPtr, 0L);
-    nlHandleSet(home, index, NlHPendingCap, 0L);
-    nlHandleSet(home, index, NlHPendingBytes, 0L);
+    nlHandleSet(workspace, index, NlHPendingPtr, 0L);
+    nlHandleSet(workspace, index, NlHPendingCap, 0L);
+    nlHandleSet(workspace, index, NlHPendingBytes, 0L);
   }
   if (ptr != 0L && cap >= need) return 0L;
   long nextCap = cap;
-  long block = nlGrow(home, ptr, cap, used, need, NlPendingMax, &nextCap);
+  long block = nlGrow(workspace, ptr, cap, used, need, NlPendingMax, &nextCap);
   if (block == 0L) return netlib::ErrTooLarge;
-  nlHandleSet(home, index, NlHPendingPtr, block);
-  nlHandleSet(home, index, NlHPendingCap, nextCap);
+  nlHandleSet(workspace, index, NlHPendingPtr, block);
+  nlHandleSet(workspace, index, NlHPendingCap, nextCap);
   return 0L;
 }
 
-deRfun nlHxPendingDrop(long home, long index, long drop): long {
-  if (drop <= 0L) return nlHandleGet(home, index, NlHPendingBytes);
-  long used = nlHandleGet(home, index, NlHPendingBytes);
+deRfun nlHxPendingDrop(long workspace, long index, long drop): long {
+  if (drop <= 0L) return nlHandleGet(workspace, index, NlHPendingBytes);
+  long used = nlHandleGet(workspace, index, NlHPendingBytes);
   if (drop >= used) {
-    nlHandleSet(home, index, NlHOffset, 0L);
-    nlHandleSet(home, index, NlHPendingBytes, 0L);
+    nlHandleSet(workspace, index, NlHOffset, 0L);
+    nlHandleSet(workspace, index, NlHPendingBytes, 0L);
     return 0L;
   }
   long rest = used - drop;
-  long ptr = nlHandleGet(home, index, NlHPendingPtr);
-  if (nlHandleGet(home, index, NlHFrameMode) == 2L) {
+  long ptr = nlHandleGet(workspace, index, NlHPendingPtr);
+  if (nlHandleGet(workspace, index, NlHFrameMode) == 2L) {
     /* Many small SSE chunks may share one TLS record. Compact only on refill. */
-    nlHandleSet(home, index, NlHOffset, nlHandleGet(home, index, NlHOffset) + drop);
-  } else if (ptr != 0L && ptr >= home) {
-    memory::move(ptr, ptr + drop * 8L, rest);
+    nlHandleSet(workspace, index, NlHOffset, nlHandleGet(workspace, index, NlHOffset) + drop);
+  } else if (ptr != 0L && ptr > 0L) {
+    memory::moveBytes(ptr, ptr + drop, rest);
   }
-  nlHandleSet(home, index, NlHPendingBytes, rest);
+  nlHandleSet(workspace, index, NlHPendingBytes, rest);
   return rest;
 }
 
-deRfun nlHxFill(long home, long index, long deadline): long {
-  long isTls = nlHandleGet(home, index, NlHIsTls);
-  long used = nlHandleGet(home, index, NlHPendingBytes);
-  long offset = nlHandleGet(home, index, NlHOffset);
+deRfun nlHxFill(long workspace, long index, long deadline): long {
+  long isTls = nlHandleGet(workspace, index, NlHIsTls);
+  long used = nlHandleGet(workspace, index, NlHPendingBytes);
+  long offset = nlHandleGet(workspace, index, NlHOffset);
   if (offset > 0L) {
-    long base = nlHandleGet(home, index, NlHPendingPtr);
-    memory::move(base, base + offset * 8L, used);
-    nlHandleSet(home, index, NlHOffset, 0L);
+    long base = nlHandleGet(workspace, index, NlHPendingPtr);
+    memory::moveBytes(base, base + offset, used);
+    nlHandleSet(workspace, index, NlHOffset, 0L);
   }
   long want = 8192L;
   if (isTls == 1L) want = 16384L;
   long need = used + want;
   if (need > NlPendingMax) need = NlPendingMax;
   if (need <= used) return netlib::ErrTooLarge;
-  long ensured = nlHxPendingEnsure(home, index, need);
+  long ensured = nlHxPendingEnsure(workspace, index, need);
   if (ensured != 0L) return ensured;
-  long ptr = nlHandleGet(home, index, NlHPendingPtr);
-  long cap = nlHandleGet(home, index, NlHPendingCap);
-  long conn = nlHandleGet(home, index, NlHConn);
-  long left = nlLeft(deadline, home);
+  long ptr = nlHandleGet(workspace, index, NlHPendingPtr);
+  long cap = nlHandleGet(workspace, index, NlHPendingCap);
+  long conn = nlHandleGet(workspace, index, NlHConn);
+  long left = nlLeft(deadline, workspace);
   if (isTls == 1L) {
     long room = cap - used;
     if (room > want) room = want;
     if (room <= 0L) return netlib::ErrTooLarge;
-    long got = tls::recv(home, conn, ptr + used * 8L, room, left);
+    long got = tls::recv(workspace, conn, ptr + used, room, left);
     if (got > 0L) {
-      nlHandleSet(home, index, NlHPendingBytes, used + got);
+      nlHandleSet(workspace, index, NlHPendingBytes, used + got);
       return got;
     }
     return nlHxErr(got);
   }
-  long got = tcp::recv(home, conn, left);
+  long got = tcp::recv(conn, left);
   if (got > 0L) {
     if (got > cap - used) {
-      long grown = nlHxPendingEnsure(home, index, used + got);
+      long grown = nlHxPendingEnsure(workspace, index, used + got);
       if (grown != 0L) return grown;
-      ptr = nlHandleGet(home, index, NlHPendingPtr);
+      ptr = nlHandleGet(workspace, index, NlHPendingPtr);
     }
-    memory::move(ptr + used * 8L, home + NlCheckDeliverAt, got);
-    nlHandleSet(home, index, NlHPendingBytes, used + got);
+    memory::moveBytes(ptr + used, tcp::received(conn), got);
+    nlHandleSet(workspace, index, NlHPendingBytes, used + got);
     return got;
   }
   return nlHxErr(got);
 }
 
-deRfun nlHxHdrEnsure(long home, long index, long need): long {
+deRfun nlHxHdrEnsure(long workspace, long index, long need): long {
   if (need < 0L || need > NlHeaderMaxBlock) return netlib::ErrTooLarge;
-  long ptr = nlHandleGet(home, index, NlHHdrPtr);
-  long cap = nlHandleGet(home, index, NlHHdrCap);
-  long used = nlHandleGet(home, index, NlHHdrBytes);
-  if (ptr <= 0L || ptr < home) {
+  long ptr = nlHandleGet(workspace, index, NlHHdrPtr);
+  long cap = nlHandleGet(workspace, index, NlHHdrCap);
+  long used = nlHandleGet(workspace, index, NlHHdrBytes);
+  if (ptr <= 0L || ptr < 0L) {
     ptr = 0L;
     cap = 0L;
     used = 0L;
-    nlHandleSet(home, index, NlHHdrPtr, 0L);
-    nlHandleSet(home, index, NlHHdrCap, 0L);
+    nlHandleSet(workspace, index, NlHHdrPtr, 0L);
+    nlHandleSet(workspace, index, NlHHdrCap, 0L);
   }
   if (ptr != 0L && cap >= need) return 0L;
   long nextCap = cap;
-  long block = nlGrow(home, ptr, cap, used, need, NlHeaderMaxBlock, &nextCap);
+  long block = nlGrow(workspace, ptr, cap, used, need, NlHeaderMaxBlock, &nextCap);
   if (block == 0L) return netlib::ErrTooLarge;
-  nlHandleSet(home, index, NlHHdrPtr, block);
-  nlHandleSet(home, index, NlHHdrCap, nextCap);
+  nlHandleSet(workspace, index, NlHHdrPtr, block);
+  nlHandleSet(workspace, index, NlHHdrCap, nextCap);
   return 0L;
 }
 
-deRfun nlHxHdrAdd(long home, long index, long srcPtr, long nameStart, long nameLen, long valStart, long valLen): long {
-  long used = nlHandleGet(home, index, NlHHdrBytes);
+deRfun nlHxHdrAdd(long workspace, long index, long srcPtr, long nameStart, long nameLen, long valStart, long valLen): long {
+  long used = nlHandleGet(workspace, index, NlHHdrBytes);
   long need = used + 8L + nameLen + valLen;
   if (need < used || nameLen < 0L || valLen < 0L || need > NlHeaderMaxBlock) {
     return netlib::ErrTooLarge;
   }
-  long ensured = nlHxHdrEnsure(home, index, need);
+  long ensured = nlHxHdrEnsure(workspace, index, need);
   if (ensured != 0L) return ensured;
-  long ptr = nlHandleGet(home, index, NlHHdrPtr);
+  long ptr = nlHandleGet(workspace, index, NlHHdrPtr);
   nlPut32(ptr, used, nameLen);
   nlPut32(ptr, used + 4L, valLen);
   if (nameLen > 0L) {
-    memory::move(ptr + (used + 8L) * 8L, srcPtr + nameStart * 8L, nameLen);
+    memory::moveBytes(ptr + (used + 8L), srcPtr + nameStart, nameLen);
   }
   if (valLen > 0L) {
-    memory::move(ptr + (used + 8L + nameLen) * 8L, srcPtr + valStart * 8L, valLen);
+    memory::moveBytes(ptr + (used + 8L + nameLen), srcPtr + valStart, valLen);
   }
-  nlHandleSet(home, index, NlHHdrBytes, need);
-  nlHandleSet(home, index, NlHHdrCount, nlHandleGet(home, index, NlHHdrCount) + 1L);
+  nlHandleSet(workspace, index, NlHHdrBytes, need);
+  nlHandleSet(workspace, index, NlHHdrCount, nlHandleGet(workspace, index, NlHHdrCount) + 1L);
   return 0L;
 }
 
@@ -3040,11 +2882,11 @@ deRfun nlHxHdrNext(long ptr, long total, long at, long* nameOff, long* nameLen, 
   return at + 8L + nl + vl;
 }
 
-deRfun nlHxHdrEntry(long home, long index, long wanted, long* nameOff, long* nameLen, long* valOff, long* valLen): long {
-  long ptr = nlHandleGet(home, index, NlHHdrPtr);
-  long total = nlHandleGet(home, index, NlHHdrBytes);
-  long count = nlHandleGet(home, index, NlHHdrCount);
-  if (ptr <= 0L || ptr < home || total < 0L) return -1L;
+deRfun nlHxHdrEntry(long workspace, long index, long wanted, long* nameOff, long* nameLen, long* valOff, long* valLen): long {
+  long ptr = nlHandleGet(workspace, index, NlHHdrPtr);
+  long total = nlHandleGet(workspace, index, NlHHdrBytes);
+  long count = nlHandleGet(workspace, index, NlHHdrCount);
+  if (ptr <= 0L || ptr < 0L || total < 0L) return -1L;
   if (wanted < 0L || wanted >= count) return -1L;
   long at = 0L;
   long idx = 0L;
@@ -3061,7 +2903,7 @@ deRfun nlHxEntryNameEq(long ptr, long off, long len, string name): long {
   if (len != want) return 0L;
   long index = 0L;
   while (index < len) {
-    long got = nlU8(ptr + (off + index) * 8L);
+    long got = nlU8(ptr + (off + index));
     long check = (long)name[index];
     if (check < 0L) check = check + 256L;
     if (nlLower(got) != nlLower(check)) return 0L;
@@ -3078,7 +2920,7 @@ deRfun nlHxValueHasToken(long ptr, long off, long len, string token): long {
     long matched = 1L;
     long step = 0L;
     while (step < tlen) {
-      long got = nlU8(ptr + (off + index + step) * 8L);
+      long got = nlU8(ptr + (off + index + step));
       long want = (long)token[step];
       if (want < 0L) want = want + 256L;
       if (nlLower(got) != nlLower(want)) {
@@ -3091,8 +2933,8 @@ deRfun nlHxValueHasToken(long ptr, long off, long len, string token): long {
     if (matched == 1L) {
       long before = 32L;
       long after = 32L;
-      if (index > 0L) before = nlU8(ptr + (off + index - 1L) * 8L);
-      if (index + tlen < len) after = nlU8(ptr + (off + index + tlen) * 8L);
+      if (index > 0L) before = nlU8(ptr + (off + index - 1L));
+      if (index + tlen < len) after = nlU8(ptr + (off + index + tlen));
       if (nlHxIsToken(before) == 0L && nlHxIsToken(after) == 0L) return 1L;
     }
     index = index + 1L;
@@ -3105,7 +2947,7 @@ deRfun nlHxParseDec(long ptr, long start, long len, long* out): long {
   long value = 0L;
   long index = 0L;
   while (index < len) {
-    long ch = nlU8(ptr + (start + index) * 8L);
+    long ch = nlU8(ptr + (start + index));
     if (ch < 48L || ch > 57L) return 0L;
     long digit = ch - 48L;
     if (value > (9223372036854775807L - digit) / 10L) return 0L;
@@ -3119,28 +2961,28 @@ deRfun nlHxParseDec(long ptr, long start, long len, long* out): long {
 deRfun nlHxStatusLine(long ptr, long headerLen, long* status, long* nextAt): long {
   long lineEnd = nlFindCrlf(ptr, headerLen, 0L);
   if (lineEnd < 13L) return netlib::ErrFormat;
-  if (nlU8(ptr) != 72L || nlU8(ptr + 8L) != 84L || nlU8(ptr + 16L) != 84L || nlU8(ptr + 24L) != 80L) {
+  if (nlU8(ptr) != 72L || nlU8(ptr + 1L) != 84L || nlU8(ptr + 2L) != 84L || nlU8(ptr + 3L) != 80L) {
     return netlib::ErrFormat;
   }
-  if (nlU8(ptr + 32L) != 47L || nlU8(ptr + 40L) != 49L || nlU8(ptr + 48L) != 46L) {
+  if (nlU8(ptr + 4L) != 47L || nlU8(ptr + 5L) != 49L || nlU8(ptr + 6L) != 46L) {
     return netlib::ErrFormat;
   }
-  long version = nlU8(ptr + 56L);
+  long version = nlU8(ptr + 7L);
   if (version != 48L && version != 49L) return netlib::ErrFormat;
-  if (nlU8(ptr + 64L) != 32L) return netlib::ErrFormat;
+  if (nlU8(ptr + 8L) != 32L) return netlib::ErrFormat;
   long code = 0L;
   long index = 9L;
   while (index < 12L) {
-    long ch = nlU8(ptr + index * 8L);
+    long ch = nlU8(ptr + index);
     if (ch < 48L || ch > 57L) return netlib::ErrFormat;
     code = code * 10L + ch - 48L;
     index = index + 1L;
   }
   if (code < 100L || code > 599L) return netlib::ErrFormat;
-  if (nlU8(ptr + 12L * 8L) != 32L) return netlib::ErrFormat;
+  if (nlU8(ptr + 12L) != 32L) return netlib::ErrFormat;
   index = 13L;
   while (index < lineEnd) {
-    long ch = nlU8(ptr + index * 8L);
+    long ch = nlU8(ptr + index);
     if (ch == 9L) {
       index = index + 1L;
       continue;
@@ -3153,16 +2995,16 @@ deRfun nlHxStatusLine(long ptr, long headerLen, long* status, long* nextAt): lon
   return 0L;
 }
 
-deRfun nlHxParseHeaders(long home, long index, long ptr, long status, long nextAt, long blank): long {
-  nlHandleSet(home, index, NlHHdrBytes, 0L);
-  nlHandleSet(home, index, NlHHdrCount, 0L);
+deRfun nlHxParseHeaders(long workspace, long index, long ptr, long status, long nextAt, long blank): long {
+  nlHandleSet(workspace, index, NlHHdrBytes, 0L);
+  nlHandleSet(workspace, index, NlHHdrCount, 0L);
   long at = nextAt;
   while (at < blank) {
     long lineEnd = nlFindCrlf(ptr, blank + 2L, at);
     if (lineEnd <= at) return netlib::ErrFormat;
     long colon = at;
-    while (colon < lineEnd && nlU8(ptr + colon * 8L) != 58L) {
-      long ch = nlU8(ptr + colon * 8L);
+    while (colon < lineEnd && nlU8(ptr + colon) != 58L) {
+      long ch = nlU8(ptr + colon);
       if (nlHxIsToken(ch) == 0L) return netlib::ErrFormat;
       colon = colon + 1L;
     }
@@ -3170,19 +3012,19 @@ deRfun nlHxParseHeaders(long home, long index, long ptr, long status, long nextA
     long nameLen = colon - at;
     long vstart = colon + 1L;
     while (vstart < lineEnd) {
-      long ch = nlU8(ptr + vstart * 8L);
+      long ch = nlU8(ptr + vstart);
       if (ch != 32L && ch != 9L) break;
       vstart = vstart + 1L;
     }
     long vend = lineEnd;
     while (vend > vstart) {
-      long ch = nlU8(ptr + (vend - 1L) * 8L);
+      long ch = nlU8(ptr + (vend - 1L));
       if (ch != 32L && ch != 9L) break;
       vend = vend - 1L;
     }
     long scan = vstart;
     while (scan < vend) {
-      long ch = nlU8(ptr + scan * 8L);
+      long ch = nlU8(ptr + scan);
       if (ch == 9L) {
         scan = scan + 1L;
         continue;
@@ -3190,7 +3032,7 @@ deRfun nlHxParseHeaders(long home, long index, long ptr, long status, long nextA
       if (ch < 32L || ch == 127L) return netlib::ErrFormat;
       scan = scan + 1L;
     }
-    long added = nlHxHdrAdd(home, index, ptr, at, nameLen, vstart, vend - vstart);
+    long added = nlHxHdrAdd(workspace, index, ptr, at, nameLen, vstart, vend - vstart);
     if (added != 0L) return added;
     at = lineEnd + 2L;
   }
@@ -3203,35 +3045,35 @@ deRfun nlIdleLimit(long ptr, long start, long len, long limit): long {
   long end = start + len;
   long at = start;
   while (at < end) {
-    long ch = nlU8(ptr + at * 8L);
+    long ch = nlU8(ptr + at);
     if (ch == 32L || ch == 9L || ch == 44L) { at = at + 1L; continue; }
     long name = at;
-    while (at < end && nlHxIsToken(nlU8(ptr + at * 8L)) == 1L) at = at + 1L;
+    while (at < end && nlHxIsToken(nlU8(ptr + at)) == 1L) at = at + 1L;
     if (nlHxEntryNameEq(ptr, name, at - name, "timeout") == 1L) {
-      while (at < end && nlU8(ptr + at * 8L) == 32L) at = at + 1L;
-      if (at >= end || nlU8(ptr + at * 8L) != 61L) return 0L;
+      while (at < end && nlU8(ptr + at) == 32L) at = at + 1L;
+      if (at >= end || nlU8(ptr + at) != 61L) return 0L;
       at = at + 1L;
-      while (at < end && nlU8(ptr + at * 8L) == 32L) at = at + 1L;
+      while (at < end && nlU8(ptr + at) == 32L) at = at + 1L;
       long digits = at;
-      while (at < end && nlU8(ptr + at * 8L) >= 48L && nlU8(ptr + at * 8L) <= 57L) at = at + 1L;
+      while (at < end && nlU8(ptr + at) >= 48L && nlU8(ptr + at) <= 57L) at = at + 1L;
       long seconds = 0L;
       if (nlHxParseDec(ptr, digits, at - digits, &seconds) == 0L || seconds == 0L) return 0L;
       if (seconds <= 30L && seconds * 1000L - 250L < limit) limit = seconds * 1000L - 250L;
     }
-    while (at < end && nlU8(ptr + at * 8L) != 44L) at = at + 1L;
+    while (at < end && nlU8(ptr + at) != 44L) at = at + 1L;
   }
   return limit;
 }
 
-deRfun nlHxReadHeaders(long home, long index, long deadline): long {
+deRfun nlHxReadHeaders(long workspace, long index, long deadline): long {
   long guard = 0L;
   long scan = 0L;
   while (true) {
-    long length = nlHandleGet(home, index, NlHPendingBytes);
-    long ptr = nlHandleGet(home, index, NlHPendingPtr);
+    long length = nlHandleGet(workspace, index, NlHPendingBytes);
+    long ptr = nlHandleGet(workspace, index, NlHPendingPtr);
     long blank = -1L;
     if (length >= 4L) {
-      blank = nlFindBlank(ptr + scan * 8L, length - scan);
+      blank = nlFindBlank(ptr + scan, length - scan);
       if (blank >= 0L) blank = blank + scan;
     }
     if (blank >= 0L) {
@@ -3240,23 +3082,23 @@ deRfun nlHxReadHeaders(long home, long index, long deadline): long {
       long nextAt = 0L;
       long parsed = nlHxStatusLine(ptr, headerLen, &status, &nextAt);
       if (parsed != 0L) return parsed;
-      if (nlU8(ptr + 56L) != 49L || status == 101L) nlHandleSet(home, index, NlHKeep, 0L);
+      if (nlU8(ptr + 7L) != 49L || status == 101L) nlHandleSet(workspace, index, NlHKeep, 0L);
       if (status >= 100L && status <= 199L) {
-        nlHxPendingDrop(home, index, headerLen);
+        nlHxPendingDrop(workspace, index, headerLen);
         scan = 0L;
         guard = guard + 1L;
         if (guard > 32L) return netlib::ErrFormat;
         continue;
       }
-      long hdr = nlHxParseHeaders(home, index, ptr, status, nextAt, blank);
+      long hdr = nlHxParseHeaders(workspace, index, ptr, status, nextAt, blank);
       if (hdr != 0L) return hdr;
-      long count = nlHandleGet(home, index, NlHHdrCount);
+      long count = nlHandleGet(workspace, index, NlHHdrCount);
       long teChunked = 0L;
       long hasTe = 0L;
       long hasCl = 0L;
       long clValue = 0L;
-      long hptr = nlHandleGet(home, index, NlHHdrPtr);
-      long total = nlHandleGet(home, index, NlHHdrBytes);
+      long hptr = nlHandleGet(workspace, index, NlHHdrPtr);
+      long total = nlHandleGet(workspace, index, NlHHdrBytes);
       long at = 0L;
       long hi = 0L;
       while (hi < count) {
@@ -3267,15 +3109,15 @@ deRfun nlHxReadHeaders(long home, long index, long deadline): long {
         at = nlHxHdrNext(hptr, total, at, &noff, &nlen, &voff, &vlen);
         if (at < 0L) return netlib::ErrFormat;
         if (nlHxEntryNameEq(hptr, noff, nlen, "Transfer-Encoding") == 1L) {
-          if (hasTe == 1L || nlHxEntryNameEq(hptr, voff, vlen, "chunked") == 0L) nlHandleSet(home, index, NlHKeep, 0L);
+          if (hasTe == 1L || nlHxEntryNameEq(hptr, voff, vlen, "chunked") == 0L) nlHandleSet(workspace, index, NlHKeep, 0L);
           hasTe = 1L;
           if (nlHxValueHasToken(hptr, voff, vlen, "chunked") == 1L) teChunked = 1L;
         } else if (nlHxEntryNameEq(hptr, noff, nlen, "Keep-Alive") == 1L) {
-          long limit = nlIdleLimit(hptr, voff, vlen, nlHandleGet(home, index, NlHIdleMs));
-          nlHandleSet(home, index, NlHIdleMs, limit);
-          if (limit == 0L) nlHandleSet(home, index, NlHKeep, 0L);
+          long limit = nlIdleLimit(hptr, voff, vlen, nlHandleGet(workspace, index, NlHIdleMs));
+          nlHandleSet(workspace, index, NlHIdleMs, limit);
+          if (limit == 0L) nlHandleSet(workspace, index, NlHKeep, 0L);
         } else if (nlHxEntryNameEq(hptr, noff, nlen, "Connection") == 1L) {
-          if (nlHxValueHasToken(hptr, voff, vlen, "close") == 1L || nlHxValueHasToken(hptr, voff, vlen, "upgrade") == 1L) nlHandleSet(home, index, NlHKeep, 0L);
+          if (nlHxValueHasToken(hptr, voff, vlen, "close") == 1L || nlHxValueHasToken(hptr, voff, vlen, "upgrade") == 1L) nlHandleSet(workspace, index, NlHKeep, 0L);
         } else if (nlHxEntryNameEq(hptr, noff, nlen, "Content-Length") == 1L) {
           long parsedValue = 0L;
           if (nlHxParseDec(hptr, voff, vlen, &parsedValue) == 0L) return netlib::ErrFormat;
@@ -3285,7 +3127,7 @@ deRfun nlHxReadHeaders(long home, long index, long deadline): long {
         }
         hi = hi + 1L;
       }
-      long reqHead = nlHandleGet(home, index, NlHReqHead);
+      long reqHead = nlHandleGet(workspace, index, NlHReqHead);
       long noBody = 0L;
       if (reqHead == 1L || status == 204L || status == 304L || status == 205L) noBody = 1L;
       long mode = 0L;
@@ -3303,162 +3145,162 @@ deRfun nlHxReadHeaders(long home, long index, long deadline): long {
       } else {
         mode = 0L;
       }
-      if (mode == 0L || (hasTe == 1L && hasCl == 1L) || (noBody == 1L && length > headerLen) || status == 205L) nlHandleSet(home, index, NlHKeep, 0L);
-      nlHandleSet(home, index, NlHHttpStatus, status);
-      nlHandleSet(home, index, NlHFrameMode, mode);
-      nlHandleSet(home, index, NlHRemaining, remaining);
-      nlHandleSet(home, index, NlHChunkLeft, 0L);
-      nlHandleSet(home, index, NlHChunkState, 0L);
-      nlHandleSet(home, index, NlHHttpDone, done);
-      nlHxPendingDrop(home, index, headerLen);
+      if (mode == 0L || (hasTe == 1L && hasCl == 1L) || (noBody == 1L && length > headerLen) || status == 205L) nlHandleSet(workspace, index, NlHKeep, 0L);
+      nlHandleSet(workspace, index, NlHHttpStatus, status);
+      nlHandleSet(workspace, index, NlHFrameMode, mode);
+      nlHandleSet(workspace, index, NlHRemaining, remaining);
+      nlHandleSet(workspace, index, NlHChunkLeft, 0L);
+      nlHandleSet(workspace, index, NlHChunkState, 0L);
+      nlHandleSet(workspace, index, NlHHttpDone, done);
+      nlHxPendingDrop(workspace, index, headerLen);
       if (noBody == 1L) {
-        nlHandleSet(home, index, NlHPendingBytes, 0L);
+        nlHandleSet(workspace, index, NlHPendingBytes, 0L);
       }
       return 0L;
     }
     if (length > NlHeaderMaxBlock) return netlib::ErrTooLarge;
     if (length >= 4L) scan = length - 3L;
-    long got = nlHxFill(home, index, deadline);
+    long got = nlHxFill(workspace, index, deadline);
     if (got == 0L) return netlib::ErrFormat;
     if (got < 0L) return got;
   }
   return netlib::ErrFormat;
 }
 
-deRfun nlHxReadBody(long home, long index, long outBody, long capacity, long timeoutMs): long {
+deRfun nlHxReadBody(long workspace, long index, long outBody, long capacity, long timeoutMs): long {
   if (timeoutMs < 0L || capacity < 0L || outBody <= 0L) return netlib::ErrArg;
   if (capacity == 0L) return 0L;
-  if (nlHandleGet(home, index, NlHUploadState) != 1L) return netlib::ErrArg;
-  if (nlHandleGet(home, index, NlHHttpDone) == 1L) return 0L;
-  long deadline = nlNow(home) + timeoutMs;
+  if (nlHandleGet(workspace, index, NlHUploadState) != 1L) return netlib::ErrArg;
+  if (nlHandleGet(workspace, index, NlHHttpDone) == 1L) return 0L;
+  long deadline = nlNow(workspace) + timeoutMs;
   long emitted = 0L;
   while (true) {
-    long mode = nlHandleGet(home, index, NlHFrameMode);
+    long mode = nlHandleGet(workspace, index, NlHFrameMode);
     if (mode == 3L) {
-      nlHandleSet(home, index, NlHHttpDone, 1L);
+      nlHandleSet(workspace, index, NlHHttpDone, 1L);
       return 0L;
     }
     if (mode == 1L) {
-      long remaining = nlHandleGet(home, index, NlHRemaining);
+      long remaining = nlHandleGet(workspace, index, NlHRemaining);
       if (remaining <= 0L) {
-        nlHandleSet(home, index, NlHHttpDone, 1L);
+        nlHandleSet(workspace, index, NlHHttpDone, 1L);
         return 0L;
       }
-      long pending = nlHandleGet(home, index, NlHPendingBytes);
+      long pending = nlHandleGet(workspace, index, NlHPendingBytes);
       if (pending > 0L) {
-        long ptr = nlHandleGet(home, index, NlHPendingPtr);
+        long ptr = nlHandleGet(workspace, index, NlHPendingPtr);
         long take = pending;
         if (take > remaining) take = remaining;
         if (take > capacity) take = capacity;
         if (take <= 0L) return 0L;
-        memory::move(outBody, ptr, take);
-        nlHxPendingDrop(home, index, take);
+        memory::moveBytes(outBody, ptr, take);
+        nlHxPendingDrop(workspace, index, take);
         remaining = remaining - take;
-        nlHandleSet(home, index, NlHRemaining, remaining);
-        if (remaining == 0L) nlHandleSet(home, index, NlHHttpDone, 1L);
+        nlHandleSet(workspace, index, NlHRemaining, remaining);
+        if (remaining == 0L) nlHandleSet(workspace, index, NlHHttpDone, 1L);
         return take;
       }
-      long isTls = nlHandleGet(home, index, NlHIsTls);
-      long conn = nlHandleGet(home, index, NlHConn);
-      long left = nlLeft(deadline, home);
+      long isTls = nlHandleGet(workspace, index, NlHIsTls);
+      long conn = nlHandleGet(workspace, index, NlHConn);
+      long left = nlLeft(deadline, workspace);
       if (isTls == 1L) {
         long room = capacity;
         if (room > remaining) room = remaining;
-        long got = tls::recv(home, conn, outBody, room, left);
+        long got = tls::recv(workspace, conn, outBody, room, left);
         if (got > 0L) {
           remaining = remaining - got;
-          nlHandleSet(home, index, NlHRemaining, remaining);
-          if (remaining == 0L) nlHandleSet(home, index, NlHHttpDone, 1L);
+          nlHandleSet(workspace, index, NlHRemaining, remaining);
+          if (remaining == 0L) nlHandleSet(workspace, index, NlHHttpDone, 1L);
           return got;
         }
         if (got == 0L) return netlib::ErrFormat;
         return nlHxErr(got);
       }
-      long got = tcp::recv(home, conn, left);
+      long got = tcp::recv(conn, left);
       if (got == 0L) return netlib::ErrFormat;
       if (got < 0L) return nlHxErr(got);
       long take = got;
       if (take > remaining) take = remaining;
       if (take > capacity) take = capacity;
-      memory::move(outBody, home + NlCheckDeliverAt, take);
+      memory::moveBytes(outBody, tcp::received(conn), take);
       long after = remaining - take;
-      if (got > remaining) nlHandleSet(home, index, NlHKeep, 0L);
+      if (got > remaining) nlHandleSet(workspace, index, NlHKeep, 0L);
       if (after > 0L && got > take) {
         long rest = got - take;
         if (rest > after) rest = after;
-        long ensured = nlHxPendingEnsure(home, index, rest);
+        long ensured = nlHxPendingEnsure(workspace, index, rest);
         if (ensured == 0L) {
-          long ptr = nlHandleGet(home, index, NlHPendingPtr);
-          memory::move(ptr, home + NlCheckDeliverAt + take * 8L, rest);
-          nlHandleSet(home, index, NlHPendingBytes, rest);
+          long ptr = nlHandleGet(workspace, index, NlHPendingPtr);
+          memory::moveBytes(ptr, tcp::received(conn) + take, rest);
+          nlHandleSet(workspace, index, NlHPendingBytes, rest);
         }
       }
-      nlHandleSet(home, index, NlHRemaining, after);
-      if (after == 0L) nlHandleSet(home, index, NlHHttpDone, 1L);
+      nlHandleSet(workspace, index, NlHRemaining, after);
+      if (after == 0L) nlHandleSet(workspace, index, NlHHttpDone, 1L);
       return take;
     }
     if (mode == 0L) {
-      long pending = nlHandleGet(home, index, NlHPendingBytes);
+      long pending = nlHandleGet(workspace, index, NlHPendingBytes);
       if (pending > 0L) {
-        long ptr = nlHandleGet(home, index, NlHPendingPtr);
+        long ptr = nlHandleGet(workspace, index, NlHPendingPtr);
         long take = pending;
         if (take > capacity) take = capacity;
         if (take <= 0L) return 0L;
-        memory::move(outBody, ptr, take);
-        nlHxPendingDrop(home, index, take);
+        memory::moveBytes(outBody, ptr, take);
+        nlHxPendingDrop(workspace, index, take);
         return take;
       }
-      long isTls = nlHandleGet(home, index, NlHIsTls);
-      long conn = nlHandleGet(home, index, NlHConn);
-      long left = nlLeft(deadline, home);
+      long isTls = nlHandleGet(workspace, index, NlHIsTls);
+      long conn = nlHandleGet(workspace, index, NlHConn);
+      long left = nlLeft(deadline, workspace);
       if (isTls == 1L) {
-        long got = tls::recv(home, conn, outBody, capacity, left);
+        long got = tls::recv(workspace, conn, outBody, capacity, left);
         if (got == 0L) {
-          nlHandleSet(home, index, NlHHttpDone, 1L);
+          nlHandleSet(workspace, index, NlHHttpDone, 1L);
           return 0L;
         }
         if (got < 0L) return nlHxErr(got);
         return got;
       }
-      long got = tcp::recv(home, conn, left);
+      long got = tcp::recv(conn, left);
       if (got == 0L) {
-        nlHandleSet(home, index, NlHHttpDone, 1L);
+        nlHandleSet(workspace, index, NlHHttpDone, 1L);
         return 0L;
       }
       if (got < 0L) return nlHxErr(got);
       long take = got;
       if (take > capacity) take = capacity;
-      memory::move(outBody, home + NlCheckDeliverAt, take);
+      memory::moveBytes(outBody, tcp::received(conn), take);
       if (got > take) {
         long rest = got - take;
-        long ensured = nlHxPendingEnsure(home, index, rest);
+        long ensured = nlHxPendingEnsure(workspace, index, rest);
         if (ensured == 0L) {
-          long ptr = nlHandleGet(home, index, NlHPendingPtr);
-          memory::move(ptr, home + NlCheckDeliverAt + take * 8L, rest);
-          nlHandleSet(home, index, NlHPendingBytes, rest);
+          long ptr = nlHandleGet(workspace, index, NlHPendingPtr);
+          memory::moveBytes(ptr, tcp::received(conn) + take, rest);
+          nlHandleSet(workspace, index, NlHPendingBytes, rest);
         }
       }
       return take;
     }
     if (mode == 2L) {
-      long cstate = nlHandleGet(home, index, NlHChunkState);
+      long cstate = nlHandleGet(workspace, index, NlHChunkState);
       // A provider can return dozens of tiny HTTP chunks per TLS record.
       // Coalesce bytes already on hand; never wait for another packet while
       // the user has output to display. Leave trailers for the next read.
       if (emitted > 0L && cstate >= 3L) return emitted;
       if (cstate == 4L) {
-        nlHandleSet(home, index, NlHHttpDone, 1L);
+        nlHandleSet(workspace, index, NlHHttpDone, 1L);
         return 0L;
       }
-      long pending = nlHandleGet(home, index, NlHPendingBytes);
-      long ptr = nlHandleGet(home, index, NlHPendingPtr) + nlHandleGet(home, index, NlHOffset) * 8L;
+      long pending = nlHandleGet(workspace, index, NlHPendingBytes);
+      long ptr = nlHandleGet(workspace, index, NlHPendingPtr) + nlHandleGet(workspace, index, NlHOffset);
       if (cstate == 0L) {
         long lineEnd = -1L;
-        if (pending > 0L && ptr >= home) lineEnd = nlFindCrlf(ptr, pending, 0L);
+        if (pending > 0L && ptr > 0L) lineEnd = nlFindCrlf(ptr, pending, 0L);
         if (lineEnd < 0L) {
           if (emitted > 0L) return emitted;
           if (pending > 4096L) return netlib::ErrFormat;
-          long got = nlHxFill(home, index, deadline);
+          long got = nlHxFill(workspace, index, deadline);
           if (got == 0L) return netlib::ErrFormat;
           if (got < 0L) return got;
           continue;
@@ -3467,7 +3309,7 @@ deRfun nlHxReadBody(long home, long index, long outBody, long capacity, long tim
         long digits = 0L;
         long scan = 0L;
         while (scan < lineEnd) {
-          long dig = nlHexDigit(nlU8(ptr + scan * 8L));
+          long dig = nlHexDigit(nlU8(ptr + scan));
           if (dig < 0L) break;
           if (digits >= 15L) return netlib::ErrFormat;
           value = value * 16L + dig;
@@ -3476,7 +3318,7 @@ deRfun nlHxReadBody(long home, long index, long outBody, long capacity, long tim
         }
         if (digits < 1L) return netlib::ErrFormat;
         while (scan < lineEnd) {
-          long ch = nlU8(ptr + scan * 8L);
+          long ch = nlU8(ptr + scan);
           if (ch == 59L) {
             scan = lineEnd;
           } else if (ch == 32L || ch == 9L) {
@@ -3485,25 +3327,25 @@ deRfun nlHxReadBody(long home, long index, long outBody, long capacity, long tim
             return netlib::ErrFormat;
           }
         }
-        nlHxPendingDrop(home, index, lineEnd + 2L);
+        nlHxPendingDrop(workspace, index, lineEnd + 2L);
         if (value == 0L) {
-          nlHandleSet(home, index, NlHChunkState, 3L);
+          nlHandleSet(workspace, index, NlHChunkState, 3L);
         } else {
-          nlHandleSet(home, index, NlHChunkLeft, value);
-          nlHandleSet(home, index, NlHChunkState, 1L);
+          nlHandleSet(workspace, index, NlHChunkLeft, value);
+          nlHandleSet(workspace, index, NlHChunkState, 1L);
         }
         continue;
       }
       if (cstate == 1L) {
-        long chunkLeft = nlHandleGet(home, index, NlHChunkLeft);
+        long chunkLeft = nlHandleGet(workspace, index, NlHChunkLeft);
         if (chunkLeft <= 0L) {
-          nlHandleSet(home, index, NlHChunkState, 2L);
+          nlHandleSet(workspace, index, NlHChunkState, 2L);
           continue;
         }
-        long pend = nlHandleGet(home, index, NlHPendingBytes);
+        long pend = nlHandleGet(workspace, index, NlHPendingBytes);
         if (pend <= 0L) {
           if (emitted > 0L) return emitted;
-          long got = nlHxFill(home, index, deadline);
+          long got = nlHxFill(workspace, index, deadline);
           if (got == 0L) return netlib::ErrFormat;
           if (got < 0L) return got;
           continue;
@@ -3512,45 +3354,45 @@ deRfun nlHxReadBody(long home, long index, long outBody, long capacity, long tim
         if (take > chunkLeft) take = chunkLeft;
         if (take > capacity - emitted) take = capacity - emitted;
         if (take <= 0L) return emitted;
-        memory::move(outBody + emitted * 8L, ptr, take);
-        nlHxPendingDrop(home, index, take);
+        memory::moveBytes(outBody + emitted, ptr, take);
+        nlHxPendingDrop(workspace, index, take);
         chunkLeft = chunkLeft - take;
-        nlHandleSet(home, index, NlHChunkLeft, chunkLeft);
-        if (chunkLeft == 0L) nlHandleSet(home, index, NlHChunkState, 2L);
+        nlHandleSet(workspace, index, NlHChunkLeft, chunkLeft);
+        if (chunkLeft == 0L) nlHandleSet(workspace, index, NlHChunkState, 2L);
         emitted += take;
         if (chunkLeft > 0L || emitted >= capacity || emitted >= 1536L || pend - take < 2L ||
-            memory::load64(nlOptEnsure(home) + NlOptBatchOff * 8L) != 1L) return emitted;
+            memory::load64(nlOptEnsure(workspace) + NlOptBatchOff) != 1L) return emitted;
         continue;
       }
       if (cstate == 2L) {
-        while (nlHandleGet(home, index, NlHPendingBytes) < 2L) {
-          long got = nlHxFill(home, index, deadline);
+        while (nlHandleGet(workspace, index, NlHPendingBytes) < 2L) {
+          long got = nlHxFill(workspace, index, deadline);
           if (got == 0L) return netlib::ErrFormat;
           if (got < 0L) return got;
         }
-        ptr = nlHandleGet(home, index, NlHPendingPtr) + nlHandleGet(home, index, NlHOffset) * 8L;
-        if (nlU8(ptr) != 13L || nlU8(ptr + 8L) != 10L) return netlib::ErrFormat;
-        nlHxPendingDrop(home, index, 2L);
-        nlHandleSet(home, index, NlHChunkState, 0L);
+        ptr = nlHandleGet(workspace, index, NlHPendingPtr) + nlHandleGet(workspace, index, NlHOffset);
+        if (nlU8(ptr) != 13L || nlU8(ptr + 1L) != 10L) return netlib::ErrFormat;
+        nlHxPendingDrop(workspace, index, 2L);
+        nlHandleSet(workspace, index, NlHChunkState, 0L);
         continue;
       }
       if (cstate == 3L) {
-        long pend = nlHandleGet(home, index, NlHPendingBytes);
-        if (pend >= 2L && ptr >= home && nlU8(ptr) == 13L && nlU8(ptr + 8L) == 10L) {
-          nlHxPendingDrop(home, index, 2L);
-          nlHandleSet(home, index, NlHChunkState, 4L);
-          nlHandleSet(home, index, NlHHttpDone, 1L);
+        long pend = nlHandleGet(workspace, index, NlHPendingBytes);
+        if (pend >= 2L && ptr > 0L && nlU8(ptr) == 13L && nlU8(ptr + 1L) == 10L) {
+          nlHxPendingDrop(workspace, index, 2L);
+          nlHandleSet(workspace, index, NlHChunkState, 4L);
+          nlHandleSet(workspace, index, NlHHttpDone, 1L);
           return 0L;
         }
         long lineEnd = -1L;
-        if (pend > 0L && ptr >= home) lineEnd = nlFindCrlf(ptr, pend, 0L);
+        if (pend > 0L && ptr > 0L) lineEnd = nlFindCrlf(ptr, pend, 0L);
         if (lineEnd >= 0L) {
           if (lineEnd > 4096L) return netlib::ErrFormat;
-          nlHxPendingDrop(home, index, lineEnd + 2L);
+          nlHxPendingDrop(workspace, index, lineEnd + 2L);
           continue;
         }
         if (pend > 4096L) return netlib::ErrFormat;
-        long got = nlHxFill(home, index, deadline);
+        long got = nlHxFill(workspace, index, deadline);
         if (got == 0L) return netlib::ErrFormat;
         if (got < 0L) return got;
         continue;
@@ -3597,9 +3439,9 @@ deRfun nlHxBase64(long destBase, long destAt, long srcBase, long srcOff, long sr
   if (destAt < 0L) return destAt;
   long index = 0L;
   while (index + 3L <= srcLen) {
-    long a = nlU8(srcBase + (srcOff + index) * 8L);
-    long b = nlU8(srcBase + (srcOff + index + 1L) * 8L);
-    long c = nlU8(srcBase + (srcOff + index + 2L) * 8L);
+    long a = nlU8(srcBase + (srcOff + index));
+    long b = nlU8(srcBase + (srcOff + index + 1L));
+    long c = nlU8(srcBase + (srcOff + index + 2L));
     destAt = nlHxPutByte(destBase, destAt, nlHxB64Char(a / 4L));
     destAt = nlHxPutByte(destBase, destAt, nlHxB64Char((a % 4L) * 16L + b / 16L));
     destAt = nlHxPutByte(destBase, destAt, nlHxB64Char((b % 16L) * 4L + c / 64L));
@@ -3608,9 +3450,9 @@ deRfun nlHxBase64(long destBase, long destAt, long srcBase, long srcOff, long sr
     index = index + 3L;
   }
   if (index < srcLen) {
-    long a = nlU8(srcBase + (srcOff + index) * 8L);
+    long a = nlU8(srcBase + (srcOff + index));
     long b = 0L;
-    if (index + 1L < srcLen) b = nlU8(srcBase + (srcOff + index + 1L) * 8L);
+    if (index + 1L < srcLen) b = nlU8(srcBase + (srcOff + index + 1L));
     destAt = nlHxPutByte(destBase, destAt, nlHxB64Char(a / 4L));
     destAt = nlHxPutByte(destBase, destAt, nlHxB64Char((a % 4L) * 16L + b / 16L));
     if (index + 1L < srcLen) {
@@ -3623,19 +3465,19 @@ deRfun nlHxBase64(long destBase, long destAt, long srcBase, long srcOff, long sr
   return destAt;
 }
 
-deRfun nlHxAppendProxyAuth(long home, long base, long at): long {
-  long length = nlOptRawLen(home, 1L);
+deRfun nlHxAppendProxyAuth(long workspace, long base, long at): long {
+  long length = nlOptRawLen(workspace, 1L);
   if (length <= 0L) return at;
   at = nlHxPutText(base, at, "Proxy-Authorization: Basic ");
   if (at < 0L) return at;
-  long optBase = nlOptBase(home);
+  long optBase = nlOptBase(workspace);
   at = nlHxBase64(base, at, optBase, NlOptAuthOff, length);
   if (at < 0L) return at;
   return nlHxPutText(base, at, "\r\n");
 }
 
-deRfun nlHxBuildRequest(long home, string method, string target, string hostHeader, string keyName, string keyValue, long mode, long contentLength, long wantProxyAuth, long keep): long {
-  long base = home + NlScratchAt;
+deRfun nlHxBuildRequest(long workspace, string method, string target, string hostHeader, string keyName, string keyValue, long mode, long contentLength, long wantProxyAuth, long keep): long {
+  long base = workspace + NlScratchAt;
   long at = 0L;
   at = nlHxPutText(base, at, method);
   if (at < 0L) return at;
@@ -3662,16 +3504,16 @@ deRfun nlHxBuildRequest(long home, string method, string target, string hostHead
     if (at < 0L) return at;
   }
   if (wantProxyAuth == 1L) {
-    at = nlHxAppendProxyAuth(home, base, at);
+    at = nlHxAppendProxyAuth(workspace, base, at);
     if (at < 0L) return at;
   }
-  long have = nlHeaderLen(home);
+  long have = nlHeaderLen(workspace);
   if (have < 0L || have > NlHeaderMaxQueue) return netlib::ErrTooLarge;
   if (have > 0L) {
     if (at + have > NlScratchBytes) return netlib::ErrTooLarge;
-    long qptr = nlMeta(home, NlMHeaderPtr);
-    if (qptr <= 0L || qptr < home) return netlib::ErrTooLarge;
-    memory::move(base + at * 8L, qptr, have);
+    long qptr = nlMeta(workspace, NlMHeaderPtr);
+    if (qptr <= 0L) return netlib::ErrTooLarge;
+    memory::moveBytes(base + at, qptr, have);
     at = at + have;
   }
   return nlHxPutText(base, at, "\r\n");
@@ -3720,8 +3562,8 @@ deRfun nlHxProxyParse(string text, string* hostOut, long* portOut): long {
   return 0L;
 }
 
-deRfun nlHxProxyConnect(long home, long conn, string host, long port, long deadline): long {
-  long base = home + NlScratchAt;
+deRfun nlHxProxyConnect(long workspace, long conn, string host, long port, long deadline): long {
+  long base = workspace + NlScratchAt;
   string authority = host + ":" + nlNumText(port);
   long at = 0L;
   at = nlHxPutText(base, at, "CONNECT ");
@@ -3730,11 +3572,11 @@ deRfun nlHxProxyConnect(long home, long conn, string host, long port, long deadl
   at = nlHxPutText(base, at, authority);
   at = nlHxPutText(base, at, "\r\n");
   if (at < 0L) return at;
-  at = nlHxAppendProxyAuth(home, base, at);
+  at = nlHxAppendProxyAuth(workspace, base, at);
   if (at < 0L) return at;
   at = nlHxPutText(base, at, "\r\n");
   if (at < 0L) return at;
-  long sent = nlHxSendConn(home, conn, 0L, base, at, deadline);
+  long sent = nlHxSendConn(workspace, conn, 0L, base, at, deadline);
   if (sent != 0L) return sent;
   long length = 0L;
   long guard = 0L;
@@ -3748,7 +3590,7 @@ deRfun nlHxProxyConnect(long home, long conn, string host, long port, long deadl
       if (nlHxStatusLine(base, headerLen, &status, &nextAt) != 0L) return netlib::ErrFormat;
       if (status >= 100L && status <= 199L) {
         long restLen = length - headerLen;
-        if (restLen > 0L) memory::move(base, base + headerLen * 8L, restLen);
+        if (restLen > 0L) memory::moveBytes(base, base + headerLen, restLen);
         length = restLen;
         guard = guard + 1L;
         if (guard > 32L) return netlib::ErrFormat;
@@ -3759,21 +3601,21 @@ deRfun nlHxProxyConnect(long home, long conn, string host, long port, long deadl
       return 0L;
     }
     if (length > 16384L) return netlib::ErrFormat;
-    long left = nlLeft(deadline, home);
-    long got = tcp::recv(home, conn, left);
+    long left = nlLeft(deadline, workspace);
+    long got = tcp::recv(conn, left);
     if (got == 0L) return netlib::ErrFormat;
     if (got < 0L) return nlHxErr(got);
     if (length + got > NlScratchBytes) return netlib::ErrTooLarge;
-    memory::move(base + length * 8L, home + NlCheckDeliverAt, got);
+    memory::moveBytes(base + length, tcp::received(conn), got);
     length = length + got;
   }
   return netlib::ErrFormat;
 }
 
-deRfun nlHxHttpsActive(long home): long {
+deRfun nlHxHttpsActive(long workspace): long {
   long index = 0L;
   while (index < NlHandleCount) {
-    if (nlHandleGet(home, index, NlHKind) == 3L) return 1L;
+    if (nlHandleGet(workspace, index, NlHKind) == 3L) return 1L;
     index = index + 1L;
   }
   return 0L;
@@ -3781,19 +3623,19 @@ deRfun nlHxHttpsActive(long home): long {
 
 /* Compare exact origin and every caller header (including custom auth).
    Caller-controlled framing and oversized keys fall back to one-shot HTTP. */
-deRfun nlKeepKey(long home, string host, string keyName, string keyValue): long {
-  long ptr = home + NlScratchAt;
-  long have = nlHeaderLen(home);
+deRfun nlKeepKey(long workspace, string host, string keyName, string keyValue): long {
+  long ptr = workspace + NlScratchAt;
+  long have = nlHeaderLen(workspace);
   if (have < 0L || have + (long)length(host) + (long)length(keyName) + (long)length(keyValue) + 16L > NlHeaderBytes) return 0L;
   long at = nlHxPutText(ptr, 0L, host + "\r\n");
   long size = nlHxPutText(ptr, at, nlHttpKeyLine(keyName, keyValue));
-  if (have > 0L) memory::move(ptr + size * 8L, nlHeaderBase(home), have);
+  if (have > 0L) memory::moveBytes(ptr + size, nlHeaderBase(workspace), have);
   size = size + have;
   while (at < size) {
     long end = nlFindCrlf(ptr, size, at);
     if (end <= at) return 0L;
     long colon = at;
-    while (colon < end && nlU8(ptr + colon * 8L) != 58L) colon = colon + 1L;
+    while (colon < end && nlU8(ptr + colon) != 58L) colon = colon + 1L;
     long n = colon - at;
     if (colon == end || nlHxEntryNameEq(ptr, at, n, "Host") == 1L || nlHxEntryNameEq(ptr, at, n, "Connection") == 1L || nlHxEntryNameEq(ptr, at, n, "Upgrade") == 1L || nlHxEntryNameEq(ptr, at, n, "Transfer-Encoding") == 1L || nlHxEntryNameEq(ptr, at, n, "Content-Length") == 1L) return 0L;
     at = end + 2L;
@@ -3801,43 +3643,43 @@ deRfun nlKeepKey(long home, string host, string keyName, string keyValue): long 
   return size;
 }
 
-deRfun nlHxCloseIndex(long home, long index, long graceful): long {
-  long conn = nlHandleGet(home, index, NlHConn);
-  long isTls = nlHandleGet(home, index, NlHIsTls);
-  if (nlMeta(home, NlMOwner) == index + 1L) {
-    if (graceful == 1L && nlHandleGet(home, index, NlHKeep) == 1L && nlHandleGet(home, index, NlHEof) == 1L && nlHandleGet(home, index, NlHPendingBytes) == 0L && !tcp::interrupted()) {
-      if ((isTls == 0L || tls::idle(home, conn) == 1L) && tcp::idle(home, conn, 0L) == 1L) {
-        nlSetMeta(home, NlMOwner, 0L);
-        nlSetMeta(home, NlMIdle, conn + 1L);
-        nlSetMeta(home, NlMIdleUntil, nlNow(home) + nlHandleGet(home, index, NlHIdleMs));
-        nlHxReleaseData(home, index);
-        nlHandleFree(home, index);
+deRfun nlHxCloseIndex(long workspace, long index, long graceful): long {
+  long conn = nlHandleGet(workspace, index, NlHConn);
+  long isTls = nlHandleGet(workspace, index, NlHIsTls);
+  if (nlMeta(workspace, NlMOwner) == index + 1L) {
+    if (graceful == 1L && nlHandleGet(workspace, index, NlHKeep) == 1L && nlHandleGet(workspace, index, NlHEof) == 1L && nlHandleGet(workspace, index, NlHPendingBytes) == 0L && !tcp::interrupted()) {
+      if ((isTls == 0L || tls::idle(workspace, conn) == 1L) && tcp::idle(conn, 0L) == 1L) {
+        nlSetMeta(workspace, NlMOwner, 0L);
+        nlSetMeta(workspace, NlMIdle, conn + 1L);
+        nlSetMeta(workspace, NlMIdleUntil, nlNow(workspace) + nlHandleGet(workspace, index, NlHIdleMs));
+        nlHxReleaseData(workspace, index);
+        nlHandleFree(workspace, index);
         return 0L;
       }
     }
-    nlForget(home);
+    nlForget(workspace);
     graceful = 0L;
   }
-  if (nlHandleGet(home, index, NlHIdleMs) > 0L) graceful = 0L;
-  nlHxReleaseData(home, index);
-  nlHandleFree(home, index);
+  if (nlHandleGet(workspace, index, NlHIdleMs) > 0L) graceful = 0L;
+  nlHxReleaseData(workspace, index);
+  nlHandleFree(workspace, index);
   long status = 0L;
   if (graceful == 1L && isTls == 1L) {
-    tls::shutdown(home, conn);
+    tls::shutdown(workspace, conn);
   }
   if (graceful == 1L) {
-    status = tcp::closeTimeout(home, conn, 1000L);
+    status = tcp::closeTimeout(conn, 1000L);
   } else {
-    nlDiscard(home, conn, isTls);
+    nlDiscard(workspace, conn, isTls);
   }
   if (status != 0L) return nlNeg(status);
   return 0L;
 }
 
 /* Cold path only. No reconnect is attempted after request transmission. */
-deRfun nlHxConnect(long home, string host, long port, long tlsFlag, string proxyHost, long proxyPort, long deadline, long verify, string caPath, HttpResult* out): long {
+deRfun nlHxConnect(long workspace, string host, long port, long tlsFlag, string proxyHost, long proxyPort, long deadline, HttpResult* out): long {
   if (tcp::interrupted()) return netlib::ErrInterrupted;
-  if (nlLeft(deadline, home) == 0L) return netlib::ErrTimeout;
+  if (nlLeft(deadline, workspace) == 0L) return netlib::ErrTimeout;
   string endpoint = host;
   long connectPort = port;
   if (proxyPort > 0L) {
@@ -3845,7 +3687,7 @@ deRfun nlHxConnect(long home, string host, long port, long tlsFlag, string proxy
     connectPort = proxyPort;
   }
   long connectIp = 0L;
-  long resolved = netlib::resolve(endpoint, nlLeft(deadline, home), &connectIp);
+  long resolved = netlib::resolve(endpoint, nlLeft(deadline, workspace), &connectIp);
   if (resolved != 0L) return resolved;
   if (proxyPort == 0L) out.peerIp = connectIp;
   else if (nlIsLiteralIp(host) == 1L) {
@@ -3853,38 +3695,38 @@ deRfun nlHxConnect(long home, string host, long port, long tlsFlag, string proxy
     if (netlib::parseIp(host, &literal) == 0L) out.peerIp = literal;
   }
   if (tcp::interrupted()) return netlib::ErrInterrupted;
-  if (nlLeft(deadline, home) == 0L) return netlib::ErrTimeout;
+  if (nlLeft(deadline, workspace) == 0L) return netlib::ErrTimeout;
   if (tlsFlag == 1L) {
-    long prepared = tls::prepare(home);
+    long prepared = tls::prepare(workspace);
     if (prepared != 0L) return prepared;
   }
-  NetConfig cfg = nlCfg(home);
+  NetConfig cfg = nlCfg(workspace);
   if (tcp::interrupted()) return netlib::ErrInterrupted;
-  if (nlLeft(deadline, home) == 0L) return netlib::ErrTimeout;
-  long conn = tcp::connect(home, cfg, connectIp, connectPort, nlLeft(deadline, home));
+  if (nlLeft(deadline, workspace) == 0L) return netlib::ErrTimeout;
+  long conn = tcp::connect(cfg, connectIp, connectPort, nlLeft(deadline, workspace));
   if (conn < 0L || tlsFlag == 0L) return conn;
   if (proxyPort > 0L) {
-    long cst = nlHxProxyConnect(home, conn, host, port, deadline);
+    long cst = nlHxProxyConnect(workspace, conn, host, port, deadline);
     if (cst != 0L) {
-      tcp::abort(home, conn);
+      tcp::abort(conn);
       return cst;
     }
   }
-  long hs = nlTlsHandshake(home, conn, host, nlLeft(deadline, home), verify, caPath);
+  long hs = tls::handshakeEx(workspace, conn, host, nlLeft(deadline, workspace), nlOptVerify(workspace), nlOptText(workspace, 2L));
   if (hs != 0L) {
-    nlDiscard(home, conn, tlsFlag);
+    nlDiscard(workspace, conn, tlsFlag);
     return hs;
   }
   return conn;
 }
 
-deRfun nlHxOpen(long home, string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, long verify, string caPath, long uploadMode, long contentLength, long allowKeep, HttpResult* out): long {
+deRfun nlHxOpen(long workspace, string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, long uploadMode, long contentLength, long allowKeep, HttpResult* out): long {
   out.status = netlib::ErrArg;
   out.bodyLen = 0L;
   out.truncated = 0L;
   out.peerIp = 0L;
   out.port = 0L;
-  if (home <= 0L) return netlib::ErrArg;
+  if (workspace <= 0L) return netlib::ErrArg;
   if (timeoutMs < 0L || bodyLen < 0L) return netlib::ErrArg;
   if (uploadMode == 0L && bodyLen > 0L && body <= 0L) return netlib::ErrArg;
   if (nlHxMethodOk(method) == 0L) return netlib::ErrArg;
@@ -3904,21 +3746,21 @@ deRfun nlHxOpen(long home, string method, string url, string keyName, string key
   string path = "";
   if (nlParseUrl(url, &tlsFlag, &host, &port, &path) != 0L) return netlib::ErrArg;
   out.port = port;
-  long ready = nlStateReady(home);
+  long ready = nlStateReady(workspace);
   if (ready != 0L) {
     out.status = ready;
     return ready;
   }
-  if (tlsFlag == 1L && nlHxHttpsActive(home) == 1L) {
+  if (tlsFlag == 1L && nlHxHttpsActive(workspace) == 1L) {
     out.status = netlib::ErrBusy;
     return netlib::ErrBusy;
   }
   /* Never report local handle exhaustion after a POST has reached the peer. */
   long slot = 0L;
-  while (slot < NlHandleCount && nlHandleGet(home, slot, NlHKind) != 0L) slot = slot + 1L;
+  while (slot < NlHandleCount && nlHandleGet(workspace, slot, NlHKind) != 0L) slot = slot + 1L;
   if (slot == NlHandleCount) { out.status = netlib::ErrBusy; return out.status; }
-  long deadline = nlNow(home) + timeoutMs;
-  string proxyText = nlOptText(home, 0L);
+  long deadline = nlNow(workspace) + timeoutMs;
+  string proxyText = nlOptText(workspace, 0L);
   long hasProxy = 0L;
   if ((long)length(proxyText) > 0L) hasProxy = 1L;
   string proxyHost = "";
@@ -3928,26 +3770,26 @@ deRfun nlHxOpen(long home, string method, string url, string keyName, string key
   }
   long conn = -1L;
   long keyBytes = 0L;
-  if (allowKeep == 1L && hasProxy == 0L && method != "CONNECT" && memory::load64(nlOptEnsure(home) + NlOptKeepOff * 8L) == 1L) {
-    keyBytes = nlKeepKey(home, host, keyName, keyValue);
+  if (allowKeep == 1L && hasProxy == 0L && method != "CONNECT" && memory::load64(nlOptEnsure(workspace) + NlOptKeepOff) == 1L) {
+    keyBytes = nlKeepKey(workspace, host, keyName, keyValue);
   }
   long reused = 0L;
-  long idle = nlMeta(home, NlMIdle);
-  if (idle > 0L && keyBytes > 0L && keyBytes == nlMeta(home, NlMKeyBytes) && tlsFlag == nlMeta(home, NlMIdleTls) && port == nlMeta(home, NlMIdlePort) && nlNow(home) < nlMeta(home, NlMIdleUntil)) {
-    if (memory::compare(home + NlHeaderAt, home + NlScratchAt, keyBytes) == 0L && tcp::idle(home, idle - 1L, 1L) == 1L) {
+  long idle = nlMeta(workspace, NlMIdle);
+  if (idle > 0L && keyBytes > 0L && keyBytes == nlMeta(workspace, NlMKeyBytes) && tlsFlag == nlMeta(workspace, NlMIdleTls) && port == nlMeta(workspace, NlMIdlePort) && nlNow(workspace) < nlMeta(workspace, NlMIdleUntil)) {
+    if (memory::compare(workspace + NlHeaderAt, workspace + NlScratchAt, keyBytes) == 0L && tcp::idle(idle - 1L, 1L) == 1L) {
       conn = idle - 1L;
       reused = 1L;
-      out.peerIp = nlMeta(home, NlMIdleIp);
-      nlSetMeta(home, NlMIdle, 0L);
+      out.peerIp = nlMeta(workspace, NlMIdleIp);
+      nlSetMeta(workspace, NlMIdle, 0L);
     }
   }
   if (conn < 0L) {
-    nlForget(home);
+    nlForget(workspace);
     if (keyBytes > 0L) {
-      memory::move(home + NlHeaderAt, home + NlScratchAt, keyBytes);
-      nlSetMeta(home, NlMKeyBytes, keyBytes);
+      memory::moveBytes(workspace + NlHeaderAt, workspace + NlScratchAt, keyBytes);
+      nlSetMeta(workspace, NlMKeyBytes, keyBytes);
     }
-    conn = nlHxConnect(home, host, port, tlsFlag, proxyHost, proxyPort, deadline, verify, caPath, out);
+    conn = nlHxConnect(workspace, host, port, tlsFlag, proxyHost, proxyPort, deadline, out);
     if (conn < 0L) {
       out.status = conn;
       return conn;
@@ -3966,108 +3808,108 @@ deRfun nlHxOpen(long home, string method, string url, string keyName, string key
   long wantProxyAuth = 0L;
   if (hasProxy == 1L && tlsFlag == 0L) wantProxyAuth = 1L;
   long keep = keyBytes > 0L ? 1L : 0L;
-  long reqLen = nlHxBuildRequest(home, method, target, hostHeader, keyName, keyValue, buildMode, declLen, wantProxyAuth, keep);
+  long reqLen = nlHxBuildRequest(workspace, method, target, hostHeader, keyName, keyValue, buildMode, declLen, wantProxyAuth, keep);
   if (reqLen < 0L) {
-    nlDiscard(home, conn, tlsFlag);
+    nlDiscard(workspace, conn, tlsFlag);
     out.status = reqLen;
     return reqLen;
   }
   /* Avoid a separate record and ACK wait for small JSON requests. */
   long offset = 0L;
   if (uploadMode == 0L && sendLen > 0L && sendLen <= 16384L - reqLen) {
-    memory::move(home + NlScratchAt + reqLen * 8L, body, sendLen);
+    memory::moveBytes(workspace + NlScratchAt + reqLen, body, sendLen);
     offset = sendLen;
     reqLen = reqLen + sendLen;
   }
-  nlHeaderSetLen(home, 0L);
-  long sent = nlHxSendConn(home, conn, tlsFlag, home + NlScratchAt, reqLen, deadline);
+  nlHeaderSetLen(workspace, 0L);
+  long sent = nlHxSendConn(workspace, conn, tlsFlag, workspace + NlScratchAt, reqLen, deadline);
   if (sent != 0L) {
-    nlDiscard(home, conn, tlsFlag);
+    nlDiscard(workspace, conn, tlsFlag);
     out.status = sent;
     return sent;
   }
   if (uploadMode == 0L && sendLen > offset) {
-    long bst = nlHxSendConn(home, conn, tlsFlag, body + offset * 8L, sendLen - offset, deadline);
+    long bst = nlHxSendConn(workspace, conn, tlsFlag, body + offset, sendLen - offset, deadline);
     if (bst != 0L) {
-      nlDiscard(home, conn, tlsFlag);
+      nlDiscard(workspace, conn, tlsFlag);
       out.status = bst;
       return bst;
     }
   }
-  long index = nlHandleAlloc(home, tlsFlag == 1L ? 3L : 2L);
+  long index = nlHandleAlloc(workspace, tlsFlag == 1L ? 3L : 2L);
   if (index < 0L) {
-    nlDiscard(home, conn, tlsFlag);
+    nlDiscard(workspace, conn, tlsFlag);
     out.status = netlib::ErrBusy;
     return netlib::ErrBusy;
   }
-  nlHandleSet(home, index, NlHConn, conn);
-  nlHandleSet(home, index, NlHPeerIp, out.peerIp);
-  nlHandleSet(home, index, NlHPeerPort, port);
-  nlHandleSet(home, index, NlHIsTls, tlsFlag);
-  nlHandleSet(home, index, NlHReused, reused);
+  nlHandleSet(workspace, index, NlHConn, conn);
+  nlHandleSet(workspace, index, NlHPeerIp, out.peerIp);
+  nlHandleSet(workspace, index, NlHPeerPort, port);
+  nlHandleSet(workspace, index, NlHIsTls, tlsFlag);
+  nlHandleSet(workspace, index, NlHReused, reused);
   if (keep == 1L) {
-    nlSetMeta(home, NlMOwner, index + 1L);
-    nlSetMeta(home, NlMIdleTls, tlsFlag);
-    nlSetMeta(home, NlMIdlePort, port);
-    nlSetMeta(home, NlMIdleIp, out.peerIp);
-    nlHandleSet(home, index, NlHKeep, 1L);
-    nlHandleSet(home, index, NlHIdleMs, 30000L);
+    nlSetMeta(workspace, NlMOwner, index + 1L);
+    nlSetMeta(workspace, NlMIdleTls, tlsFlag);
+    nlSetMeta(workspace, NlMIdlePort, port);
+    nlSetMeta(workspace, NlMIdleIp, out.peerIp);
+    nlHandleSet(workspace, index, NlHKeep, 1L);
+    nlHandleSet(workspace, index, NlHIdleMs, 30000L);
   }
-  nlHandleSet(home, index, NlHReqHead, method == "HEAD" ? 1L : 0L);
-  nlHandleSet(home, index, NlHUploadMode, uploadMode);
+  nlHandleSet(workspace, index, NlHReqHead, method == "HEAD" ? 1L : 0L);
+  nlHandleSet(workspace, index, NlHUploadMode, uploadMode);
   long total = 0L;
   if (uploadMode == 0L) total = sendLen;
   if (uploadMode == 1L) total = contentLength;
   if (uploadMode == 2L) total = -1L;
-  nlHandleSet(home, index, NlHUploadTotal, total);
+  nlHandleSet(workspace, index, NlHUploadTotal, total);
   long written = 0L;
   if (uploadMode == 0L) written = sendLen;
-  nlHandleSet(home, index, NlHUploadWritten, written);
+  nlHandleSet(workspace, index, NlHUploadWritten, written);
   if (uploadMode != 0L) {
-    nlHandleSet(home, index, NlHUploadState, 0L);
-    nlHandleSet(home, index, NlHOutPtr, (long)out);
+    nlHandleSet(workspace, index, NlHUploadState, 0L);
+    nlHandleSet(workspace, index, NlHOutPtr, (long)out);
     out.status = 0L;
     return index + 1L;
   }
-  nlHandleSet(home, index, NlHUploadState, 1L);
-  long hr = nlHxReadHeaders(home, index, deadline);
+  nlHandleSet(workspace, index, NlHUploadState, 1L);
+  long hr = nlHxReadHeaders(workspace, index, deadline);
   if (hr != 0L) {
-    nlHxCloseIndex(home, index, 0L);
+    nlHxCloseIndex(workspace, index, 0L);
     out.status = hr;
     return hr;
   }
-  out.status = nlHandleGet(home, index, NlHHttpStatus);
-  if (memory::load64(nlOptEnsure(home) + NlOptBatchOff * 8L) == 1L) {
-    tcp::receiveBatch(home, conn, 1L);
+  out.status = nlHandleGet(workspace, index, NlHHttpStatus);
+  if (memory::load64(nlOptEnsure(workspace) + NlOptBatchOff) == 1L) {
+    tcp::receiveBatch(conn, 1L);
   }
   return index + 1L;
 }
 
-/* ---- public v2 API ---- */
+/* HTTP options, preconnect and extended request API. */
 
 export deRfun netlib::apiVersion(): long {
   return netlib::ApiVersion;
 }
 
 export deRfun netlib::setOption(long option, long value): long {
-  long home = nlHome();
-  if (home <= 0L) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) return netlib::ErrArg;
   if (option == netlib::HttpOptVerifyTls) {
     if (value != 0L && value != 1L) return netlib::ErrArg;
-    if (value != nlOptVerify(home)) nlForget(home);
-    return nlOptSetVerify(home, value);
+    if (value != nlOptVerify(workspace)) nlForget(workspace);
+    return nlOptSetVerify(workspace, value);
   }
   if (option == netlib::HttpOptKeepAlive && (value == 0L || value == 1L)) {
-    if (value == 0L) nlForget(home);
-    memory::store64(value, nlOptEnsure(home) + NlOptKeepOff * 8L);
+    if (value == 0L) nlForget(workspace);
+    memory::store64(value, nlOptEnsure(workspace) + NlOptKeepOff);
     return 0L;
   }
   if (option == netlib::HttpOptReceiveBatch && (value == 0L || value == 1L)) {
-    memory::store64(value, nlOptEnsure(home) + NlOptBatchOff * 8L);
+    memory::store64(value, nlOptEnsure(workspace) + NlOptBatchOff);
     net::receiveBatch(value);
     dhcp::receiveBatch(value);
-    long idle = nlMeta(home, NlMIdle);
-    if (idle > 0L) tcp::receiveBatch(home, idle - 1L, value);
+    long idle = nlMeta(workspace, NlMIdle);
+    if (idle > 0L) tcp::receiveBatch(idle - 1L, value);
     return 0L;
   }
   if (option == netlib::HttpOptInterruptMask && value >= 0L) {
@@ -4078,16 +3920,16 @@ export deRfun netlib::setOption(long option, long value): long {
 }
 
 export deRfun netlib::setTextOption(long option, string value): long {
-  long home = nlHome();
-  if (home <= 0L) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) return netlib::ErrArg;
   if (option < netlib::HttpOptProxy || option > netlib::HttpOptCaBundle) return netlib::ErrArg;
   long which = option - netlib::HttpOptProxy;
-  if (nlOptText(home, which) != value) nlForget(home);
-  return nlOptSetText(home, which, value);
+  if (nlOptText(workspace, which) != value) nlForget(workspace);
+  return nlOptSetText(workspace, which, value);
 }
 
 export deRfun netlib::httpReused(long handle): long {
-  long h = nlHome();
+  long h = nlWorkspace();
   long index = nlHandleIndex(handle);
   if (h <= 0L || index < 0L) return netlib::ErrArg;
   long kind = nlHandleGet(h, index, NlHKind);
@@ -4096,38 +3938,39 @@ export deRfun netlib::httpReused(long handle): long {
 }
 
 export deRfun netlib::httpPreconnect(string url, string keyName, string keyValue, long timeoutMs): long {
-  long home = nlHome();
-  if (home <= 0L || timeoutMs <= 0L) return netlib::ErrArg;
-  if (nlStateReady(home) != 0L) return netlib::ErrNotReady;
-  if (nlMeta(home, NlMOwner) != 0L || nlHxHttpsActive(home) == 1L) return netlib::ErrBusy;
-  if (memory::load64(nlOptEnsure(home) + NlOptKeepOff * 8L) != 1L || nlOptRawLen(home, 0L) != 0L) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L || timeoutMs <= 0L) return netlib::ErrArg;
+  if (nlStateReady(workspace) != 0L) return netlib::ErrNotReady;
+  if (nlMeta(workspace, NlMOwner) != 0L || nlHxHttpsActive(workspace) == 1L) return netlib::ErrBusy;
+  if (memory::load64(nlOptEnsure(workspace) + NlOptKeepOff) != 1L || nlOptRawLen(workspace, 0L) != 0L) return netlib::ErrArg;
   if (keyName != "" && (nlNameOk(keyName) == 0L || nlValueOk(keyValue) == 0L)) return netlib::ErrArg;
   long tlsFlag = 0L;
   long port = 0L;
   string host = "";
   string path = "";
   if (nlParseUrl(url, &tlsFlag, &host, &port, &path) != 0L) return netlib::ErrArg;
-  if (tlsFlag == 1L && nlOptVerify(home) != 1L) return netlib::ErrVerify;
-  long deadline = nlNow(home) + timeoutMs;
-  nlForget(home);
-  long size = nlKeepKey(home, host, keyName, keyValue);
+  if (tlsFlag == 1L && nlOptVerify(workspace) != 1L) return netlib::ErrVerify;
+  long deadline = nlNow(workspace) + timeoutMs;
+  nlForget(workspace);
+  long size = nlKeepKey(workspace, host, keyName, keyValue);
   if (size <= 0L) return netlib::ErrTooLarge;
-  memory::move(home + NlHeaderAt, home + NlScratchAt, size);
-  nlSetMeta(home, NlMKeyBytes, size);
+  memory::moveBytes(workspace + NlHeaderAt, workspace + NlScratchAt, size);
+  nlSetMeta(workspace, NlMKeyBytes, size);
   HttpResult result;
-  long conn = nlHxConnect(home, host, port, tlsFlag, "", 0L, deadline, 1L, nlOptText(home, 2L), &result);
-  if (conn < 0L) { nlForget(home); return conn; }
-  nlSetMeta(home, NlMIdle, conn + 1L);
-  nlSetMeta(home, NlMIdleTls, tlsFlag);
-  nlSetMeta(home, NlMIdlePort, port);
-  nlSetMeta(home, NlMIdleIp, result.peerIp);
-  nlSetMeta(home, NlMIdleUntil, nlNow(home) + 15000L);
+  long conn = nlHxConnect(workspace, host, port, tlsFlag, "", 0L, deadline, &result);
+  if (conn < 0L) { nlForget(workspace); return conn; }
+  nlSetMeta(workspace, NlMIdle, conn + 1L);
+  nlSetMeta(workspace, NlMIdleTls, tlsFlag);
+  nlSetMeta(workspace, NlMIdlePort, port);
+  nlSetMeta(workspace, NlMIdleIp, result.peerIp);
+  nlSetMeta(workspace, NlMIdleUntil, nlNow(workspace) + 15000L);
   return 0L;
 }
 
 export deRfun netlib::httpOpenEx(string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, HttpResult* out): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  if (!nlSpan(body, bodyLen)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     out.status = netlib::ErrArg;
     out.bodyLen = 0L;
     out.truncated = 0L;
@@ -4135,16 +3978,14 @@ export deRfun netlib::httpOpenEx(string method, string url, string keyName, stri
     out.port = 0L;
     return netlib::ErrArg;
   }
-  long verify = nlOptVerify(home);
-  string caPath = nlOptText(home, 2L);
-  long result = nlHxOpen(home, method, url, keyName, keyValue, body, bodyLen, timeoutMs, verify, caPath, 0L, 0L, 1L, out);
-  if (result < 0L && nlMeta(home, NlMOwner) == 0L) nlForget(home);
+  long result = nlHxOpen(workspace, method, url, keyName, keyValue, body, bodyLen, timeoutMs, 0L, 0L, 1L, out);
+  if (result < 0L && nlMeta(workspace, NlMOwner) == 0L) nlForget(workspace);
   return result;
 }
 
 export deRfun netlib::httpOpenUpload(string method, string url, string keyName, string keyValue, long contentLength, long timeoutMs, HttpResult* out): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     out.status = netlib::ErrArg;
     out.bodyLen = 0L;
     out.truncated = 0L;
@@ -4152,39 +3993,38 @@ export deRfun netlib::httpOpenUpload(string method, string url, string keyName, 
     out.port = 0L;
     return netlib::ErrArg;
   }
-  long verify = nlOptVerify(home);
-  string caPath = nlOptText(home, 2L);
   long uploadMode = 1L;
   if (contentLength < 0L) uploadMode = 2L;
-  return nlHxOpen(home, method, url, keyName, keyValue, 0L, 0L, timeoutMs, verify, caPath, uploadMode, contentLength, 0L, out);
+  return nlHxOpen(workspace, method, url, keyName, keyValue, 0L, 0L, timeoutMs, uploadMode, contentLength, 0L, out);
 }
 
 export deRfun netlib::httpWrite(long handle, long data, long length, long timeoutMs): long {
-  long home = nlHome();
-  if (home <= 0L) return netlib::ErrArg;
+  if (!nlSpan(data, length)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) return netlib::ErrArg;
   long index = nlHandleIndex(handle);
   if (index < 0L) return netlib::ErrArg;
-  long kind = nlHandleGet(home, index, NlHKind);
+  long kind = nlHandleGet(workspace, index, NlHKind);
   if (kind != 2L && kind != 3L) return netlib::ErrArg;
-  long uploadMode = nlHandleGet(home, index, NlHUploadMode);
+  long uploadMode = nlHandleGet(workspace, index, NlHUploadMode);
   if (uploadMode != 1L && uploadMode != 2L) return netlib::ErrArg;
-  if (nlHandleGet(home, index, NlHUploadState) != 0L) return netlib::ErrArg;
+  if (nlHandleGet(workspace, index, NlHUploadState) != 0L) return netlib::ErrArg;
   if (timeoutMs < 0L || length < 0L) return netlib::ErrArg;
   if (length > 0L && data <= 0L) return netlib::ErrArg;
   if (length == 0L) return 0L;
-  long deadline = nlNow(home) + timeoutMs;
-  long conn = nlHandleGet(home, index, NlHConn);
-  long isTls = nlHandleGet(home, index, NlHIsTls);
+  long deadline = nlNow(workspace) + timeoutMs;
+  long conn = nlHandleGet(workspace, index, NlHConn);
+  long isTls = nlHandleGet(workspace, index, NlHIsTls);
   if (uploadMode == 1L) {
-    long total = nlHandleGet(home, index, NlHUploadTotal);
-    long written = nlHandleGet(home, index, NlHUploadWritten);
+    long total = nlHandleGet(workspace, index, NlHUploadTotal);
+    long written = nlHandleGet(workspace, index, NlHUploadWritten);
     if (written < 0L || total < 0L || length > total - written) return netlib::ErrTooLarge;
-    long status = nlHxSendConn(home, conn, isTls, data, length, deadline);
+    long status = nlHxSendConn(workspace, conn, isTls, data, length, deadline);
     if (status != 0L) return status;
-    nlHandleSet(home, index, NlHUploadWritten, written + length);
+    nlHandleSet(workspace, index, NlHUploadWritten, written + length);
     return 0L;
   }
-  long base = home + NlScratchAt;
+  long base = workspace + NlScratchAt;
   string hex = "";
   long value = length;
   while (value > 0L) {
@@ -4201,50 +4041,50 @@ export deRfun netlib::httpWrite(long handle, long data, long length, long timeou
   long at = nlHxPutText(base, 0L, hex);
   at = nlHxPutText(base, at, "\r\n");
   if (at < 0L) return at;
-  long sent = nlHxSendConn(home, conn, isTls, base, at, deadline);
+  long sent = nlHxSendConn(workspace, conn, isTls, base, at, deadline);
   if (sent != 0L) return sent;
-  sent = nlHxSendConn(home, conn, isTls, data, length, deadline);
+  sent = nlHxSendConn(workspace, conn, isTls, data, length, deadline);
   if (sent != 0L) return sent;
   nlPut8(base, 0L, 13L);
   nlPut8(base, 1L, 10L);
-  sent = nlHxSendConn(home, conn, isTls, base, 2L, deadline);
+  sent = nlHxSendConn(workspace, conn, isTls, base, 2L, deadline);
   if (sent != 0L) return sent;
-  nlHandleSet(home, index, NlHUploadWritten, nlHandleGet(home, index, NlHUploadWritten) + length);
+  nlHandleSet(workspace, index, NlHUploadWritten, nlHandleGet(workspace, index, NlHUploadWritten) + length);
   return 0L;
 }
 
 export deRfun netlib::httpFinish(long handle, long timeoutMs): long {
-  long home = nlHome();
-  if (home <= 0L) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) return netlib::ErrArg;
   long index = nlHandleIndex(handle);
   if (index < 0L) return netlib::ErrArg;
-  long kind = nlHandleGet(home, index, NlHKind);
+  long kind = nlHandleGet(workspace, index, NlHKind);
   if (kind != 2L && kind != 3L) return netlib::ErrArg;
   if (timeoutMs < 0L) return netlib::ErrArg;
-  long uploadMode = nlHandleGet(home, index, NlHUploadMode);
-  long state = nlHandleGet(home, index, NlHUploadState);
-  long outPtr = nlHandleGet(home, index, NlHOutPtr);
+  long uploadMode = nlHandleGet(workspace, index, NlHUploadMode);
+  long state = nlHandleGet(workspace, index, NlHUploadState);
+  long outPtr = nlHandleGet(workspace, index, NlHOutPtr);
   if (uploadMode == 0L) return netlib::ErrArg;
-  if (state == 1L || state == 2L) return nlHandleGet(home, index, NlHHttpStatus);
+  if (state == 1L || state == 2L) return nlHandleGet(workspace, index, NlHHttpStatus);
   if (state != 0L) return netlib::ErrArg;
-  long deadline = nlNow(home) + timeoutMs;
-  long conn = nlHandleGet(home, index, NlHConn);
-  long isTls = nlHandleGet(home, index, NlHIsTls);
+  long deadline = nlNow(workspace) + timeoutMs;
+  long conn = nlHandleGet(workspace, index, NlHConn);
+  long isTls = nlHandleGet(workspace, index, NlHIsTls);
   if (uploadMode == 1L) {
-    long total = nlHandleGet(home, index, NlHUploadTotal);
-    long written = nlHandleGet(home, index, NlHUploadWritten);
+    long total = nlHandleGet(workspace, index, NlHUploadTotal);
+    long written = nlHandleGet(workspace, index, NlHUploadWritten);
     if (written != total) return netlib::ErrArg;
   } else if (uploadMode == 2L) {
-    long base = home + NlScratchAt;
+    long base = workspace + NlScratchAt;
     nlPut8(base, 0L, 48L);
     nlPut8(base, 1L, 13L);
     nlPut8(base, 2L, 10L);
     nlPut8(base, 3L, 13L);
     nlPut8(base, 4L, 10L);
-    long sent = nlHxSendConn(home, conn, isTls, base, 5L, deadline);
+    long sent = nlHxSendConn(workspace, conn, isTls, base, 5L, deadline);
     if (sent != 0L) {
-      nlHandleSet(home, index, NlHUploadState, 2L);
-      nlHandleSet(home, index, NlHHttpStatus, sent);
+      nlHandleSet(workspace, index, NlHUploadState, 2L);
+      nlHandleSet(workspace, index, NlHHttpStatus, sent);
       if (outPtr != 0L) {
         HttpResult* outRef = (HttpResult*)outPtr;
         outRef.status = sent;
@@ -4254,18 +4094,18 @@ export deRfun netlib::httpFinish(long handle, long timeoutMs): long {
   } else {
     return netlib::ErrArg;
   }
-  long hr = nlHxReadHeaders(home, index, deadline);
+  long hr = nlHxReadHeaders(workspace, index, deadline);
   if (hr != 0L) {
-    nlHandleSet(home, index, NlHUploadState, 2L);
-    nlHandleSet(home, index, NlHHttpStatus, hr);
+    nlHandleSet(workspace, index, NlHUploadState, 2L);
+    nlHandleSet(workspace, index, NlHHttpStatus, hr);
     if (outPtr != 0L) {
       HttpResult* outRef = (HttpResult*)outPtr;
       outRef.status = hr;
     }
     return hr;
   }
-  long status = nlHandleGet(home, index, NlHHttpStatus);
-  nlHandleSet(home, index, NlHUploadState, 1L);
+  long status = nlHandleGet(workspace, index, NlHHttpStatus);
+  nlHandleSet(workspace, index, NlHUploadState, 1L);
   if (outPtr != 0L) {
     HttpResult* outRef = (HttpResult*)outPtr;
     outRef.status = status;
@@ -4274,77 +4114,80 @@ export deRfun netlib::httpFinish(long handle, long timeoutMs): long {
 }
 
 export deRfun netlib::httpStatus(long handle): long {
-  long home = nlHome();
-  if (home <= 0L) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) return netlib::ErrArg;
   long index = nlHandleIndex(handle);
   if (index < 0L) return netlib::ErrArg;
-  long kind = nlHandleGet(home, index, NlHKind);
+  long kind = nlHandleGet(workspace, index, NlHKind);
   if (kind != 2L && kind != 3L) return netlib::ErrArg;
-  return nlHandleGet(home, index, NlHHttpStatus);
+  return nlHandleGet(workspace, index, NlHHttpStatus);
 }
 
 export deRfun netlib::httpHeaderCount(long handle): long {
-  long home = nlHome();
-  if (home <= 0L) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) return netlib::ErrArg;
   long index = nlHandleIndex(handle);
   if (index < 0L) return netlib::ErrArg;
-  long kind = nlHandleGet(home, index, NlHKind);
+  long kind = nlHandleGet(workspace, index, NlHKind);
   if (kind != 2L && kind != 3L) return netlib::ErrArg;
-  return nlHandleGet(home, index, NlHHdrCount);
+  return nlHandleGet(workspace, index, NlHHdrCount);
 }
 
 export deRfun netlib::httpHeaderName(long handle, long index, long buffer, long capacity): long {
-  long home = nlHome();
-  if (home <= 0L) return netlib::ErrArg;
+  if (!nlSpan(buffer, capacity)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) return netlib::ErrArg;
   long hindex = nlHandleIndex(handle);
   if (hindex < 0L || capacity < 0L || index < 0L) return netlib::ErrArg;
-  long kind = nlHandleGet(home, hindex, NlHKind);
+  long kind = nlHandleGet(workspace, hindex, NlHKind);
   if (kind != 2L && kind != 3L) return netlib::ErrArg;
-  long count = nlHandleGet(home, hindex, NlHHdrCount);
+  long count = nlHandleGet(workspace, hindex, NlHHdrCount);
   if (index >= count) return netlib::ErrArg;
   long noff = 0L;
   long nlen = 0L;
   long voff = 0L;
   long vlen = 0L;
-  if (nlHxHdrEntry(home, hindex, index, &noff, &nlen, &voff, &vlen) != 0L) return netlib::ErrArg;
+  if (nlHxHdrEntry(workspace, hindex, index, &noff, &nlen, &voff, &vlen) != 0L) return netlib::ErrArg;
   if (capacity < nlen) return netlib::ErrTooLarge;
   if (nlen > 0L) {
     if (buffer <= 0L) return netlib::ErrArg;
-    long ptr = nlHandleGet(home, hindex, NlHHdrPtr);
-    memory::move(buffer, ptr + noff * 8L, nlen);
+    long ptr = nlHandleGet(workspace, hindex, NlHHdrPtr);
+    memory::moveBytes(buffer, ptr + noff, nlen);
   }
   return nlen;
 }
 
 export deRfun netlib::httpHeaderValue(long handle, long index, long buffer, long capacity): long {
-  long home = nlHome();
-  if (home <= 0L) return netlib::ErrArg;
+  if (!nlSpan(buffer, capacity)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) return netlib::ErrArg;
   long hindex = nlHandleIndex(handle);
   if (hindex < 0L || capacity < 0L || index < 0L) return netlib::ErrArg;
-  long kind = nlHandleGet(home, hindex, NlHKind);
+  long kind = nlHandleGet(workspace, hindex, NlHKind);
   if (kind != 2L && kind != 3L) return netlib::ErrArg;
-  long count = nlHandleGet(home, hindex, NlHHdrCount);
+  long count = nlHandleGet(workspace, hindex, NlHHdrCount);
   if (index >= count) return netlib::ErrArg;
   long noff = 0L;
   long nlen = 0L;
   long voff = 0L;
   long vlen = 0L;
-  if (nlHxHdrEntry(home, hindex, index, &noff, &nlen, &voff, &vlen) != 0L) return netlib::ErrArg;
+  if (nlHxHdrEntry(workspace, hindex, index, &noff, &nlen, &voff, &vlen) != 0L) return netlib::ErrArg;
   if (capacity < vlen) return netlib::ErrTooLarge;
   if (vlen > 0L) {
     if (buffer <= 0L) return netlib::ErrArg;
-    long ptr = nlHandleGet(home, hindex, NlHHdrPtr);
-    memory::move(buffer, ptr + voff * 8L, vlen);
+    long ptr = nlHandleGet(workspace, hindex, NlHHdrPtr);
+    memory::moveBytes(buffer, ptr + voff, vlen);
   }
   return vlen;
 }
 
 export deRfun netlib::httpHeaderGet(long handle, string name, long buffer, long capacity): long {
-  long home = nlHome();
-  if (home <= 0L) return netlib::ErrArg;
+  if (!nlSpan(buffer, capacity)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) return netlib::ErrArg;
   long hindex = nlHandleIndex(handle);
   if (hindex < 0L || capacity < 0L) return netlib::ErrArg;
-  long kind = nlHandleGet(home, hindex, NlHKind);
+  long kind = nlHandleGet(workspace, hindex, NlHKind);
   if (kind != 2L && kind != 3L) return netlib::ErrArg;
   long nlen = (long)length(name);
   if (nlen < 1L || nlen > 256L) return netlib::ErrArg;
@@ -4353,9 +4196,9 @@ export deRfun netlib::httpHeaderGet(long handle, string name, long buffer, long 
     if (nlHxIsToken((long)name[ni]) == 0L) return netlib::ErrArg;
     ni = ni + 1L;
   }
-  long count = nlHandleGet(home, hindex, NlHHdrCount);
-  long ptr = nlHandleGet(home, hindex, NlHHdrPtr);
-  long total = nlHandleGet(home, hindex, NlHHdrBytes);
+  long count = nlHandleGet(workspace, hindex, NlHHdrCount);
+  long ptr = nlHandleGet(workspace, hindex, NlHHdrPtr);
+  long total = nlHandleGet(workspace, hindex, NlHHdrBytes);
   long at = 0L;
   long idx = 0L;
   while (idx < count) {
@@ -4369,7 +4212,7 @@ export deRfun netlib::httpHeaderGet(long handle, string name, long buffer, long 
       if (capacity < vl) return netlib::ErrTooLarge;
       if (vl > 0L) {
         if (buffer <= 0L) return netlib::ErrArg;
-        memory::move(buffer, ptr + voff * 8L, vl);
+        memory::moveBytes(buffer, ptr + voff, vl);
       }
       return vl;
     }
@@ -4379,19 +4222,20 @@ export deRfun netlib::httpHeaderGet(long handle, string name, long buffer, long 
 }
 
 export deRfun netlib::httpAbort(long handle): long {
-  long home = nlHome();
+  long workspace = nlWorkspace();
   long index = nlHandleIndex(handle);
-  if (home <= 0L || index < 0L) return netlib::ErrArg;
-  long kind = nlHandleGet(home, index, NlHKind);
+  if (workspace <= 0L || index < 0L) return netlib::ErrArg;
+  long kind = nlHandleGet(workspace, index, NlHKind);
   if (kind != 2L && kind != 3L) return netlib::ErrArg;
-  return nlHxCloseIndex(home, index, 0L);
+  return nlHxCloseIndex(workspace, index, 0L);
 }
 
-/* ---- legacy ABI 1 entry points (same engine, legacy TLS/verify policy) ---- */
+/* Simple GET/POST entry points with scheme-specific URL checks. */
 
 export deRfun netlib::httpOpen(string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, HttpResult* out): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  if (!nlSpan(body, bodyLen)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     out.status = netlib::ErrArg;
     out.bodyLen = 0L;
     out.truncated = 0L;
@@ -4411,12 +4255,13 @@ export deRfun netlib::httpOpen(string method, string url, string keyName, string
   long port = 0L;
   string path = "";
   if (nlParseUrl(url, &tlsFlag, &host, &port, &path) != 0L || tlsFlag != 0L) return netlib::ErrArg;
-  return nlHxOpen(home, method, url, keyName, keyValue, body, bodyLen, timeoutMs, 0L, "", 0L, 0L, 0L, out);
+  return nlHxOpen(workspace, method, url, keyName, keyValue, body, bodyLen, timeoutMs, 0L, 0L, 0L, out);
 }
 
 export deRfun netlib::httpsOpen(string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, HttpResult* out): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  if (!nlSpan(body, bodyLen)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     out.status = netlib::ErrArg;
     out.bodyLen = 0L;
     out.truncated = 0L;
@@ -4436,20 +4281,21 @@ export deRfun netlib::httpsOpen(string method, string url, string keyName, strin
   long port = 0L;
   string path = "";
   if (nlParseUrl(url, &tlsFlag, &host, &port, &path) != 0L || tlsFlag != 1L) return netlib::ErrArg;
-  return nlHxOpen(home, method, url, keyName, keyValue, body, bodyLen, timeoutMs, 0L, "", 0L, 0L, 0L, out);
+  return nlHxOpen(workspace, method, url, keyName, keyValue, body, bodyLen, timeoutMs, 0L, 0L, 0L, out);
 }
 
 export deRfun netlib::httpRead(long handle, long outBody, long capacity, long timeoutMs): long {
-  long home = nlHome();
-  if (home <= 0L) return netlib::ErrArg;
+  if (!nlSpan(outBody, capacity)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) return netlib::ErrArg;
   long index = nlHandleIndex(handle);
   if (index < 0L) return netlib::ErrArg;
-  long kind = nlHandleGet(home, index, NlHKind);
+  long kind = nlHandleGet(workspace, index, NlHKind);
   if (kind != 2L && kind != 3L) return netlib::ErrArg;
   if (outBody <= 0L || capacity < 0L || timeoutMs < 0L) return netlib::ErrArg;
-  long got = nlHxReadBody(home, index, outBody, capacity, timeoutMs);
-  if (got == 0L && capacity > 0L && nlHandleGet(home, index, NlHHttpDone) == 1L) nlHandleSet(home, index, NlHEof, 1L);
-  if (got < 0L && got != netlib::ErrTimeout) nlHandleSet(home, index, NlHKeep, 0L);
+  long got = nlHxReadBody(workspace, index, outBody, capacity, timeoutMs);
+  if (got == 0L && capacity > 0L && nlHandleGet(workspace, index, NlHHttpDone) == 1L) nlHandleSet(workspace, index, NlHEof, 1L);
+  if (got < 0L && got != netlib::ErrTimeout) nlHandleSet(workspace, index, NlHKeep, 0L);
   return got;
 }
 
@@ -4458,20 +4304,20 @@ export deRfun netlib::httpsRead(long handle, long outBody, long capacity, long t
 }
 
 export deRfun netlib::httpClose(long handle): long {
-  long home = nlHome();
-  if (home <= 0L) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) return netlib::ErrArg;
   long index = nlHandleIndex(handle);
   if (index < 0L) return netlib::ErrArg;
-  long kind = nlHandleGet(home, index, NlHKind);
+  long kind = nlHandleGet(workspace, index, NlHKind);
   if (kind != 2L && kind != 3L) return netlib::ErrArg;
-  return nlHxCloseIndex(home, index, 1L);
+  return nlHxCloseIndex(workspace, index, 1L);
 }
 
 export deRfun netlib::httpsClose(long handle): long {
   return netlib::httpClose(handle);
 }
 
-deRfun nlRequestRun(long home, long useTls, string method, string url, string keyName, string keyValue, long body, long bodyLen, long outBody, long outCapacity, long timeoutMs, HttpResult* out): long {
+deRfun nlRequestRun(long workspace, long useTls, string method, string url, string keyName, string keyValue, long body, long bodyLen, long outBody, long outCapacity, long timeoutMs, HttpResult* out): long {
   out.status = netlib::ErrArg;
   out.bodyLen = 0L;
   out.truncated = 0L;
@@ -4483,12 +4329,12 @@ deRfun nlRequestRun(long home, long useTls, string method, string url, string ke
   if (outCapacity > 0L && outBody <= 0L) {
     return netlib::ErrArg;
   }
-  long deadline = nlNow(home) + timeoutMs;
+  long deadline = nlNow(workspace) + timeoutMs;
   long handle = 0L;
   if (useTls == 1L) {
-    handle = netlib::httpsOpen(method, url, keyName, keyValue, body, bodyLen, nlLeft(deadline, home), out);
+    handle = netlib::httpsOpen(method, url, keyName, keyValue, body, bodyLen, nlLeft(deadline, workspace), out);
   } else {
-    handle = netlib::httpOpen(method, url, keyName, keyValue, body, bodyLen, nlLeft(deadline, home), out);
+    handle = netlib::httpOpen(method, url, keyName, keyValue, body, bodyLen, nlLeft(deadline, workspace), out);
   }
   if (handle < 0L) {
     return handle;
@@ -4496,8 +4342,8 @@ deRfun nlRequestRun(long home, long useTls, string method, string url, string ke
   long status = out.status;
   long total = 0L;
   while (total < outCapacity) {
-    long left = nlLeft(deadline, home);
-    long got = netlib::httpRead(handle, outBody + total * 8L, outCapacity - total, left);
+    long left = nlLeft(deadline, workspace);
+    long got = netlib::httpRead(handle, outBody + total, outCapacity - total, left);
     if (got > 0L) {
       total = total + got;
       continue;
@@ -4512,7 +4358,7 @@ deRfun nlRequestRun(long home, long useTls, string method, string url, string ke
     break;
   }
   if (outCapacity > 0L && total == outCapacity) {
-    long extra = netlib::httpRead(handle, home + NlScratchAt, 1L, nlLeft(deadline, home));
+    long extra = netlib::httpRead(handle, (workspace + NlScratchAt), 1L, nlLeft(deadline, workspace));
     if (extra > 0L) {
       out.truncated = 1L;
     } else if (extra == netlib::ErrTimeout) {
@@ -4536,17 +4382,19 @@ deRfun nlRequestRun(long home, long useTls, string method, string url, string ke
 }
 
 export deRfun netlib::httpRequest(string method, string url, string keyName, string keyValue, long body, long bodyLen, long outBody, long outCapacity, long timeoutMs, HttpResult* out): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  if (!nlSpan(body, bodyLen) || !nlSpan(outBody, outCapacity)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  return nlRequestRun(home, 0L, method, url, keyName, keyValue, body, bodyLen, outBody, outCapacity, timeoutMs, out);
+  return nlRequestRun(workspace, 0L, method, url, keyName, keyValue, body, bodyLen, outBody, outCapacity, timeoutMs, out);
 }
 
 export deRfun netlib::httpsRequest(string method, string url, string keyName, string keyValue, long body, long bodyLen, long outBody, long outCapacity, long timeoutMs, HttpResult* out): long {
-  long home = nlHome();
-  if (home <= 0L) {
+  if (!nlSpan(body, bodyLen) || !nlSpan(outBody, outCapacity)) return netlib::ErrArg;
+  long workspace = nlWorkspace();
+  if (workspace <= 0L) {
     return netlib::ErrArg;
   }
-  return nlRequestRun(home, 1L, method, url, keyName, keyValue, body, bodyLen, outBody, outCapacity, timeoutMs, out);
+  return nlRequestRun(workspace, 1L, method, url, keyName, keyValue, body, bodyLen, outBody, outCapacity, timeoutMs, out);
 }

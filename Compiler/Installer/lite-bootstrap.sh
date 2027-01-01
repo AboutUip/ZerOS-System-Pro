@@ -1,14 +1,16 @@
 #!/bin/bash
 # Lite install path: no ZerOS source in the ISO.
-# Installs git, clones the repository, applies the small overlay for files that
-# are not in git yet, then hands off to the normal target installer.
+# Fetches only the pinned commit, snapshots clean inputs, then hands off.
 set -euo pipefail
 
 LOG=/var/log/zeros-bootstrap.log
-GIT_URL="${ZEROS_GIT_URL:-https://github.com/AboutUip/ZerOS-System-Pro.git}"
-GIT_REF="${ZEROS_GIT_REF:-main}"
 DEST=/opt/zeros-src
-OVERLAY=/opt/zeros-overlay.tar.gz
+mapfile -t SOURCE < /opt/zeros-source.conf
+[[ "${#SOURCE[@]}" -eq 2 && "${SOURCE[1]}" =~ ^[0-9a-f]{40}$ &&
+   "${SOURCE[0]}" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9_./-]+$ ]] || { echo "invalid lite source pin" >&2; exit 1; }
+GIT_URL="${SOURCE[0]}"
+GIT_COMMIT="${SOURCE[1]}"
+[[ ! -e "$DEST" ]] || { echo "lite source destination already exists" >&2; exit 1; }
 
 exec > >(tee -a "$LOG") 2>&1
 echo "== ZerOS lite bootstrap start: $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
@@ -61,12 +63,12 @@ fi
 [ "$apt_ok" -eq 1 ] || { echo "apt update failed"; exit 1; }
 
 echo "Installing git ..."
-if ! apt-get -o Acquire::Retries=5 install -y --no-install-recommends git ca-certificates; then
+if ! apt-get -o Acquire::Retries=5 install -y --no-install-recommends git nodejs ca-certificates; then
   installed=0
   for host in "${MIRROR_FALLBACKS[@]}"; do
     use_fallback_mirror "$host"
     apt_update || true
-    if apt-get -o Acquire::Retries=5 install -y --no-install-recommends git ca-certificates; then
+    if apt-get -o Acquire::Retries=5 install -y --no-install-recommends git nodejs ca-certificates; then
       installed=1
       break
     fi
@@ -74,20 +76,19 @@ if ! apt-get -o Acquire::Retries=5 install -y --no-install-recommends git ca-cer
   [ "$installed" -eq 1 ] || { echo "could not install git"; exit 1; }
 fi
 
-echo "Cloning $GIT_URL ($GIT_REF) ..."
-rm -rf "$DEST"
-if ! git clone --depth 1 --branch "$GIT_REF" "$GIT_URL" "$DEST"; then
-  echo "branch clone failed; retrying default branch"
-  rm -rf "$DEST"
-  git clone --depth 1 "$GIT_URL" "$DEST" || { echo "git clone failed"; exit 1; }
-fi
-
-echo "Applying build-system overlay ..."
-[ -s "$OVERLAY" ] || { echo "missing overlay: $OVERLAY"; exit 1; }
-tar -xzf "$OVERLAY" -C "$DEST"
+echo "Fetching $GIT_URL ($GIT_COMMIT) ..."
+CHECKOUT="$(mktemp -d /opt/zeros-checkout.XXXXXX)"
+trap 'rm -rf "$CHECKOUT"' EXIT
+git -C "$CHECKOUT" init -q
+git -C "$CHECKOUT" fetch --depth 1 "$GIT_URL" "$GIT_COMMIT"
+git -C "$CHECKOUT" checkout --detach FETCH_HEAD
+[[ "$(git -C "$CHECKOUT" rev-parse HEAD)" == "$GIT_COMMIT" ]] || { echo "unexpected source commit"; exit 1; }
+node "$CHECKOUT/Compiler/Installer/media.mjs" snapshot "$CHECKOUT" "$DEST"
+rm -rf "$CHECKOUT"
+trap - EXIT
 
 [ -f "$DEST/Compiler/Installer/target-install.sh" ] \
-  || { echo "target installer missing after clone/overlay"; exit 1; }
+  || { echo "target installer missing from pinned source"; exit 1; }
 
 echo "Handing off to target installer ..."
 exec bash "$DEST/Compiler/Installer/target-install.sh"

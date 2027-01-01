@@ -1,9 +1,10 @@
 /* Pi 的前台交互。每个实例在整个会话中重复使用。 */
 struct PiUI {
-  long home;
   long io;
-  long inputOffset;
-  long outputOffset;
+  boolean outputFailed;
+  boolean inputFailed;
+  boolean cancelled;
+  boolean terminated;
   array[long] edit;
   array[string] history;
   int inputAt;
@@ -25,7 +26,9 @@ struct PiUI {
   int outputEscape;
   int inputEscape;
   int parameter;
-  boolean extraParameter;
+  int keyField;
+  int keyMods;
+  int keyPhase;
   boolean pasted;
   boolean dropPaste;
   boolean skipLF;
@@ -37,7 +40,7 @@ struct PiUI {
   boolean animate;
   boolean showKey;
   boolean hasKey;
-  int keySource;
+  boolean savedKey;
   boolean redraw;
   boolean painted;
   boolean welcome;
@@ -65,7 +68,6 @@ struct PiUI {
   long storage;
   long row;
   long blank;
-  long frames;
   long lines;
   long chars;
   string model;
@@ -76,9 +78,11 @@ struct PiUI {
 deRfun piUiInit(PiUI* u): void;
 deRfun piUiBanner(PiUI* u, string model, string endpoint): void;
 /* 1 提交，0 EOF，-1 中断（含 SIGINT/SIGTERM）。非提交时 result 为空。
-   信号由调用方注册与清理。secret 不回显、不进入历史；历史只在会话内保存。
+   PTY 使用非规范无回显模式。secret 不回显、不进入历史，退出时清空暂存。
    每次输入最多 32768 个 Unicode 标量，超限时整条拒绝并重新提示。 */
 deRfun piUiRead(PiUI* u, string prompt, boolean secret, string* result): long;
+deRfun piUiReadMessage(PiUI* u, string* result): long;
+deRfun piUiReadKey(PiUI* u, boolean save, string* result): long;
 /* A split read lets the caller prepare resources while input is hidden. */
 deRfun piUiBegin(PiUI* u, string prompt, boolean secret): long;
 deRfun piUiFinish(PiUI* u, string prompt, boolean secret, long mode, string* result): long;
@@ -88,7 +92,8 @@ deRfun piUiAppend(PiUI* u, string text): void;
 deRfun piUiFlush(PiUI* u): void;
 deRfun piUiClearHistory(PiUI* u): void;
 deRfun piUiFreshInput(PiUI* u): boolean;
-/* address 是位地址，相邻字节隔 8 位；跨分片继续解码 UTF-8。 */
+deRfun piUiPollCancel(PiUI* u): boolean;
+/* address 是字节地址；跨分片继续解码 UTF-8。 */
 deRfun piUiPrintBytes(PiUI* u, long address, long count): void;
 deRfun piUiNote(PiUI* u, string kind, string text): void;
 deRfun piUiClose(PiUI* u): void;
@@ -114,3 +119,8 @@ deRfun piWidth(int c): int;
 deRfun piPreview(int c): int;
 deRfun piPrintable(int c): boolean;
 deRfun piMode(PiUI* u, long mode): long;
+deRfun piScalar(PiUI* u, int c): void;
+deRfun piSpaces(PiUI* u, int count): void;
+deRfun piLiteral(PiUI* u, string text): void;
+deRfun piSgr(PiUI* u, string sequence): void;
+deRfun piFlushRaw(PiUI* u): void;

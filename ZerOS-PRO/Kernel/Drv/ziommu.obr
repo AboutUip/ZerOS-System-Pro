@@ -132,7 +132,7 @@ deRfun ziommuInit(): long {
 
 deRfun ziommuAttach(long domain, long pid, long base, long size): long {
   if (domain < 0L || pid < 1L
-      || base < 0L || (base % 4096L) != 0L || size < 1L) {
+      || base < 0L || (base % 4096L) != 0L || size < 1L || base > 0x7FFFFFFFFFFFFFFFL - size) {
     return -22L;
   }
   long need = domain + 1L;

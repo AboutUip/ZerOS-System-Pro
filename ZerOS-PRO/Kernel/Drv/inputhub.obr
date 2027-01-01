@@ -1,16 +1,15 @@
-/* 通用输入枢纽。hub 端点激活时旧默认输入环 consumer 对齐 producer，
-   旧事件丢弃；最后一个端点关闭/失效后恢复旧环回退并再次对齐，避免旧积压。
-   队列按 kind 独立；submit 写入标准 ZKP2/ZPP2 线格式原始帧。 */
+/* One ordered raw queue for the exclusive focus holder. The supervisor
+   never inspects a firmware mirror or synthesizes terminal bytes. */
 import inputhub;
 import devicebus;
-import inputwire;
 import memory;
-import proc;
+import park;
 
 const long HubMaxFrameBytes = 65592L;
 const long HubQueueBytes = 65592L;
 const long HubMaxFrames = 64L;
-const long HubMaxEndpoints = 64L;
+/* One exclusive mailbox per bus slot, at most one publisher per kind. */
+const long HubMaxEndpoints = DeviceBusMaxSlots * 2L;
 const long HubKbdHeader = 56L;
 const long HubKbdTextMax = 65536L;
 /* 与 TS InputProtocol 的 safeNumberFromBigInt 上限一致：u64 公共字段须 <= 2^53-1。 */
@@ -22,81 +21,42 @@ class HubQueue {
   long count;
   long bytesUsed;
   long writePos;
-  long readPos;
   array[long] frameStart;
   array[long] frameLen;
+  array[long] frameKind;
+  array[long] source;
+  array[long] gap;
   array[long] data;
 }
 
 class HubEndpoint {
-  long state;
   long handle;
   long pid;
-  long slot;
-  long generation;
+  long claim;
   long kind;
+  long sequence;
 }
 
-deRfun hubQueues(): array[HubQueue] {
-  static array[HubQueue] queues = new array[HubQueue](3L);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long index = 0L;
-    while (index < 3L) {
-      queues[index] = new HubQueue();
-      index = index + 1L;
-    }
-    ready = 1L;
-  }
-  return queues;
-}
-
-deRfun hubQueue(long kind): HubQueue {
-  array[HubQueue] queues = hubQueues();
-  HubQueue q = queues[(int)kind];
+deRfun hubQueue(): HubQueue {
+  static HubQueue q = new HubQueue();
   if (q.frameStart == null) {
     q.frameStart = new array[long](HubMaxFrames);
     q.frameLen = new array[long](HubMaxFrames);
+    q.frameKind = new array[long](HubMaxFrames);
+    q.source = new array[long](HubMaxFrames);
+    q.gap = new array[long](HubMaxFrames);
     q.data = new array[long](HubQueueBytes);
   }
   return q;
 }
 
-deRfun hubClearQueue(long kind): void {
-  HubQueue q = hubQueue(kind);
+deRfun hubClearQueue(): void {
+  HubQueue q = hubQueue();
   q.head = 0L;
   q.tail = 0L;
   q.count = 0L;
   q.bytesUsed = 0L;
   q.writePos = 0L;
-  q.readPos = 0L;
-}
-
-deRfun hubAlignLegacy(long kind): void {
-  long base = InputKbdBaseBits;
-  long magic = InputMagicKbd;
-  if (kind == InputHubKindPointer) {
-    base = InputPointerBaseBits;
-    magic = InputMagicPointer;
-  }
-  if (memory::load64(base + InputHdrMagic) != magic) { return; }
-  long producer = memory::load64(base + InputHdrProducer);
-  memory::store64(producer, base + InputHdrConsumer);
-  memory::store64(0L, base + InputHdrOverflow);
-}
-
-deRfun hubModes(): array[long] {
-  static array[long] mode = new array[long](3L);
-  return mode;
-}
-
-deRfun hubActiveTotal(long delta): long {
-  static var[long] total = 0L;
-  if (delta != 0L) {
-    total = total + delta;
-    if (total < 0L) { total = 0L; }
-  }
-  return total;
 }
 
 deRfun hubKindCounts(): array[long] {
@@ -104,246 +64,118 @@ deRfun hubKindCounts(): array[long] {
   return counts;
 }
 
-deRfun hubKindAdjust(long kind, long delta): void {
-  if (kind != InputHubKindKeyboard && kind != InputHubKindPointer) { return; }
-  array[long] counts = hubKindCounts();
-  long before = counts[(int)kind];
-  long after = before + delta;
-  if (after < 0L) { after = 0L; }
-  counts[(int)kind] = after;
-  hubActiveTotal(after - before);
-}
-
 deRfun hubEndpoints(): array[HubEndpoint] {
   static array[HubEndpoint] table = new array[HubEndpoint](HubMaxEndpoints);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long index = 0L;
-    while (index < HubMaxEndpoints) {
-      table[index] = new HubEndpoint();
-      index = index + 1L;
-    }
-    ready = 1L;
-  }
   return table;
 }
 
-deRfun hubNextHandle(): long {
-  static var[long] next = 1L;
-  long value = next;
-  next = next + 1L;
-  if (next <= 0L) { next = 1L; }
-  return value;
-}
-
-deRfun hubEndpointUsed(array[HubEndpoint] table, long handle): long {
-  long index = 0L;
-  while (index < HubMaxEndpoints) {
-    if (table[index].state != 0L && table[index].handle == handle) { return 1L; }
-    index = index + 1L;
-  }
-  return 0L;
-}
-
-/* 按每 kind 计数同步 hub/legacy 模式。 */
-deRfun hubSyncModes(): void {
-  array[long] modes = hubModes();
-  array[long] counts = hubKindCounts();
-  long kind = 1L;
-  while (kind <= 2L) {
-    long count = counts[(int)kind];
-    if (count > 0L) {
-      hubAlignLegacy(kind);
-      if (modes[(int)kind] != 1L) {
-        hubClearQueue(kind);
-        modes[(int)kind] = 1L;
-      }
-    } else {
-      if (modes[(int)kind] != 0L) {
-        hubAlignLegacy(kind);
-        hubClearQueue(kind);
-        modes[(int)kind] = 0L;
-      }
-    }
-    kind = kind + 1L;
-  }
-}
-
-deRfun hubValidateEndpoints(): void {
-  if (hubActiveTotal(0L) <= 0L) { return; }
-  array[HubEndpoint] table = hubEndpoints();
-  long index = 0L;
-  long removed = 0L;
-  while (index < HubMaxEndpoints) {
-    HubEndpoint ep = table[index];
-    if (ep.state == 1L) {
-      if (ep.pid < 1L || ep.kind < 1L || ep.kind > 2L
-          || procState(ep.pid) != 1L
-          || deviceBusClaimValid(ep.pid, ep.slot, ep.generation) == 0L) {
-        ep.state = 0L;
-        hubKindAdjust(ep.kind, -1L);
-        removed = removed + 1L;
-      }
-    }
-    index = index + 1L;
-  }
-  if (removed > 0L) { hubSyncModes(); }
+private deRfun hubDetach(HubEndpoint ep): void {
+  hubKindCounts()[ep.kind]--;
+  ep.handle = 0L;
 }
 
 deRfun inputHubPump(): void {
-  hubValidateEndpoints();
-  /* hub 工作时旧环只保留镜像供热切换；不把它的字节再交给控制台。旧环长期无人消费
-     会耗尽 4096 个槽，令后续发布丢掉唤醒。按批归还信用，同时覆盖单次大粘贴耗尽字节池。 */
-  if (hubActiveTotal(0L) > 0L) {
-    if (hubModes()[1] == 1L) { hubReleaseMirror(InputKbdBaseBits, InputKbdSlots); }
-    if (hubModes()[2] == 1L) { hubReleaseMirror(InputPointerBaseBits, InputPointerSlots); }
-  }
-}
-
-deRfun hubReleaseMirror(long base, long slots): void {
-  long producer = memory::load64(base + InputHdrProducer);
-  long consumer = memory::load64(base + InputHdrConsumer);
-  if (producer - consumer >= slots / 2L || memory::load64(base + InputHdrOverflow) != 0L) {
-    memory::store64(producer, base + InputHdrConsumer);
-    memory::store64(0L, base + InputHdrOverflow);
-  }
+  deviceBusRefreshClaims();
 }
 
 deRfun inputHubActiveCount(long kind): long {
   if (kind != InputHubKindKeyboard && kind != InputHubKindPointer) { return 0L; }
-  hubValidateEndpoints();
+  deviceBusRefreshClaims();
   return hubKindCounts()[(int)kind];
-}
-
-deRfun inputHubModeActive(long kind): long {
-  if (kind != InputHubKindKeyboard && kind != InputHubKindPointer) { return 0L; }
-  return hubModes()[(int)kind] == 1L ? 1L : 0L;
 }
 
 deRfun inputHubDropPid(long pid): void {
   array[HubEndpoint] table = hubEndpoints();
-  long index = 0L;
-  long removed = 0L;
-  while (index < HubMaxEndpoints) {
+  boolean changed = false;
+  for (long index = 0L; index < HubMaxEndpoints; index++) {
     HubEndpoint ep = table[index];
-    if (ep.state == 1L && ep.pid == pid) {
-      ep.state = 0L;
-      hubKindAdjust(ep.kind, -1L);
-      removed = removed + 1L;
+    if (ep != null && ep.handle != 0L && ep.pid == pid) {
+      hubDetach(ep);
+      changed = true;
     }
-    index = index + 1L;
   }
-  if (removed > 0L) { hubSyncModes(); }
+  if (changed) { inputHubLost(); }
 }
 
-deRfun hubAttach(long home, long pid): long {
-  long kind = memory::load64(home + 128L);
-  long slot = memory::load64(home + 192L);
-  long generation = memory::load64(home + 256L);
+deRfun inputHubRevokeClaim(long slot, long claim): void {
+  array[HubEndpoint] table = hubEndpoints();
+  boolean changed = false;
+  for (long i = slot * 2L; i < slot * 2L + 2L; i++) {
+    HubEndpoint ep = table[i];
+    if (ep != null && ep.handle != 0L && ep.claim == claim) {
+      hubDetach(ep);
+      changed = true;
+    }
+  }
+  if (changed) { inputHubLost(); }
+}
+
+deRfun inputHubAttach(long pid, long kind, long slot, long generation): long {
   if (kind != InputHubKindKeyboard && kind != InputHubKindPointer) { return -22L; }
   if (slot < 0L || slot >= DeviceBusMaxSlots) { return -22L; }
-  hubValidateEndpoints();
-  if (deviceBusClaimValid(pid, slot, generation) == 0L) { return -13L; }
+  long claim = deviceBusInputClaim(pid, slot, generation);
+  if (claim == 0L) { return -13L; }
   array[HubEndpoint] table = hubEndpoints();
-  /* 同一驱动重复 attach 同一槽/代次/种类保持幂等，避免重复端点放大 activeCount。 */
-  long existing = 0L;
-  while (existing < HubMaxEndpoints) {
-    HubEndpoint old = table[(int)existing];
-    if (old.state == 1L && old.pid == pid && old.slot == slot
-        && old.generation == generation && old.kind == kind) {
-      return old.handle;
-    }
-    existing = existing + 1L;
+  long index = slot * 2L + kind - 1L;
+  HubEndpoint ep = table[index];
+  if (ep == null) {
+    ep = new HubEndpoint();
+    table[index] = ep;
+  } else if (ep.handle != 0L) {
+    return ep.claim == claim && ep.pid == pid ? ep.handle : -13L;
   }
-  long index = 0L;
-  while (index < HubMaxEndpoints) {
-    if (table[index].state == 0L) {
-      long handle = hubNextHandle();
-      long guard = 0L;
-      while (hubEndpointUsed(table, handle) != 0L && guard < HubMaxEndpoints) {
-        handle = hubNextHandle();
-        guard = guard + 1L;
-      }
-      HubEndpoint ep = table[index];
-      ep.state = 1L;
-      ep.handle = handle;
-      ep.pid = pid;
-      ep.slot = slot;
-      ep.generation = generation;
-      ep.kind = kind;
-      hubKindAdjust(kind, 1L);
-      hubSyncModes();
-      return handle;
-    }
-    index = index + 1L;
-  }
-  return -12L;
+  static var[long] serial = 0L;
+  if (serial >= 9223372036854775807L / HubMaxEndpoints) { return -24L; }
+  serial++;
+  ep.handle = serial * HubMaxEndpoints + index;
+  ep.pid = pid;
+  ep.claim = claim;
+  ep.kind = kind;
+  ep.sequence = 0L;
+  hubKindCounts()[kind]++;
+  return ep.handle;
 }
 
-deRfun hubEndpointCheck(long handle, long pid, long* indexOut): long {
-  array[HubEndpoint] table = hubEndpoints();
-  long index = 0L;
-  while (index < HubMaxEndpoints) {
-    HubEndpoint ep = table[index];
-    if (ep.state != 0L && ep.handle == handle) {
-      if (ep.pid != pid) { return -13L; }
-      if (procState(ep.pid) != 1L
-          || deviceBusClaimValid(ep.pid, ep.slot, ep.generation) == 0L) {
-        ep.state = 0L;
-        hubKindAdjust(ep.kind, -1L);
-        hubSyncModes();
-        return -13L;
-      }
-      *indexOut = index;
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return -2L;
+private deRfun hubEndpoint(long handle): HubEndpoint {
+  if (handle <= 0L) { return null; }
+  HubEndpoint ep = hubEndpoints()[handle % HubMaxEndpoints];
+  if (ep == null || ep.handle != handle) { return null; }
+  return ep;
 }
 
-deRfun hubClose(long home, long pid): long {
-  long handle = memory::load64(home + 128L);
-  array[HubEndpoint] table = hubEndpoints();
-  long index = 0L;
-  while (index < HubMaxEndpoints) {
-    HubEndpoint ep = table[index];
-    if (ep.state != 0L && ep.handle == handle) {
-      if (ep.pid != pid) { return -13L; }
-      ep.state = 0L;
-      hubKindAdjust(ep.kind, -1L);
-      hubSyncModes();
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return -2L;
+deRfun inputHubClose(long pid, long handle): long {
+  HubEndpoint ep = hubEndpoint(handle);
+  if (ep == null) { return -2L; }
+  if (ep.pid != pid) { return -13L; }
+  hubDetach(ep);
+  inputHubLost();
+  return 0L;
 }
 
-deRfun hubUtf8Ok(long bit, long count): long {
+deRfun hubUtf8Ok(long address, long count): long {
   long index = 0L;
   while (index < count) {
-    long lead = memory::loadOctet(bit + index * 8L) & 255L;
+    long lead = memory::loadOctet(address + index) & 255L;
     if (lead < 128L) {
       index = index + 1L;
     } else if (lead >= 194L && lead <= 223L) {
       if (index + 1L >= count) { return 0L; }
-      long c1 = memory::loadOctet(bit + (index + 1L) * 8L) & 255L;
+      long c1 = memory::loadOctet(address + (index + 1L)) & 255L;
       if (c1 < 128L || c1 > 191L) { return 0L; }
       index = index + 2L;
     } else if (lead >= 224L && lead <= 239L) {
       if (index + 2L >= count) { return 0L; }
-      long c1 = memory::loadOctet(bit + (index + 1L) * 8L) & 255L;
-      long c2 = memory::loadOctet(bit + (index + 2L) * 8L) & 255L;
+      long c1 = memory::loadOctet(address + (index + 1L)) & 255L;
+      long c2 = memory::loadOctet(address + (index + 2L)) & 255L;
       if (c1 < 128L || c1 > 191L || c2 < 128L || c2 > 191L) { return 0L; }
       if (lead == 224L && c1 < 160L) { return 0L; }
       if (lead == 237L && c1 > 159L) { return 0L; }
       index = index + 3L;
     } else if (lead >= 240L && lead <= 244L) {
       if (index + 3L >= count) { return 0L; }
-      long c1 = memory::loadOctet(bit + (index + 1L) * 8L) & 255L;
-      long c2 = memory::loadOctet(bit + (index + 2L) * 8L) & 255L;
-      long c3 = memory::loadOctet(bit + (index + 3L) * 8L) & 255L;
+      long c1 = memory::loadOctet(address + (index + 1L)) & 255L;
+      long c2 = memory::loadOctet(address + (index + 2L)) & 255L;
+      long c3 = memory::loadOctet(address + (index + 3L)) & 255L;
       if (c1 < 128L || c1 > 191L || c2 < 128L || c2 > 191L
           || c3 < 128L || c3 > 191L) { return 0L; }
       if (lead == 240L && c1 < 144L) { return 0L; }
@@ -359,12 +191,12 @@ deRfun hubUtf8Ok(long bit, long count): long {
 deRfun hubValidateKeyboard(long buf, long length): long {
   if (length < HubKbdHeader || length > HubMaxFrameBytes) { return 0L; }
   long sequence = memory::load64(buf);
-  long time = memory::load64(buf + 8L * 8L);
-  long seat = memory::load64(buf + 16L * 8L);
-  long key = memory::load64(buf + 24L * 8L);
-  long action = memory::load64(buf + 32L * 8L);
-  long modifiers = memory::load64(buf + 40L * 8L);
-  long textLength = memory::load64(buf + 48L * 8L);
+  long time = memory::load64(buf + 8L);
+  long seat = memory::load64(buf + 16L);
+  long key = memory::load64(buf + 24L);
+  long action = memory::load64(buf + 32L);
+  long modifiers = memory::load64(buf + 40L);
+  long textLength = memory::load64(buf + 48L);
   if (sequence <= 0L || sequence > HubSafeMax) { return 0L; }
   if (time < 0L || time > HubSafeMax) { return 0L; }
   if (seat <= 0L || seat > HubSafeMax) { return 0L; }
@@ -382,7 +214,7 @@ deRfun hubValidateKeyboard(long buf, long length): long {
   }
   if (action == 5L && textLength < 1L) { return 0L; }
   if (textLength > 0L) {
-    if (hubUtf8Ok(buf + HubKbdHeader * 8L, textLength) == 0L) { return 0L; }
+    if (hubUtf8Ok(buf + HubKbdHeader, textLength) == 0L) { return 0L; }
   }
   return 1L;
 }
@@ -390,11 +222,11 @@ deRfun hubValidateKeyboard(long buf, long length): long {
 deRfun hubValidatePointer(long buf, long length): long {
   if (length != 96L) { return 0L; }
   long sequence = memory::load64(buf);
-  long time = memory::load64(buf + 8L * 8L);
-  long pointer = memory::load64(buf + 16L * 8L);
-  long output = memory::load64(buf + 24L * 8L);
-  long epoch = memory::load64(buf + 32L * 8L);
-  long buttons = memory::load64(buf + 88L * 8L);
+  long time = memory::load64(buf + 8L);
+  long pointer = memory::load64(buf + 16L);
+  long output = memory::load64(buf + 24L);
+  long epoch = memory::load64(buf + 32L);
+  long buttons = memory::load64(buf + 88L);
   if (sequence <= 0L || sequence > HubSafeMax) { return 0L; }
   if (time < 0L || time > HubSafeMax) { return 0L; }
   if (pointer < 1L || pointer > 32L) { return 0L; }
@@ -404,15 +236,14 @@ deRfun hubValidatePointer(long buf, long length): long {
   return 1L;
 }
 
-deRfun hubEnqueue(long kind, long buf, long length): long {
-  HubQueue q = hubQueue(kind);
+deRfun hubEnqueue(HubQueue q, long buf, long length): long {
   if (q.count >= HubMaxFrames || q.bytesUsed + length > HubQueueBytes) {
     return -11L;
   }
   long start = q.writePos;
   long i = 0L;
   while (i < length) {
-    long byte = memory::loadOctet(buf + i * 8L) & 255L;
+    long byte = memory::loadOctet(buf + i) & 255L;
     long pos = (start + i) % HubQueueBytes;
     q.data[(int)pos] = byte;
     i = i + 1L;
@@ -427,13 +258,10 @@ deRfun hubEnqueue(long kind, long buf, long length): long {
   return 0L;
 }
 
-deRfun hubSubmit(long home, long pid): long {
-  long handle = memory::load64(home + 128L);
-  long length = memory::load64(home + 192L);
-  long index = 0L;
-  long checked = hubEndpointCheck(handle, pid, &index);
-  if (checked != 0L) { return checked; }
-  HubEndpoint ep = hubEndpoints()[index];
+deRfun inputHubPublish(long pid, long handle, long address, long length): long {
+  HubEndpoint ep = hubEndpoint(handle);
+  if (ep == null) { return -2L; }
+  if (ep.pid != pid || dbClaimCheck(pid, ep.claim) != 0L) { return -13L; }
   long kind = ep.kind;
   if (kind == InputHubKindKeyboard) {
     if (length < HubKbdHeader || length > HubMaxFrameBytes) { return -22L; }
@@ -442,75 +270,141 @@ deRfun hubSubmit(long home, long pid): long {
   } else {
     return -22L;
   }
-  long buf = home + 131072L;
-  if (procUserAccessOk(pid, buf / 8L, length) == 0L) { return -14L; }
+  if (address <= 0L || address > 0x7FFFFFFFFFFFFFFFL - length) { return -14L; }
+  long buf = address;
   if (kind == InputHubKindKeyboard) {
     if (hubValidateKeyboard(buf, length) == 0L) { return -22L; }
   } else {
     if (hubValidatePointer(buf, length) == 0L) { return -22L; }
   }
-  return hubEnqueue(kind, buf, length);
+  /* Acknowledge and discard unfocused frames. Blocking here would carry a
+     pending write across a focus transition. Never allocate a backlog. */
+  if (inputHubReader() == 0L) { return 0L; }
+  /* A single FIFO preserves publication order, including equal timestamps.
+     Commit the source sequence only after the whole record fits. */
+  HubQueue q = hubQueue();
+  long tail = q.tail;
+  long sequence = memory::load64(buf);
+  long status = hubEnqueue(q, buf, length);
+  if (status < 0L) { return status; }
+  q.source[tail] = ep.handle;
+  q.frameKind[tail] = kind;
+  q.gap[tail] = ep.sequence > 0L && sequence != ep.sequence + 1L ? 1L : 0L;
+  ep.sequence = sequence;
+  return 0L;
 }
 
-deRfun inputHubService(long home, long pid): long {
-  if (pid < 1L || home <= 0L) { return -14L; }
-  if (procUserAccessOk(pid, home / 8L, 256L) == 0L) { return -14L; }
-  long op = memory::load64(home + 64L);
-  if (op == InputHubOpAttach) { return hubAttach(home, pid); }
-  if (op == InputHubOpSubmit) { return hubSubmit(home, pid); }
-  if (op == InputHubOpClose) { return hubClose(home, pid); }
-  if (op == InputHubOpActiveCount) {
-    return inputHubActiveCount(memory::load64(home + 128L));
+class HubFocus {
+  long pid;
+  long epoch;
+  long gained;
+  long lost;
+}
+
+deRfun hubFocus(): HubFocus {
+  static HubFocus focus = new HubFocus();
+  return focus;
+}
+
+deRfun inputHubReader(): long { return hubFocus().pid; }
+
+deRfun inputHubReady(long pid): long {
+  HubFocus focus = hubFocus();
+  if (pid <= 0L || focus.pid != pid) { return -9L; }
+  deviceBusRefreshClaims();
+  return focus.gained != 0L || focus.lost != 0L || hubQueue().count > 0L ? 1L : 0L;
+}
+
+deRfun inputHubWritable(long kind): long {
+  if (kind != 1L && kind != 2L) { return -9L; }
+  if (inputHubReader() == 0L) { return 2L; }
+  HubQueue q = hubQueue();
+  long minimum = kind == 1L ? HubKbdHeader : 96L;
+  return q.count < HubMaxFrames && HubQueueBytes - q.bytesUsed >= minimum ? 2L : 0L;
+}
+
+deRfun inputHubTransfer(long pid, long epoch): void {
+  HubFocus focus = hubFocus();
+  focus.pid = pid;
+  focus.epoch = epoch;
+  focus.gained = pid > 0L ? 1L : 0L;
+  focus.lost = 0L;
+  hubClearQueue();
+  array[HubEndpoint] table = hubEndpoints();
+  long i = 0L;
+  while (i < HubMaxEndpoints) {
+    if (table[i] != null) { table[i].sequence = 0L; }
+    i = i + 1L;
   }
-  return -22L;
 }
 
-deRfun inputHubFrameLength(long kind): long {
-  if (kind != InputHubKindKeyboard && kind != InputHubKindPointer) { return 0L; }
-  HubQueue q = hubQueue(kind);
-  if (q.count <= 0L) { return 0L; }
-  return q.frameLen[(int)q.head];
+deRfun inputHubLost(): void {
+  HubFocus focus = hubFocus();
+  if (focus.pid == 0L) { return; }
+  hubClearQueue();
+  focus.lost = 1L;
+  parkDeviceChanged();
 }
 
-deRfun inputHubFrameGetOctet(long kind, long index): long {
-  if (kind != InputHubKindKeyboard && kind != InputHubKindPointer) { return 0L; }
-  HubQueue q = hubQueue(kind);
-  if (q.count <= 0L || index < 0L) { return 0L; }
-  long length = q.frameLen[(int)q.head];
-  if (index >= length) { return 0L; }
-  long pos = (q.frameStart[(int)q.head] + index) % HubQueueBytes;
-  return q.data[(int)pos] & 255L;
+deRfun hubRecord(long address, long kind, long epoch, long source, long size): void {
+  memory::store64(kind, address);
+  memory::store64(epoch, (address + 8L));
+  memory::store64(source, (address + 16L));
+  memory::store64(size, (address + 24L));
 }
 
-deRfun inputHubFrameGet64(long kind, long offset): long {
-  if (kind != InputHubKindKeyboard && kind != InputHubKindPointer) { return 0L; }
-  HubQueue q = hubQueue(kind);
-  if (q.count <= 0L) { return 0L; }
-  long length = q.frameLen[(int)q.head];
-  long start = q.frameStart[(int)q.head];
-  long value = 0L;
-  long index = 7L;
-  while (index >= 0L) {
-    long at = offset + index;
-    if (at >= 0L && at < length) {
-      long pos = (start + at) % HubQueueBytes;
-      value = value * 256L + (q.data[(int)pos] & 255L);
+deRfun inputHubRead(long pid, long address, long count): long {
+  HubFocus focus = hubFocus();
+  if (pid <= 0L || pid != focus.pid) { return -13L; }
+  if (count < 32L || count > 65624L) { return -22L; }
+  if (address <= 0L || address > 0x7FFFFFFFFFFFFFFFL - count) { return -14L; }
+  deviceBusRefreshClaims();
+  HubQueue q = hubQueue();
+  long used = 0L;
+  while (count - used >= 32L) {
+    long at = address + used;
+    long head = q.head;
+    if (focus.gained != 0L) {
+      hubRecord(at, 3L, focus.epoch, 0L, 0L);
+      focus.gained = 0L;
+    } else if (focus.lost != 0L) {
+      hubRecord(at, 5L, focus.epoch, 0L, 0L);
+      focus.lost = 0L;
+    } else if (q.count == 0L) {
+      break;
     } else {
-      value = value * 256L;
+      /* The host can be changing a slot before its notification is visible.
+         Recheck the actual queued source before exposing that record. */
+      HubEndpoint ep = hubEndpoint(q.source[head]);
+      if (ep == null || dbClaimCheck(ep.pid, ep.claim) != 0L) {
+        if (focus.lost == 0L) { inputHubLost(); }
+        continue;
+      }
+      if (q.gap[head] != 0L) {
+        hubRecord(at, 5L, focus.epoch, q.source[head], 0L);
+        q.gap[head] = 0L;
+      } else {
+        long size = q.frameLen[head];
+        if (size > count - used - 32L) { return used > 0L ? used : -22L; }
+        hubRecord(at, q.frameKind[head], focus.epoch, q.source[head], size);
+        long i = 0L;
+        while (i < size) {
+          memory::storeOctet(q.data[(q.frameStart[head] + i) % HubQueueBytes], (at + 32L + i));
+          i = i + 1L;
+        }
+        used = used + size;
+        hubDrop(q);
+      }
     }
-    index = index - 1L;
+    used = used + 32L;
   }
-  return value;
+  return used > 0L ? used : -11L;
 }
 
-deRfun inputHubFrameDrop(long kind): void {
-  if (kind != InputHubKindKeyboard && kind != InputHubKindPointer) { return; }
-  HubQueue q = hubQueue(kind);
+deRfun hubDrop(HubQueue q): void {
   if (q.count <= 0L) { return; }
   long head = q.head;
-  long start = q.frameStart[(int)head];
   long length = q.frameLen[(int)head];
-  q.readPos = (start + length) % HubQueueBytes;
   q.bytesUsed = q.bytesUsed - length;
   if (q.bytesUsed < 0L) { q.bytesUsed = 0L; }
   q.head = (head + 1L) % HubMaxFrames;

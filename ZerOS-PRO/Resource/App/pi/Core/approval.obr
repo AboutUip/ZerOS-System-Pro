@@ -6,6 +6,8 @@ import terminal;
 import obr.text.json;
 import obr.text.num;
 import obr.text.text;
+import memory;
+import obr.mem.heap;
 
 struct PiAction {
   string action;
@@ -16,11 +18,12 @@ struct PiAction {
 }
 
 deRfun piToolSchema(): string {
-  return ",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"description\":\"Run ZerOS guest commands. run uses a fresh /os/sh -c. For persistent state start /os/sh -i, write input with newline, read and stop. One PTY. Use batch commands for full-screen apps.\","
+  return ",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"description\":\"Run a requested ZerOS guest task, not illustrative commands. One PTY: run (default) uses a fresh /os/sh -c; start opens a persistent session, e.g. /os/sh -i. While open use write, read or stop only. Omit unrelated fields. Inherits cwd; no cwd or session parameter. Never replay an uncertain operation.\","
     + "\"parameters\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{"
-    + "\"action\":{\"type\":\"string\",\"enum\":[\"run\",\"start\",\"write\",\"read\",\"stop\"]},"
-    + "\"command\":{\"type\":\"string\"},\"cwd\":{\"type\":\"string\",\"description\":\"Directory for run only\"},"
-    + "\"input\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":120000}}}}}]";
+    + "\"action\":{\"type\":\"string\",\"enum\":[\"run\",\"start\",\"write\",\"read\",\"stop\"],\"default\":\"run\"},"
+    + "\"command\":{\"type\":\"string\",\"description\":\"Required only for run/start. Nonblank shell command, up to 8160 UTF-8 bytes.\"},"
+    + "\"input\":{\"type\":\"string\",\"description\":\"Required only for write. Literal text up to 8192 UTF-8 bytes; include a newline to submit.\"},"
+    + "\"timeout_ms\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":120000,\"description\":\"run deadline (default 15000); start/read/write wait (default 350). Omit for stop.\"}}}}}]";
 }
 
 deRfun piPlain(string text, boolean data): boolean {
@@ -32,10 +35,23 @@ deRfun piPlain(string text, boolean data): boolean {
   return true;
 }
 
-deRfun piParseAction(string raw, PiAction* a): boolean {
-  if (obr::json::parseLimited(raw, 6L) != 1L) { return false; }
+private deRfun piBlank(string value): boolean {
+  for (char c in value) { if (c != ' ' && c != '\t' && c != '\n') { return false; } }
+  return true;
+}
+
+// Return fixed diagnostics, never raw model strings. Invalid calls are not
+// executed, and malformed arguments are not reflected into the next request.
+deRfun piParseAction(string raw, PiAction* a, string key): string {
+  if (obr::json::parseLimited(raw, 6L) != 1L) { return "Use a JSON object with only action, command, input and timeout_ms."; }
   long root = obr::json::root();
-  if (obr::json::kind(root) != obr::json::Kind::Object || obr::json::count(root) > 5L) { return false; }
+  if (obr::json::kind(root) != obr::json::Kind::Object || obr::json::count(root) > 5L) { return "Expected one JSON object."; }
+  if (key != "") {
+    for (long i = 0L; i < obr::json::count(root); i++) {
+      long node = obr::json::child(root, i);
+      if (piEchoesKey(obr::json::key(node), key) || piEchoesKey(obr::json::text(node), key)) { return "Provider response withheld"; }
+    }
+  }
   a.action = "run";
   a.input = "";
   a.command = "";
@@ -45,30 +61,37 @@ deRfun piParseAction(string raw, PiAction* a): boolean {
   for (long i = 0L; i < obr::json::count(root); i++) {
     long field = obr::json::child(root, i);
     string name = obr::json::key(field);
-    if (keys.has(name)) { return false; }
+    if (keys.has(name)) { return "Remove duplicate properties."; }
     keys[name] = 1;
+    if (name != "action" && name != "command" && name != "input" && name != "timeout_ms" && name != "cwd") {
+      return "Only action, command, input and timeout_ms are supported.";
+    }
+    if (obr::json::kind(field) == obr::json::Kind::Null) { continue; }
     string text = obr::json::text(field);
     if (name == "timeout_ms") {
-      if (obr::json::kind(field) != obr::json::Kind::Number) { return false; }
-      try { a.timeout = obr::num::parse(text); } catch (fail invalid) { return false; }
-      if (a.timeout < 1L || a.timeout > 120000L) { return false; }
+      if (obr::json::kind(field) == obr::json::Kind::String && text == "") { continue; }
+      if (obr::json::kind(field) != obr::json::Kind::Number) { return "timeout_ms must be an integer from 1 to 120000."; }
+      a.timeout = obr::json::number(field);
+      if (a.timeout < 1L || a.timeout > 120000L) { return "timeout_ms must be an integer from 1 to 120000."; }
     } else {
-      if (obr::json::kind(field) != obr::json::Kind::String || !piPlain(text, name == "input")) { return false; }
+      if (obr::json::kind(field) != obr::json::Kind::String || !piPlain(text, name == "input")) { return "Use plain strings for action, command and input."; }
       if (name == "action") { a.action = text; }
       else if (name == "command") { a.command = text; }
       else if (name == "input") { a.input = text; }
       else if (name == "cwd") { a.cwd = text; }
-      else { return false; }
     }
   }
   if (a.timeout == 0L) { a.timeout = a.action == "run" ? 15000L : 350L; }
-  if (a.action != "run" && a.cwd != "") { return false; }
+  if (a.cwd != "") { return "Omit cwd. Commands inherit the guest working directory."; }
   if (a.action == "run" || a.action == "start") {
-    return a.command != "" && obr::text::span(a.command) <= 8184L && obr::text::span(a.cwd) <= 8192L && a.input == "";
+    // The 8192 byte argv frame includes three u64 lengths, /os/sh and -c.
+    if (piBlank(a.command) || obr::text::span(a.command) > 8160L) { return "run/start require a nonblank command up to 8160 UTF-8 bytes."; }
+    return a.input == "" ? "" : "Omit input for run/start. Use write on a started PTY.";
   }
-  if (a.command != "") { return false; }
-  if (a.action == "write") { return a.input != "" && obr::text::span(a.input) <= 8192L; }
-  return (a.action == "read" || a.action == "stop") && a.input == "";
+  if (a.action != "write" && a.action != "read" && a.action != "stop") { return "Use action run, start, write, read or stop."; }
+  if (a.command != "") { return "Only run/start accept command."; }
+  if (a.action == "write") { return a.input != "" && obr::text::span(a.input) <= 8192L ? "" : "write requires input up to 8192 UTF-8 bytes."; }
+  return a.input == "" ? "" : "Omit input for read/stop.";
 }
 
 /* JSON quoting already makes LF, ESC, tabs and backslashes visible. Also
@@ -103,6 +126,18 @@ deRfun piReviewText(string raw): string {
   return obr::text::from(dest, at);
 }
 
+private deRfun piReason(string reason, boolean zh): string {
+  if (reason == "session_busy") { return zh ? "交互终端占用中" : "interactive PTY busy"; }
+  if (reason == "cleanup_pending") { return zh ? "上个任务待回收" : "job cleanup pending"; }
+  if (reason == "timeout_cleanup") { return zh ? "超时，任务待回收" : "timeout, cleanup pending"; }
+  if (reason == "isolation_failed") { return zh ? "受限启动失败" : "protected launch failed"; }
+  if (reason == "no_session") { return zh ? "没有交互终端" : "no interactive PTY"; }
+  if (reason == "command_unavailable") { return zh ? "命令不可用" : "command unavailable"; }
+  if (reason == "command_failed") { return zh ? "命令返回非零状态" : "nonzero command status"; }
+  if (reason == "timeout") { return zh ? "执行超时" : "timeout"; }
+  return zh ? "终端操作失败" : "PTY operation failed";
+}
+
 deRfun piPerform(Pi* p, PiAction* a): boolean {
   if (!p.toolAccess || !p.cfg.tools || p.cfg.policy == PiDeny) { return piFail(p, "Terminal access unavailable"); }
   string display = a.action + "  " + obr::num::text(a.timeout) + " ms";
@@ -115,18 +150,25 @@ deRfun piPerform(Pi* p, PiAction* a): boolean {
   if (ask) {
     string approve = "";
     string prompt = p.cfg.zh ? "允许执行并将结果发送给模型？[y/N] " : "Run in ZerOS and send output to model? [y/N] ";
-    if (piUiRead(&p.screen, prompt, true, &approve) != 1L || (approve != "y" && approve != "Y") || !piGridReviewed(&p.screen) || piCancel()) { return piFail(p, "Terminal request declined"); }
+    if (piUiRead(&p.screen, prompt, true, &approve) != 1L || (approve != "y" && approve != "Y") || !piGridReviewed(&p.screen) || piCancel(p)) { return piFail(p, "Terminal request declined"); }
   }
-  if (piCancel()) { return piFail(p, "Cancelled"); }
+  if (piCancel(p)) { return piFail(p, "Cancelled"); }
   piUiBusy(&p.screen, 3);
   long before = piNow(p);
   if (a.action == "run") { piTermRun(&p.term, a.command, a.cwd, a.timeout); }
   else { piTermInteract(&p.term, a.action, a.action == "start" ? a.command : a.input, a.timeout); }
   long elapsed = piNow(p) - before;
   piUiBusy(&p.screen, 0);
-  if (piCancel()) { return piFail(p, "Cancelled"); }
-  string status = (p.cfg.zh ? "退出码 " : "exit ") + obr::num::text(p.term.code) + " | " + obr::num::text(elapsed) + " ms";
-  if (p.term.session > 0L && a.action != "run") { status = (p.cfg.zh ? "终端已连接 | " : "PTY active | ") + obr::num::text(elapsed) + " ms"; }
+  if (p.term.error == "Job interrupted") { p.screen.cancelled = true; }
+  if (piCancel(p)) { return piFail(p, "Cancelled"); }
+  if (piEchoesKey(p.term.output, p.key) || piEchoesKey(p.term.error, p.key) || piEchoesKey(p.term.cwd, p.key)) {
+    p.term.output = ""; p.term.error = "";
+    return piFail(p, "Tool output withheld");
+  }
+  string status = (p.cfg.zh ? "退出码 " : "exit ") + obr::num::text(p.term.code);
+  if (p.term.reason != "") { status = status + " | " + piReason(p.term.reason, p.cfg.zh); }
+  else if (p.term.interactive) { status = p.cfg.zh ? "终端已连接" : "PTY active"; }
+  status = status + " | " + obr::num::text(elapsed) + " ms";
   if (!p.screen.expanded || p.screen.full) { status = a.action + "  " + status; }
   if (p.term.truncated) { status = status + (p.cfg.zh ? " | 已截断" : " | truncated"); }
   piUiResult(&p.screen, p.term.output, p.term.error, status);
@@ -151,33 +193,118 @@ deRfun piToolResult(PiTerminal* t, long room): string {
   string errors = piClip(t.error, &room);
   if (length(output) != length(t.output) || length(errors) != length(t.error)) { t.truncated = true; }
   string meta = "{\"exit_code\":" + obr::num::text(t.code) + ",\"cwd\":" + obr::json::quote(t.cwd) +
-    ",\"session\":" + obr::num::text(t.session) + ",\"truncated\":" + (t.truncated ? "true" : "false");
+    ",\"session\":" + obr::num::text(t.interactive ? t.session : 0L) + ",\"truncated\":" + (t.truncated ? "true" : "false");
+  if (t.reason != "") { meta = meta + ",\"reason\":" + obr::json::quote(t.reason); }
   return meta + ((",\"stdout\":" + obr::json::quote(output)) + (",\"stderr\":" + obr::json::quote(errors) + "}"));
 }
 
-deRfun piAppendTools(Pi* p, PiReply* r, string* turn): boolean {
-  list[string] descriptions = new list[string]();
+// Track exact IDs independently of the rolling POST window. A repeated ID
+// must not cause a second launch, even after the first group rolled off.
+private deRfun piRegister(Pi* p, string id): boolean {
+  long n = obr::text::span(id);
+  long size = (n + 23L) / 8L * 8L;
+  if (n <= 0L || size > PiContextBytes - 8L) { return piFail(p, "Invalid tool list"); }
+  if (p.seen == 0L || size > PiContextBytes - p.seenBytes) {
+    long page = obr::mem::alloc(PiContextBytes);
+    if (page <= 0L) { return piFail(p, "Insufficient response memory"); }
+    memory::store64(p.seen, page); p.seen = page; p.seenBytes = 8L;
+  }
+  long at = p.seen + p.seenBytes;
+  if (obr::text::encode(at + 16L, n, id) != n) { return piFail(p, "Invalid tool list"); }
+  int bucket = 0;
+  for (char c in id) { bucket = (bucket * 31 + (int)c) % length(p.idBuckets); }
+  long cursor = p.idBuckets[bucket];
+  while (cursor != 0L) {
+    if (memory::load64(cursor + 8L) == n && memory::compare(cursor + 16L, at + 16L, n) == 0L) { return piFail(p, "Duplicate tool call ID"); }
+    cursor = memory::load64(cursor);
+  }
+  memory::store64(p.idBuckets[bucket], at); memory::store64(n, at + 8L);
+  p.idBuckets[bucket] = at; p.seenBytes += size;
+  return true;
+}
+
+private deRfun piStageResult(Pi* p, string id, string result): boolean {
+  return piStage(p, ",{\"role\":\"tool\",\"tool_call_id\":") && piStage(p, obr::json::quote(id)) &&
+    piStage(p, ",\"content\":") && piStage(p, obr::json::quote(result)) && piStage(p, "}");
+}
+
+private deRfun piRunOne(Pi* p, PiReply* r, int i, long room, boolean* progress): boolean {
+  PiAction item;
+  if (piParseAction(r.arguments[i], &item, p.key) != "") { return piFail(p, "Invalid terminal arguments"); }
+  if (piCancel(p) || !piPerform(p, &item)) { return false; }
+  if (p.term.reason == "" && (item.action != "read" || p.term.output != "" || !p.term.interactive)) { *progress = true; }
+  return piStageResult(p, r.ids[i], piToolResult(&p.term, room));
+}
+
+private deRfun piToolProgress(Pi* p, string reason): void {
+  // A different diagnostic is useful feedback. Pause only when the same
+  // failure class repeats without any successful action between batches.
+  p.answerOnly = reason != "" && p.stalledReason == reason;
+  p.stalledReason = reason;
+  if (p.answerOnly) {
+    piUiNote(&p.screen, "info", p.cfg.zh ? "工具连续未取得进展，本轮改为直接回答。" : "No tool progress. Asking for a final answer without tools.");
+  }
+}
+
+private deRfun piRejectedBatch(Pi* p, PiReply* r, array[string] problems): boolean {
+  string summary = "";
   for (int i = 0; i < r.calls; i++) {
+    string message = problems[i];
+    string code = "invalid_arguments";
+    if (message == "") { code = "batch_skipped"; message = "Another call had invalid arguments. Nothing in this batch ran."; }
+    else if (summary == "") { summary = "#" + obr::num::text((long)i + 1L) + ": " + piLocal(p, message); }
+    string result = "{\"executed\":false,\"error\":{\"code\":" + obr::json::quote(code) + ",\"message\":" + obr::json::quote(message) + "}}";
+    if (!piStageResult(p, r.ids[i], result)) { return false; }
+  }
+  piUiNote(&p.screen, "warning", (p.cfg.zh ? "终端参数有误，本批未执行。" : "Invalid terminal arguments. Batch skipped. ") + summary);
+  piToolProgress(p, "invalid_arguments");
+  return true;
+}
+
+deRfun piAppendTools(Pi* p, PiReply* r): boolean {
+  boolean invalid = false;
+  array[string] problems = new array[string](r.calls);
+  for (int i = 0; i < r.calls; i++) {
+    if (piCancel(p)) { return piFail(p, "Cancelled"); }
     string id = r.ids[i];
     if (id == "" || !piPlain(id, false) || r.names[i] != "terminal") { return piFail(p, "Unknown tool or missing call ID"); }
-    for (int j = 0; j < i; j++) { if (r.ids[j] == id) { return piFail(p, "Duplicate tool call ID"); } }
+    if (!piRegister(p, id)) { return false; }
+    if (piEchoesKey(id, p.key) || piEchoesKey(r.arguments[i], p.key)) { return piFail(p, "Provider response withheld"); }
     PiAction action;
-    if (!piParseAction(r.arguments[i], &action)) { return piFail(p, "Invalid terminal arguments"); }
-    string head = i == 0 ? ",\"tool_calls\":[" : ",";
-    descriptions.push(head + "{\"id\":" + obr::json::quote(id) + ",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":" + obr::json::quote(r.arguments[i]) + "}}");
+    problems[i] = piParseAction(r.arguments[i], &action, p.key);
+    if (problems[i] == "Provider response withheld") { return piFail(p, "Provider response withheld"); }
+    if (problems[i] != "") { invalid = true; }
   }
-  *turn = *turn + (piJoin(descriptions) + "]}");
+  long reserved = 0L;
+  long metadata = 320L + obr::text::span(obr::json::quote(obr::json::quote(p.term.cwd)));
+  array[long] sizes = new array[long](r.calls);
   for (int i = 0; i < r.calls; i++) {
-    long room = PiContextBytes - obr::text::span(*turn) - 1024L;
-    if (room < 0L) { return piFail(p, "Tool turn exceeded context limit"); }
-    if (!piCollect(p, r)) { return false; }
-    // A collection may have moved strings. Resolve the validated arguments
-    // again from the current root before showing the exact command.
-    PiAction item;
-    if (!piParseAction(r.arguments[i], &item)) { return piFail(p, "Invalid terminal arguments"); }
-    if (piCancel() || !piPerform(p, &item)) { return false; }
-    string prefix = ",{\"role\":\"tool\",\"tool_call_id\":" + obr::json::quote(r.ids[i]) + ",\"content\":";
-    *turn = *turn + (prefix + obr::json::quote(piToolResult(&p.term, room)) + "}");
+    string quoted = obr::json::quote(r.ids[i]);
+    sizes[i] = metadata + obr::text::span(quoted);
+    reserved += sizes[i];
+    if (!piStage(p, i == 0 ? ",\"tool_calls\":[{\"id\":" : ",{\"id\":") || !piStage(p, quoted) ||
+        !piStage(p, ",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":") ||
+        !piStage(p, obr::json::quote(problems[i] == "" ? r.arguments[i] : "{}")) || !piStage(p, "}}")) { return false; }
   }
+  if (!piStage(p, "]}")) { return false; }
+  if (invalid) { return piRejectedBatch(p, r, problems); }
+  // Reserve every result before the first side effect. Share remaining space
+  // fairly, donating unused output bytes to subsequent calls in this batch.
+  boolean progress = false;
+  for (int i = 0; i < r.calls; i++) {
+    long room = PiContextBytes - 1L - p.userBytes - p.batchBytes - reserved;
+    if (room < 0L) { return piFail(p, "Tool turn exceeded context limit"); }
+    long mark = memory::heapMark();
+    if (mark <= 0L) { return piFail(p, "Insufficient response memory"); }
+    string cwd = p.term.cwd;
+    boolean ok = piRunOne(p, r, i, room / (long)(r.calls - i), &progress);
+    // Jobs inherit Pi's own cwd. Keep durable handles and decoder state only.
+    p.term.cwd = cwd; p.term.sessionCwd = piTermActive(&p.term) ? cwd : "";
+    p.term.output = ""; p.term.error = "";
+    if (!piRewind(p, mark) || !ok) { return false; }
+    reserved -= sizes[i];
+  }
+  // Reasons are stable literals, never references into a released reply.
+  piToolProgress(p, progress ? "" : (p.term.reason == "" ? "empty_read" : p.term.reason));
   return true;
 }

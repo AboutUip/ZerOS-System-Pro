@@ -1,7 +1,7 @@
 /**
  * trng0 电平线 20 进入现有 ZIRQ2。
  * 用 esbuild 打一份临时脚本，跑完立刻删掉。
- * 记录留在 dev/Debug/rng-irq-20261210/。不占用 5173 或 5181。
+ * 诊断输出写入独立临时目录。
  * 不把驱动阶段记成已经做完。
  */
 
@@ -15,7 +15,8 @@ const esbuild = require("../../../../Toolchain/node_modules/esbuild/lib/main.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
-const outDir = path.join(repo, "dev", "Debug", "rng-irq-20261210");
+import os from "node:os";
+const outDir = fs.mkdtempSync(path.join(process.env.ZEROS_TEST_TMP || os.tmpdir(), "TrngIrqCheck-"));
 const bundlePath = path.join(outDir, "trng-irq-check.bundle.mjs");
 const logPath = path.join(outDir, "trng-irq-check.log");
 const jsonPath = path.join(outDir, "trng-irq-check.json");

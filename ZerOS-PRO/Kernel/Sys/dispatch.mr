@@ -1,5 +1,10 @@
-/* 监督核事件入口；用户帧布局归 trap，等待状态归 park。 */
+/* Supervisor entry: timer events and protected Wire requests. */
 deRfun dispatchLoop(): void;
+deRfun dispatchWire(long core): void;
+deRfun dispatchSyncPoll(): void;
+deRfun dispatchForgetProcess(long pid): void;
+deRfun dispatchSignalPump(): void;
+deRfun dispatchQueueCancellation(long pid, long generation): void;
 deRfun dispatchResetStats(): void;
 deRfun dispatchStat(long which): long;
 deRfun dispatchSchedReset(): void;

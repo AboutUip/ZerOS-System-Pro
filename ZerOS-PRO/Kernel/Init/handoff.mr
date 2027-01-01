@@ -1,11 +1,9 @@
 /* 固件和监督核共用的显示权交接。这里不定义终端网格。 */
-const long FirmwareLoaded = 5952L;
-const long FirmwareStop = 6272L;
-const long FirmwareStopped = 6336L;
-/* Ctrl+C 旧共享中断旗标，主板置 1，监督核消费后清 0。 */
-const long FirmwareBreak = 6592L;
-/* 引导阶段字：旧 5 槽键盘环（6528..7296）已退役，阶段字固定 7296。 */
-const long FirmwareStage = 7296L;
+const long FirmwareLoaded = 744L;
+const long FirmwareStop = 784L;
+const long FirmwareStopped = 792L;
+/* Firmware stage word, byte offset 912. */
+const long FirmwareStage = 912L;
 deRfun handoffBegin(): void;
 deRfun handoffStopPen(): void;
 deRfun handoffFinish(long pid): void;

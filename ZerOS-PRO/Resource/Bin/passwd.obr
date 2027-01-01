@@ -2,62 +2,17 @@
    非 root 只能修改自己的记录，并且必须先验证旧口令。 */
 #VERSION 2
 #DYN
-import obr.proc.exit;
-import obr.proc.proc;
-import obr.text.cut;
+import obr.abi.core;
 import userlib;
 
-deRfun stop(long code): int {
-  long got = obr::exit::once(code);
-  return (int)got;
-}
+deRfun stop(long code): int { return (int)code; }
 
-deRfun usage(long home): int {
-  ubSay(home, "usage: passwd [-l|-u|-S|-h] [username]\n");
+deRfun usage(): int {
+  ubSay("usage: passwd [-l|-u|-S|-h] [username]\n");
   return stop(0L);
 }
 
-deRfun trimLine(string line): string {
-  int n = length(line);
-  while (n > 0) {
-    long last = line[n - 1];
-    if (last != 13L) { break; }
-    n = n - 1;
-  }
-  if (n == length(line)) { return line; }
-  return line.sub(0, n);
-}
-
-deRfun fieldOf(string line, long which): string {
-  try {
-    array[string] parts = obr::cut::parts(line, ":");
-    if (which < 0L || which >= (long)length(parts)) { return ""; }
-    return parts[(int)which];
-  } catch (fail e) {
-    return "";
-  }
-}
-
-deRfun findShadowHash(string shadow, string user): string {
-  try {
-    array[string] lines = obr::cut::parts(shadow, "\n");
-    int n = length(lines);
-    int i = 0;
-    while (i < n) {
-      string line = trimLine(lines[i]);
-      if (length(line) > 0 && fieldOf(line, 0L) == user) {
-        return fieldOf(line, 1L);
-      }
-      i = i + 1;
-    }
-  } catch (fail e) {
-    return "";
-  }
-  return "";
-}
-
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -69,7 +24,7 @@ deRfun main(array[string] args): int {
     if (ended == 0 && item == "--") {
       ended = 1;
     } else if (ended == 0 && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0 && item == "-l") {
       mode = 1;
     } else if (ended == 0 && item == "-u") {
@@ -77,11 +32,11 @@ deRfun main(array[string] args): int {
     } else if (ended == 0 && item == "-S") {
       mode = 3;
     } else if (ended == 0 && length(item) >= 2 && item[0] == '-') {
-      ubErr(home, "passwd: invalid option\n");
+      ubErr("passwd: invalid option\n");
       return stop(1L);
     } else {
       if (haveUser == 1) {
-        ubErr(home, "passwd: too many arguments\n");
+        ubErr("passwd: too many arguments\n");
         return stop(1L);
       }
       haveUser = 1;
@@ -89,26 +44,25 @@ deRfun main(array[string] args): int {
     }
     index = index + 1;
   }
-  if (obr::proc::ident(home) != 0L) {
-    ubErr(home, "passwd: cannot read identity\n");
+  long pid = 0L; long parent = 0L; long thread = 0L; long selfUid = 0L; long selfGid = 0L;
+  if (obr::abi::identity(&pid, &parent, &thread, &selfUid, &selfGid) != 0L) {
+    ubErr("passwd: cannot read identity\n");
     return stop(1L);
   }
-  long selfUid = obr::proc::slot(home, 128L);
   string selfName = "";
-  long selfGid = 0L;
   string selfHome = "";
-  if (ubLookupUid(home, selfUid, &selfName, &selfGid, &selfHome) != 0L) {
-    ubErr(home, "passwd: unknown user\n");
+  if (ubLookupUid(selfUid, &selfName, &selfGid, &selfHome) != 0L) {
+    ubErr("passwd: unknown user\n");
     return stop(1L);
   }
   string target = selfName;
   if (haveUser == 1) {
     if (length(userArg) < 1) {
-      ubErr(home, "passwd: invalid user\n");
+      ubErr("passwd: invalid user\n");
       return stop(1L);
     }
     if (userArg != selfName && selfUid != 0L) {
-      ubErr(home, "passwd: permission denied\n");
+      ubErr("passwd: permission denied\n");
       return stop(1L);
     }
     target = userArg;
@@ -117,86 +71,78 @@ deRfun main(array[string] args): int {
   long targetGid = 0L;
   string targetHome = "";
   string targetShell = "";
-  if (ubLookupName(home, target, &targetUid, &targetGid, &targetHome, &targetShell) != 0L) {
-    ubErr(home, "passwd: unknown user\n");
+  if (ubLookupName(target, &targetUid, &targetGid, &targetHome, &targetShell) != 0L) {
+    ubErr("passwd: unknown user\n");
     return stop(1L);
   }
   if (mode == 1 || mode == 2) {
     if (selfUid != 0L) {
-      ubErr(home, "passwd: permission denied\n");
+      ubErr("passwd: permission denied\n");
       return stop(1L);
     }
     long lock = mode == 1 ? 1L : 0L;
-    if (ubSetLock(home, target, lock) != 0L) {
-      ubErr(home, "passwd: cannot update shadow\n");
+    if (ubSetLock(target, lock) != 0L) {
+      ubErr("passwd: cannot update shadow\n");
       return stop(1L);
     }
     if (mode == 1) {
-      ubSay(home, "passwd: password locked for " + target + "\n");
+      ubSay("passwd: password locked for " + target + "\n");
     } else {
-      ubSay(home, "passwd: password unlocked for " + target + "\n");
+      ubSay("passwd: password unlocked for " + target + "\n");
     }
     return stop(0L);
   }
   if (mode == 3) {
-    long slen = 0L;
-    if (ubAuthRead(home, 2L, 16000L, &slen) != 0L) {
-      ubErr(home, "passwd: cannot read shadow\n");
+    string hash = "";
+    if (ubRecord(2L, target, &hash) != 0L) {
+      ubErr("passwd: cannot read shadow\n");
       return stop(1L);
     }
-    string shadow = ubReadStringBits(ubAuthData(home), slen);
-    string hash = findShadowHash(shadow, target);
     long hlen = length(hash);
     if (hlen < 16L) {
-      ubSay(home, target + " L\n");
+      ubSay(target + " L\n");
     } else if (hash[0] == '!' || hash[0] == '*') {
-      ubSay(home, target + " L\n");
+      ubSay(target + " L\n");
     } else {
-      ubSay(home, target + " P\n");
+      ubSay(target + " P\n");
     }
     return stop(0L);
   }
-  string oldHash = "";
-  long slen = 0L;
-  if (ubAuthRead(home, 2L, 16000L, &slen) != 0L) {
-    ubErr(home, "passwd: cannot read shadow\n");
+  string hash = "";
+  if (ubRecord(2L, target, &hash) != 0L) {
+    ubErr("passwd: cannot read shadow\n");
     return stop(1L);
   }
-  string shadow = ubReadStringBits(ubAuthData(home), slen);
-  oldHash = findShadowHash(shadow, target);
-  if (length(oldHash) < 1) {
-    ubErr(home, "passwd: cannot read shadow\n");
+  if (length(hash) < 1) {
+    ubErr("passwd: cannot read shadow\n");
     return stop(1L);
   }
   if (selfUid != 0L) {
-    ubSay(home, "Current password: ");
-    string oldPass = ubReadLine(home, 1L, 128L);
-    if (ubVerifyPassword(oldPass, oldHash) != 1L) {
-      ubErr(home, "passwd: authentication failure\n");
+    string oldPass = ubSecret("Current password: ");
+    if (ubVerifyPassword(oldPass, hash) != 1L) {
+      ubErr("passwd: authentication failure\n");
       return stop(1L);
     }
   }
-  ubSay(home, "New password: ");
-  string pass1 = ubReadLine(home, 1L, 128L);
+  string pass1 = ubSecret("New password: ");
   if (length(pass1) < 1) {
-    ubErr(home, "passwd: empty password\n");
+    ubErr("passwd: empty password\n");
     return stop(1L);
   }
-  ubSay(home, "Retype new password: ");
-  string pass2 = ubReadLine(home, 1L, 128L);
+  string pass2 = ubSecret("Retype new password: ");
   if (pass1 != pass2) {
-    ubErr(home, "passwd: passwords do not match\n");
+    ubErr("passwd: passwords do not match\n");
     return stop(1L);
   }
   string record = ubHashPassword(pass1, 256L);
   if (length(record) < 16) {
-    ubErr(home, "passwd: kdf failed\n");
+    ubErr("passwd: kdf failed\n");
     return stop(1L);
   }
-  if (ubSetHash(home, target, record) != 0L) {
-    ubErr(home, "passwd: cannot update shadow\n");
+  if (ubSetHash(target, record) != 0L) {
+    ubErr("passwd: cannot update shadow\n");
     return stop(1L);
   }
-  ubSay(home, "passwd: password updated\n");
+  ubSay("passwd: password updated\n");
   return stop(0L);
 }

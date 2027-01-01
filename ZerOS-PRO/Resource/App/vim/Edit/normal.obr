@@ -208,6 +208,7 @@ deRfun normalKey(Vim* v, int key): void {
     } else if (key == 74) { v.mode = Normal; joinLines(v, r.y, r.endY, true); }
     else if (key == 112 || key == 80) {
       string text = readReg(v, v.reg);
+      if (v.error) { finish(v); return; }
       int shape = regKind(v, v.reg);
       if (key == 80) { v.reg = 95; }
       boolean whole = r.kind == VisualLine && r.y == 0 && r.endY == last(v);
@@ -250,7 +251,9 @@ deRfun normalKey(Vim* v, int key): void {
     case 89: case 83: operate(v, rows(y, low(indexedRows(v.doc, y + count - 1) - 1, y + count - 1)), key == 89 ? 121 : 99);
     case 126: shortRegion(v, x, x + count, 126); locate(v, y, x + count);
     case 74: joinLines(v, y, y + high(2, count) - 1, true);
-    case 112: case 80: pasteText(v, readReg(v, v.reg), regKind(v, v.reg), key == 112, count);
+    case 112: case 80:
+      string pasted = readReg(v, v.reg);
+      if (!v.error) { pasteText(v, pasted, regKind(v, v.reg), key == 112, count); }
     case 117: case 18: travel(v, key == 117 ? -1 : 1, count);
     case 1: case 24: changeNumber(v, key == 1 ? count : -count);
     case 15: case 9: jumpBack(v, key == 15 ? -1 : 1);

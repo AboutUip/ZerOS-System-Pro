@@ -241,6 +241,7 @@ pub struct Radio {
     queue: VecDeque<Vec<u8>>,
     selected: bool,
     linked: bool,
+    station: Option<[u8; 6]>,
     data_error: Option<String>,
 }
 
@@ -259,6 +260,7 @@ impl Radio {
             queue: VecDeque::new(),
             selected: false,
             linked: false,
+            station: None,
             data_error: None,
         }
     }
@@ -279,6 +281,7 @@ impl Radio {
         self.backend.select().map_err(RadioError::Failed)?;
         self.queue.clear();
         self.linked = false;
+        self.station = None;
         self.data_error = None;
         self.selected = true;
         Ok(())
@@ -353,6 +356,7 @@ impl Radio {
             match self.backend.station_address() {
                 Ok(mac) => {
                     if let Some(frame) = encode_station(mac) {
+                        self.station = Some(mac);
                         self.push(frame);
                     } else {
                         log_failure("station address is empty");
@@ -384,6 +388,18 @@ impl Radio {
 
     pub fn link_up(&self) -> bool {
         self.linked && self.data_error.is_none()
+    }
+
+    pub fn station_mac(&self) -> Option<u64> {
+        self.station.map(|mac| mac.into_iter().fold(0, |word, octet| (word << 8) | u64::from(octet)))
+    }
+
+    pub fn prepare_data_session(&mut self) -> Result<(), RadioError> {
+        if self.station.is_none() || !self.link_up() {
+            return Err(RadioError::Failed("associated wireless data link has no station address".to_string()));
+        }
+        self.queue.clear();
+        Ok(())
     }
 
     /* 队列里已有控制帧或数据帧时立即返回；没链路就立即返回，不占用等待预算。 */

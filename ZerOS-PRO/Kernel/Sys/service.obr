@@ -1,8 +1,9 @@
 /* 服务与自启管理。唯一配置源是客根 /etc/init.conf，由本模块解析、校验并持久化启停开关。
    本模块负责：服务清单、依赖排序、身份/能力交给内核派生、退出监督、终端服务重新拉起。
-   本模块不认识 shell 或 login 特权：/bin/login 只是配置里的一个低权限控制台服务。
-   服务 101 给用户态提供只读查询与受 CAP_SERVICE 保护的启停/启禁用/重载入口。 */
+   程序与参数由配置决定，参数不参与文件授权。
+   ZKABI2 提供只读查询与受 CAP_SERVICE 保护的启停/启禁用/重载入口。 */
 import service;
+import kabi;
 import obr.sys.os;
 import obr.sys.nas;
 import obr.text.text;
@@ -15,7 +16,6 @@ import loader;
 import vfs;
 import terminals;
 import console;
-import guestsvc;
 import cpu;
 import sched;
 import audit;
@@ -26,14 +26,15 @@ import drvman;
 
 const long SvcMax = 32L;
 const long SvcConfigMax = 65536L;
-const long SvcConfigBits = 650000000L;
-const long SvcPathBits = 650600000L;
+const long SvcConfigBytes = 81250000L;
+const long SvcPathBytes = 81325000L;
 const long SvcConfigMode = 420L;
 const long SvcRestartNever = 0L;
 const long SvcRestartFailure = 1L;
 const long SvcRestartAlways = 2L;
 const string SvcConfigPath = "/etc/init.conf";
-const string SvcDefaultConfig = "# ZerOS service configuration v1\n[console-login]\nexec=/bin/login\nuser=65534\ngroup=65534\nconsole=1\nrestart=always\nenabled=yes\n";
+const string SvcPendingPath = "/etc/.init.conf.pending";
+const string SvcDefaultConfig = "# ZerOS service configuration v1\n[console-login]\nexec=/bin/term\narg=/bin/login\nuser=65534\ngroup=65534\nconsole=1\nrestart=always\nenabled=yes\n";
 
 class ServiceEnt {
   long used;
@@ -42,6 +43,7 @@ class ServiceEnt {
   string execPath;
   string argLines;
   string after;
+  long startOrder;
   long enabled;
   long restartPolicy;
   long uid;
@@ -66,6 +68,7 @@ deRfun svcClearEntry(ServiceEnt e): void {
   e.execPath = "";
   e.argLines = "";
   e.after = "";
+  e.startOrder = 0L;
   e.enabled = 1L;
   e.restartPolicy = SvcRestartNever;
   e.uid = 0L;
@@ -123,16 +126,6 @@ deRfun svcFindName(string name): long {
   return svcFindIn(svcTable(), SvcMax, name);
 }
 
-deRfun svcFindConsole(array[ServiceEnt] table, long slotOneBased): long {
-  long index = 0L;
-  while (index < SvcMax) {
-    ServiceEnt e = table[(int)index];
-    if (e.used == 1L && e.console == slotOneBased) { return index; }
-    index = index + 1L;
-  }
-  return -1L;
-}
-
 deRfun svcSpace(long value): long {
   return value == 32L || value == 9L || value == 13L ? 1L : 0L;
 }
@@ -166,7 +159,7 @@ deRfun svcNameOk(string name): long {
 
 deRfun svcPathOk(string path): long {
   int total = length(path);
-  if (total < 1 || (long)total > VfsPathMax) { return 0L; }
+  if (total < 1 || obr::text::span(path) > VfsPathMax) { return 0L; }
   if ((long)path[0] != 47L) { return 0L; }
   int index = 0;
   while (index < total) {
@@ -258,25 +251,26 @@ deRfun svcReadFile(long* outLen, long* missing): long {
   *missing = 0L;
   long kind = 0L;
   long size = 0L;
-  long st = obr::nas::stat64(SvcConfigPath, &kind, &size);
+  long mode = 0L; long uid = 0L; long gid = 0L;
+  if (obr::text::put(SvcPathBytes, SvcConfigPath) != 0L) { return -7L; }
+  long st = obr::nas::statMeta64At(SvcPathBytes, &kind, &size, &mode, &uid, &gid);
   if (st == 2L) { *missing = 1L; return 0L; }
   if (st != 0L) { return -5L; }
-  if (kind != 1L) { return -13L; }
+  if (kind != 1L || uid != 0L || (long)(mode & 18L) != 0L) { return -13L; }
   if (size < 0L || size > SvcConfigMax) { return -28L; }
   long handle = 0L;
   st = obr::nas::open(SvcConfigPath, 0L, &handle);
-  if (st == 2L) { *missing = 1L; return 0L; }
   if (st != 0L) { return -5L; }
   long offset = 0L;
   while (offset < size) {
     long got = 0L;
     long piece = size - offset;
-    st = obr::nas::read(handle, offset, SvcConfigBits + offset * 8L, piece, &got);
+    st = obr::nas::read(handle, offset, SvcConfigBytes + offset, piece, &got);
     long tries = 0L;
     while (st == 1L && tries < 4L) {
       obr::os::dwell(1L);
       got = 0L;
-      st = obr::nas::read(handle, offset, SvcConfigBits + offset * 8L, piece, &got);
+      st = obr::nas::read(handle, offset, SvcConfigBytes + offset, piece, &got);
       tries = tries + 1L;
     }
     if (st != 0L || got < 1L || got > piece) {
@@ -306,7 +300,7 @@ deRfun svcLoadEntries(array[ServiceEnt] target): long {
     text = SvcDefaultConfig;
   } else {
     long ok = 0L;
-    text = obr::text::decode(SvcConfigBits, len, &ok);
+    text = obr::text::decode(SvcConfigBytes, len, &ok);
     if (ok != 1L) { return -22L; }
   }
   long count = 0L;
@@ -408,6 +402,24 @@ deRfun svcLoadEntries(array[ServiceEnt] target): long {
     if (svcDepsValid(target, count, index) == 0L) { return -22L; }
     index = index + 1L;
   }
+  /* 在发布配置或启动任何任务前拒绝依赖环。 */
+  long remaining = count;
+  while (remaining > 0L) {
+    long before = remaining;
+    index = 0L;
+    while (index < count) {
+      if (target[index].startOrder == 0L) {
+        long other = 0L;
+        while (other < count) {
+          if (target[other].startOrder == 0L && svcListHasName(target[index].after, target[other].name) == 1L) { break; }
+          other++;
+        }
+        if (other == count) { remaining--; target[index].startOrder = count - remaining; }
+      }
+      index++;
+    }
+    if (remaining == before) { return -22L; }
+  }
   return count;
 }
 
@@ -448,24 +460,27 @@ deRfun svcSerialize(): string {
 
 deRfun svcSaveConfig(): long {
   string out = svcSerialize();
-  long len = obr::text::encode(SvcConfigBits, SvcConfigMax, out);
+  long len = obr::text::encode(SvcConfigBytes, SvcConfigMax, out);
   if (len < 0L) { return -7L; }
   long handle = 0L;
-  long st = obr::nas::open(SvcConfigPath, 1L, &handle);
+  if (obr::text::put(SvcPathBytes, SvcPendingPath) != 0L) { return -7L; }
+  long st = obr::nas::open(SvcPendingPath, 1L, &handle);
   if (st != 0L) { return -5L; }
   long wrote = 0L;
-  st = obr::nas::write(handle, 0L, SvcConfigBits, len, &wrote);
-  obr::nas::close(handle);
-  if (st != 0L || wrote != len) { return -5L; }
-  if (obr::text::put(SvcPathBits, SvcConfigPath) != 0L) { return -7L; }
-  if (obr::nas::metaAt(SvcPathBits, SvcConfigMode, 0L, 0L) != 0L) { return -5L; }
+  st = obr::nas::write(handle, 0L, SvcConfigBytes, len, &wrote);
+  long closed = obr::nas::close(handle);
+  if (st != 0L || wrote != len || closed != 0L || obr::nas::metaAt(SvcPathBytes, SvcConfigMode, 0L, 0L) != 0L
+      || obr::nas::rename(SvcPendingPath, SvcConfigPath) != 0L) {
+    obr::nas::unlink(SvcPendingPath);
+    return -5L;
+  }
   return 0L;
 }
 
 deRfun svcPickCore(): long {
   long core = procIdleCore(0L);
   if (core > 0L) { return core; }
-  long candidate = 4L;
+  long candidate = 1L;
   while (candidate < MachineCoreCount) {
     if (cpuOnline(candidate) == 1L && procCoreSchedulable(candidate) == 1L) {
       long active = procByCore(candidate);
@@ -481,156 +496,140 @@ deRfun svcPickCore(): long {
   return 0L;
 }
 
-deRfun svcSpawnDaemon(string path, string argLines, long uid, long gid): long {
+/* 装入、NAS 权限检查和文件能力使用同一路径。 */
+deRfun svcSpawn(string path, string argLines, long uid, long gid, long slot): long {
+  if (uid < 0L || gid < 0L) { return -22L; }
   long core = svcPickCore();
-  if (core < 4L || core >= MachineCoreCount || procCoreSchedulable(core) != 1L) { return -16L; }
-  long prepared = procPrepareInstall(core);
-  if (prepared != 0L) { return prepared; }
-  if (obr::text::put(SvcPathBits, path) != 0L) { return -7L; }
-  long size = 0L;
-  long st = loaderInstall(core, SvcPathBits, &size);
+  if (core <= 0L || core >= MachineCoreCount || procCoreSchedulable(core) != 1L) { return -16L; }
+  if (obr::text::put(SvcPathBytes, path) != 0L) { return -7L; }
+  /* NAS 用计数路径，VFS 同时需要 NUL 终止；不能留下上一个较长路径的尾部。 */
+  long tokenLen = memory::load64(SvcPathBytes);
+  memory::storeOctet(0L, SvcPathBytes + 8L + tokenLen);
+  long kind = 0L; long size = 0L; long mode = 0L; long owner = 0L; long group = 0L;
+  long st = obr::nas::statMeta64At(SvcPathBytes, &kind, &size, &mode, &owner, &group);
   if (st != 0L) { return st > 0L ? 0L - st : st; }
-  procBound(core, procCoreHome(core), procCoreSpan(core));
+  boolean trusted = owner == 0L && (long)(mode & 18L) == 0L;
+  if (kind != 1L || (!trusted && (slot >= 0L || uid == 0L))) { return -13L; }
+  long previous = procPrepareInstall(core);
+  if (previous < 0L) { return previous; }
+  st = trusted ? loaderInstallTrusted(core, SvcPathBytes, &size) : loaderInstall(core, SvcPathBytes, &size);
+  if (st != 0L) {
+    procAbortInstall(core, previous, 0L);
+    return st > 0L ? 0L - st : st;
+  }
   long table = fdTableAlloc();
   if (table < 0L) {
-    procAbortInstall(core);
+    procAbortInstall(core, previous, 1L);
     return table;
   }
-  long source = fdOpenNode(table, 9L, 2L);
+  long source = fdOpenNode(table, slot >= 0L ? 11L : 9L, 2L);
   if (source < 0L || fdDup2(table, source, 0L) < 0L || fdDup2(table, source, 1L) < 0L
       || fdDup2(table, source, 2L) < 0L) {
     fdTableFree(table);
-    procAbortInstall(core);
+    procAbortInstall(core, previous, 1L);
     return -9L;
   }
-  fdClose(table, source);
-  long childHome = procCoreHome(core);
-  long args = childHome + MachineWindowArgBlockBits;
-  long built = procArgsBuild(args, path, argLines);
-  if (built != 0L) {
-    fdTableFree(table);
-    procAbortInstall(core);
-    return built;
-  }
-  long child = procSpawn(0L, core, table, path);
+  if (source > 2L) { fdClose(table, source); }
+  long child = procSpawnConfigured(0L, core, table, path, argLines);
   if (child < 1L) {
     fdTableFree(table);
-    procAbortInstall(core);
+    procAbortInstall(core, previous, 1L);
     return child;
   }
-  long tokenLen = obr::text::len(SvcPathBits);
-  procSetProgramToken(child, spawnProgramToken(SvcPathBits, tokenLen), core);
+  procSetProgramToken(child, spawnProgramToken(SvcPathBytes, tokenLen), core);
   procSetWindowOwned(child, 1L);
-  if (procSetUidForced(child, uid, gid) != 0L) {
+  st = procSetUidForced(child, uid, gid);
+  long node = -1L;
+  long nas = 0L;
+  if (st == 0L) {
+    st = vfsGuardPath(SvcPathBytes, SvcPathBytes + 8L, child, procCapsEffective(child), 1L, &nas, &node);
+    if (st == 0L && nas != 1L) { st = -13L; }
+  }
+  if (st == 0L) {
+    long granted = trusted && node >= 0L && node == vfsLookup(path) ? vfsFileCaps(node) : 0L;
+    if (uid == 0L) { granted = granted | procRootCaps(); }
+    granted = granted & procCapsBounding(child);
+    /* 控制台属主负责 I/O。验证凭证的权限仅由单独装入的验证程序取得。 */
+    if (slot >= 0L) { granted = granted & ~(1L << CapAuth); }
+    st = procSetCaps(child, granted, granted);
+  }
+  if (st == 0L) {
+    procSetCwd(child, 0L);
+    procUmask(child, 18L, 1L);
+    st = slot >= 0L ? terminalAttach(child, slot) : procSetCtty(child, -1L);
+  }
+  if (st != 0L) {
     procExit(child, 1L);
     procWaitFor(0L, child);
-    return -22L;
+    procAbortInstall(core, previous, 0L);
+    return st;
   }
-  long binNode = vfsLookup(path);
-  long fileCaps = binNode >= 0L ? vfsFileCaps(binNode) : 0L;
-  long bounding = procCapsBounding(child);
-  long granted = fileCaps & bounding;
-  if (uid == 0L) { granted = granted | procRootCaps(); }
-  procSetCaps(child, granted, granted);
-  procSetCwd(child, 0L);
-  procUmask(child, 18L, 1L);
-  guestReset(child);
-  procSetCtty(child, -1L);
   parkForget(core);
   obr::os::schedule(core);
   return child;
 }
 
-deRfun svcStartIndex(long index, long mode, long isRestart, long parent): long {
+deRfun svcStartIndex(long index, long isRestart): long {
   array[ServiceEnt] table = svcTable();
   if (index < 0L || index >= SvcMax) { return -22L; }
   ServiceEnt e = table[(int)index];
   if (e.used != 1L) { return -2L; }
   if (e.pid > 0L && procState(e.pid) == 1L) { return e.pid; }
   if (e.stopping == 1L) { return -16L; }
-  long pid = 0L;
-  if (e.console > 0L) {
-    long slot = e.console - 1L;
-    if (slot < 0L || slot >= consoleCapacity()) { return -22L; }
-    if (mode == 1L && slot != 0L) { return -16L; }
-    if (mode != 2L && slot != consoleVisible(-1L)) { return -16L; }
-    if (terminalPid(slot) != 0L) { return -16L; }
-    if (terminalIdle() != 1L) { return -16L; }
-    pid = terminalSpawn(slot, parent, e.execPath, e.argLines, e.uid, e.gid);
-  } else {
-    if (mode == 2L) { return -22L; }
-    pid = svcSpawnDaemon(e.execPath, e.argLines, e.uid, e.gid);
-  }
+  long slot = e.console - 1L;
+  if (slot >= 0L && consoleOwnerAt(slot) > 0L) { return -16L; }
+  long pid = svcSpawn(e.execPath, e.argLines, e.uid, e.gid, slot);
   if (pid < 1L) {
+    if (pid == -16L && isRestart == 1L) {
+      e.restartAt = schedClock() + 20L;
+      return pid;
+    }
+    svcGeneration(true);
     e.failed = 1L;
     e.wanted = 0L;
     e.restartPending = 0L;
+    svcRestartReady(index, false);
     return pid;
   }
+  svcGeneration(true);
   e.pid = pid;
   e.wanted = 1L;
   e.failed = 0L;
   e.stopping = 0L;
   e.restartPending = 0L;
+  svcRestartReady(index, false);
   e.startedOnce = 1L;
   e.lastStart = schedClock();
   if (isRestart == 1L) { e.restarts = e.restarts + 1L; }
-  if (e.console > 0L && mode == 0L) { terminalShow(e.console - 1L); }
   return pid;
 }
 
-deRfun svcStartEnabled(long mode): long {
+deRfun svcStartEnabled(): long {
   array[ServiceEnt] table = svcTable();
   long count = svcUsedCount(table);
   long firstPid = 0L;
-  long progress = 1L;
-  long loops = 0L;
-  while (progress == 1L && loops <= count + 1L) {
-    progress = 0L;
+  long firstError = 0L;
+  long order = 1L;
+  while (order <= count) {
     long index = 0L;
-    while (index < count) {
-      ServiceEnt e = table[(int)index];
-      if (e.enabled == 1L && e.startedOnce == 0L && e.failed == 0L && e.pid == 0L) {
-        long blocked = 0L;
-        long other = 0L;
-        while (other < count) {
-          if (other != index) {
-            ServiceEnt dep = table[(int)other];
-            if (dep.enabled == 1L && dep.startedOnce == 0L && dep.failed == 0L && dep.pid == 0L) {
-              if (svcListHasName(e.after, dep.name) == 1L) { blocked = 1L; }
-            }
-          }
-          other = other + 1L;
-        }
-        if (blocked == 0L) {
-          if (e.console > 0L && e.console != 1L) {
-            /* 次级控制台服务在切换到对应 tty 时按需启动，不在引导阶段抢占 TerminalCpu。 */
-          } else {
-            long pid = svcStartIndex(index, mode, 0L, 0L);
-            if (pid > 0L && firstPid == 0L) { firstPid = pid; }
-            progress = 1L;
-          }
-        }
-      }
-      index = index + 1L;
+    while (index < count && table[index].startOrder != order) { index++; }
+    if (index == count) { return -22L; }
+    ServiceEnt e = table[index];
+    if (e.enabled == 1L && e.startedOnce == 0L && e.failed == 0L && e.pid == 0L) {
+      long pid = svcStartIndex(index, 0L);
+      if (pid > 0L && firstPid == 0L) { firstPid = pid; }
+      if (pid < 0L && firstError == 0L) { firstError = pid; }
     }
-    loops = loops + 1L;
+    order++;
   }
-  long index = 0L;
-  while (index < count) {
-    ServiceEnt e = table[(int)index];
-    if (e.enabled == 1L && e.console <= 1L && e.startedOnce == 0L && e.failed == 0L && e.pid == 0L) {
-      return -22L;
-    }
-    index = index + 1L;
-  }
-  return firstPid;
+  return firstPid > 0L ? firstPid : firstError;
 }
 
 deRfun serviceInit(): long {
   array[ServiceEnt] table = svcTable();
   long count = svcLoadEntries(table);
   if (count < 0L) { return count; }
+  svcRestartReady(-1L, false);
   long index = 0L;
   while (index < SvcMax) {
     ServiceEnt e = table[(int)index];
@@ -649,39 +648,22 @@ deRfun serviceInit(): long {
     index = index + 1L;
   }
   memory::store64(32L, FirmwareStage);
-  long first = svcStartEnabled(1L);
+  long first = svcStartEnabled();
   if (first < 0L) { return first; }
   if (first <= 0L) { return -5L; }
   return first;
 }
 
-deRfun serviceConsoleEnabled(long slot): boolean {
-  array[ServiceEnt] table = svcTable();
-  long index = svcFindConsole(table, slot + 1L);
-  if (index < 0L) { return false; }
-  ServiceEnt e = table[(int)index];
-  return e.stopping == 0L && (e.enabled == 1L || e.wanted == 1L);
-}
-
-deRfun serviceConsoleStartSlot(long slot, long parent): long {
-  if (slot < 0L || slot >= consoleCapacity()) { return -22L; }
-  array[ServiceEnt] table = svcTable();
-  long index = svcFindConsole(table, slot + 1L);
-  if (index < 0L) { return -2L; }
-  ServiceEnt e = table[(int)index];
-  if (e.pid > 0L && procState(e.pid) == 1L) { return e.pid; }
-  if (e.enabled != 1L && e.wanted != 1L) { return -13L; }
-  return svcStartIndex(index, 2L, e.startedOnce == 1L ? 1L : 0L, parent);
-}
-
 deRfun serviceProcessExit(long pid, long code): void {
   if (pid <= 0L) { return; }
   drvProcessExit(pid);
+  terminalExit(pid);
   array[ServiceEnt] table = svcTable();
   long index = 0L;
   while (index < SvcMax) {
     ServiceEnt e = table[(int)index];
     if (e.used == 1L && e.pid == pid) {
+      svcGeneration(true);
       long wasPending = e.restartPending;
       e.pid = 0L;
       e.lastExit = code;
@@ -706,6 +688,7 @@ deRfun serviceProcessExit(long pid, long code): void {
         } else {
           e.restartAt = e.lastStart + 20L;
         }
+        svcRestartReady(index, true);
       } else {
         e.wanted = 0L;
         e.restartPending = 0L;
@@ -718,24 +701,32 @@ deRfun serviceProcessExit(long pid, long code): void {
 }
 
 deRfun servicePump(): void {
+  long pending = svcRestartReady(-1L, true);
+  if (pending == 0L) { return; }
   array[ServiceEnt] table = svcTable();
   long now = schedClock();
-  long index = 0L;
-  while (index < SvcMax) {
+  while (pending != 0L) {
+    long index = 0L;
+    long bits = pending;
+    while ((long)(bits & 1L) == 0L) { bits = bits >> 1L; index++; }
+    pending = pending & (pending - 1L);
     ServiceEnt e = table[(int)index];
     if (e.used == 1L && e.pid == 0L && e.restartPending == 1L && e.restartAt <= now) {
-      if (e.console > 0L) {
-        long slot = e.console - 1L;
-        if (slot != consoleVisible(-1L)) { index = index + 1L; continue; }
-        if (terminalPid(slot) != 0L || terminalIdle() != 1L) {
-          index = index + 1L;
-          continue;
-        }
-      }
-      svcStartIndex(index, 0L, 1L, 0L);
+      svcStartIndex(index, 1L);
     }
-    index = index + 1L;
   }
+}
+
+/* Only an exited service is eligible. A restart requested on a live PID
+   becomes eligible in serviceProcessExit, after teardown. */
+private deRfun svcRestartReady(long index, boolean ready): long {
+  static long mask = 0L;
+  if (index >= 0L) {
+    long bit = 1L << index;
+    if (ready) { mask = mask | bit; }
+    else { mask = mask & ~bit; }
+  } else if (!ready) { mask = 0L; }
+  return mask;
 }
 
 deRfun svcStopIndex(long index): long {
@@ -743,12 +734,17 @@ deRfun svcStopIndex(long index): long {
   if (index < 0L || index >= SvcMax) { return -22L; }
   ServiceEnt e = table[(int)index];
   if (e.used != 1L) { return -2L; }
+  boolean running = e.pid > 0L && procState(e.pid) == 1L;
+  if (running) {
+    long sent = procSignal(e.pid, 15L);
+    if (sent != 0L) { return sent; }
+  }
   e.wanted = 0L;
   e.restartPending = 0L;
+  svcRestartReady(index, false);
   e.failed = 0L;
-  if (e.pid > 0L && procState(e.pid) == 1L) {
+  if (running) {
     e.stopping = 1L;
-    procSignal(e.pid, 15L);
     return 0L;
   }
   e.pid = 0L;
@@ -762,19 +758,21 @@ deRfun svcRestartIndex(long index): long {
   ServiceEnt e = table[(int)index];
   if (e.used != 1L) { return -2L; }
   if (e.pid > 0L && procState(e.pid) == 1L) {
+    long sent = procSignal(e.pid, 15L);
+    if (sent != 0L) { return sent; }
     e.wanted = 1L;
     e.failed = 0L;
     e.stopping = 0L;
     e.restartPending = 1L;
     e.restartAt = schedClock();
-    procSignal(e.pid, 15L);
     return 0L;
   }
   e.wanted = 1L;
   e.failed = 0L;
   e.stopping = 0L;
   e.restartPending = 0L;
-  long pid = svcStartIndex(index, 0L, 0L, 0L);
+  svcRestartReady(index, false);
+  long pid = svcStartIndex(index, 0L);
   return pid > 0L ? 0L : pid;
 }
 
@@ -806,7 +804,7 @@ deRfun svcReload(): long {
       long ni = svcFindIn(next, SvcMax, o.name);
       if (ni < 0L) { return -16L; }
       ServiceEnt n = next[(int)ni];
-      if (n.execPath != o.execPath || n.console != o.console || n.uid != o.uid || n.gid != o.gid) {
+      if (n.execPath != o.execPath || n.argLines != o.argLines || n.console != o.console || n.uid != o.uid || n.gid != o.gid) {
         return -16L;
       }
     }
@@ -825,7 +823,7 @@ deRfun svcReload(): long {
           n.lastExit = o.lastExit;
           n.restarts = o.restarts;
           n.failed = 0L;
-          n.stopping = 0L;
+          n.stopping = o.stopping;
           n.restartPending = o.restartPending;
           n.restartAt = o.restartAt;
           n.lastStart = o.lastStart;
@@ -847,124 +845,103 @@ deRfun svcReload(): long {
     index = index + 1L;
   }
   index = 0L;
+  svcRestartReady(-1L, false);
   while (index < SvcMax) {
     old[(int)index] = next[(int)index];
     index = index + 1L;
   }
-  long first = svcStartEnabled(0L);
+  long first = svcStartEnabled();
   if (first < 0L) { return first; }
   return 0L;
 }
 
-deRfun svcWriteName(long home, string name): void {
-  long bits = home + 131072L;
-  long len = obr::text::encode(bits, 63L, name);
-  if (len < 0L) { len = 0L; }
-  memory::storeOctet(0L, bits + len * 8L);
+/* 低六位为下一记录下标。进程退出和自动重启也会改变快照。 */
+deRfun svcGeneration(boolean change): long {
+  static long version = 1L;
+  if (change) { version = version >= 0x1FFFFFFFFFFFFFFL ? 1L : version + 1L; }
+  return version;
 }
 
-deRfun svcReadName(long bits): string {
-  long len = 0L;
-  while (len < 64L) {
-    long ch = memory::loadOctet(bits + len * 8L) & 255L;
-    if (ch == 0L) { break; }
-    len = len + 1L;
-  }
-  if (len < 1L || len > 32L) { return ""; }
-  long ok = 0L;
-  string name = obr::text::decode(bits, len, &ok);
-  if (ok != 1L || svcNameOk(name) == 0L) { return ""; }
-  return name;
-}
-
-deRfun svcOutWord(long home, long slot, long value): void {
-  memory::store64(value, home + 640L + slot * 64L);
-}
-
-deRfun svcFillStatus(long home, ServiceEnt e): void {
-  svcWriteName(home, e.name);
-  long running = 0L;
-  long pid = 0L;
-  if (e.pid > 0L && procState(e.pid) == 1L) {
-    running = 1L;
-    pid = e.pid;
-  }
-  long state = 0L;
-  if (running == 1L) { state = 1L; }
-  else if (e.failed == 1L) { state = 2L; }
-  svcOutWord(home, 0L, e.enabled);
-  svcOutWord(home, 1L, state);
-  svcOutWord(home, 2L, pid);
-  svcOutWord(home, 3L, e.console);
-  svcOutWord(home, 4L, e.restartPolicy);
-  svcOutWord(home, 5L, e.restarts);
-  svcOutWord(home, 6L, e.lastExit);
-  svcOutWord(home, 7L, e.uid);
-  svcOutWord(home, 8L, e.gid);
-}
-
-deRfun svcAudit(long pid, long op, long index, long result): void {
-  auditAppend(pid, 18L, op, index, result);
-}
-
-deRfun serviceService(long home, long pid): long {
-  long dataBits = home + 131072L;
-  if (procUserAccessOk(pid, home / 8L, 160L) == 0L) { return -14L; }
-  if (procUserAccessOk(pid, dataBits / 8L, 512L) == 0L) { return -14L; }
-  long op = memory::load64(home + 128L);
+deRfun svcPage(long cursor, string name, long buf, long room, long* used): long {
   array[ServiceEnt] table = svcTable();
-  if (op == SvcOpCount) {
-    return svcUsedCount(table);
+  long count = svcUsedCount(table);
+  long generation = svcGeneration(false);
+  long index = 0L;
+  if (length(name) > 0) {
+    if (cursor != 0L) { return 1L; }
+    index = svcFindIn(table, count, name);
+    if (index < 0L) { return 0L; }
+    count = index + 1L;
+  } else if (cursor != 0L) {
+    index = cursor % 64L;
+    if (cursor / 64L != generation || index <= 0L || index >= count) { return 9L; }
   }
-  if (op == SvcOpInfo) {
-    long index = memory::load64(home + 192L);
-    if (index < 0L || index >= SvcMax || table[(int)index].used != 1L) { return -2L; }
-    svcFillStatus(home, table[(int)index]);
-    return 0L;
-  }
-  if (op == SvcOpStatus) {
-    string name = svcReadName(dataBits);
-    if (length(name) < 1) { return -22L; }
-    long index = svcFindName(name);
-    if (index < 0L) { return -2L; }
-    svcFillStatus(home, table[(int)index]);
-    return 0L;
-  }
-  if (op == SvcOpStart || op == SvcOpStop || op == SvcOpRestart
-      || op == SvcOpEnable || op == SvcOpDisable || op == SvcOpReload) {
-    if (procCap(pid, ServiceCap) != 1L) {
-      svcAudit(pid, op, 0L, -13L);
-      return -13L;
+  if (count == 0L) { return 0L; }
+  long offset = 16L;
+  while (index < count) {
+    ServiceEnt e = table[index];
+    long bytes = (long)length(e.name);
+    if (room - offset < 80L + bytes) {
+      if (offset == 16L) { *used = 96L + bytes; return 11L; }
+      break;
     }
-    if (op == SvcOpReload) {
-      long reloaded = svcReload();
-      svcAudit(pid, op, 0L, reloaded);
-      return reloaded;
-    }
-    string name = svcReadName(dataBits);
-    if (length(name) < 1) { return -22L; }
-    long index = svcFindName(name);
-    if (index < 0L) { return -2L; }
-    long result = 0L;
-    if (op == SvcOpStart) {
-      ServiceEnt e = table[(int)index];
-      if (e.pid > 0L && procState(e.pid) == 1L) {
-        result = 0L;
-      } else {
-        long started = svcStartIndex(index, 0L, 0L, 0L);
-        result = started > 0L ? 0L : started;
-      }
-    } else if (op == SvcOpStop) {
-      result = svcStopIndex(index);
-    } else if (op == SvcOpRestart) {
-      result = svcRestartIndex(index);
-    } else if (op == SvcOpEnable) {
-      result = svcSetEnabled(index, 1L);
-    } else {
-      result = svcSetEnabled(index, 0L);
-    }
-    svcAudit(pid, op, index, result);
-    return result;
+    long at = buf + offset;
+    kabiStore(at, bytes);
+    if (obr::text::encode(at + 8L, bytes, e.name) != bytes) { return 14L; }
+    at += 8L + bytes;
+    long running = e.pid > 0L && procState(e.pid) == 1L ? e.pid : 0L;
+    kabiStore(at, e.enabled);
+    kabiStore(at + 8L, running > 0L ? 1L : (e.failed == 1L ? 2L : 0L));
+    kabiStore(at + 16L, running);
+    kabiStore(at + 24L, e.console);
+    kabiStore(at + 32L, e.restartPolicy);
+    kabiStore(at + 40L, e.restarts);
+    kabiStore(at + 48L, e.lastExit);
+    kabiStore(at + 56L, e.uid);
+    kabiStore(at + 64L, e.gid);
+    offset += 80L + bytes;
+    index++;
   }
-  return -38L;
+  kabiStore(buf, index == count ? 0L : generation * 64L + index);
+  kabiStore(buf + 8L, index == count ? 1L : 0L);
+  *used = offset;
+  return 0L;
+}
+
+deRfun svcControl(long action, long index): long {
+  if (action == 6L) { return svcReload(); }
+  if (index < 0L) { return -2L; }
+  if (action == 1L) {
+    long started = svcStartIndex(index, 0L);
+    return started > 0L ? 0L : started;
+  }
+  if (action == 2L) { return svcStopIndex(index); }
+  if (action == 3L) { return svcRestartIndex(index); }
+  return svcSetEnabled(index, action == 4L ? 1L : 0L);
+}
+
+deRfun serviceRequest(long pid, long op, long buf, long input, long room, long* used): long {
+  *used = 0L;
+  if (op != 78L && op != 79L) { return 2L; }
+  if (input < 16L || input > 48L || room < 0L || room > 65536L) { return 1L; }
+  long action = kabiLoad(buf);
+  if (op == 79L && procCap(pid, ServiceCap) != 1L) {
+    auditAppend(pid, 18L, action, -1L, -13L);
+    return 3L;
+  }
+  long bytes = kabiLoad(buf + 8L);
+  if (bytes != input - 16L) { return 1L; }
+  string name = "";
+  if (bytes > 0L) {
+    long ok = 0L;
+    name = obr::text::decode(buf + 16L, bytes, &ok);
+    if (ok != 1L || svcNameOk(name) == 0L) { return 1L; }
+  }
+  if (op == 78L) { return svcPage(action, name, buf, room, used); }
+  if (action < 1L || action > 6L || (action == 6L && bytes != 0L) || (action != 6L && bytes == 0L)) { return 1L; }
+  long index = svcFindName(name);
+  long result = svcControl(action, index);
+  if (result == 0L) { svcGeneration(true); }
+  auditAppend(pid, 18L, action, index, result);
+  return kabiStatus(result);
 }

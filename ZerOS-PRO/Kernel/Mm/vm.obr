@@ -9,7 +9,6 @@ import machine;
 
 const long VmPageBytes = MachineVmPageBytes;
 const long VmUserBaseBytes = MachineVmUserBaseBytes;
-const long VmBrkBaseBytes = MachineVmBrkBaseBytes;
 
 deRfun vmMap(long length): long {
   long capacityBytes = vmPageCapacity() * VmPageBytes;
@@ -38,29 +37,6 @@ deRfun vmUnmap(long address, long length): long {
     return -22L;
   }
   return 0L;
-}
-
-deRfun vmBrk(long requested): long {
-  static var[long] current = MachineVmBrkBaseBytes;
-  if (requested == 0L) {
-    return current;
-  }
-  if (requested < 0L) {
-    return -22L;
-  }
-  if (requested > vmUserLimit()) {
-    return -12L;
-  }
-  if (requested < current) {
-    current = requested;
-    return current;
-  }
-  long pages = (requested - current + VmPageBytes - 1L) / VmPageBytes;
-  if (vmAllocRun(pages) < 0L) {
-    return -12L;
-  }
-  current = requested;
-  return current;
 }
 
 deRfun vmUserBase(): long {
@@ -113,9 +89,12 @@ deRfun vmSpanUnmapped(long address, long count): long {
   return 0L;
 }
 
-/* 一条块搬运完成，不再按八位组解释执行。参数是字节 u64 地址；moveBytes 自己
-   处理地址范围并折成位地址，重叠由 move 处理。失败不会留下半段。 */
+/* The supervisor can copy between RAM and its own mapped high stack. Check
+   signed address arithmetic before issuing a single overlap-safe move. */
 deRfun copyMove(long to, long from, long count): long {
+  if (count == 0L) { return 0L; }
+  if (count < 0L || count > 268435456L || to < 0L || from < 0L
+      || count > 0x7FFFFFFFFFFFFFFFL - to || count > 0x7FFFFFFFFFFFFFFFL - from) { return -22L; }
   long moved = memory::moveBytes(to, from, count);
   if (moved < 0L) {
     return moved;
@@ -131,7 +110,8 @@ deRfun copyChecked(long to, long from, long count, long which, long user): long 
   if (count < 0L || to < 0L || from < 0L || user < 0L) {
     return -22L;
   }
-  if (to + count < to || from + count < from || user + count < user) {
+  if (count > 0x7FFFFFFFFFFFFFFFL - to || count > 0x7FFFFFFFFFFFFFFFL - from
+      || count > 0x7FFFFFFFFFFFFFFFL - user) {
     return -22L;
   }
   trapExReady();
@@ -265,7 +245,7 @@ deRfun vmFaultProbe(): long {
   long dstCell = 0L;
   memory::storeOctet(90L, (long)&srcCell);
   memory::storeOctet(0L, (long)&dstCell);
-  if (copyMove((long)&dstCell / 8L, (long)&srcCell / 8L, 1L) != 0L) {
+  if (copyMove((long)&dstCell, (long)&srcCell, 1L) != 0L) {
     return -46L;
   }
   if (memory::loadOctet((long)&dstCell) != 90L) {
@@ -277,7 +257,7 @@ deRfun vmFaultProbe(): long {
   if (copyMove(-1L, 0L, 1L) != -22L) {
     return -49L;
   }
-  if (copyMove(1152921504606846976L, 0L, 1L) != -22L) {
+  if (copyMove(0x7FFFFFFFFFFFFFFFL, 0L, 2L) != -22L) {
     return -50L;
   }
   return 0L;

@@ -15,11 +15,10 @@
    标准输出是作业号。诊断走描述符 2。退出只走 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.env.args;
-import obr.text.text;
 import obr.text.num;
 import obr.fs.file;
 import obr.fs.dir;
@@ -27,23 +26,19 @@ import obr.fs.layer;
 
 const string Spool = "/var/spool/nqs";
 
-deRfun err(long home, string text): void {
-  obr::print::flush(home);
-  long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (wrote > 0L) {
-    obr::proc::write(home, 2L, 0L, wrote);
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: qselect [-a time] [-A account] [-c interval] [-l resource] [-N name] [-p priority] [-P project] [-q destination] [-r y|n] [-s state] [-u user] [--hold hold] [-h] [--help] [--]\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: qselect [-a time] [-A account] [-c interval] [-l resource] [-N name] [-p priority] [-P project] [-q destination] [-r y|n] [-s state] [-u user] [--hold hold] [-h] [--help] [--]\n");
+  obr::stdout::flush();
 }
 
 deRfun argAt(array[string] args, long index): string {
@@ -194,7 +189,6 @@ deRfun hit(map[string, string] fields, list[string] keys, list[string] wants, li
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int index = 1;
   int count = length(args);
   long ended = 0L;
@@ -206,8 +200,8 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
       string key = "";
       long take = 1L;
@@ -236,13 +230,13 @@ deRfun main(array[string] args): int {
       } else if (item == "--hold") {
         key = "hold";
       } else {
-        err(home, "qselect: invalid option\n");
-        return stop(home, 1L);
+        err("qselect: invalid option\n");
+        return stop(1L);
       }
       int follow = index + 1;
       if (follow >= count) {
-        err(home, "qselect: option requires an argument\n");
-        return stop(home, 1L);
+        err("qselect: option requires an argument\n");
+        return stop(1L);
       }
       string raw = argAt(args, (long)follow);
       index = index + 1;
@@ -264,7 +258,7 @@ deRfun main(array[string] args): int {
   } catch (fail missed) {
     long code = missed.code;
     if (code == code) {
-      return stop(home, 0L);
+      return stop(0L);
     }
   }
   int n = length(names);
@@ -279,11 +273,11 @@ deRfun main(array[string] args): int {
         long ok = 0L;
         string body = loadJob(Spool + "/" + name, jobKeys, fields, ok);
         if (ok == 1L && length(body) >= 0 && hit(fields, keys, wants, negs) == 1L) {
-          obr::print::text(home, id + "\n");
+          obr::stdout::text(id + "\n");
         }
       }
     }
     i = i + 1;
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

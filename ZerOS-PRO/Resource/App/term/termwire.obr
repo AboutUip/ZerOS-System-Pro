@@ -1,0 +1,103 @@
+#VERSION 2
+import termwire;
+import obr.abi.core;
+
+private deRfun termRequest(long op, long input, long bytes, long output, long room, long deadline): long {
+  array[long, 2] iv;
+  array[long, 2] ov;
+  iv[0] = input; iv[1] = bytes; ov[0] = output; ov[1] = room;
+  long used = 0L;
+  long detail = 0L;
+  long status = obr::abi::request(op, (long)&iv[0], 1L, room == 0L ? 0L : (long)&ov[0], room == 0L ? 0L : 1L, deadline, &used, &detail);
+  if (status != 0L) return obr::abi::requestStatus(status);
+  return used == room ? 0L : -67L;
+}
+
+deRfun termTakeStreams(long master, long channel, long* out): long {
+  array[long, 2] params;
+  params[0] = master; params[1] = channel;
+  return termRequest(87L, (long)&params[0], 16L, (long)out, 24L, 0L);
+}
+
+deRfun termForegroundUid(long master): long {
+  array[long, 2] result;
+  long rc = termRequest(88L, (long)&master, 8L, (long)&result[0], 16L, 0L);
+  return rc == 0L ? result[0] : rc;
+}
+
+deRfun termSelectConsole(): long {
+  long next = -1L;
+  return termRequest(77L, (long)&next, 8L, 0L, 0L, 0L);
+}
+
+deRfun termWriteForeground(long master, long session, long scope, long address, long bytes, long deadline): long {
+  array[long, 4] head;
+  head[0] = master; head[1] = session; head[2] = scope; head[3] = bytes;
+  array[long, 4] iv;
+  iv[0] = (long)&head[0]; iv[1] = 32L; iv[2] = address; iv[3] = bytes;
+  array[long, 2] ov;
+  long written = 0L;
+  ov[0] = (long)&written; ov[1] = 8L;
+  long used = 0L;
+  long detail = 0L;
+  long rc = obr::abi::request(85L, (long)&iv[0], 2L, (long)&ov[0], 1L, deadline, &used, &detail);
+  if (rc != 0L) return obr::abi::requestStatus(rc);
+  return used == 8L && written > 0L && written <= bytes ? written : -67L;
+}
+
+deRfun termOpenDevice(long endpoint, long rights): long {
+  array[long, 2] params;
+  params[0] = endpoint; params[1] = rights;
+  long fd = 0L;
+  long rc = termRequest(22L, (long)&params[0], 16L, (long)&fd, 8L, 0L);
+  return rc != 0L ? rc : (fd > 0L ? fd : -67L);
+}
+
+deRfun termPtyInfo(long master, long* info): long {
+  return obr::abi::terminal(master, info, info + 1L, info + 2L, info + 3L);
+}
+
+deRfun termWatch(long* items, long count, long* events, long deadline): long {
+  return obr::abi::watchMany((long)items, count, (long)events, deadline);
+}
+
+deRfun termSessionNotice(long fd, long* snapshot): long {
+  long n = obr::abi::read(fd, (long)snapshot, 24L);
+  if (n < 0L) return n;
+  if (n != 24L || snapshot[0] <= 0L || snapshot[1] < 0L || snapshot[1] > 1L || snapshot[2] <= 0L) return -67L;
+  return 0L;
+}
+
+deRfun termNow(): long {
+  long mono = 0L;
+  long wall = 0L;
+  long rc = obr::abi::clock(&mono, &wall);
+  return rc != 0L ? rc : mono;
+}
+
+deRfun termWait(long child): long {
+  long code = -1L;
+  long rc = obr::abi::wait(child, &code);
+  return rc < 0L ? rc : code;
+}
+
+deRfun termSpawn(long slave, array[string] args): long {
+  long n = obr::abi::entryCount(true);
+  if (n < 0L) return n;
+  if (length(args) - 1 > 128 || n > 128L) return -7L;
+  array[string] argv = new array[string](length(args) - 1);
+  for (int i = 0; i < length(argv); i += 1) argv[i] = args[i + 1];
+  array[string] env = new array[string]((int)n);
+  for (int i = 0; i < length(env); i += 1) {
+    string value = "";
+    long status = obr::abi::entryText(true, (long)i, &value);
+    if (status != 0L) return status;
+    env[i] = value;
+  }
+  array[long] inherit = new array[long](6);
+  for (long i = 0L; i < 3L; i += 1L) {
+    inherit[2L * i] = slave;
+    inherit[2L * i + 1L] = i;
+  }
+  return obr::abi::spawnWithHandles(args[1], argv, env, inherit);
+}

@@ -1,0 +1,69 @@
+import kabi;
+import proc;
+import park;
+import session;
+import user;
+
+deRfun kabiWaitChild(long pid, long target, long flags, long buf): long {
+  if (target < 0L || flags < 0L || flags > 3L) { return 1L; }
+  long child = procWaitFor(pid, target);
+  if (child < 0L) { return kabiStatus(child); }
+  long event = 0L; long code = 0L;
+  if (child > 0L) {
+    parkDropStop(child);
+    event = 1L; code = procWaitStatus() & 255L;
+  } else if ((long)(flags & 2L) != 0L) {
+    child = parkTakeStop(pid, target, &code);
+    if (child > 0L) { event = 2L; }
+  }
+  if (child == 0L && flags % 2L == 0L) { return UserBlocked; }
+  kabiStore(buf, child); kabiStore(buf + 8L, event); kabiStore(buf + 16L, code);
+  return 0L;
+}
+
+deRfun kabiSignalState(long pid, long action, long sig, long value, long buf): long {
+  if (action < 1L || action > 4L) { return 1L; }
+  if (action == 1L || action == 3L) {
+    if (sig < 1L || sig > 31L || sig == 9L || sig == 19L) { return 1L; }
+  } else if (sig != 0L) { return 1L; }
+  long old = 0L;
+  if (action == 1L) {
+    if (value < 0L || value > 2L) { return 1L; }
+    old = procSignalHandled(pid, sig) != 0L ? 2L : procSignalIgnored(pid, sig);
+    long status = procSignalIgnore(pid, sig, value);
+    if (status < 0L) { return kabiStatus(status); }
+    if (value == 1L) { procClearSignal(pid, sig); }
+  } else if (action == 4L) {
+    /* Wire and Proc both reserve bit zero. Never block KILL or STOP. */
+    if (value < 0L || value > 4294967294L || (long)(value & 524801L) != 0L) { return 1L; }
+    old = procSetSignalMask(pid, value);
+    if (old < 0L) { return kabiStatus(old); }
+    old = old & 4294967294L;
+  } else {
+    if (value != 0L) { return 1L; }
+    old = procSignalPending(pid) & 4294967294L;
+    if (action == 3L) {
+      old = (old / (1L << sig)) % 2L;
+      if (old != 0L) {
+        long status = procClearSignal(pid, sig);
+        if (status != 0L) { return kabiStatus(status); }
+      }
+    }
+  }
+  kabiStore(buf, old); return 0L;
+}
+
+deRfun kabiJob(long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  long header = op == 83L || op == 87L ? 16L : (op == 84L ? 24L : (op == 86L ? 32L : 8L));
+  if (input != header) { return 1L; }
+  long need = op == 83L || op == 87L ? 24L : (op == 84L ? 8L : (op == 88L ? 16L : 0L));
+  *used = need;
+  if (room < need) { return 11L; }
+  kabiCopy(sq + 48L, 0L, buf, input, false);
+  if (kabiExpired(sq)) { return 13L; }
+  if (op == 83L) { return kabiWaitChild(pid, kabiLoad(buf), kabiLoad(buf + 8L), buf); }
+  if (op == 84L) { return kabiSignalState(pid, kabiLoad(buf), kabiLoad(buf + 8L), kabiLoad(buf + 16L), buf); }
+  long status = sessionStreams(pid, op, buf, input, room < 24L ? room : 24L, used);
+  if (status == 0L && *used != need) { return 15L; }
+  return status;
+}

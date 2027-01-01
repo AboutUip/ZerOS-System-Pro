@@ -1,9 +1,8 @@
-/* 客根上的普通文件、目录和它们的时间。
-   设备、伪终端和控制台仍走节点表。
-   静态节点里的占位正文不作为打开结果。
-   删除不碰节点 0 到 299；建目录只建一层；父目录是静态系统目录时看写权限。
-   改时间按真实状态交回。 */
-deRfun nasfdOpen(long table, long path, long flags, long node): long;
-deRfun nasfdUnlink(long home): long;
-deRfun nasfdMkdir(long home): long;
-deRfun nasfdUtime(long home): long;
+/* KABI 5/93 open through guestOpenPath or kabiOpenAt; 32/97 and 33 use
+   normalized byte paths below. KABI 36 handles timestamps in kabiFsPath. */
+deRfun nasOpenError(long status): long;
+deRfun nasManagedStat(long pid, long path, long dest, long bytes): long;
+deRfun nasManagedVisible(long pid, long path, long stat): boolean;
+deRfun nasfdOpenMode(long table, long path, long flags, long node, long permission, long wireMode): long;
+deRfun nasfdRemovePath(long path): long;
+deRfun nasfdMkdirPath(long path, long mode, long context, long contextBytes): long;

@@ -2,16 +2,10 @@
 import editor;
 import obr.text.text;
 import obr.text.width;
+import memory;
 
-/* 不混用服务 2 的 bump 和 Obr 堆。array 的元素不会随追加移动；
-   ref 取的是元素自己的位地址，保留数组引用到程序退出。 */
-deRfun slotAddress(ref long slot): long { return (long)&slot; }
-deRfun storage(long bits): long {
-  static list[array[long]] blocks = new list[array[long]]();
-  array[long] data = new array[long]((bits + 63L) / 64L);
-  blocks.push(data);
-  return slotAddress(data[0]);
-}
+/* Explicit, aligned, zeroed ZCP3 allocation; bytes, not Obr sizeof units. */
+deRfun storage(long bytes): long { return (long)memory::alloc(bytes); }
 deRfun clearChars(list[long] data): void {
   while (length(data) > 0) { data.pop(); }
 }

@@ -13,8 +13,9 @@
    粘在一起的短旗标和等号赋值都不认。值是下一项。
    诊断英文 ASCII，描述符 2。-h 与 --help 把用法写到标准输出后退出 0。 */
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.mem.heap;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.env.args;
 import obr.text.text;
@@ -24,11 +25,7 @@ import obr.fs.item;
 import net;
 
 deRfun cmdErr(string text): void {
-  long home = obr::proc::home();
-  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (n > 0L) {
-    obr::proc::write(home, 2L, 0L, n);
-  }
+  obr::stderr::write(text);
 }
 
 deRfun cmdStop(string text, long code): int {
@@ -38,17 +35,15 @@ deRfun cmdStop(string text, long code): int {
 }
 
 deRfun cmdHelp(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: arp [-h] [--help] [-n] [-c file] [--] IP\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: arp [-h] [--help] [-n] [-c file] [--] IP\n");
+  obr::stdout::flush();
   obr::exit::once(0L);
   return 0;
 }
 
 deRfun cmdUse(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: arp [-h] [--help] [-n] [-c file] [--] IP\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: arp [-h] [--help] [-n] [-c file] [--] IP\n");
+  obr::stdout::flush();
   obr::exit::once(2L);
   return 2;
 }
@@ -142,7 +137,6 @@ deRfun main(array[string] args): int {
   if (numeric != 0L && numeric != 1L) {
     return cmdStop("arp: invalid option\n", 1L);
   }
-  long home = obr::proc::home();
   if (hasConf == 1L) {
     try {
       obr::item::look(conf);
@@ -154,7 +148,7 @@ deRfun main(array[string] args): int {
   if (span < 0L || span > 64L) {
     return cmdStop("arp: invalid ip\n", 2L);
   }
-  long buf = obr::proc::alloc(home, (span + 1L) * 8L);
+  long buf = obr::mem::alloc(span + 1L);
   if (buf == 0L) {
     return cmdStop("arp: out of memory\n", 1L);
   }
@@ -163,16 +157,16 @@ deRfun main(array[string] args): int {
   if (wrote < 0L || net::parseIpText(buf, wrote, &target) == 0L) {
     return cmdStop("arp: invalid ip\n", 2L);
   }
-  NetConfig cfg = net::load(home, conf);
+  NetConfig cfg = net::load(conf);
   if (cfg.ok == 0L) {
     return cmdStop("arp: invalid network.conf\n", 1L);
   }
-  long ready = net::ready(home, cfg);
+  long ready = net::ready(cfg);
   if (ready != net::StatusOk) {
     return cmdStop("arp: nic not ready " + obr::num::text(ready) + "\n", 1L);
   }
   long macValue = 0L;
-  long status = net::arpResolve(home, cfg, target, 1000L, &macValue);
+  long status = net::arpResolve(cfg, target, 1000L, &macValue);
   if (status != net::StatusOk) {
     long code = 1L;
     if (status == net::StatusTimeout) {
@@ -180,8 +174,8 @@ deRfun main(array[string] args): int {
     }
     return cmdStop("arp: no reply " + obr::num::text(status) + "\n", code);
   }
-  obr::print::text(home, ipText(target) + " -> " + macText(macValue) + "\n");
-  obr::print::flush(home);
+  obr::stdout::text(ipText(target) + " -> " + macText(macValue) + "\n");
+  obr::stdout::flush();
   obr::exit::once(0L);
   return 0;
 }

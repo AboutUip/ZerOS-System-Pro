@@ -8,23 +8,18 @@
    不改磁盘，不写分区。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.fs.fd;
 import obr.fs.item;
 import obr.text.num;
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  long home = obr::proc::home();
-  if (obr::print::flush(home) != 0L && code == 0L) {
+  if (obr::stdout::flush() != 0L && code == 0L) {
     err("fdisk: write error\n");
     code = 1L;
   }
@@ -32,8 +27,8 @@ deRfun stop(long code): int {
   return 0;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: fdisk [-l] [-h|--help]\n-l    list stored bytes on the NAS volume\n");
+deRfun usage(): int {
+  obr::stdout::text("usage: fdisk [-l] [-h|--help]\n-l    list stored bytes on the NAS volume\n");
   return stop(0L);
 }
 
@@ -47,17 +42,16 @@ deRfun stored(long* bytes): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long list = 0L;
   if (index >= count) {
-    return usage(home);
+    return usage();
   }
   while (index < count) {
     string item = args[index];
     if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     }
     if (item == "-l") {
       list = 1L;
@@ -68,7 +62,7 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (list != 1L) {
-    return usage(home);
+    return usage();
   }
   long bytes = 0L;
   try {
@@ -80,13 +74,13 @@ deRfun main(array[string] args): int {
     err("fdisk: cannot read the volume\n");
     return stop(1L);
   }
-  if (obr::print::text(home, "Disk nas0: " + obr::num::text(bytes) + " bytes stored\n") != 0L) {
+  if (obr::stdout::text("Disk nas0: " + obr::num::text(bytes) + " bytes stored\n") != 0L) {
     return stop(1L);
   }
-  if (obr::print::text(home, "Disklabel type: none\n") != 0L) {
+  if (obr::stdout::text("Disklabel type: none\n") != 0L) {
     return stop(1L);
   }
-  if (obr::print::text(home, "The volume is mounted at / and has no partition table.\n") != 0L) {
+  if (obr::stdout::text("The volume is mounted at / and has no partition table.\n") != 0L) {
     return stop(1L);
   }
   return stop(0L);

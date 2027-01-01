@@ -7,34 +7,34 @@ import cpu;
 import memory;
 import fsmeta;
 
-const long RenamePath0 = 630005000L;
-const long RenamePath1 = 630071000L;
-const long RenamePath2 = 630137000L;
-const long RenameCounted0 = 630400000L;
-const long RenameCounted1 = 630466000L;
+const long RenamePath0 = 78750625L;
+const long RenamePath1 = 78758875L;
+const long RenamePath2 = 78767125L;
+const long RenameCounted0 = 78800000L;
+const long RenameCounted1 = 78808250L;
 
 deRfun renamePath(string text, long slot): long {
   long base = slot == 0L ? RenamePath0 : (slot == 1L ? RenamePath1 : RenamePath2);
   long count = (long)length(text);
   long index = 0L;
   while (index < count) {
-    memory::storeOctet((long)text[index] & 255L, base + index * 8L);
+    memory::storeOctet((long)text[index] & 255L, base + index);
     index = index + 1L;
   }
-  memory::storeOctet(0L, base + count * 8L);
-  return base / 8L;
+  memory::storeOctet(0L, base + count);
+  return base;
 }
 
 deRfun renameCounted(string text, long base): long {
   long count = (long)length(text);
-  memory::store64(0L, base - 64L);
+  memory::store64(0L, base - 8L);
   memory::store64(count, base);
   long index = 0L;
   while (index < count) {
-    memory::storeOctet((long)text[index] & 255L, base + 64L + index * 8L);
+    memory::storeOctet((long)text[index] & 255L, base + 8L + index);
     index = index + 1L;
   }
-  memory::storeOctet(0L, base + 64L + count * 8L);
+  memory::storeOctet(0L, base + 8L + count);
   return base;
 }
 
@@ -74,7 +74,7 @@ deRfun renamePut(string text, long node): long {
 deRfun renameByte(long node, long offset): long {
   long address = renamePath(" ", 2L);
   if (vfsReadUser(node, offset, address, 1L) != 1L) { return -1L; }
-  return memory::loadOctet(address * 8L) & 255L;
+  return memory::loadOctet(address) & 255L;
 }
 
 deRfun main(): int {
@@ -102,7 +102,7 @@ deRfun main(): int {
   if (renameCall(b, "g", "g/child", pid) != -20L) { return 16; }
   if (vfsNormalizeUser(b, renamePath("g/", 0L), RenameCounted0) != 7L) { return 180; }
   if (vfsCountedText(RenameCounted0) != "/rz/b/g") { return 181; }
-  if (memory::load64(RenameCounted0 - 64L) != 1L) { return 182; }
+  if (memory::load64(RenameCounted0 - 8L) != 1L) { return 182; }
   if (vfsLookup(vfsCountedText(RenameCounted0)) != file) { return 183; }
   if (vfsNormalizeUser(b, renamePath("/rz/b/h", 1L), RenameCounted1) != 7L) { return 184; }
   if (vfsCountedText(RenameCounted0) != "/rz/b/g" || vfsLookup(vfsCountedText(RenameCounted0)) != file) { return 185; }
@@ -115,9 +115,11 @@ deRfun main(): int {
   string longName = "";
   while ((long)length(longName) < 513L) { longName = longName + "n"; }
   if (renameCall(b, "g", longName, pid) != -36L) { return 18; }
-  string longPath = "";
-  while ((long)length(longPath) < 8192L) { longPath = longPath + "p"; }
-  if (vfsNormalizeUser(b, renamePath(longPath, 0L), RenameCounted0) != -36L) { return 19; }
+  /* Build the overlong path directly; prefix concatenation exhausted the heap
+     before normalization could observe the boundary. */
+  memory::repeat(RenamePath0, 112L, VfsPathMax);
+  memory::storeOctet(0L, RenamePath0 + VfsPathMax);
+  if (vfsNormalizeUser(b, RenamePath0, RenameCounted0) != -36L) { return 19; }
 
   /* 普通文件同目录移动、目录子树移动及完整元数据保留。 */
   long same = renameFile("/rz/a/same", 420L, 0L, 0L);
@@ -147,7 +149,7 @@ deRfun main(): int {
   if (vfsFileCaps(leaf) != 1099511627776L) { return 255; }
   if (fdNode(table, leafFd) != leaf || fdNode(table, leafDup) != leaf || renameByte(leaf, 0L) != 108L) { return 26; }
   seq = fsEventCurrent();
-  if (renamePut("L", leaf) != 1L || fsEventPoll(seq, fsEventPathHash("/rz/b/tree/sub/leaf")) == 0L) { return 27; }
+  if (renamePut("L", leaf) != 1L || fsEventPoll(seq, "/rz/b/tree/sub/leaf") <= seq) { return 27; }
 
   /* 文件覆盖文件：源 fd/dup 跟随，旧目标 fd 仍指向退役对象且不污染新路径。 */
   long source = renameFile("/rz/a/source", 438L, 0L, 0L);
@@ -160,12 +162,12 @@ deRfun main(): int {
   if (sourceFd < 0L || sourceDup < 0L || targetFd < 0L) { return 30; }
   seq = fsEventCurrent();
   if (renameCall(a, "source", "target", pid) != 0L
-      || fsEventPoll(seq, fsEventPathHash("/rz/a/target")) == 0L) { return 31; }
+      || fsEventPoll(seq, "/rz/a/target") <= seq) { return 31; }
   if (fdNode(table, sourceFd) != source || fdNode(table, sourceDup) != source
       || fdNode(table, targetFd) != target || target == source || vfsLookup("/rz/a/target") != source) { return 32; }
   if (renameByte(source, 0L) != 110L || renameByte(target, 0L) != 111L) { return 33; }
   seq = fsEventCurrent();
-  if (renamePut("X", target) != 1L || fsEventPoll(seq, fsEventPathHash("/rz/a/target")) != 0L
+  if (renamePut("X", target) != 1L || fsEventPoll(seq, "/rz/a/target") != 0L
       || renameByte(source, 0L) != 110L) { return 34; }
 
   /* 目录覆盖、异类与非空目标。 */
@@ -241,7 +243,7 @@ deRfun main(): int {
   if (vfsCreateUser(cwdTarget, renamePath("bad", 0L), 438L, 0L, 0L, procRootCaps()) != -2L) { return 71; }
   procSetCwd(pid, 0L);
 
-  /* NAS OFD 路径索引：源与后代更新，覆盖目标保持旧 hash。 */
+  /* 移动源及后代；被替换的打开对象保留句柄，撤销已失效的事件路径。 */
   long sourceOfd = ofdAlloc(0L, 2L, 0L);
   long childOfd = ofdAlloc(0L, 2L, 0L);
   long targetOfd = ofdAlloc(0L, 2L, 0L);
@@ -253,13 +255,14 @@ deRfun main(): int {
   fdNasSetCounted(targetOfd, renameCounted("/nas/moved", RenameCounted0));
   fdNasRenamePaths("/nas/tree", "/nas/moved");
   if (fdNasPathText(sourceOfd) != "/nas/moved" || fdNasPathText(childOfd) != "/nas/moved/sub/file"
-      || fdNasPathText(targetOfd) != "/nas/moved") { return 80; }
-  /* targetOfd 没有源路径，证明不会被切到源对象；再单独验证目标旧路径不会被重写。 */
+      || fdNasPathText(targetOfd) != "" || fdNas(targetOfd) != 3L
+      || fdNas(sourceOfd) != 1L || fdNas(childOfd) != 2L) { return 80; }
+  /* 源没有打开的句柄时也必须撤销旧目标的事件路径。 */
   long retireOfd = ofdAlloc(0L, 2L, 0L);
   fdNasSet(retireOfd, 4L);
   fdNasSetCounted(retireOfd, renameCounted("/nas/target", RenameCounted0));
   fdNasRenamePaths("/nas/source", "/nas/target");
-  if (fdNasPathText(retireOfd) != "/nas/target") { return 81; }
+  if (fdNasPathText(retireOfd) != "" || fdNas(retireOfd) != 4L) { return 81; }
 
   return 0;
 }

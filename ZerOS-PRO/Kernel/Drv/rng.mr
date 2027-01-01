@@ -2,16 +2,16 @@
    启动和重播种做重复字节检查。/dev/random 与 /dev/urandom 共用这一只 DRBG。
    向量 52 的入口只调用已有的重播种，不在这里做控制台、管道或设备环。
    见证区只给这次自检看种子，不是设备寄存器，也不表示驱动阶段已经做完。
-   线性位地址按 memory::load32 的约定，相邻八位组隔 8 位。 */
+   线性字节地址按 memory::load32 的约定，相邻八位组隔 1 B。 */
 enum RngResult: long {
   Ok = 0,
   Closed = -5
 }
 
-/* BAR0 字节地址 3762331648 乘 8。座位若改基址，这个位地址必须一起改。 */
+/* BAR0 字节地址 9663717376。座位若改基址，这个字节地址必须一起改。 */
 enum RngMmio: long {
-  BarBase = 77309739008L,
-  Octet = 8
+  BarBase = 9663717376L,
+  Octet = 1
 }
 
 enum RngMagic: long {
@@ -75,9 +75,9 @@ enum RngIrq: long {
   LineMask = 63
 }
 
-/* 重播种之后写下的记录。字距 64 位。0 号字是标记，不是设备 FIFO。 */
+/* 重播种之后写下的记录。字距 8 B。0 号字是标记，不是设备 FIFO。 */
 enum RngWitness: long {
-  Base = 630030000,
+  Base = 78753750,
   Mark = 0,
   Result = 1,
   Count = 2,
@@ -86,14 +86,14 @@ enum RngWitness: long {
   Seed = 5
 }
 
-/* 向量 52 专用的工作区。不和启动重播种的堆数组、630020000 草稿共用。 */
+/* 向量 52 专用的工作区。不和启动重播种的堆数组、78752500 草稿共用。 */
 enum RngIrqBuf: long {
-  Block = 630050000,
-  Key = 630051000,
-  Nonce = 630051512,
-  Counter = 630051640,
-  Input = 630052000,
-  Work = 630054000
+  Block = 78756250,
+  Key = 78756375,
+  Nonce = 78756439,
+  Counter = 78756455,
+  Input = 78756500,
+  Work = 78756750
 }
 
 deRfun rngInit(): long;

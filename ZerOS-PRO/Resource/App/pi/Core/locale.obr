@@ -4,7 +4,7 @@ import pi;
 import ui;
 
 deRfun piPermissions(Pi* p): string {
-  if (p.cfg.policy == PiDeny) { return p.cfg.zh ? "关闭" : "off"; }
+  if (!p.toolAccess || p.cfg.policy == PiDeny) { return p.cfg.zh ? "关闭" : "off"; }
   if (p.cfg.policy == PiAllow) { return p.cfg.zh ? "全部放行" : "allow"; }
   return p.cfg.zh ? "逐次询问" : "ask";
 }
@@ -33,12 +33,18 @@ deRfun piLocal(Pi* p, string s): string {
     case "Incomplete tool request; nothing executed": return "工具请求不完整，未执行任何命令";
     case "Empty or interrupted response": return "回复为空或传输中断";
     case "Unexpected data after end of stream": return "流结束后仍收到数据";
+    case "Provider response withheld": return "已隐藏可能包含凭据的回复";
+    case "Protected terminal execution is unavailable": return "系统暂不支持受保护的终端执行";
+    case "Invalid UTF-8 event": return "流式事件包含无效的 UTF-8";
+    case "Incomplete event stream": return "事件流未完整结束";
+    case "Event too large": return "流式事件超出容量";
     case "Invalid JSON response or too many fields": return "回复的 JSON 无效或字段过多";
     case "Provider returned an error while generating": return "供应商在生成时返回错误";
     case "Expected Chat Completions choices": return "回复缺少 Chat Completions 的 choices 字段";
     case "Unexpected completion or duplicate finish": return "回复包含多条候选或重复结束标记";
     case "Missing assistant message": return "回复缺少助手消息";
-    case "Completion exceeds the session budget": return "回复超出会话容量";
+    case "Completion exceeds the message limit": return "单条回复过长，请缩短问题或要求简短回答";
+    case "Invalid or oversized JSON response": return "JSON 回复无效或过大";
     case "Invalid tool list": return "工具列表无效";
     case "Invalid or disabled tool request": return "工具调用无效或已禁用";
     case "Cannot verify fresh terminal input": return "无法确认终端输入来源，本次命令已取消";
@@ -46,12 +52,23 @@ deRfun piLocal(Pi* p, string s): string {
     case "Unknown tool or missing call ID": return "未知工具或缺少调用编号";
     case "Duplicate tool call ID": return "工具调用编号重复";
     case "Invalid terminal arguments": return "终端参数无效";
-    case "Tool turn exceeded context limit": return "工具调用超出上下文限制";
+    case "Use a JSON object with only action, command, input and timeout_ms.": return "请使用 JSON 对象，只传 action、command、input 和 timeout_ms。";
+    case "Expected one JSON object.": return "需要一个 JSON 对象。";
+    case "Remove duplicate properties.": return "参数名重复。";
+    case "Only action, command, input and timeout_ms are supported.": return "仅支持 action、command、input 和 timeout_ms。";
+    case "timeout_ms must be an integer from 1 to 120000.": return "timeout_ms 须为 1 至 120000 的整数。";
+    case "Use plain strings for action, command and input.": return "action、command 和 input 须为纯文本。";
+    case "Omit cwd. Commands inherit the guest working directory.": return "请省略 cwd，命令继承客机工作目录。";
+    case "run/start require a nonblank command up to 8160 UTF-8 bytes.": return "run/start 须提供非空命令，最多 8160 字节。";
+    case "Omit input for run/start. Use write on a started PTY.": return "run/start 不接受 input，向交互终端写入请用 write。";
+    case "Use action run, start, write, read or stop.": return "action 须为 run、start、write、read 或 stop。";
+    case "Only run/start accept command.": return "只有 run/start 接受 command。";
+    case "write requires input up to 8192 UTF-8 bytes.": return "write 须提供 input，最多 8192 字节。";
+    case "Omit input for read/stop.": return "read/stop 不接受 input。";
+    case "Tool turn exceeded context limit": return "本次问答或工具组超出上下文限制";
     case "Cannot retain session safely": return "内存不足，无法继续保留会话";
     case "Prompt exceeds 32 KiB": return "消息超过 32 KiB";
-    case "Terminal call limit reached": return "已达到本轮终端调用次数上限";
     case "Oversized tool request": return "工具请求过长";
-    case "Too many rounds": return "本轮工具调用次数过多";
     case "Terminal access unavailable": return "无法隔离密钥文件，终端工具已暂停";
   }
   return s;

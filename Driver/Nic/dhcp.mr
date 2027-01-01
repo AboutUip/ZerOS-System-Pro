@@ -1,5 +1,5 @@
 /* 在已经打开的以太网上取得本机 IPv4。
-   函数体在 dhcp.obr。地址都是 ZMP2 位地址。
+   函数体在 dhcp.obr。地址都是 字节地址。
    不打开网卡，不配置线，不读配置文件里的地址。
    不解析 HTTP，不发 ARP 或 ICMP。 */
 
@@ -11,7 +11,7 @@ deRfun receiveBatch(long enabled): long;
 const long Transaction = 16909060L;
 
 /* 发 DHCPDISCOVER，再发 DHCPREQUEST。
-   发送缓冲是 home + 131072，接收缓冲是 home + 163840，
+   发送缓冲是 home + 16384，接收缓冲是 home + 20480，
    与已经打开的以太网发送路径同一对位置。本函数只调用 nic::send 和 nic::recv。
    成功时写出 DHCPACK 里的本机 IPv4、子网掩码和网关，返回 0。
    这三项只来自 yiaddr、选项 1 和选项 3，不来自扫描帧，也不来自配置文件。

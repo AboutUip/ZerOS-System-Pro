@@ -1,8 +1,5 @@
-/* 核心 3。用 obrc -slot 3 编译。固件倒计时结束时才 schedule 这一核。
-   读 /kernel/start 留在这里。成功时不写 5952：核心 2 还要装上其余映像。
-   失败时写成 1，固件才清屏，避免一直停在 Starting。
-   装载前按共享机器布局的有效 imageBytes 上限与 imagecheck 严格校验，
-   再交给 CPU install 装入核心 2；校验失败不触碰目标核心。 */
+/* The image staging reservation belongs to the loader until install snapshots it.
+   NAS offsets and sizes are bytes. Only the machine bus takes bit addresses. */
 import board;
 import imagecheck;
 import machine;
@@ -11,95 +8,54 @@ import obr.sys.nas;
 import obr.sys.os;
 import obr.sys.atomic;
 
-/* 共享映像契约：Boot/Load 不再自带解析副本，直接调用 imagecheck 的严格
-   ZNB1/ZPB1/ZZAP 校验与有效 imageBytes 判据；预算来自 MachineImageBudgetOctets。
-   Boot 线性暂存从位 150000000 起，64 MiB 上限终点为 686870912 位，
-   仍低于核心 3 槽起点 806354944 位（本阶段平台约束）。 */
-deRfun bootImageCheck(long base, long size): long {
-  if (imagecheckValidAt(base, size, ImagecheckRoleExec) != 0L) {
-    return 0L;
-  }
-  return 1L;
-}
-
-deRfun main(): int {
-  /* 语义而非巧合：5952 是固件/监督核共享结束标志；失败路径每次写完整字后用
-     memory::fence() 发布，固件才不再停在 Starting。 */
-  volatile long* done = (volatile long*)5952;
-  if (obr::nas::ready() != 1L) {
-    *done = 1L;
-    memory::fence();
-    halt();
-    return 0;
-  }
-  long kind = 0L;
-  long size = 0L;
-  string kernelPath = "/kernel/start";
-  if (obr::nas::stat64(kernelPath, &kind, &size) != 0L) {
-    *done = 1L;
-    memory::fence();
-    halt();
-    return 0;
-  }
-  /* 不再用旧的 2 MiB/32 MiB 字面量拒绝内核映像；共用 MachineImageBudgetOctets。
-     空文件和不是普通文件仍然拒绝。映像从位地址 150000000 暂存。 */
-  if (kind != 1L || size < 12L || size > MachineImageBudgetOctets) {
-    *done = 1L;
-    memory::fence();
-    halt();
-    return 0;
-  }
-  long handle = 0L;
-  if (obr::nas::open(kernelPath, 0L, &handle) != 0L) {
-    *done = 1L;
-    memory::fence();
-    halt();
-    return 0;
-  }
-  /* 暂存在核心 0 窗口中部：固件堆上限约 138900000 位，客核堆池从各自的 kArena+kSpan 起。
-     不能放在核心 3 的堆池起点（944259072）：那里会被客任务的第一次分配覆盖，
-     监督核随后执行到被改写的指令并失败。 */
-  long stage = 150000000L;
+deRfun bootRead(long handle, long size): int {
+  volatile long* setup = (volatile long*)512;
   long offset = 0L;
-  long span = 256L * 1024L;
   while (offset < size) {
-    /* 4096 为 2 时人正在设置里。先让出，等离开设置再继续读内核，避免和设置页抢主板。
-       volatile：这一字由主板写，不能沿用这一轮早先读到的 0。 */
-    volatile long* setup = (volatile long*)4096;
-    if (*setup == 2L) {
-      while (*setup == 2L) {
-        obr::os::dwell(16L);
-      }
-    }
+    while (*setup == 2L) { obr::os::dwell(16L); }
     long count = size - offset;
-    if (count > span) {
-      count = span;
-    }
+    if (count > 1048576L) { count = 1048576L; }
     long got = 0L;
-    long status = obr::nas::read(handle, offset, stage + offset * 8L, count, &got);
-    if (status != 0L || got < 1L) {
-      obr::nas::close(handle);
-      *done = 1L;
-      memory::fence();
-      halt();
+    long dest = MachineImageStageOriginBytes + offset;
+    if (obr::nas::read(handle, offset, dest, count, &got) != 0L || got < 1L || got > count) {
       return 0;
     }
     offset = offset + got;
-    if (got == span && span < 256L * 1024L * 1024L) {
-      span = span * 2L;
-    } else {
-      span = 256L * 1024L;
-    }
   }
-  obr::nas::close(handle);
-  if (bootImageCheck(stage, size) == 0L) {
-    *done = 1L;
+  return 1;
+}
+
+deRfun bootKernel(): int {
+  volatile long* probe = (volatile long*)912;
+  *probe = 1L;
+  if (obr::nas::ready() != 1L) { return 0; }
+  long kind = 0L;
+  long size = 0L;
+  string path = "/kernel/start";
+  if (obr::nas::stat64(path, &kind, &size) != 0L || kind != 1L || size < 64L
+      || size > MachineImageBudgetOctets || size > MachineImageStageOctets) { return 0; }
+  long handle = 0L;
+  if (obr::nas::open(path, 0L, &handle) != 0L) { return 0; }
+  *probe = 2L;
+  int complete = bootRead(handle, size);
+  long closed = obr::nas::close(handle);
+  if (complete == 0 || closed != 0L) { return 0; }
+  *probe = 3L;
+  long stage = MachineImageStageOriginBytes;
+  /* ZBIN v1, executable. Never offer other containers to the CPU. */
+  if (memory::load64(stage) != 0x000100014e49425aL
+      || imagecheckValidAt(stage, size, ImagecheckRoleExec) != 0L) { return 0; }
+  if (obr::os::install(MachineResidentCore, stage, size) != 0L) { return 0; }
+  *probe = 4L;
+  obr::os::schedule(MachineResidentCore);
+  return 1;
+}
+
+deRfun main(): int {
+  if (bootKernel() == 0) {
+    volatile long* done = (volatile long*)744;
+    *done = 2L;
     memory::fence();
-    halt();
-    return 0;
   }
-  obr::os::install(2L, stage, size);
-  obr::os::schedule(2L);
-  halt();
   return 0;
 }

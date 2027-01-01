@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { deflateRawSync } from "node:zlib";
-import { fileURLToPath } from "node:url";
+import { isCliMain } from "./Build/CliMain.mjs";
 
 function byteCompare(left, right) {
   return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
@@ -154,14 +154,17 @@ export function createDeterministicZip(stageDirInput, zipPathInput) {
 
 export function extractZip(zipPathInput, destinationInput) {
   const zipPath = path.resolve(zipPathInput);
+  const destination = path.resolve(destinationInput);
+  if (process.platform !== "win32") {
+    execFileSync("unzip", ["-q", zipPath, "-d", destination], { stdio: "pipe" });
+    return;
+  }
   /* Windows bsdtar extracts ZIP; Git's GNU tar cannot. Passing only the basename
      also prevents bsdtar from treating a drive-letter path as a remote archive. */
   const windowsRoot = process.env.SystemRoot ?? process.env.WINDIR
     ?? path.join(path.parse(process.execPath).root, "Windows");
-  const tar = process.platform === "win32"
-    ? path.join(windowsRoot, "System32", "tar.exe")
-    : "tar";
-  execFileSync(tar, ["-xf", path.basename(zipPath), "-C", path.resolve(destinationInput)], {
+  const tar = path.join(windowsRoot, "System32", "tar.exe");
+  execFileSync(tar, ["-xf", path.basename(zipPath), "-C", destination], {
     cwd: path.dirname(zipPath),
     stdio: "pipe",
   });
@@ -278,6 +281,6 @@ function main(argv) {
   process.exitCode = 2;
 }
 
-if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliMain(import.meta)) {
   main(process.argv.slice(2));
 }

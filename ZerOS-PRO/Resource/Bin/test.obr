@@ -10,8 +10,6 @@
    -nt -ot 比 obr.stat.mtime；-ef 比 obr.stat.node 和 obr.stat.stdev；
    -k -g -u 看 obr.stat.type 那个字的低 12 位；-r -w -x 走 obr.fs.access。
    种类和长度用 obr.stat.type 与 obr.stat.stat。
-   obr.fs.item 里的成块搬运，当前 obrc 无 -pie 编不进这条指令，
-   而 -pie 又不能和 obr.sys 里的函数指针放在同一份映像。这里不链 item。
    库做不到、结果如实为假、不假装成功：没有符号链接，-h 与 -L 为假；
    没有块设备、管道、套接字，-b -p -S 为假。
    mtime、设备字若内核记下的是 0，两个都在的文件 -nt -ot 为假。
@@ -22,15 +20,14 @@
 #VERSION 2
 #DYN
 import obr.fs.access;
-import obr.fs.fd;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.stat.mtime;
 import obr.stat.stat;
 import obr.stat.type;
 import obr.stat.node;
 import obr.stat.stdev;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.term.termio;
 import obr.text.num;
 
@@ -40,21 +37,13 @@ deRfun stop(long code): int {
 }
 
 deRfun sayErr(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-    long unused = ignored.code;
-    if (unused == unused) {
-      return;
-    }
-  }
+  obr::stderr::write(text);
 }
 
 deRfun help(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: test [-h] [--help] [--] [expression]\n");
-  obr::print::text(home, "operators: ! ( ) -a -o = != == < > -eq -ne -lt -le -gt -ge -n -z -b -c -d -e -f -g -h -k -L -p -r -S -s -t -u -w -x -z -nt -ot -ef\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: test [-h] [--help] [--] [expression]\n");
+  obr::stdout::text("operators: ! ( ) -a -o = != == < > -eq -ne -lt -le -gt -ge -n -z -b -c -d -e -f -g -h -k -L -p -r -S -s -t -u -w -x -z -nt -ot -ef\n");
+  obr::stdout::flush();
   return stop(0L);
 }
 

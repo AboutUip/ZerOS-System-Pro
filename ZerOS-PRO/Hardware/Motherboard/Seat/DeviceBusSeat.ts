@@ -11,6 +11,9 @@ import { ZerOS as BusRoot } from "../../DeviceBus/Host/DeviceBusPage";
 import { type ZerOS as BusTypesRoot } from "../../DeviceBus/Host/DeviceBusPage";
 import { ZerOS as VirtualInputRoot } from "../../DeviceBus/Host/DefaultVirtualInput";
 import { ZerOS as CpuSeatRoot } from "./CpuSeat";
+import { ZerOS as ClipboardRoot } from "../../Clipboard/Host/ClipboardDevice";
+import { ZerOS as ClipboardProtocolRoot } from "../../Clipboard/Structure/ClipboardProtocol";
+import { ZerOS as InputRoot } from "../../Input/Host/InputRingPage";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -18,9 +21,29 @@ export namespace ZerOS {
       const Bus = BusRoot.Hardware.DeviceBus;
       const VirtualInput = VirtualInputRoot.Hardware.DeviceBus;
       const notifyCpuAttention = CpuSeatRoot.Hardware.Motherboard.notifyCpuAttention;
+      const Input = InputRoot.Hardware.Input;
+      const Clipboard = ClipboardProtocolRoot.Hardware.Clipboard;
+      let clipboardAttached = false;
 
       function wakeDeviceBusGuest(): void {
         notifyCpuAttention();
+      }
+
+      export function attachClipboardDevice(port: MessagePort, focus: SharedArrayBuffer): void {
+        if (clipboardAttached || focus.byteLength !== 4 || typeof Atomics.waitAsync !== "function") {
+          port.close();
+          return;
+        }
+        bootDeviceBus();
+        const inserted = hotplugExpansionDevice(Clipboard.ClipboardDescriptor);
+        if (!inserted.ok) {
+          port.close();
+          return;
+        }
+        clipboardAttached = true;
+        new ClipboardRoot.Hardware.Clipboard.ClipboardDevice(
+          inserted.slotId, inserted.generation, port, new Int32Array(focus), wakeDeviceBusGuest,
+        );
       }
 
       /** Generic wake for host writes into any DeviceBus mailbox. */
@@ -56,7 +79,10 @@ export namespace ZerOS {
       ): ExpansionDeviceResult {
         Bus.initializeDeviceBus();
         const result = Bus.updateDevice(slotId, descriptor);
-        if (result.ok) wakeDeviceBusGuest();
+        if (result.ok) {
+          Input.notifyMailboxActivity();
+          wakeDeviceBusGuest();
+        }
         return result;
       }
 
@@ -67,7 +93,10 @@ export namespace ZerOS {
       ): ExpansionDeviceResult {
         Bus.initializeDeviceBus();
         const result = Bus.replaceDevice(slotId, descriptor);
-        if (result.ok) wakeDeviceBusGuest();
+        if (result.ok) {
+          Input.notifyMailboxActivity();
+          wakeDeviceBusGuest();
+        }
         return result;
       }
 
@@ -75,7 +104,10 @@ export namespace ZerOS {
       export function removeExpansionDeviceSlot(slotId: number): ExpansionDeviceResult {
         Bus.initializeDeviceBus();
         const result = Bus.removeDevice(slotId);
-        if (result.ok) wakeDeviceBusGuest();
+        if (result.ok) {
+          Input.notifyMailboxActivity();
+          wakeDeviceBusGuest();
+        }
         return result;
       }
 

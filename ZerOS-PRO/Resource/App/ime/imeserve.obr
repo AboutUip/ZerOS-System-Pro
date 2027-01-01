@@ -1,0 +1,465 @@
+#VERSION 2
+#DYN
+import imeserve;
+import imesession;
+import imeresident;
+import imefiles;
+import imeio;
+import imeindex;
+import imecompose;
+import obr.ime;
+import obr.keymap;
+import obr.abi.core;
+import memory;
+
+struct ImeService {
+    string catalogPath;
+    ImeResident a; ImeResident b;
+    ImeArena first; ImeArena second;
+    ImeIndex indexA; ImeIndex indexB;
+    ImeCompose composition;
+    long frame; long scratch; long composeSpace;
+    long* bindings; long* keyboard;
+    long catalogBank; long indexBank; long selected; long pinyin; long failure;
+    long serial; long context; long epoch; long enabled;
+    long revision; long shown; long replyBytes; long replyExtra;
+    ImeLoad load; long ticket; long phase; long switchTo;
+}
+
+deRfun serviceCatalog(ImeService* s, long bank): ImeResident* {
+    if (bank == 0L) return &s.a;
+    return &s.b;
+}
+
+deRfun serviceIndex(ImeService* s, long bank): ImeIndex* {
+    if (bank == 0L) return &s.indexA;
+    return &s.indexB;
+}
+
+deRfun serviceArena(ImeService* s, long bank): ImeArena* {
+    if (bank == 0L) return &s.first;
+    return &s.second;
+}
+
+deRfun serviceReset(ImeService* s): void {
+    imeComposeCancel(&s.composition);
+    obr::keymap::cancel(s.keyboard);
+    s.shown = 0L;
+}
+
+deRfun activateIndex(ImeService* s, ImeResident* cat, long selected): void {
+    long bank = 1L - s.indexBank;
+    ImeIndex* next = (ImeIndex*)0L;
+    if (selected >= 0L) next = serviceIndex(s, bank);
+    imeComposeStart(&s.composition, s.composeSpace, cat.pageSize, 2048L);
+    imeComposeAttach(&s.composition, next);
+    s.indexBank = bank;
+    s.selected = selected;
+    s.shown = 0L;
+}
+
+deRfun installIndex(ImeService* s, ImeResident* cat, long selected): long {
+    long bank = 1L - s.indexBank;
+    ImeIndex* next = (ImeIndex*)0L;
+    if (selected >= 0L) {
+        long fd = imeResidentOpen(cat, selected);
+        if (fd < 0L) return fd;
+        next = serviceIndex(s, bank);
+        ImeIndex* active = s.selected < 0L ? (ImeIndex*)0L : serviceIndex(s, s.indexBank);
+        long status = imeReadIndex(fd, s.scratch, next, serviceArena(s, bank), 393216L, active);
+        if (status != 0L) return status;
+    }
+    activateIndex(s, cat, selected);
+    return 0L;
+}
+
+deRfun bindResident(ImeService* s, ImeResident* cat): void {
+    obr::keymap::init(s.bindings, 8L);
+    long chord = cat.toggle;
+    obr::keymap::bind(s.bindings, 0L, &chord, 1L, 1L);
+    chord = cat.dictionary;
+    obr::keymap::bind(s.bindings, 0L, &chord, 1L, 2L);
+    chord = cat.scheme;
+    obr::keymap::bind(s.bindings, 0L, &chord, 1L, 3L);
+    obr::keymap::reset(s.keyboard, 0L);
+}
+
+deRfun reloadService(ImeService* s): long {
+    long bank = 1L - s.catalogBank;
+    ImeResident* cat = serviceCatalog(s, bank);
+    long status = imeResidentRead(cat, s.catalogPath);
+    if (status == 0L) status = installIndex(s, cat, cat.active);
+    s.failure = status;
+    if (status != 0L) return status;
+    bindResident(s, cat);
+    s.catalogBank = bank;
+    s.pinyin = cat.pinyin;
+    serviceReset(s);
+    return 0L;
+}
+
+deRfun serviceFlags(ImeService* s): long {
+    long flags = 0L;
+    if (s.selected >= 0L) flags = flags + 1L;
+    if (s.pinyin != 0L) flags = flags + 2L;
+    if (s.failure != 0L) flags = flags + 4L;
+    return flags;
+}
+
+deRfun abandonLoad(ImeService* s): void {
+    s.phase = 0L;
+    s.switchTo = -1L;
+    imeLoadClose(&s.load);
+}
+
+deRfun loadTicket(ImeService* s, long result): long {
+    if (s.ticket == 9223372036854775807L) result = -75L;
+    if (result < 0L) {
+        abandonLoad(s);
+        s.failure = result;
+        return result == -2L ? -116L : result;
+    }
+    s.ticket += 1L;
+    s.replyExtra = s.ticket;
+    s.phase = result == 1L ? 21L : 20L;
+    return result == 1L ? obr::ime::Prepared : obr::ime::Loading;
+}
+
+/* A ticket authorizes exactly one transition. No load step can publish;
+   the terminal must explicitly confirm the prepared bank on the same grant. */
+deRfun loadRequest(ImeService* s, long op, long token): long {
+    ImeResident* cat = serviceCatalog(s, 1L - s.catalogBank);
+    long bank = 1L - s.indexBank;
+    ImeIndex* next = serviceIndex(s, bank);
+    long result = 0L;
+    if (op == 19L) {
+        if (token != 0L) return -22L;
+        abandonLoad(s);
+        serviceReset(s);
+        s.enabled = 0L; s.context = 0L;
+        result = imeResidentRead(cat, s.catalogPath);
+        if (result == 0L) {
+            if (cat.active < 0L) result = 1L;
+            else {
+                long fd = imeResidentOpen(cat, cat.active);
+                if (fd < 0L) result = fd;
+                else result = imeLoadOpen(&s.load, fd, s.scratch, next, serviceArena(s, bank), 393216L);
+            }
+        }
+    } else {
+        if (token <= 0L || token != s.ticket || s.phase != op) return -116L;
+        if (op == 21L) {
+            s.phase = 0L;
+            if (s.switchTo >= 0L) {
+                // The chord targets the resident catalog, including its
+                // current in-session scheme. No persistent setting changes.
+                cat = serviceCatalog(s, s.catalogBank);
+                activateIndex(s, cat, s.switchTo);
+                s.switchTo = -1L;
+            } else {
+                activateIndex(s, cat, cat.active);
+                bindResident(s, cat);
+                s.catalogBank = 1L - s.catalogBank;
+                s.pinyin = cat.pinyin;
+            }
+            s.failure = 0L;
+            serviceReset(s);
+            s.replyBytes = imeResidentAlias(cat, s.selected, s.frame + obr::ime::HeaderBytes);
+            s.replyExtra = serviceFlags(s);
+            return 0L;
+        }
+        ImeIndex* active = s.selected < 0L ? (ImeIndex*)0L : serviceIndex(s, s.indexBank);
+        result = imeLoadAdvance(&s.load, s.scratch, next, active);
+    }
+    return loadTicket(s, result);
+}
+
+deRfun renderUpdate(ImeService* s): long {
+    if (s.revision == 9223372036854775807L) return -75L;
+    s.revision = s.revision + 1L;
+    s.replyExtra = s.revision;
+    ImeCompose* c = &s.composition;
+    long body = s.frame + obr::ime::HeaderBytes;
+    memory::store64(c.keyLen, body);
+    memory::store64(c.page, body + 8L);
+    memory::store64(c.total, body + 16L);
+    memory::store64(serviceFlags(s), body + 32L);
+    ImeResident* cat = serviceCatalog(s, s.catalogBank);
+    memory::store64(cat.toggle, body + 40L);
+    memory::store64(cat.dictionary, body + 48L);
+    memory::store64(cat.scheme, body + 56L);
+    memory::moveBytes(body + 64L, c.key, c.keyLen);
+    long used = 64L + c.keyLen;
+    long slot = 0L;
+    while (slot < c.count) {
+        long n = 0L;
+        long at = imeComposeCandidate(c, slot, &n);
+        if (at == 0L || n <= 0L) { serviceReset(s); return -74L; }
+        if (n > obr::ime::BodyLimit - used - 8L) break;
+        memory::store64(n, body + used);
+        memory::moveBytes(body + used + 8L, at, n);
+        used = used + 8L + n;
+        slot = slot + 1L;
+    }
+    memory::store64(slot, body + 24L);
+    s.shown = slot;
+    s.replyBytes = used;
+    return 1L;
+}
+
+deRfun handleChord(ImeService* s, long action, boolean staged): long {
+    if (action == 2L) {
+        ImeResident* cat = serviceCatalog(s, s.catalogBank);
+        if (cat.count > 0L) {
+            long target = (s.selected + 1L) % cat.count;
+            serviceReset(s);
+            if (target == s.selected) return renderUpdate(s);
+            if (staged) {
+                long bank = 1L - s.indexBank;
+                s.switchTo = target;
+                long fd = imeResidentOpen(cat, target);
+                if (fd < 0L) return loadTicket(s, fd);
+                long opened = imeLoadOpen(&s.load, fd, s.scratch, serviceIndex(s, bank), serviceArena(s, bank), 393216L);
+                if (loadTicket(s, opened) < 0L) return s.failure;
+                return -115L;
+            }
+            // Legacy independent owners do not drive continuation tickets.
+            long status = installIndex(s, cat, target);
+            if (status != 0L) return status;
+            s.failure = 0L;
+        }
+    } else s.pinyin = 1L - s.pinyin;
+    serviceReset(s);
+    return renderUpdate(s);
+}
+
+deRfun handleKey(ImeService* s, long token, boolean staged): long {
+    if (token < 0L || token >= 2147483648L) return -22L;
+    long key = token % 2097152L;
+    long mods = token / 2097152L % 64L;
+    long phase = token / 536870912L;
+    if (key >= 65L && key <= 90L) key = key + 32L;
+    long event = obr::keymap::event(key, mods, phase);
+    if (event < 0L) return -22L;
+    array[long, 10] out;
+    /* These bindings are single chords, so no pending timeout can be armed. */
+    long dispatch = obr::keymap::dispatch(s.bindings, s.keyboard, event, 0L, 1L, &out[0]);
+    if (dispatch == 2L) return handleChord(s, out[0], staged);
+    if (phase == 3L || mods > 1L || s.pinyin == 0L || s.selected < 0L) return 0L;
+    ImeCompose* c = &s.composition;
+    long status = -2L;
+    if ((key >= 97L && key <= 122L) || (key == 39L && c.keyLen > 0L)) status = imeComposeKey(c, key);
+    else if (key == 127L && c.keyLen > 0L) status = imeComposeBackspace(c);
+    else if (key == 27L && c.keyLen > 0L) { serviceReset(s); return renderUpdate(s); }
+    else if (key == 57354L && c.keyLen > 0L) status = imeComposePrev(c);
+    else if (key == 57355L && c.keyLen > 0L) status = imeComposeNext(c);
+    if (status == -2L) return 0L;
+    if (status < 0L) return status;
+    return renderUpdate(s);
+}
+
+deRfun handleRequest(ImeService* s, long op, long seq, long context, long epoch, long arg, long extra): long {
+    if (op >= 19L) {
+        if (seq != 0L || context != 0L || epoch != 0L || extra != 0L) return -22L;
+        return loadRequest(s, op, arg);
+    }
+    if (s.phase != 0L && op != 16L) abandonLoad(s);
+    if (op >= 16L) {
+        if (seq != 0L || context != 0L || epoch != 0L || arg != 0L || extra != 0L) return -22L;
+        long status = 0L;
+        if (op == 17L || op == 18L) {
+            serviceReset(s);
+            s.enabled = 0L;
+            s.context = 0L;
+        }
+        if (op == 17L) {
+            status = reloadService(s);
+            if (status == -2L) status = -116L; // missing published generation, not an absent service
+        }
+        if ((op == 16L || op == 17L) && status == 0L) {
+            s.replyBytes = imeResidentAlias(serviceCatalog(s, s.catalogBank), s.selected, s.frame + obr::ime::HeaderBytes);
+        }
+        s.replyExtra = serviceFlags(s);
+        return status;
+    }
+    if (seq <= s.serial) return -116L;
+    s.serial = seq;
+    if (op == 1L || op == 2L) {
+        if (extra != 0L || (op == 1L && (context <= 0L || arg < 0L || arg > 1L)) ||
+            (op == 2L && (context != 0L || arg != 0L))) return -22L;
+        if (epoch <= s.epoch) return -116L;
+        serviceReset(s);
+        s.epoch = epoch; s.context = context; s.enabled = arg;
+        if (op == 2L || arg == 0L) return 0L;
+        return renderUpdate(s);
+    }
+    if (s.enabled == 0L || context != s.context || epoch != s.epoch) return -116L;
+    if (op == 4L) {
+        if (extra != s.revision) return -116L;
+        if (arg < 0L || arg >= s.shown) return -22L;
+        long n = imeComposeSelect(&s.composition, arg, s.frame + obr::ime::HeaderBytes, obr::ime::BodyLimit);
+        if (n < 0L) return n;
+        s.shown = 0L;
+        s.replyBytes = n;
+        return 2L;
+    }
+    if (op == 3L) {
+        ImeResident* current = serviceCatalog(s, s.catalogBank);
+        if (extra != 0L && (extra != 1L || arg != current.dictionary)) return -22L;
+        return handleKey(s, arg, extra == 1L);
+    }
+    if (extra != 0L || arg != 0L) return -22L;
+    if (op == 5L) serviceReset(s);
+    else {
+        long status = 0L;
+        if (op == 6L) status = imeComposeNext(&s.composition);
+        else status = imeComposePrev(&s.composition);
+        if (status < 0L) return status;
+    }
+    return renderUpdate(s);
+}
+
+deRfun serveLoop(ImeService* s, boolean offered): long {
+    long frame = s.frame;
+    while (true) {
+        long status = obr::ime::readRequest(0L, frame, 0L);
+        if (status != 1L) return status;
+        long op = memory::load64(frame + 8L);
+        if ((op < 1L || op > 7L) && (op < 16L || op > 21L)) return -74L;
+        // The offered service must answer the first probe before any long
+        // validation. Older owners still initiate with a synchronous Status.
+        if (offered) {
+            offered = false;
+            if (op != 19L) reloadService(s);
+        }
+        long seq = memory::load64(frame + 16L);
+        long context = memory::load64(frame + 24L);
+        long epoch = memory::load64(frame + 32L);
+        s.replyBytes = 0L; s.replyExtra = 0L;
+        long result = handleRequest(s, op, seq, context, epoch, memory::load64(frame + 40L), memory::load64(frame + 48L));
+        obr::ime::frameHeader(frame, op + 128L, seq, context, epoch, result, s.replyExtra, s.replyBytes);
+        status = obr::ime::writeFrame(1L, frame, 0L);
+        if (s.replyBytes > 0L) memory::repeat(frame + obr::ime::HeaderBytes, 0L, s.replyBytes);
+        if (status != 0L) return status;
+        if (op == 18L && result == 0L) return 0L;
+    }
+    return 0L;
+}
+
+deRfun imeServe(string directory, long uid, long gid): long {
+    boolean offered = uid >= 0L;
+    long authorized = obr::ime::authorize();
+    if (authorized != 0L) return authorized;
+    ImeService s;
+    s.catalogPath = imeJoin(directory, "catalog");
+    s.frame = (long)memory::alloc(obr::ime::FrameBytes);
+    s.composeSpace = (long)memory::alloc(imeComposeBytes(32L, 2048L));
+    s.scratch = (long)memory::alloc(8192L);
+    s.a.bytes = (long)memory::alloc(65536L + 1536L);
+    s.b.bytes = (long)memory::alloc(65536L + 1536L);
+    if (s.frame == 0L || s.composeSpace == 0L || s.scratch == 0L || s.a.bytes == 0L || s.b.bytes == 0L) return -12L;
+    s.a.records = s.a.bytes + 65536L; s.b.records = s.b.bytes + 65536L;
+    s.first.base = 0L; s.first.capacity = 0L; s.first.mapped = 0L;
+    s.second.base = 0L; s.second.capacity = 0L; s.second.mapped = 0L;
+    s.indexBank = 0L; s.catalogBank = 0L; s.selected = -1L; s.pinyin = 1L;
+    s.load.fd = -1L; s.ticket = 0L; s.phase = 0L; s.switchTo = -1L;
+    s.serial = 0L; s.context = 0L; s.epoch = 0L; s.enabled = 0L; s.revision = 0L;
+    s.a.count = 0L;
+    s.a.toggle = obr::keymap::event(32L, 4L, 1L);
+    s.a.dictionary = obr::keymap::event(100L, 5L, 1L);
+    s.a.scheme = obr::keymap::event(115L, 5L, 1L);
+    array[long, 40] table;
+    array[long, 32] keyboard;
+    s.bindings = &table[0]; s.keyboard = &keyboard[0];
+    imeComposeStart(&s.composition, s.composeSpace, 8L, 2048L);
+    bindResident(&s, &s.a);
+    s.failure = 0L;
+    // Allocate and initialize private state before advertising readiness.
+    // No catalogue I/O or protocol request is allowed before the login gate.
+    if (offered) {
+        long gate = imeSessionGate(uid, gid);
+        if (gate != 0L) return gate;
+    } else reloadService(&s);
+    long status = serveLoop(&s, offered);
+    abandonLoad(&s);
+    serviceReset(&s);
+    imeReleaseArena(&s.first);
+    imeReleaseArena(&s.second);
+    return status;
+}
+
+deRfun imeManage(long op, long request, long reply, long* flags, string* alias, boolean quiet): long {
+    *alias = "";
+    array[long, 8] words;
+    long frame = (long)&words[0];
+    long storage = (long)memory::alloc(obr::ime::FrameBytes);
+    if (storage == 0L) return -12L;
+    ImeRun progress;
+    if (op == 17L) op = 19L;
+    if (!quiet && op >= 19L) imeProgressMode(&progress);
+    string diagnostic = "";
+    long wall = 0L;
+    long now = imeClock(&wall);
+    if (now < 0L) { memory::free((byte*)storage); return now; }
+    if (now > 9223372036854775807L - 600000000000L) { memory::free((byte*)storage); return -75L; }
+    long limit = now + 30000000000L;
+    long hardLimit = now + 600000000000L;
+    long ticket = 0L; long steps = 0L; long status = 0L;
+    long lastShown = now;
+    while (true) {
+        long deadline = limit;
+        if (op >= 19L && limit - now > 500000000L) deadline = now + 500000000L;
+        obr::ime::frameHeader(frame, op, 0L, 0L, 0L, ticket, 0L, 0L);
+        status = obr::ime::writeFrame(request, frame, deadline);
+        if (status == -2L) status = -107L;
+        if (status != 0L) break;
+        status = obr::ime::readFrame(reply, storage, deadline);
+        if (status != 1L) {
+            if (status == -2L) status = -107L;
+            if (status == 0L || status == -32L) {
+                status = -32L;
+                diagnostic = "terminal closed the management stream before a complete reply";
+            } else if (status == -74L) diagnostic = "invalid ZIM1 management reply header";
+            break;
+        }
+        long result = 0L; long size = 0L;
+        status = obr::ime::controlReply(storage, op, &result, flags, &size);
+        if (status != 0L) {
+            diagnostic = "invalid ZIM1 management reply fields";
+            break;
+        }
+        if (op >= 19L) {
+            now = imeClock(&wall);
+            if (now < 0L || now >= deadline) { status = now < 0L ? now : -110L; break; }
+        }
+        if (result <= 0L) {
+            status = result;
+            if (op >= 20L && status == -2L) status = -116L;
+            if (op == 21L && status == 0L && *flags >= 4L) status = -74L;
+            if (size > 0L) *alias = imeField(storage + 64L, 0L, size);
+            if (status == -74L) diagnostic = "terminal or service rejected the control request or index";
+            break;
+        }
+        if (*flags <= ticket) { status = -116L; break; }
+        ticket = *flags;
+        steps += 1L;
+        // A validated Advance with a fresh ticket renews the idle window.
+        // Older residents may still need thousands of single-slice frames.
+        if (op == 20L && result == obr::ime::Loading) {
+            limit = hardLimit;
+            if (hardLimit - now > 30000000000L) limit = now + 30000000000L;
+        }
+        if (!quiet && (steps == 1L || steps % 32L == 0L || (progress.interactive != 0L && now - lastShown >= 500000000L))) {
+            imeActivationProgress(&progress, steps, false);
+            lastShown = now;
+            // Time spent displaying progress is outside the next frame.
+            now = imeClock(&wall);
+            if (now < 0L || now >= limit) { status = now < 0L ? now : -110L; break; }
+        }
+        op = result == obr::ime::Prepared ? 21L : 20L;
+    }
+    if (!quiet && steps > 0L) imeActivationProgress(&progress, steps, true);
+    if (!quiet && diagnostic != "") imeError(diagnostic, status);
+    memory::free((byte*)storage);
+    return status;
+}

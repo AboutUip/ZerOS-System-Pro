@@ -1,49 +1,117 @@
 /**
- * 编 Rust 网卡。零外部依赖，只用 cargo。
+ * 用已安装的 Rust 工具链离线构建和测试网卡。
  * Windows 默认用 x86_64-pc-windows-gnu；本机缺 MSVC link.exe 时也能编。
  * 用法：
  *   node ZerOS-PRO/Hardware/Nic/Server/build.mjs
+ *   node ZerOS-PRO/Hardware/Nic/Server/build.mjs --test [过滤条件]
  *   node ZerOS-PRO/Hardware/Nic/Server/build.mjs --run
  */
 
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCliMain } from "../../../../Toolchain/Build/CliMain.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const windows = process.platform === "win32";
 const target = windows ? "x86_64-pc-windows-gnu" : null;
-const args = ["build", "--release"];
-if (target !== null) {
-  args.push("--target", target);
-}
+const targetDir = path.join(here, "target");
+const releaseBinary = target
+  ? path.join(target, "release", "zeros-nic.exe")
+  : path.join("release", "zeros-nic");
+const isAsciiPath = (value) => path.isAbsolute(value) && /^[\x20-\x7e]+$/.test(value);
 
-const built = spawnSync("cargo", args, {
-  cwd: here,
-  encoding: "utf8",
-  stdio: "inherit",
-});
-if (built.status !== 0) {
-  if (windows) {
-    process.stderr.write("cargo build 失败。Windows 需要 x86_64-pc-windows-gnu target：rustup target add x86_64-pc-windows-gnu\n");
+function makeLinkScratch() {
+  for (const root of [os.tmpdir(), targetDir]) {
+    if (!isAsciiPath(root)) continue;
+    try {
+      fs.mkdirSync(root, { recursive: true });
+      const real = fs.realpathSync.native(root);
+      if (isAsciiPath(real)) return fs.mkdtempSync(path.join(real, "zeros-nic-"));
+    } catch (error) {
+      if (!["EACCES", "EPERM", "ENOENT", "ENOTDIR", "EROFS"].includes(error.code)) throw error;
+    }
   }
-  process.exit(built.status ?? 1);
+  throw new Error("Windows GNU 构建需要可写的 ASCII 真实路径。请将 TEMP 和 TMP 或构建快照放在实际的 ASCII 目录下。");
 }
 
-const binary = target === null
-  ? path.join(here, "target", "release", "zeros-nic")
-  : path.join(here, "target", target, "release", windows ? "zeros-nic.exe" : "zeros-nic");
-if (!fs.existsSync(binary)) {
-  process.stderr.write(`没有找到 ${binary}\n`);
-  process.exit(1);
+function publishBinary(source, destination) {
+  const directory = path.dirname(destination);
+  fs.mkdirSync(directory, { recursive: true });
+  const staging = fs.mkdtempSync(path.join(directory, ".zeros-nic-"));
+  try {
+    const staged = path.join(staging, path.basename(destination));
+    fs.copyFileSync(source, staged);
+    fs.renameSync(staged, destination);
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
 }
-process.stdout.write(`${binary}\n`);
 
-if (process.argv.includes("--run")) {
-  const run = spawnSync(binary, process.argv.slice(process.argv.indexOf("--run") + 1), {
-    cwd: here,
-    stdio: "inherit",
-  });
-  process.exit(run.status ?? 0);
+export function buildNic({ testArgs } = {}) {
+  const test = testArgs !== undefined;
+  const args = [test ? "test" : "build", "--manifest-path", path.join(here, "Cargo.toml"),
+    "--offline", "--locked", "--bin", "zeros-nic"];
+  if (!test) args.push("--release");
+  if (target) args.push("--target", target);
+
+  const env = { ...process.env };
+  const scratch = windows ? makeLinkScratch() : null;
+  try {
+    const buildDir = scratch ? path.join(scratch, "target") : targetDir;
+    if (scratch) {
+      // GNU ld must be able to read both Cargo's objects and rustc's temporary objects.
+      env.TEMP = scratch;
+      env.TMP = scratch;
+      env.CARGO_BUILD_BUILD_DIR = buildDir;
+      const targetLib = execFileSync(env.RUSTC || "rustc",
+        ["--print", "target-libdir", "--target", target], { cwd: here, env, encoding: "utf8" }).trim();
+      if (!path.isAbsolute(targetLib) || !fs.existsSync(path.join(targetLib, "rsbegin.o"))) {
+        throw new Error(`未找到 Rust GNU 目标标准库。请检查所用工具链的 ${target} target。`);
+      }
+      if (!isAsciiPath(targetLib) || !isAsciiPath(fs.realpathSync.native(targetLib))) {
+        // Keep the installed sysroot untouched. Only the target's linker inputs are needed.
+        const sysroot = path.join(scratch, "sysroot");
+        fs.cpSync(path.dirname(targetLib), path.join(sysroot, "lib", "rustlib", target), { recursive: true });
+        const flags = env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? env.RUSTFLAGS?.split(/\s+/) ?? [];
+        env.CARGO_ENCODED_RUSTFLAGS = [...flags.filter(Boolean), "--sysroot", sysroot].join("\x1f");
+      }
+    }
+
+    args.push("--target-dir", buildDir);
+    if (testArgs?.length) args.push("--", ...testArgs);
+    execFileSync("cargo", args, { cwd: here, env, stdio: "inherit" });
+    if (test) return;
+
+    const binary = path.join(targetDir, releaseBinary);
+    if (scratch) publishBinary(path.join(buildDir, releaseBinary), binary);
+    fs.accessSync(binary, fs.constants.X_OK);
+    return binary;
+  } finally {
+    if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+if (isCliMain(import.meta)) {
+  try {
+    const [mode, ...args] = process.argv.slice(2);
+    if (mode === "--help" || mode === "-h") {
+      console.log("Usage: build.mjs [--test [filter] | --run [args]]");
+    } else if (mode === "--test") {
+      buildNic({ testArgs: args });
+    } else {
+      const binary = buildNic();
+      process.stdout.write(`${binary}\n`);
+      if (mode === "--run") {
+        const run = spawnSync(binary, args, { cwd: here, stdio: "inherit" });
+        if (run.error) throw run.error;
+        process.exitCode = run.status ?? 1;
+      }
+    }
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = error.status ?? 1;
+  }
 }

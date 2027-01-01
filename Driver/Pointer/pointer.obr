@@ -11,15 +11,15 @@ deRfun pointerState(): array[long] {
 }
 
 deRfun pointerLoad(): long {
-  if (memory::load64(InputPointerBaseBits + InputHdrMagic) != InputMagicPointer
-      || memory::load64(InputPointerBaseBits + InputHdrReady) != 1L) {
+  if (memory::load64(InputPointerBaseBytes + InputHdrMagic) != InputMagicPointer
+      || memory::load64(InputPointerBaseBytes + InputHdrReady) != 1L) {
     return 0L;
   }
-  long head = memory::load64(InputPointerBaseBits + InputHdrConsumer);
-  long tail = memory::load64(InputPointerBaseBits + InputHdrProducer);
-  if (memory::load64(InputPointerBaseBits + InputHdrOverflow) != 0L) {
-    memory::store64(0L, InputPointerBaseBits + InputHdrOverflow);
-    memory::store64(tail, InputPointerBaseBits + InputHdrConsumer);
+  long head = memory::load64(InputPointerBaseBytes + InputHdrConsumer);
+  long tail = memory::load64(InputPointerBaseBytes + InputHdrProducer);
+  if (memory::load64(InputPointerBaseBytes + InputHdrOverflow) != 0L) {
+    memory::store64(0L, InputPointerBaseBytes + InputHdrOverflow);
+    memory::store64(tail, InputPointerBaseBytes + InputHdrConsumer);
     pointerState()[0L] = 0L;
     return 0L;
   }
@@ -33,18 +33,18 @@ deRfun pointerLoad(): long {
     return 1L;
   }
   long slot = (seq - 1L) % InputPointerSlots;
-  long eventAt = InputPointerEventBits + slot * InputPointerStrideBits;
+  long eventAt = InputPointerEventBytes + slot * InputPointerStrideBytes;
   if (memory::load64(eventAt) != seq) {
     return 0L;
   }
-  long px = memory::load64(eventAt + 320L);
-  long py = memory::load64(eventAt + 384L);
+  long px = memory::load64(eventAt + 40L);
+  long py = memory::load64(eventAt + 48L);
   state[0L] = seq;
   state[1L] = px / 256L;
   state[2L] = py / 256L;
-  state[3L] = memory::load64(eventAt + 640L);
-  state[4L] = memory::load64(eventAt + 704L);
-  state[5L] = memory::load64(eventAt + 576L);
+  state[3L] = memory::load64(eventAt + 80L);
+  state[4L] = memory::load64(eventAt + 88L);
+  state[5L] = memory::load64(eventAt + 72L);
   state[7L] = 0L;
   state[8L] = 0L;
   state[9L] = seq;
@@ -68,10 +68,10 @@ deRfun pointerLoad(): long {
 }
 
 deRfun pointer::count(): long {
-  if (memory::load64(InputPointerBaseBits + InputHdrMagic) != InputMagicPointer) {
+  if (memory::load64(InputPointerBaseBytes + InputHdrMagic) != InputMagicPointer) {
     return 0L;
   }
-  return memory::load64(InputPointerBaseBits + InputHdrProducer);
+  return memory::load64(InputPointerBaseBytes + InputHdrProducer);
 }
 
 deRfun pointer::kind(): long {
@@ -114,15 +114,15 @@ deRfun pointer::held(): long {
 }
 
 deRfun pointer::depth(): long {
-  if (memory::load64(InputPointerBaseBits + InputHdrMagic) != InputMagicPointer
-      || memory::load64(InputPointerBaseBits + InputHdrReady) != 1L) {
+  if (memory::load64(InputPointerBaseBytes + InputHdrMagic) != InputMagicPointer
+      || memory::load64(InputPointerBaseBytes + InputHdrReady) != 1L) {
     return 0L;
   }
-  long head = memory::load64(InputPointerBaseBits + InputHdrConsumer);
-  long tail = memory::load64(InputPointerBaseBits + InputHdrProducer);
-  if (memory::load64(InputPointerBaseBits + InputHdrOverflow) != 0L) {
-    memory::store64(0L, InputPointerBaseBits + InputHdrOverflow);
-    memory::store64(tail, InputPointerBaseBits + InputHdrConsumer);
+  long head = memory::load64(InputPointerBaseBytes + InputHdrConsumer);
+  long tail = memory::load64(InputPointerBaseBytes + InputHdrProducer);
+  if (memory::load64(InputPointerBaseBytes + InputHdrOverflow) != 0L) {
+    memory::store64(0L, InputPointerBaseBytes + InputHdrOverflow);
+    memory::store64(tail, InputPointerBaseBytes + InputHdrConsumer);
     pointerState()[0L] = 0L;
     return 0L;
   }
@@ -140,9 +140,9 @@ deRfun pointer::pop(): long {
   array[long] state = pointerState();
   state[6L] = state[4L];
   state[0L] = 0L;
-  long head = memory::load64(InputPointerBaseBits + InputHdrConsumer) + 1L;
-  memory::store64(head, InputPointerBaseBits + InputHdrConsumer);
-  long tail = memory::load64(InputPointerBaseBits + InputHdrProducer);
+  long head = memory::load64(InputPointerBaseBytes + InputHdrConsumer) + 1L;
+  memory::store64(head, InputPointerBaseBytes + InputHdrConsumer);
+  long tail = memory::load64(InputPointerBaseBytes + InputHdrProducer);
   return head < tail ? tail - head : 0L;
 }
 

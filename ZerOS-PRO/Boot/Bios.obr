@@ -1,46 +1,43 @@
 /* 固件主程序。启动画面还在时 F12 进入设置：顶栏两个类别，左侧子类，右侧内容。Tab 在三块之间移动焦点。结束标志写成 1 之后不再进入。
    加载画面在 Splash.obr，显示器档位在 Panel.obr，显示器选择栏在 SetupPanel.obr，键盘环的写入在 Keys.obr。格子地址仍只记在这里。
-   子页是 13312 起的行表，字符串在 8192。进入设置时写一次，之后只读地址。
-   下面这些格子都低于 1048576。内核数据从 537919488 起，窗口记在 Hardware/Cpu/Config/KernelWindow.ts。
-   4096 模式：0 画 Starting，此间 F12 仍可进入设置。1 操作系统加载，四块方标。2 设置画面。5952 写成 1 之后 F12 不再进入设置，并从 Starting 换成方标。
-   4160 当前子类。4224 盒子编号。4288 旧文字行的纵坐标，界面改走加速绘制后不再使用。
-   4352 键盘已完成次数。4416 是任务诊断字：内核把一次等待、退出、睡眠、唤醒或指针消费装进这一个 64 位字，主板看见 store.64 之后记 trace。不是协议字段，也不属于键盘环。4480 键盘口，4 表示没有。
-   4544 起五个字是一次键盘快照。方向 2 的载荷是 4544，宿主在同一次交换里把快照写到这里。4544 低 8 位是种类、接着 8 位是重复。4608 键值。4672 修饰位。4736 键位名。4800 关联号。这五格不给别的用途。
-   4864 键位名。4928 修饰位。4992 键值，上一次事件的第一个 UTF-16 码元。5056 为 1 表示这次是按住后的重复。5120 是这一次 ZKP2 关联号，查询码 7 读回后留在这里。
-   5184 焦点：0 顶栏，1 左侧，2 右侧。5248 类别：0 固件，1 关于。
-   5312 右侧滚动。5376 扩展口是否进入了详情。5568 选中的口。
-   5632 右侧还能往下滚多少。5696 进入加载时清零。设置画面按墙钟重画，不再用它计数。5760 行表是否已经写入。5824 写入行表时的游标。
-   5888 进度条亮线的相位。每次重画只加一，所有横条共用，不再按条去问显卡。
-   5952 由核心 2 在各映像都尝试装入之后写成 1。装入程序失败时由核心 3 写成 1。
-   6080 加载拖影的头部，0 到 23，绕圆一周。6144 是过渡拍，0 到 20：四块蓝色方标先淡入并上移，拖影晚几拍再淡入。
-   6272 由监督核在看到 shell 之后写成 1，这时还没读字体。6336 由固件看见 6272 之后写成 1，表示方标已经停笔。
-   6400 是 Starting 的红点，0 到 5。红点只在 starting() 里画。默认档调度核心 3 之后不再调用它，Logo 的第一帧留在面板上，红点停在第一颗。
-   6464 在非默认档上当节拍，加到 200 就清零再画下一颗。默认档保持 1。
-   监督核读到 6336 之后才画终端。这四格和 4096、5952 一样走共享内存。
-   6528 是键盘环的写入次数。6656 起五个槽，每槽两个字、共 128 位，到 7296 为止。
-   发布栅栏不再写 6592（硬件不认识这一格）：槽里两个字写完后 memory::fence() 把已写的
-   交上主板，再增加 6528；读的一侧看见新次数时槽已经完整。
-   6592 是前台中断字。浏览器收到 Ctrl+C 时主板写成 1，不等固件把键放进环。
-   监督核读到 1 就通知前台作业，然后写回 0。不是发布栅栏，也不压到 7296 或 7360。
-   7296 这一个字是引导探针，不属于键盘环。装入程序、固件和监督核按阶段把编号写进去。4416 仍是整字。
+   子页是 1664 起的行表，字符串在 1024。进入设置时写一次，之后只读地址。
+   下面这些格子都低于 131072。内核数据从 67239936 起，窗口记在 Hardware/Cpu/Config/KernelWindow.ts。
+   512 模式：0 画 Starting，此间 F12 仍可进入设置。1 操作系统加载，四块方标。2 设置画面。744 写成 1 之后 F12 不再进入设置，并从 Starting 换成方标。
+   520 当前子类。528 盒子编号。536 旧文字行的纵坐标，界面改走加速绘制后不再使用。
+   544 键盘已完成次数。552 是任务诊断字：内核把一次等待、退出、睡眠、唤醒或指针消费装进这一个 64 位字，主板看见 store.64 之后记 trace。不是协议字段，也不属于键盘环。560 键盘口，4 表示没有。
+   568 起五个字是一次键盘快照。方向 2 的载荷是 568，宿主在同一次交换里把快照写到这里。568 低 8 位是种类、接着 8 位是重复。576 键值。584 修饰位。592 键位名。600 关联号。这五格不给别的用途。
+   608 键位名。616 修饰位。624 键值，上一次事件的第一个 UTF-16 码元。632 为 1 表示这次是按住后的重复。640 是这一次 ZKP2 关联号，查询码 7 读回后留在这里。
+   648 焦点：0 顶栏，1 左侧，2 右侧。656 类别：0 固件，1 关于。
+   664 右侧滚动。672 扩展口是否进入了详情。696 选中的口。
+   704 右侧还能往下滚多少。712 进入加载时清零。设置画面按墙钟重画，不再用它计数。720 行表是否已经写入。728 写入行表时的游标。
+   736 进度条亮线的相位。每次重画只加一，所有横条共用，不再按条去问显卡。
+   744 由监督核写成 1；装入失败时由装入程序写成 2，固件呈现错误后停机。
+   760 加载拖影的头部，0 到 23，绕圆一周。768 是过渡拍，0 到 20：四块蓝色方标先淡入并上移，拖影晚几拍再淡入。
+   784 由监督核在看到 shell 之后写成 1，这时还没读字体。792 由固件看见 784 之后写成 1，表示方标已经停笔。
+   800 是 Starting 的红点，0 到 5。红点只在 starting() 里画。默认档调度核心 3 之后不再调用它，Logo 的第一帧留在面板上，红点停在第一颗。
+   808 在非默认档上当节拍，加到 200 就清零再画下一颗。默认档保持 1。
+   监督核读到 792 之后才画终端。这四格和 512、744 一样走共享内存。
+   816 是键盘环的写入次数。832 起五个槽，每槽两个字、共 128 位，到 912 为止。
+   槽里两个字写完后，先用 memory::fence() 发布，再增加 816；读的一侧看见新次数时槽已经完整。
+   912 这一个字是引导探针，不属于键盘环。装入程序、固件和监督核按阶段把编号写进去。552 仍是整字。
    固件的 store.64 和监督核送出的邮箱段，主板都用宿主时钟记下时刻。不是协议字段。
    停笔之后、且不在设置里时，按下（含重复）先写入这个环，再交给原来的按键处理。
-   这一段必须进共享内存，监督核才读得到。7360 起仍是显示器尺寸，不要写进去。
-   7360 显示器尺寸档，0 到 4 是五档预设，5 是 auto。auto 跟着窗口客户区，不是另一档固定宽高。7424 比例，0 原始、1 为 4:3、2 为 16:9、3 为 16:10。auto 时比例不参与宽高。
-   7488 打开的选择器：0 没有，1 尺寸，2 比例。7552 已经看过的鼠标完成次数。
-   7616 右侧焦点落在哪一个选择器：0 尺寸，1 比例。7680、7744 是最近一次鼠标坐标。7808 为 1 表示已经有过鼠标事件。
-   7872 起是读 /boot/display 的暂存，相邻八位组隔 8 位，不是 64 位格子。
-   7872、7880 是小端宽，7888、7896 是小端高。7904 是模式字节，只在文件正好五个八位组时有效：0 固定档，1 auto。
-   7912 只用来发现第六个八位组。读到它就整份不采用。7936 仍是拖动滚动条，不要把模式字节写到那里。
-   7936 为 1 表示正在拖右侧滚动条。8000 是按下时的纵坐标，8064 是按下时的滚动量。
-   8128 是调试开关，0 关，1 开。整字必须出核心，主板看见 store.64 之后告诉页面。页面把同一位写入 /boot/debug。这格停在字符串表前面。
-   4096 和 5952 都走共享内存。核心 0 画出加载画面后把 4096 写成 1，核心 2 要读得到。8128 也出核心。
+   这一段必须进共享内存，监督核才读得到。920 起仍是显示器尺寸，不要写进去。
+   920 显示器尺寸档，0 到 4 是五档预设，5 是 auto。auto 跟着窗口客户区，不是另一档固定宽高。928 比例，0 原始、1 为 4:3、2 为 16:9、3 为 16:10。auto 时比例不参与宽高。
+   936 打开的选择器：0 没有，1 尺寸，2 比例。944 已经看过的鼠标完成次数。
+   952 右侧焦点落在哪一个选择器：0 尺寸，1 比例。960、968 是最近一次鼠标坐标。976 为 1 表示已经有过鼠标事件。
+   984 起是读 /boot/display 的暂存，相邻八位组隔 1 字节，不是 64 位格子。
+   984、985 是小端宽，986、987 是小端高。988 是模式字节，只在文件正好五个八位组时有效：0 固定档，1 auto。
+   989 只用来发现第六个八位组。读到它就整份不采用。992 仍是拖动滚动条，不要把模式字节写到那里。
+   992 为 1 表示正在拖右侧滚动条。1000 是按下时的纵坐标，1008 是按下时的滚动量。
+   1016 是调试开关，0 关，1 开。整字必须出核心，主板看见 store.64 之后告诉页面。页面把同一位写入 /boot/debug。这格停在字符串表前面。
+   512 和 744 都走共享内存。核心 0 画出加载画面后把 512 写成 1，核心 2 要读得到。1016 也出核心。
    其余固件格子可以留在本核心上。
-   6016 固件是否已经调度过核心 3。键盘口找到后立刻调度，不再空转等待 F12。
+   752 固件是否已经调度过核心 3。键盘口找到后立刻调度，不再空转等待 F12。
    默认档调度核心 3 之后不再调用 starting()。Logo 的第一帧留在面板上，红点停在第一颗。
    非默认档换帧把画面清成全 0 时仍补画 Starting，并按原来的 200 圈换点，这一段不等待。
    固件启动时读 NAS 的 /boot/display 和 /boot/debug。改尺寸和改调试开关都由页面写入，不在这里占客机会话。
-   8192 起是 64 个字符串指针，每项 64 位。0 FIRMWARE，1 ABOUT，2 TOP，3 SIDE，4 MAIN，
+   1024 起是 64 个字符串指针，每项 64 位。0 FIRMWARE，1 ABOUT，2 TOP，3 SIDE，4 MAIN，
    5 OVERVIEW，6 CPU，7 GPU，8 MEMORY，9 DISPLAY，10 PORTS，11 TAB，12 SYSTEM，13 PROTOCOLS，
    14 DRIVERS，15 HZ，16 RUN，17 ACCESS，18 BYTES，19 FRAME，20 ID，21 VENDOR，22 PROTOCOL，
    23 CORES，24 REGISTERS，25 STATE，26 EXEC，27 WIDTH，28 HEIGHT，29 HERTZ，30 PORT，31 EMPTY，
@@ -48,14 +45,15 @@
    41 CORE，42 ENTER OPENS  ESC BACK，43 ESC RETURNS，44 HZ MAX，45 STOP，46 COMMANDS，47 INIT，
    48 MEMORYID，49 DISPLAY ZDP2，50 POINTER ZPP2，51 DEBUG，52 ENTER TOGGLES。
    固件子类 6 是调试，页号 10。页号 6 仍是扩展口详情。
-   12288 起是 16 个页起点。13312 起是行，每行四个字、共 256 位：种类、甲、乙、丙。
+   1536 起是 16 个页起点。1664 起是行，每行四个字、共 256 位：种类、甲、乙、丙。
    种类 0 结束。1 亮字，2 暗字，3 空档，4 查询数字，5 查询字符串，8 频率条，9 固定数字，
    10 到 11 按核心重复，12 到 13 按四个扩展口重复，14 口列表，15 运行数，16 协议名，
    17 两个字，18 宽乘高，19 显示器一行，20 核心标题，21 运行或停止，22 驱动口，
    23 到 25 是选中口的详情。这些地址只给固件用，不是查询字段。
    r0 是返回值，r1 至 r5 是参数和临时，r7 只做 call 链接。
-   找键盘口时 r0 至 r5 都占着，盒子编号已经写入 4224，所以借用 r6 当口编号。 */
+   找键盘口时 r0 至 r5 都占着，盒子编号已经写入 528，所以借用 r6 当口编号。 */
 import firmware;
+import machine;
 import gl;
 import board;
 import obr.sys.os;
@@ -105,7 +103,7 @@ deRfun meterbar(long x, long y, long wide, long value, long maximum, long fill):
   obr::ui::bar(x, y, wide, 12L, 5L, value, maximum, track, fill, 255L);
   long span = obr::ui::meter(wide, value, maximum);
   if (span > 6L) {
-    long* phase = (long*)5888;
+    long* phase = (long*)736;
     long pip = (*phase * 4L) % span;
     obr::ui::rect(x + pip, y + 2L, 3L, 8L, obr::ui::rgb(236L, 244L, 255L), 255L);
   }
@@ -113,7 +111,7 @@ deRfun meterbar(long x, long y, long wide, long value, long maximum, long fill):
 
 /* 当前类别有几个子类。固件 7 个，关于 3 个。调试是第 7 个，不能和扩展口详情共用页号。 */
 deRfun subcount(): long {
-  long* category = (long*)5248;
+  long* category = (long*)656;
   if (*category == 0L) {
     return 7L;
   }
@@ -168,8 +166,8 @@ deRfun forward(long name): int {
 
 /* 右侧内容往上或往下移一截。limit 是上一帧算出的最大滚动量。 */
 deRfun nudge(long dir): void {
-  long* scroll = (long*)5312;
-  long* limit = (long*)5632;
+  long* scroll = (long*)664;
+  long* limit = (long*)704;
   *scroll = *scroll + dir * 20L;
   if (*scroll < 0L) {
     *scroll = 0L;
@@ -179,14 +177,14 @@ deRfun nudge(long dir): void {
   }
 }
 
-/* 字表在 8192，每项 64 位，存的是字符串指针。下标见 Bios.ts。 */
+/* 字表在 1024，每项 64 位，存的是字符串指针。下标见 Bios.ts。 */
 deRfun keep(long index, string text): void {
-  string* cell = (string*)(8192L + index * 64L);
+  string* cell = (string*)(1024L + index * 8L);
   *cell = text;
 }
 
 deRfun say(long x, long y, long size, long index, long color): void {
-  string* cell = (string*)(8192L + index * 64L);
+  string* cell = (string*)(1024L + index * 8L);
   obr::ui::text(x, y, size, *cell, color, 255L);
 }
 
@@ -212,21 +210,21 @@ deRfun barPack(long field, long color, long maxCode, long off): long {
 
 /* 一行四个字：种类、甲、乙、丙。种类 0 结束这一页。 */
 deRfun plant(long kind, long a, long b, long c): void {
-  long cursor = at(5824L);
+  long cursor = at(728L);
   set(cursor, kind);
-  set(cursor + 64L, a);
-  set(cursor + 128L, b);
-  set(cursor + 192L, c);
-  set(5824L, cursor + 256L);
+  set(cursor + 8L, a);
+  set(cursor + 16L, b);
+  set(cursor + 24L, c);
+  set(728L, cursor + 32L);
 }
 
 deRfun mark(long page): void {
-  set(12288L + page * 64L, at(5824L));
+  set(1536L + page * 8L, at(728L));
 }
 
-/* 进入设置时写一次。5760 记下已经写过。页目录在 12288，行从图 13312 起。 */
+/* 进入设置时写一次。720 记下已经写过。页目录在 1536，行从图 1664 起。 */
 deRfun fill(): void {
-  set(5824L, 13312L);
+  set(728L, 1664L);
   keep(0L, "FIRMWARE");
   keep(1L, "ABOUT");
   keep(2L, "TOP");
@@ -392,7 +390,7 @@ deRfun fill(): void {
   plant(1L, 51L, 26L, 0L);
   plant(2L, 52L, 22L, 0L);
   plant(0L, 0L, 0L, 0L);
-  set(5760L, 1L);
+  set(720L, 1L);
 }
 
 /* 画表里的一行。index 是核心或扩展口的循环下标。 */
@@ -538,7 +536,7 @@ deRfun show(long x, long y, long wide, long kind, long a, long b, long c, long i
     return y + 24L;
   }
   if (kind == 14L) {
-    long* selection = (long*)5568;
+    long* selection = (long*)696;
     long state = query(5L, 0L, index);
     if (index == *selection) {
       obr::ui::rect(x - 8L, y - 4L, 280L, 48L, obr::ui::rgb(24L, 44L, 72L), 255L);
@@ -575,19 +573,19 @@ deRfun show(long x, long y, long wide, long kind, long a, long b, long c, long i
     return y + 28L;
   }
   if (kind == 23L) {
-    long* selection = (long*)5568;
+    long* selection = (long*)696;
     say(x, y, 16L, 30L, ink);
     putnum(x + 56L, y, *selection, ink);
     return y + 28L;
   }
   if (kind == 24L) {
-    long* selection = (long*)5568;
+    long* selection = (long*)696;
     say(x, y, 16L, 25L, dim);
     putnum(x + 64L, y, query(5L, 0L, *selection), ink);
     return y + 24L;
   }
   if (kind == 25L) {
-    long* selection = (long*)5568;
+    long* selection = (long*)696;
     long field = c % 8L;
     long off = c / 8L;
     say(x, y, 16L, a, dim);
@@ -601,7 +599,7 @@ deRfun show(long x, long y, long wide, long kind, long a, long b, long c, long i
    viewTop、viewBottom 是屏幕上的剪裁，内容纵坐标要先减去滚动才落到这上面。
    整行在剪裁外只推进 y，行高仍走 rowSpan，和真正画出来的增量一致。 */
 deRfun rows(long x, long y, long wide, long page, long viewTop, long viewBottom): long {
-  long pc = at(12288L + page * 64L);
+  long pc = at(1536L + page * 8L);
   long back = 0L;
   long index = 0L;
   long count = 0L;
@@ -613,16 +611,16 @@ deRfun rows(long x, long y, long wide, long page, long viewTop, long viewBottom)
       return y;
     }
     if (kind == 10L) {
-      back = pc + 256L;
+      back = pc + 32L;
       index = 0L;
       count = query(1L, 0L, 0L);
       pc = back;
       if (count == 0L) {
         while (at(pc) != 11L && at(pc) != 0L) {
-          pc = pc + 256L;
+          pc = pc + 32L;
         }
         if (at(pc) == 11L) {
-          pc = pc + 256L;
+          pc = pc + 32L;
         }
       }
       continue;
@@ -630,7 +628,7 @@ deRfun rows(long x, long y, long wide, long page, long viewTop, long viewBottom)
     if (kind == 11L || kind == 13L) {
       index = index + 1L;
       if (index == count) {
-        pc = pc + 256L;
+        pc = pc + 32L;
         index = 0L;
       } else {
         pc = back;
@@ -638,17 +636,17 @@ deRfun rows(long x, long y, long wide, long page, long viewTop, long viewBottom)
       continue;
     }
     if (kind == 12L) {
-      back = pc + 256L;
+      back = pc + 32L;
       index = 0L;
       count = 4L;
       pc = back;
       continue;
     }
-    long a = at(pc + 64L);
-    long b = at(pc + 128L);
-    long c = at(pc + 192L);
+    long a = at(pc + 8L);
+    long b = at(pc + 16L);
+    long c = at(pc + 24L);
     long span = rowSpan(kind, a, b, c, index);
-    long screen = y - *(long*)5312;
+    long screen = y - *(long*)664;
     /* CPU 页把状态、频率和已执行次数按核心各画一行。八个核心排下去会超出 640 高的屏幕。
        视口外的行不再查询，也不再交字形。滚动条仍用最后的 y，所以行高不能省。 */
     if (screen + span > viewTop && screen < viewBottom) {
@@ -656,15 +654,15 @@ deRfun rows(long x, long y, long wide, long page, long viewTop, long viewBottom)
     } else {
       y = y + span;
     }
-    pc = pc + 256L;
+    pc = pc + 32L;
   }
   return y;
 }
 
 deRfun pageOf(): long {
-  long* category = (long*)5248;
-  long* sub = (long*)4160;
-  long* depth = (long*)5376;
+  long* category = (long*)656;
+  long* sub = (long*)520;
+  long* depth = (long*)672;
   if (*category == 0L) {
     if (*sub == 5L && *depth != 0L) {
       return 6L;
@@ -690,22 +688,22 @@ deRfun sideRow(long y, long wide, long on, string name): void {
 }
 
 deRfun sideAt(long y, long wide, long on, long index): void {
-  string* cell = (string*)(8192L + index * 64L);
+  string* cell = (string*)(1024L + index * 8L);
   sideRow(y, wide, on, *cell);
 }
 
 /* 顶栏、左侧和右侧。滚动只平移右侧文字，栏本身不动。字和子页都从固定内存读。 */
 deRfun paint(): void {
-  if (at(5760L) == 0L) {
+  if (at(720L) == 0L) {
     fill();
   }
-  long* phase = (long*)5888;
+  long* phase = (long*)736;
   *phase = *phase + 1L;
-  long* focus = (long*)5184;
-  long* category = (long*)5248;
-  long* sub = (long*)4160;
-  long* scroll = (long*)5312;
-  long* limit = (long*)5632;
+  long* focus = (long*)648;
+  long* category = (long*)656;
+  long* sub = (long*)520;
+  long* scroll = (long*)664;
+  long* limit = (long*)704;
   long wide = obr::ui::width();
   long high = obr::ui::height();
   long top = 40L;
@@ -863,19 +861,19 @@ deRfun paint(): void {
 
 /* 启动画面期间 F12 进入设置。结束标志写成 1 之后忽略。Tab 轮换焦点。方向键在当前块里移动。Esc 先退出详情，再离开设置。 */
 deRfun onkey(): void {
-  long* mode = (long*)4096;
-  long* name = (long*)4864;
-  long* mods = (long*)4928;
-  long* focus = (long*)5184;
-  long* category = (long*)5248;
-  long* sub = (long*)4160;
-  long* scroll = (long*)5312;
-  long* depth = (long*)5376;
-  long* selection = (long*)5568;
+  long* mode = (long*)512;
+  long* name = (long*)608;
+  long* mods = (long*)616;
+  long* focus = (long*)648;
+  long* category = (long*)656;
+  long* sub = (long*)520;
+  long* scroll = (long*)664;
+  long* depth = (long*)672;
+  long* selection = (long*)696;
   if (*name == 0x323146L) {
-    /* 6336 是终端已经接过画面。在这之前 Starting 和方标都还在，F12 仍进入设置。
-       5952 只表示映像装完，提示语还在画面上，不能据此把 F12 丢掉。 */
-    volatile long* handed = (volatile long*)6336;
+    /* 792 是终端已经接过画面。在这之前 Starting 和方标都还在，F12 仍进入设置。
+       744 只表示映像装完，提示语还在画面上，不能据此把 F12 丢掉。 */
+    volatile long* handed = (volatile long*)792;
     if (*handed != 0L) {
       return;
     }
@@ -888,15 +886,15 @@ deRfun onkey(): void {
       *depth = 0L;
       *selection = 0L;
       /* 浏览器光标是藏起来的。还没有鼠标事件时也要在画面中央留一支，否则第一帧看起来像鼠标丢了。 */
-      if (*(long*)7808 == 0L) {
-        *(long*)7680 = obr::ui::width() / 2L;
-        *(long*)7744 = obr::ui::height() / 2L;
-        *(long*)7808 = 1L;
+      if (*(long*)976 == 0L) {
+        *(long*)960 = obr::ui::width() / 2L;
+        *(long*)968 = obr::ui::height() / 2L;
+        *(long*)976 = 1L;
       }
-      if (at(5760L) == 0L) {
+      if (at(720L) == 0L) {
         fill();
       }
-      *(long*)7552 = pointer::count();
+      *(long*)944 = pointer::count();
     }
     return;
   }
@@ -911,8 +909,8 @@ deRfun onkey(): void {
     }
     clear();
     /* 倒计时还没排上核心 3 时回到等待，否则完成标记来了也进不了加载。 */
-    volatile long* doneFlag = (volatile long*)5952;
-    if (*(long*)6016 == 0L && *doneFlag == 0L) {
+    volatile long* doneFlag = (volatile long*)744;
+    if (*(long*)752 == 0L && *doneFlag == 0L) {
       *mode = 0L;
     } else {
       *mode = 1L;
@@ -984,7 +982,7 @@ deRfun onkey(): void {
 
 
 /* 读 /boot/debug 的一个八位组。0 关，1 开。服务没起来或内容对不上就留着关。
-   写成 8128 之后主板告诉页面。页面再把同一位写回文件，这里不占第二次会话。 */
+   写成 1016 之后主板告诉页面。页面再把同一位写回文件，这里不占第二次会话。 */
 deRfun loadDebug(): void {
   long kind = 0L;
   long size = 0L;
@@ -998,15 +996,15 @@ deRfun loadDebug(): void {
     return;
   }
   long got = 0L;
-  long read = obr::nas::read(handle, 0L, 8128L, 1L, &got);
+  long read = obr::nas::read(handle, 0L, 1016L, 1L, &got);
   long closed = obr::nas::close(handle);
   if (read != 0L || closed != 0L || got != 1L) {
     return;
   }
-  /* 语义而非巧合：8128 是调试开关共享字。NAS 读回先落成八位组，这里再按整字
+  /* 语义而非巧合：1016 是调试开关共享字。NAS 读回先落成八位组，这里再按整字
      volatile 写回；每次读写都是真的访存，主板才看得见。 */
-  long value = memory::loadOctet(8128L) & 255L;
-  volatile long* debug = (volatile long*)8128;
+  long value = memory::loadOctet(1016L) & 255L;
+  volatile long* debug = (volatile long*)1016;
   if (value == 0L) {
     *debug = 0L;
     return;
@@ -1016,13 +1014,13 @@ deRfun loadDebug(): void {
 
 /* 固件类别里的调试页。 */
 deRfun onDebug(): int {
-  if (*(long*)5248 != 0L) {
+  if (*(long*)656 != 0L) {
     return 0;
   }
-  if (*(long*)4160 != 6L) {
+  if (*(long*)520 != 6L) {
     return 0;
   }
-  if (*(long*)5376 != 0L) {
+  if (*(long*)672 != 0L) {
     return 0;
   }
   return 1;
@@ -1032,10 +1030,10 @@ deRfun debugBarTop(): long {
   return 118L;
 }
 
-/* 在关和开之间换一档。整字写到 8128，页面看见之后落进 /boot/debug。 */
+/* 在关和开之间换一档。整字写到 1016，页面看见之后落进 /boot/debug。 */
 deRfun flipDebug(): void {
-  /* 语义而非巧合：8128 整字出核心，页面看见 store.64 才把同一位写入 /boot/debug。 */
-  volatile long* debug = (volatile long*)8128;
+  /* 语义而非巧合：1016 整字出核心，页面看见 store.64 才把同一位写入 /boot/debug。 */
+  volatile long* debug = (volatile long*)1016;
   if (*debug == 0L) {
     *debug = 1L;
     return;
@@ -1059,19 +1057,19 @@ deRfun clickTop(long x, long y): int {
   }
   /* 右上角是当前焦点的名字。点它就换到下一块，而不是把这次点击吃掉。 */
   if (x >= wide - 64L) {
-    set(5184L, bump(*(long*)5184, 1L, 3L));
+    set(648L, bump(*(long*)648, 1L, 3L));
     return 1;
   }
   long category = 0L;
   if (x >= wide / 2L) {
     category = 1L;
   }
-  set(5248L, category);
-  set(4160L, 0L);
-  set(5312L, 0L);
-  set(5376L, 0L);
-  set(5184L, 0L);
-  set(7488L, 0L);
+  set(656L, category);
+  set(520L, 0L);
+  set(664L, 0L);
+  set(672L, 0L);
+  set(648L, 0L);
+  set(936L, 0L);
   return 1;
 }
 
@@ -1082,11 +1080,11 @@ deRfun clickSide(long x, long y): int {
   long top = 50L;
   while (row < count) {
     if (obr::ui::hit(x, y, 0L, top, 136L, 30L) == 1L) {
-      set(4160L, row);
-      set(5312L, 0L);
-      set(5376L, 0L);
-      set(5184L, 1L);
-      set(7488L, 0L);
+      set(520L, row);
+      set(664L, 0L);
+      set(672L, 0L);
+      set(648L, 1L);
+      set(936L, 0L);
       return 1;
     }
     top = top + 34L;
@@ -1144,13 +1142,13 @@ deRfun rowSpan(long kind, long a, long b, long c, long index): long {
 
 /* 扩展口列表上的一张卡片。点中就选中；口里有设备时直接进入详情。 */
 deRfun clickPort(long sx, long sy): int {
-  if (*(long*)5248 != 0L || *(long*)4160 != 5L || *(long*)5376 != 0L) {
+  if (*(long*)656 != 0L || *(long*)520 != 5L || *(long*)672 != 0L) {
     return 0;
   }
-  long cy = sy + *(long*)5312;
+  long cy = sy + *(long*)664;
   long y = 54L;
   long x = 152L;
-  long pc = at(12288L + 5L * 64L);
+  long pc = at(1536L + 5L * 8L);
   long back = 0L;
   long index = 0L;
   long count = 0L;
@@ -1162,16 +1160,16 @@ deRfun clickPort(long sx, long sy): int {
       return 0;
     }
     if (kind == 10L) {
-      back = pc + 256L;
+      back = pc + 32L;
       index = 0L;
       count = query(1L, 0L, 0L);
       pc = back;
       if (count == 0L) {
         while (at(pc) != 11L && at(pc) != 0L) {
-          pc = pc + 256L;
+          pc = pc + 32L;
         }
         if (at(pc) == 11L) {
-          pc = pc + 256L;
+          pc = pc + 32L;
         }
       }
       continue;
@@ -1179,7 +1177,7 @@ deRfun clickPort(long sx, long sy): int {
     if (kind == 11L || kind == 13L) {
       index = index + 1L;
       if (index == count) {
-        pc = pc + 256L;
+        pc = pc + 32L;
         index = 0L;
       } else {
         pc = back;
@@ -1187,7 +1185,7 @@ deRfun clickPort(long sx, long sy): int {
       continue;
     }
     if (kind == 12L) {
-      back = pc + 256L;
+      back = pc + 32L;
       index = 0L;
       count = 4L;
       pc = back;
@@ -1195,16 +1193,16 @@ deRfun clickPort(long sx, long sy): int {
     }
     if (kind == 14L && obr::ui::hit(sx, cy, x - 8L, y - 4L, 280L, 48L) == 1L) {
       long state = query(5L, 0L, index);
-      set(5568L, index);
-      set(5184L, 2L);
+      set(696L, index);
+      set(648L, 2L);
       if (state != 0L) {
-        set(5376L, 1L);
-        set(5312L, 0L);
+        set(672L, 1L);
+        set(664L, 0L);
       }
       return 1;
     }
-    y = y + rowSpan(kind, at(pc + 64L), at(pc + 128L), at(pc + 192L), index);
-    pc = pc + 256L;
+    y = y + rowSpan(kind, at(pc + 8L), at(pc + 16L), at(pc + 24L), index);
+    pc = pc + 32L;
   }
   return 0;
 }
@@ -1213,36 +1211,36 @@ deRfun clickPort(long sx, long sy): int {
 deRfun thumbTop(): long {
   long high = obr::ui::height();
   long travel = high - 40L - 16L - 28L;
-  long max = *(long*)5632;
+  long max = *(long*)704;
   if (travel < 1L) {
     travel = 1L;
   }
   if (max < 1L) {
     return 48L;
   }
-  return 48L + *(long*)5312 * travel / max;
+  return 48L + *(long*)664 * travel / max;
 }
 
 /* 右侧 18 像素是滚动条的可点范围。没有可滚内容时让给正文。 */
 deRfun clickScroll(long x, long y): int {
-  long max = *(long*)5632;
+  long max = *(long*)704;
   long wide = obr::ui::width();
   if (max < 1L || x < wide - 18L || y < 40L) {
     return 0;
   }
   long ty = thumbTop();
   if (obr::ui::hit(x, y, wide - 18L, ty, 18L, 28L) == 1L) {
-    set(7936L, 1L);
-    set(8000L, y);
-    set(8064L, *(long*)5312);
-    set(5184L, 2L);
+    set(992L, 1L);
+    set(1000L, y);
+    set(1008L, *(long*)664);
+    set(648L, 2L);
     return 1;
   }
   long page = obr::ui::height() - 80L;
   if (page < 40L) {
     page = 40L;
   }
-  long next = *(long*)5312;
+  long next = *(long*)664;
   if (y < ty) {
     next = next - page;
   } else {
@@ -1254,33 +1252,33 @@ deRfun clickScroll(long x, long y): int {
   if (next > max) {
     next = max;
   }
-  set(5312L, next);
-  set(5184L, 2L);
+  set(664L, next);
+  set(648L, 2L);
   return 1;
 }
 
 deRfun dragScroll(long y): void {
-  if (*(long*)7936 != 1L) {
+  if (*(long*)992 != 1L) {
     return;
   }
-  long max = *(long*)5632;
+  long max = *(long*)704;
   long travel = obr::ui::height() - 40L - 16L - 28L;
   if (travel < 1L) {
     travel = 1L;
   }
-  long next = *(long*)8064 + (y - *(long*)8000) * max / travel;
+  long next = *(long*)1008 + (y - *(long*)1000) * max / travel;
   if (next < 0L) {
     next = 0L;
   }
   if (next > max) {
     next = max;
   }
-  set(5312L, next);
+  set(664L, next);
 }
 
 /* 左键先点顶栏、左侧和滚动条，再点选择器或扩展口。其余落在栏里就把焦点放过去。 */
 deRfun clickBios(long x, long y): void {
-  set(7936L, 0L);
+  set(992L, 0L);
   if (clickTop(x, y) == 1) {
     return;
   }
@@ -1288,7 +1286,7 @@ deRfun clickBios(long x, long y): void {
     return;
   }
   if (y >= 40L && x < 136L) {
-    set(5184L, 1L);
+    set(648L, 1L);
     return;
   }
   if (clickScroll(x, y) == 1) {
@@ -1306,7 +1304,7 @@ deRfun clickBios(long x, long y): void {
   long wide = obr::ui::width();
   long high = obr::ui::height();
   if (obr::ui::hit(x, y, 136L, 40L, wide - 136L, high - 40L) == 1L) {
-    set(5184L, 2L);
+    set(648L, 2L);
   }
 }
 
@@ -1350,7 +1348,7 @@ deRfun debugFace(): void {
   long ink = obr::ui::rgb(232L, 236L, 242L);
   long accent = obr::ui::rgb(88L, 168L, 255L);
   long fill = obr::ui::rgb(24L, 36L, 52L);
-  volatile long* debug = (volatile long*)8128;
+  volatile long* debug = (volatile long*)1016;
   if (*debug != 0L) {
     fill = obr::ui::rgb(28L, 72L, 48L);
     ink = obr::ui::rgb(196L, 236L, 210L);
@@ -1360,7 +1358,7 @@ deRfun debugFace(): void {
     obr::ui::round(left, y, wide, 28L, 6L, fill, 255L);
     obr::ui::text(left + 10L, y + 6L, 16L, "OFF", ink, 255L);
   }
-  if (*(long*)5184 == 2L) {
+  if (*(long*)648 == 2L) {
     obr::ui::rect(left, y + 28L, wide, 2L, accent, 255L);
   }
 }
@@ -1372,14 +1370,14 @@ deRfun clickDebug(long x, long y): int {
   if (obr::ui::hit(x, y, boxLeft(), debugBarTop(), boxWide(), 28L) == 0L) {
     return 0;
   }
-  set(5184L, 2L);
+  set(648L, 2L);
   flipDebug();
   return 1;
 }
 
 /* 焦点在右侧时才调用。回车、上、下、左、右都换档。 */
 deRfun debugKey(): int {
-  long name = *(long*)4864;
+  long name = *(long*)608;
   if (name == 0x7265746e45L || backward(name) == 1 || forward(name) == 1) {
     flipDebug();
     return 1;
@@ -1389,11 +1387,11 @@ deRfun debugKey(): int {
 
 /* 箭头尖在事件坐标上。浏览器光标已经藏起，这一笔就是屏幕上的鼠标。还没有事件时不画。 */
 deRfun cursorAt(): void {
-  if (*(long*)7808 == 0L) {
+  if (*(long*)976 == 0L) {
     return;
   }
-  long x = *(long*)7680;
-  long y = *(long*)7744;
+  long x = *(long*)960;
+  long y = *(long*)968;
   long ink = obr::ui::rgb(248L, 252L, 255L);
   long edge = obr::ui::rgb(8L, 12L, 20L);
   obr::ui::rect(x, y, 1L, 15L, edge, 255L);
@@ -1413,9 +1411,9 @@ deRfun takePointer(): void {
   while (pointer::depth() > 0L && guard < 32L) {
     long x = pointer::x();
     long y = pointer::y();
-    *(long*)7680 = x;
-    *(long*)7744 = y;
-    *(long*)7808 = 1L;
+    *(long*)960 = x;
+    *(long*)968 = y;
+    *(long*)976 = 1L;
     long kind = pointer::kind();
     if (kind == 1L && pointer::button() == 1L) {
       clickBios(x, y);
@@ -1424,7 +1422,7 @@ deRfun takePointer(): void {
       dragScroll(y);
     }
     if (kind == 2L && pointer::button() == 1L) {
-      set(7936L, 0L);
+      set(992L, 0L);
     }
     if (kind == 3L) {
       wheelBios(x, y, pointer::wheel());
@@ -1434,7 +1432,7 @@ deRfun takePointer(): void {
   }
 }
 
-/* 非默认档换帧把画面清成全 0 时才调用这一幅，并按 6400 的节拍换点。
+/* 非默认档换帧把画面清成全 0 时才调用这一幅，并按 800 的节拍换点。
    默认档调度核心 3 之后不再调用。Logo 的第一帧留在面板上，红点停在第一颗。
    Starting 带向左阴影，六个点里下标那一颗是红的。点阵字形只在固件里，这一幅不建立字体面。 */
 deRfun starting(long dot): void {
@@ -1469,21 +1467,21 @@ deRfun starting(long dot): void {
 }
 
 /* 找键盘口，然后一直轮询。口一找到就调度核心 3，并先画一次 Starting。
-   核心 3 装内核的期间红点按墙钟换。5952 写成 1 之后才换成四块方标，那是操作系统还在起来。
-   监督核在字体已经映射、准备铺终端时把 6272 写成 1。这里先写下 6336 再停笔，方标不再盖住终端。 */
+   核心 3 装内核的期间红点按墙钟换。744 写成 1 之后才换成四块方标，那是操作系统还在起来。
+   监督核在字体已经映射、准备铺终端时把 784 写成 1。这里先写下 792 再停笔，方标不再盖住终端。 */
 deRfun main(): int {
-  long* mode = (long*)4096;
-  /* 语义而非巧合：4352/5952 是固件/监督核共享格；6272/6336 是停笔握手。
+  long* mode = (long*)512;
+  /* 语义而非巧合：544/744 是固件/监督核共享格；784/792 是停笔握手。
      volatile 访问保证每次读写都发射，不被编译器按「读过的值」省掉。 */
-  volatile long* count = (volatile long*)4352;
-  long* port = (long*)4480;
-  long* tick = (long*)5696;
-  volatile long* done = (volatile long*)5952;
-  long* armed = (long*)6016;
-  volatile long* stop = (volatile long*)6272;
-  volatile long* ack = (volatile long*)6336;
+  volatile long* count = (volatile long*)544;
+  long* port = (long*)560;
+  long* tick = (long*)712;
+  volatile long* done = (volatile long*)744;
+  long* armed = (long*)752;
+  volatile long* stop = (volatile long*)784;
+  volatile long* ack = (volatile long*)792;
   gl::load();
-  *(long*)7296 = 48L;
+  *(long*)912 = 48L;
   *mode = 0L;
   *count = 0L;
   *tick = 0L;
@@ -1493,32 +1491,32 @@ deRfun main(): int {
   *ack = 0L;
   /* 先把复位后的握手字交上主板，再开始画加载画面/调度核心 3。 */
   memory::fence();
-  *(long*)6400 = 0L;
-  *(long*)6464 = 0L;
-  *(long*)7360 = 0L;
-  *(long*)7424 = 0L;
-  *(long*)7488 = 0L;
-  *(long*)7552 = 0L;
-  *(long*)7616 = 0L;
-  *(long*)7680 = 0L;
-  *(long*)7744 = 0L;
-  *(long*)7808 = 0L;
-  *(long*)7936 = 0L;
-  *(long*)8000 = 0L;
-  *(long*)8064 = 0L;
+  *(long*)800 = 0L;
+  *(long*)808 = 0L;
+  *(long*)920 = 0L;
+  *(long*)928 = 0L;
+  *(long*)936 = 0L;
+  *(long*)944 = 0L;
+  *(long*)952 = 0L;
+  *(long*)960 = 0L;
+  *(long*)968 = 0L;
+  *(long*)976 = 0L;
+  *(long*)992 = 0L;
+  *(long*)1000 = 0L;
+  *(long*)1008 = 0L;
   loadPanel();
-  *(long*)7296 = 51L;
+  *(long*)912 = 51L;
   loadDebug();
-  *(long*)7296 = 49L;
+  *(long*)912 = 49L;
   /* 键盘和指针走 ZKP2/ZPP2 共享输入环，不再扫描旧 ZKP2 扩展口。 */
   *port = 4L;
-  *(long*)7296 = 50L;
-  /* 编号 5：键盘口已经在，马上调度核心 3。F12 仍可进设置，直到 5952 写成 1。
-     7360 和 7424 都是 0 时不再调用 starting()。Logo 的第一帧留在面板上，红点停在第一颗。
+  *(long*)912 = 50L;
+  /* 编号 5：键盘口已经在，马上调度核心 3。F12 仍可进设置，直到 744 写成 1。
+     920 和 928 都是 0 时不再调用 starting()。Logo 的第一帧留在面板上，红点停在第一颗。
      任一格不是 0 时换帧已把画面清成全 0，仍补画，并按原来的节拍换点。 */
-  *(long*)7296 = 5L;
+  *(long*)912 = 5L;
   long redraw = 0L;
-  if (*(long*)7360 != 0L || *(long*)7424 != 0L) {
+  if (*(long*)920 != 0L || *(long*)928 != 0L) {
     redraw = 1L;
   }
   /* 先把 Starting 画上，再留大约一秒半给 F12。
@@ -1542,15 +1540,22 @@ deRfun main(): int {
       biosWait = biosWait + 1L;
     }
   }
-  obr::os::schedule(3L);
+  obr::os::schedule(MachineLoaderCore);
   *armed = 1L;
   if (redraw != 0L) {
     starting(0L);
   }
-  *(long*)6464 = 1L;
+  *(long*)808 = 1L;
   while (1) {
+    if (*done == 2L && *mode != 2L) {
+      obr::ui::clear(0L, 255L);
+      obr::ui::text(24L, 32L, 20L, "Boot failed: cannot load /kernel/start", obr::ui::rgb(255L, 128L, 96L), 255L);
+      obr::ui::present();
+      *(volatile long*)912 = 54L;
+      return 1;
+    }
     int event = poll();
-    if (*(long*)4096 == 2L) {
+    if (*(long*)512 == 2L) {
       takePointer();
     }
     if (event == 1) {
@@ -1562,22 +1567,23 @@ deRfun main(): int {
       paint();
       obr::os::dwell(16L);
     } else if (*mode == 0L) {
-      if (*done != 0L) {
+      obr::os::dwell(8L);
+      if (*done == 1L) {
         *mode = 1L;
         *tick = 0L;
-        long* phase = (long*)6080;
-        long* intro = (long*)6144;
+        long* phase = (long*)760;
+        long* intro = (long*)768;
         *phase = 0L;
         *intro = 0L;
-        *(long*)7296 = 52L;
+        *(long*)912 = 52L;
         /* 监督核可能在上一次 poll 期间完成了全部装入。此时已请求停笔，
            不要再排一整帧透明方标，直接进入下一轮确认。 */
         if (*stop == 0L) { loading(); }
       } else if (redraw != 0L) {
         /* 不在这里 dwell。内核正在读盘，墙钟等待会和这次读盘卡在同一条宿主线程上。
            只有换帧清成全 0 时才每 200 圈重画一颗红点。默认档不再调用 starting()。 */
-        long* beat = (long*)6464;
-        long* dot = (long*)6400;
+        long* beat = (long*)808;
+        long* dot = (long*)800;
         *beat = *beat + 1L;
         if (*beat >= 200L) {
           *beat = 0L;
@@ -1588,8 +1594,8 @@ deRfun main(): int {
           starting(*dot);
         }
       }
-    } else if (*done != 0L) {
-      /* 6272 为 1 时终端已经准备好。先答应 6336，这一拍不再画方标，监督核才铺终端。
+    } else if (*done == 1L) {
+      /* 784 为 1 时终端已经准备好。先答应 792，这一拍不再画方标，监督核才铺终端。
          语义而非巧合：volatile 写 + fence 是 release——应答先上主板，后面这拍不再
          碰共享格。 */
       if (*stop != 0L) {
@@ -1598,11 +1604,11 @@ deRfun main(): int {
         keyboardLoop(*port);
         return 0;
       } else {
-        long* intro = (long*)6144;
+        long* intro = (long*)768;
         if (*intro < 20L) {
           *intro = *intro + 1L;
         }
-        long* phase = (long*)6080;
+        long* phase = (long*)760;
         *phase = *phase + 1L;
         if (*phase >= 24L) {
           *phase = 0L;

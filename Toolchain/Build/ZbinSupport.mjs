@@ -4,7 +4,7 @@
  * ZbinCache.mjs owns the content-addressed storage format
  * (`zeros.zbin.cache/1`): deterministic manifests, blob hashes, self-healing
  * reads and pruning. This module adds the build-layer helpers shared by
- * zbin-build.mjs, build-guest.mjs --zbin and build-kernel.mjs:
+ * zbin-build.mjs and the NAS build entry points:
  *
  * - canonical cache-key input builders for whole-target builds, objects,
  *   archives and links (format identity, language version, compiler/linker
@@ -14,16 +14,16 @@
  *   and semantic bundle validation;
  * - artifact collection/materialization helpers with atomic writes;
  * - cache inspection/verification helpers for Toolchain/zbin-cache.mjs.
- *
- * Legacy ZLO1 build paths keep using Cache.mjs/LinkCache.mjs untouched.
  */
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { hashFile, sha256 } from "./Cache.mjs";
-import { validateDriverMetaBytes } from "./Plan.mjs";
+import { formatDriverMeta, formatDriversIndex, resolveObrc, validateDriverMetaBytes } from "./Plan.mjs";
+import { runPool } from "./Pool.mjs";
 import {
   ZBIN_CACHE_SCHEMA,
   ZBIN_FORMAT_IDENTITY,
@@ -59,15 +59,6 @@ export const ZBIN_CACHE_ENV = Object.freeze({
   cacheDir: "ZEROS_ZBIN_CACHE_DIR",
   cacheMaxBytes: "ZEROS_ZBIN_CACHE_MAX_BYTES",
 });
-
-export const DEFAULT_SIBLING_IMPLEMENTATIONS = Object.freeze([
-  "obr.sys.math",
-  "obr.sys.os",
-  "obr.sys.smp",
-  "obr.draw.font",
-  "obr.draw.ui",
-  "obr.gpu",
-]);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const defaultRepoRoot = path.resolve(here, "../..");
@@ -184,25 +175,17 @@ export function summarizeZbinFlags(flags, { languageVersion = ZBIN_LANGUAGE_VERS
   const summary = {
     languageVersion,
     heapBytes: null,
-    bitAddressMemory: false,
     debug: false,
     shared: false,
     driver: false,
-    pie: false,
-    flat: false,
-    slot: null,
   };
   for (let index = 0; index < input.length; index += 1) {
     const flag = input[index];
     if (flag === "--heap-bytes" && index + 1 < input.length) {
       summary.heapBytes = String(input[++index]);
-    } else if (flag === "--bit-address-memory") summary.bitAddressMemory = true;
-    else if (flag === "-debug" || flag === "--debug") summary.debug = true;
+    } else if (flag === "-debug" || flag === "--debug") summary.debug = true;
     else if (flag === "-shared" || flag === "--shared") summary.shared = true;
     else if (flag === "-driver" || flag === "--driver") summary.driver = true;
-    else if (flag === "-pie" || flag === "--pie") summary.pie = true;
-    else if (flag === "-flat" || flag === "--flat") summary.flat = true;
-    else if (flag === "-slot" && index + 1 < input.length) summary.slot = String(input[++index]);
     else if (flag === "-version" && index + 1 < input.length) {
       const value = Number(input[++index]);
       if (Number.isInteger(value) && value > 0) summary.languageVersion = value;
@@ -212,9 +195,8 @@ export function summarizeZbinFlags(flags, { languageVersion = ZBIN_LANGUAGE_VERS
 }
 
 function importNames(text) {
-  const names = [];
-  for (const match of text.matchAll(/^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/gm)) names.push(match[1]);
-  return names;
+  const source = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/gu, "");
+  return Array.from(source.matchAll(/^\s*import\s+(\w+(?:\.\w+)*(?:\.\*)?)(?=\s|;|@)/gmu), (match) => match[1]);
 }
 
 function headerRelatives(name) {
@@ -233,7 +215,7 @@ function resolveHeaderFile(name, directories) {
   return null;
 }
 
-/** Public module headers of a source directory (same rule as build-kernel legacy). */
+/** Public module headers in a kernel or driver source directory. */
 export function publicHeadersForSource(repoRoot, source) {
   const root = path.resolve(repoRoot ?? defaultRepoRoot);
   const dir = path.dirname(path.resolve(source));
@@ -247,21 +229,18 @@ export function publicHeadersForSource(repoRoot, source) {
 }
 
 /**
- * Transitive header/manifest/impl/sibling-implementation digest collection.
- * Mirrors legacy build scripts but hashes repo-relative paths so keys stay
- * stable across checkout locations.
+ * Transitive header, manifest and declared implementation digest collection.
+ * Uses repo-relative paths so keys stay stable across checkout locations.
  */
 export function computeImportHeaderHashes({
   source,
   includes = [],
   repoRoot = defaultRepoRoot,
   extraHeaders = [],
-  siblingImplementations = DEFAULT_SIBLING_IMPLEMENTATIONS,
 }) {
   const root = path.resolve(repoRoot ?? defaultRepoRoot);
   const sourcePath = path.resolve(source);
-  const directories = [path.dirname(sourcePath), ...includes.map((dir) => path.resolve(root, dir))];
-  const siblingSet = siblingImplementations instanceof Set ? siblingImplementations : new Set(siblingImplementations);
+  const directories = new Set([path.dirname(sourcePath), ...includes.map((dir) => path.resolve(root, dir))]);
   const seen = new Map();
   const seenFiles = new Set();
   const missing = [];
@@ -269,10 +248,25 @@ export function computeImportHeaderHashes({
   const visitFileImports = (file) => {
     if (seenFiles.has(file)) return;
     seenFiles.add(file);
+    directories.add(path.dirname(file));
     for (const inner of importNames(fs.readFileSync(file, "utf8"))) visit(inner);
   };
   visit = (name) => {
     if (seen.has(name)) return;
+    if (name.endsWith(".*")) {
+      const prefix = name.slice(0, -2);
+      const children = new Set();
+      for (const dir of directories) {
+        const childDir = path.join(dir, ...prefix.split("."));
+        if (!fs.statSync(childDir, { throwIfNoEntry: false })?.isDirectory()) continue;
+        for (const entry of fs.readdirSync(childDir, { withFileTypes: true })) {
+          if (entry.isFile() && entry.name.endsWith(".mr")) children.add(`${prefix}.${entry.name.slice(0, -3)}`);
+        }
+      }
+      seen.set(name, sha256([...children].sort().join("\n")));
+      for (const child of children) visit(child);
+      return;
+    }
     const found = resolveHeaderFile(name, directories);
     if (found === null) {
       seen.set(name, null);
@@ -288,21 +282,18 @@ export function computeImportHeaderHashes({
       const manifest = fs.readFileSync(manifestPath, "utf8");
       digest = sha256(`${digest}\nmanifest\n${manifest}`);
       for (const line of manifest.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("impl ")) continue;
-        const impl = trimmed.slice("impl ".length).trim();
-        if (impl.length === 0) continue;
-        const implPath = path.resolve(path.dirname(manifestPath), impl);
-        if (!fs.existsSync(implPath)) continue;
-        digest = sha256(`${digest}\nimpl\n${normalizeZbinPath(root, implPath)}\n${fs.readFileSync(implPath, "utf8")}`);
-        visitFileImports(implPath);
-      }
-    }
-    if (siblingSet.has(name)) {
-      const sibling = `${base}.obr`;
-      if (fs.existsSync(sibling)) {
-        digest = sha256(`${digest}\nobr\n${normalizeZbinPath(root, sibling)}\n${fs.readFileSync(sibling, "utf8")}`);
-        visitFileImports(sibling);
+        const [, field, value] = /^\s*(impl|depends|requires|zdll)\s+(.+?)\s*$/u.exec(line) ?? [];
+        if (field === "impl") {
+          const implPath = path.resolve(path.dirname(manifestPath), value);
+          if (!fs.existsSync(implPath)) continue;
+          digest = sha256(`${digest}\nimpl\n${normalizeZbinPath(root, implPath)}\n${fs.readFileSync(implPath, "utf8")}`);
+          visitFileImports(implPath);
+        } else if (field === "zdll") {
+          const sidecar = path.resolve(path.dirname(manifestPath), `${value}.obrmeta`);
+          if (fs.existsSync(sidecar)) digest = sha256(`${digest}\nobrmeta\n${hashFile(sidecar)}`);
+        } else if (field) {
+          visit(value.split(/\s+/u)[0]);
+        }
       }
     }
     seen.set(name, digest);
@@ -392,13 +383,14 @@ function buildObrSourceInput({
   let missingHeaders = [];
   if (!Array.isArray(headerEntries)) {
     headerEntries = [];
+    const searchDirs = [...new Set([...sourceEntries.map((source) => path.dirname(source.absolute)), ...includeAbsolute])];
     for (const source of sourceEntries) {
       const extraHeaders = typeof extraHeadersForSource === "function"
         ? extraHeadersForSource(source.absolute, source.path)
         : publicHeadersForSource(root, source.absolute);
       const headerResult = computeImportHeaderHashes({
         source: source.absolute,
-        includes: includeAbsolute,
+        includes: searchDirs,
         repoRoot: root,
         extraHeaders,
       });
@@ -695,13 +687,11 @@ export function buildZbinLinkCacheInput({
 export function atomicWriteFileSync(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const temp = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  fs.writeFileSync(temp, data);
   try {
+    fs.writeFileSync(temp, data);
     fs.renameSync(temp, filePath);
-  } catch (error) {
-    if (error?.code !== "EEXIST" && error?.code !== "EPERM") throw error;
-    fs.rmSync(filePath, { force: true });
-    fs.renameSync(temp, filePath);
+  } finally {
+    fs.rmSync(temp, { force: true });
   }
 }
 
@@ -794,6 +784,143 @@ export function collectZbinOutputArtifacts(outputPath, primaryName, { requireDeb
   return artifacts;
 }
 
+function compileGuestImage(compiler, repoRoot, target, flags, output) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(compiler, [...target.sources, ...flags, "-o", output], { cwd: repoRoot, windowsHide: true });
+    const diagnostics = [];
+    child.stdout.on("data", (chunk) => diagnostics.push(chunk));
+    child.stderr.on("data", (chunk) => diagnostics.push(chunk));
+    child.on("error", reject);
+    child.on("close", (code, signal) => {
+      const text = Buffer.concat(diagnostics).toString("utf8").trim();
+      if (code !== 0) reject(new Error(`${target.sources[0]}\n${text || `obrc exited with ${signal ?? code}`}`));
+      else {
+        if (text) process.stdout.write(`${text}\n`);
+        resolve();
+      }
+    });
+  });
+}
+
+export async function buildGuestImages({
+  repoRoot, root, targets, driverTargets, jobs, incremental, cacheDir, cacheMaxBytes,
+  force, verify, check, verbose, validate, onFailure,
+}) {
+  const compiler = resolveObrc(repoRoot);
+  if (!fs.existsSync(compiler)) throw new Error(`Obr compiler not found: ${compiler}`);
+  const compilerIdentity = incremental ? zbinToolIdentity(compiler, { tool: "obrc" }) : null;
+  const cache = incremental ? new ZbinBuildCache({ cacheDir, maxBytes: cacheMaxBytes, force, read: !force }) : null;
+  const metrics = { hits: 0, misses: 0, corrupt: 0 };
+  const parent = path.dirname(root);
+  fs.mkdirSync(parent, { recursive: true });
+  const stage = fs.mkdtempSync(path.join(parent, ".zeros-build-"));
+  const staged = new Map();
+  try {
+    const outputPaths = new Set();
+    function stagedPath(target, output) {
+      const relative = path.relative(root, output);
+      const key = process.platform === "win32" ? relative.toLowerCase() : relative;
+      if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || outputPaths.has(key)) {
+        throw new Error(`invalid or duplicate output for ${target.id}: ${output}`);
+      }
+      outputPaths.add(key);
+      return path.join(stage, relative);
+    }
+    for (const target of targets) {
+      if (target.temporary) continue;
+      const outputs = [target.output, ...(target.aliases ?? [])];
+      staged.set(target, outputs.map((output) => ({ output, stage: stagedPath(target, output) })));
+    }
+    await runPool(targets, jobs, async (target, index) => {
+      const [primary, ...aliases] = staged.get(target) ?? [];
+      const output = primary?.stage ?? path.join(stage, ".checks", String(index), target.outputName);
+      const primaryName = path.basename(output);
+      const expectedKind = [null, "executable", "shared", "driver"][target.kind];
+      if (!expectedKind) throw new Error(`unknown image kind ${target.kind}`);
+      const flags = [
+        ...(target.modeFlags ?? ["-zbin"]),
+        ...target.flags,
+      ];
+      const driverMeta = target.driverMeta ? formatDriverMeta(target.driverMeta) : null;
+      const validateArtifacts = (artifacts) => {
+        const bundle = validateZbinArtifactBundle({ artifacts, primaryName, expectedKind, requireDebug: target.debug, requireDriverMeta: driverMeta !== null });
+        if (bundle.hasDebug !== Boolean(target.debug)) throw new Error("debug sidecar differs from build options");
+        const moduleMeta = artifacts.some(({ name }) => name === `${primaryName}.obrmeta`);
+        if (moduleMeta !== (target.kind === 2)) throw new Error("module metadata sidecar differs from target kind");
+        const sidecar = artifacts.find(({ name }) => name === `${primaryName}.drvmeta`);
+        if ((sidecar?.data.toString("utf8") ?? null) !== driverMeta) throw new Error("driver metadata differs from build plan");
+      };
+      const compile = async (dest) => {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        await compileGuestImage(compiler, repoRoot, target, flags, dest);
+        if (driverMeta !== null) fs.writeFileSync(`${dest}.drvmeta`, driverMeta);
+        const artifacts = collectZbinOutputArtifacts(dest, primaryName);
+        validateArtifacts(artifacts);
+        return artifacts;
+      };
+      let artifacts;
+      if (cache && !target.temporary) {
+        const input = buildZbinSourceTargetInput({
+          repoRoot, targetId: target.id, kind: expectedKind, compiler: compilerIdentity,
+          flags, includes: target.includes, sources: target.sources,
+          options: {
+            outputName: primaryName,
+            ...(target.manifest ? { manifest: hashFile(target.manifest) } : {}),
+            ...(driverMeta === null ? {} : { driverMeta: target.driverMeta }),
+          },
+        });
+        const cached = await cache.lookup(input, { validateArtifacts });
+        if (cached.hit) {
+          metrics.hits += 1;
+          artifacts = cached.artifacts;
+          writeZbinArtifactBundle({ artifacts, outputPath: output, primaryName });
+        } else {
+          metrics.misses += 1;
+          if (cached.status === "corrupt") {
+            metrics.corrupt += 1;
+            console.error(`${target.id}: rebuilding corrupt ZBIN cache entry: ${cached.reason}`);
+          }
+          artifacts = await compile(output);
+          await cache.store(input, artifacts);
+        }
+        if (verbose) console.log(`${cached.hit ? "hit " : "miss"} ${target.id}`);
+      } else {
+        artifacts = await compile(output);
+      }
+      if (verify) {
+        const rebuilt = await compile(path.join(stage, ".verify", String(index), primaryName));
+        const identical = artifacts.length === rebuilt.length && artifacts.every(({ name, data }) =>
+          rebuilt.some((entry) => entry.name === name && data.equals(entry.data)));
+        if (!identical) throw new Error("verification build produced different image or sidecar bytes");
+        if (verbose) console.log(`verify ${target.id} sha256=${sha256(artifacts[0].data)}`);
+      }
+      for (const alias of aliases) {
+        writeZbinArtifactBundle({ artifacts, outputPath: alias.stage, primaryName });
+      }
+    }, { onFailure });
+    validate(stage);
+    if (!check) {
+      for (const [target, outputs] of staged) {
+        const primaryName = path.basename(outputs[0].stage);
+        for (const output of outputs) {
+          const artifacts = collectZbinOutputArtifacts(output.stage, primaryName);
+          writeZbinArtifactBundle({ artifacts, outputPath: output.output, primaryName, removeAbsentModuleMeta: true });
+          if (target.chmod !== undefined) fs.chmodSync(output.output, target.chmod);
+        }
+      }
+      if (targets.some((target) => target.driverMeta)) {
+        const names = driverTargets.filter((target) => target.driverMetaOutput && fs.existsSync(target.driverMetaOutput))
+          .map((target) => path.basename(target.driverMetaOutput));
+        atomicWriteFileSync(path.join(root, "drivers", "drivers.index"), formatDriversIndex(names));
+      }
+    }
+    if (cache && cacheMaxBytes > 0) await cache.prune();
+    return metrics;
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+}
+
 /** Atomically materialize cached artifacts next to `outputPath`. */
 export function writeZbinArtifactBundle({
   artifacts,
@@ -801,6 +928,7 @@ export function writeZbinArtifactBundle({
   primaryName,
   removeAbsentDebug = true,
   removeAbsentDriverMeta = true,
+  removeAbsentModuleMeta = false,
 } = {}) {
   const list = normalizeArtifactList(artifacts);
   const names = new Set(list.map((artifact) => artifact.name));
@@ -818,6 +946,9 @@ export function writeZbinArtifactBundle({
   }
   if (removeAbsentDriverMeta && !names.has(`${primaryName}.drvmeta`)) {
     fs.rmSync(`${outputPath}.drvmeta`, { force: true });
+  }
+  if (removeAbsentModuleMeta && !names.has(`${primaryName}.obrmeta`)) {
+    fs.rmSync(`${outputPath}.obrmeta`, { force: true });
   }
 }
 

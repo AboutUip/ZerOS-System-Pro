@@ -26,6 +26,17 @@ deRfun pttyCols(long id): long;
 deRfun pttySetWinsize(long id, long rows, long cols): long;
 deRfun pttySetFg(long id, long pgid): long;
 deRfun pttyCreatedBy(long id, long pid): boolean;
+deRfun pttyManagedFresh(long id, long owner): boolean;
 deRfun pttyManage(long id, long pgid): void;
 deRfun pttyGetFg(long id): long;
+/* One-use handoff reservation and generation-checked return authority. */
+deRfun pttyJobPrepare(long id, long pid, long handle, long mode): long;
+deRfun pttyJobCheck(long id, long pid): long;
+deRfun pttyJobCommit(long id, long pid, long group, long mode): long;
+deRfun pttyJobControl(long id, long pid, long columns, long rows, long mode, long group, boolean master): long;
+deRfun pttyJobDeparture(long id, long pid): void;
+deRfun pttyJobIdentity(long id, long pid): void;
+deRfun pttyEvents(long id, long role): long;
+deRfun pttyController(long id): long;
+deRfun pttyConfigure(long id, long sid, long columns, long rows, long flags, long group): long;
 deRfun pttyTakeSignal(long id): long;

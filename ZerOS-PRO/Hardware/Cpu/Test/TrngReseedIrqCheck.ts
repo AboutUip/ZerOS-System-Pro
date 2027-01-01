@@ -32,9 +32,10 @@ import { ZerOS as SeatRoot } from "../../Motherboard/Seat/EntropySeat";
 import { ZerOS as LineRoot } from "../../Motherboard/Seat/EntropyLine";
 import { ZerOS as IrqRoot } from "../Bootstrap/CpuIrq";
 import { ZerOS as RuntimeRoot } from "../Bootstrap/CpuRuntime";
-import { ZerOS as HeaderRoot } from "../Native/NativeHeader";
-import { ZerOS as NativeCoreRoot } from "../Native/NativeCore";
+import { ZerOS as HeaderRoot } from "../Native/ImageContract";
 import { ZerOS as ApBootRoot } from "../../Machine/ApBoot.cores.generated";
+
+import { irqBus } from "./IrqBus";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -59,21 +60,19 @@ export namespace ZerOS {
       const declareCoreCount = RuntimeRoot.Hardware.Cpu.declareCoreCount;
       const acceptMountedCore = RuntimeRoot.Hardware.Cpu.acceptMountedCore;
       const dropCore = RuntimeRoot.Hardware.Cpu.dropCore;
-      const nativeInstallTestImage = RuntimeRoot.Hardware.Cpu.nativeInstallTestImage;
+      const nativeInstallTestZbinImage = RuntimeRoot.Hardware.Cpu.nativeInstallTestZbinImage;
       const nativeZirqEntry = RuntimeRoot.Hardware.Cpu.nativeZirqEntry;
       const nativeTvbrSet = RuntimeRoot.Hardware.Cpu.nativeTvbrSet;
       const nativeTestSetTvbrEntry = RuntimeRoot.Hardware.Cpu.nativeTestSetTvbrEntry;
       const schedule = RuntimeRoot.Hardware.Cpu.schedule;
       const startedRun = RuntimeRoot.Hardware.Cpu.startedRun;
-      const readNativeFrame = RuntimeRoot.Hardware.Cpu.readNativeFrame;
-      const nativeSymbols = HeaderRoot.Hardware.Cpu.nativeSymbols;
+      const zcp3CoreReport = RuntimeRoot.Hardware.Cpu.zcp3CoreReport;
       const CoreApBoot = ApBootRoot.Hardware.Machine.CoreApBoot;
-      const keepNativeImage = NativeCoreRoot.Hardware.Cpu.runNativeOnCore;
       const checkPrefix = "[ZerOS.Hardware.Cpu.TrngReseedIrqCheck]";
       const GuestCore = 1;
       const CallerCore = 0;
-      /** 与 rng.mr 的 RngWitness::Base 是同一个位地址。 */
-      const WitnessBase = 630030000n;
+      /** 与 rng.mr 的 RngWitness::Base 是同一个字节地址。 */
+      const WitnessBase = 78753750n;
       const SeedWords = 10;
       const FifoAfterReseed = FifoWords - SeedWords;
       const Vector = 0x20 + IrqLine;
@@ -143,8 +142,8 @@ export namespace ZerOS {
         });
       }
 
-      function readStoredWord(ram: ReadonlyMap<number, number>, bit: bigint): bigint {
-        const start = Number(bit / 8n);
+      function readStoredWord(ram: ReadonlyMap<number, number>, address: bigint): bigint {
+        const start = Number(address);
         let value = 0n;
         for (let index = 0; index < 8; index += 1) {
           value |= BigInt(ram.get(start + index) ?? 0) << BigInt(index * 8);
@@ -153,7 +152,7 @@ export namespace ZerOS {
       }
 
       function witnessWord(ram: ReadonlyMap<number, number>, index: number): bigint {
-        return readStoredWord(ram, WitnessBase + BigInt(index) * 64n);
+        return readStoredWord(ram, WitnessBase + BigInt(index) * 8n);
       }
 
       /** 端口在回调里追加。直接读 length 会被收成常量 0，这里重新数一次。 */
@@ -390,12 +389,11 @@ export namespace ZerOS {
        * 返回后水位应是 54。这 10 个字是驱动自己读的，不是把 FIFO 抽干。
        */
       export async function runTrngReseedIrqCheck(image: Uint8Array): Promise<TrngReseedIrqReport> {
-        void keepNativeImage;
         if (Vector !== 52 || FifoAfterReseed !== 54) {
           fail("vector 52 or the 10-word reseed no longer matches the driver");
         }
-        const symbols = nativeSymbols(image);
-        const entry = symbols?.find((item) => item.name === "zirqTrapEntry") ?? null;
+        const symbols = HeaderRoot.Hardware.Cpu.inspectImage(image, { role: "exec" }).zbin.symbols;
+        const entry = symbols.find((item) => item.name === "zirqTrapEntry") ?? null;
         if (entry === null) {
           fail("driver image has no zirqTrapEntry");
         }
@@ -414,12 +412,16 @@ export namespace ZerOS {
           if (!info.seated || info.baseBytes !== BarBaseBytes || info.barBytes !== BarSizeBytes || info.irqLine !== IrqLine) {
             fail("trng0 seat does not match the published BAR");
           }
-          await nativeInstallTestImage(CallerCore, BigInt(GuestCore), image);
+          const busRam = guestRam;
+          await nativeInstallTestZbinImage(CallerCore, BigInt(GuestCore), image, irqBus(
+            (bit, length) => readVisible(busRam, dataWords, bit, length),
+            (bit, bytes) => writeVisible(busRam, bit, bytes),
+          ));
           const entryPc = nativeZirqEntry(GuestCore);
           if (entryPc === 0n || entryPc % 8n !== 0n) {
             fail("zirqTrapEntry was not published from the driver image");
           }
-          const tvbr = CoreApBoot.TvbrBaseBits(GuestCore);
+          const tvbr = RuntimeRoot.Hardware.Cpu.busByteAddress(CoreApBoot.TvbrBaseBits(GuestCore));
           if (nativeTvbrSet(GuestCore, tvbr) !== 0) {
             fail("TVBR base was rejected");
           }
@@ -453,8 +455,8 @@ export namespace ZerOS {
           } catch (error: unknown) {
             const message = error instanceof Error ? error.message : "driver entry failed";
             if (message.includes("timed out")) {
-              const frame = readNativeFrame(GuestCore);
-              fail(`driver interrupt entry timed out at rip ${String(frame?.rip ?? 0n)}`);
+              const frame = zcp3CoreReport(GuestCore);
+              fail(`driver interrupt entry timed out at pc ${frame?.pc ?? "unknown"}`);
             }
             throw error;
           }

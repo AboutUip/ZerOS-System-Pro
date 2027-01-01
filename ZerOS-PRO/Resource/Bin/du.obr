@@ -14,7 +14,7 @@
    没有操作数就从 . 开始。块数按 stat 的大小换算：(大小 + 块 - 1) / 块。
    大小小于等于 0 是 0 块。实现用除法和余数。
    目录自己先按它的 stat 大小计块，再把每个子项的块数加进去。
-   只有种类 2、4、6 才往下走。打印在这一层走完之后。
+   只有目录才往下走。打印在这一层走完之后。
    缺省只打印操作数本身，以及它的直接子目录。
 
    每行是十进制块数、一个制表符、路径、换行。
@@ -22,7 +22,7 @@
    第 32 层还统计，它的子项不再进入，写 du: too deep，最后退出 1。
    路径超过 8192 个八位组写 du: path too long。
    stat 失败写 du: 路径: No such file or directory。
-   readdir 返回 2，或成功但名字长度是 0，都是列完。跳过 . 和 ..。
+   用目录列表遍历子项，跳过 . 和 ..。
 
    还不能做，库做不到：
    -x 不跨文件系统。obr.stat.stdev 记下的字对每条路径都是 0，分不出设备。
@@ -31,9 +31,11 @@
    已分配块。块数按表观大小向上取整，不读 obr.stat.blocks。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.sys.oct;
-import obr.proc.proc;
+import obr.sys.stderr;
+import obr.sys.status;
+import obr.fs.directory;
+import obr.abi.core;
+import obr.sys.stdout;
 import obr.proc.exit;
 import obr.text.text;
 
@@ -50,18 +52,6 @@ deRfun isOption(string word): boolean {
     return false;
   }
   return true;
-}
-
-deRfun poke(long addr, long value): void {
-  *(long*)addr = value;
-}
-
-deRfun peek(long addr): long {
-  return *(long*)addr;
-}
-
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
 }
 
 deRfun digits(string text): long {
@@ -83,49 +73,23 @@ deRfun digits(string text): long {
 }
 
 deRfun writeErr(string text): void {
-  long home = obr::proc::home();
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
-
-deRfun writeErrSpan(long home, long addr, long count): void {
-  if (count < 0L) {
-    return;
-  }
-  long done = 0L;
-  while (done < count) {
-    long chunk = count - done;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
-    obr::proc::write(home, 2L, 0L, chunk);
-    done = done + chunk;
-  }
-}
-
-deRfun note(long home, string prefix, long addr, long count, string suffix): void {
-  writeErr(prefix);
-  writeErrSpan(home, addr, count);
-  writeErr(suffix);
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  obr::print::flush(obr::proc::home());
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
 deRfun usage(long code): int {
-  obr::print::text(obr::proc::home(), "usage: du [-a] [-b] [-c] [-k] [-s] [-B SIZE] [-d N] [-h] [--help] [--] [file...]\n");
+  obr::stdout::text("usage: du [-a] [-b] [-c] [-k] [-s] [-B SIZE] [-d N] [-h] [--help] [--] [file...]\n");
   return stop(code);
 }
 
-deRfun putNum(long home, long value): long {
+deRfun putNum(long value): long {
   if (value < 0L) {
-    if (obr::print::byte(home, 45L) != 0L) {
+    if (obr::stdout::byte(45L) != 0L) {
       return 1L;
     }
     value = 0L - value;
@@ -138,7 +102,7 @@ deRfun putNum(long home, long value): long {
   }
   long rest = value;
   while (div > 0L) {
-    if (obr::print::byte(home, 48L + rest / div % 10L) != 0L) {
+    if (obr::stdout::byte(48L + rest / div % 10L) != 0L) {
       return 1L;
     }
     rest = rest % div;
@@ -147,70 +111,12 @@ deRfun putNum(long home, long value): long {
   return 0L;
 }
 
-deRfun showLine(long home, long total, long path, long pathLen): long {
-  if (putNum(home, total) != 0L) {
-    writeErr("du: write error\n");
-    return 1L;
-  }
-  if (obr::print::text(home, "\t") != 0L) {
-    writeErr("du: write error\n");
-    return 1L;
-  }
-  long ok = 0L;
-  string text = obr::text::decode(path, pathLen, &ok);
-  if (ok == 1L) {
-    if (obr::print::text(home, text) != 0L) {
-      writeErr("du: write error\n");
-      return 1L;
-    }
-  }
-  if (obr::print::text(home, "\n") != 0L) {
+deRfun showLine(long total, string path): long {
+  if (putNum(total) != 0L || obr::stdout::text("\t" + path + "\n") != 0L) {
     writeErr("du: write error\n");
     return 1L;
   }
   return 0L;
-}
-
-deRfun plant(long home, long addr, long count): void {
-  poke(obr::proc::path(home), count);
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun isDot(long addr, long count): long {
-  if (count == 1L && u8(addr) == 46L) {
-    return 1L;
-  }
-  if (count == 2L && u8(addr) == 46L && u8(addr + 8L) == 46L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun isDir(long kind): long {
-  if (kind == 2L || kind == 4L || kind == 6L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest): long {
-  if (nameLen < 1L) {
-    return -1L;
-  }
-  long slash = 1L;
-  if (parentLen > 0L && u8(parent + (parentLen - 1L) * 8L) == 47L) {
-    slash = 0L;
-  }
-  long total = parentLen + slash + nameLen;
-  if (total > 8192L) {
-    return -1L;
-  }
-  obr::oct::copy(parent, dest, parentLen);
-  if (slash == 1L) {
-    obr::oct::put(dest + parentLen * 8L, 0L, 47L);
-  }
-  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
-  return total;
 }
 
 deRfun blocksOf(long size, long block): long {
@@ -256,162 +162,56 @@ deRfun showWanted(long detail, long depth, long dir, long depthCap): long {
   return 1L;
 }
 
-deRfun boot(long frame, long len, long depth): void {
-  poke(frame, len);
-  poke(frame + 64L, 0L);
-  poke(frame + 128L, 0L);
-  poke(frame + 320L, 0L);
-  poke(frame + 384L, depth);
-  poke(frame + 448L, 0L);
-}
-
-deRfun settle(long home, long paths, long frames, long sp, long detail, long depthCap, long* grand, long* failed): long {
-  long frame = frames + sp * 1024L;
-  long path = paths + sp * 65536L;
-  long pathLen = peek(frame);
-  long own = peek(frame + 256L);
-  long kids = peek(frame + 320L);
-  long depth = peek(frame + 384L);
-  long dir = peek(frame + 448L);
-  long total = own + kids;
-  poke(frame + 512L, total);
-  if (showWanted(detail, depth, dir, depthCap) == 1L) {
-    if (showLine(home, total, path, pathLen) != 0L) {
-      *failed = 1L;
-      return -2L;
-    }
-  }
-  if (sp > 0L) {
-    long parent = frames + (sp - 1L) * 1024L;
-    long sum = peek(parent + 320L);
-    poke(parent + 320L, sum + total);
-  } else {
-    *grand = *grand + total;
-  }
-  return sp - 1L;
-}
-
-deRfun visit(long home, long paths, long frames, long names, long addr, long len, long detail, long block, long depthCap, long* grand, long* failed): void {
-  if (len < 0L || len > 8192L) {
+deRfun visit(string path, long depth, long detail, long block, long depthCap, long* failed): long {
+  if (obr::text::span(path) > 8192L) {
     writeErr("du: path too long\n");
     *failed = 1L;
-    return;
+    return 0L;
   }
-  obr::oct::copy(addr, paths, len);
-  boot(frames, len, 1L);
-  long sp = 0L;
-  while (sp >= 0L) {
-    long frame = frames + sp * 1024L;
-    long path = paths + sp * 65536L;
-    long pathLen = peek(frame);
-    long phase = peek(frame + 64L);
-    long depth = peek(frame + 384L);
-    if (phase == 0L) {
-      plant(home, path, pathLen);
-      if (obr::proc::stat(home) != 0L) {
-        note(home, "du: ", path, pathLen, ": No such file or directory\n");
-        *failed = 1L;
-        sp = sp - 1L;
-      } else {
-        long kind = obr::proc::slot(home, 128L);
-        long size = obr::proc::slot(home, 192L);
-        long dir = isDir(kind);
-        poke(frame + 192L, kind);
-        poke(frame + 256L, blocksOf(size, block));
-        poke(frame + 448L, dir);
-        if (dir == 1L) {
-          poke(frame + 64L, 1L);
-          poke(frame + 128L, 0L);
-          poke(frame + 320L, 0L);
-        } else {
-          long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
-          if (next < -1L) {
-            return;
-          }
-          sp = next;
-        }
-      }
-    } else if (phase == 1L) {
-      plant(home, path, pathLen);
-      long dent = peek(frame + 128L);
-      long listed = obr::proc::readdir(home, dent, 512L);
-      if (listed == 2L) {
-        long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
-        if (next < -1L) {
-          return;
-        }
-        sp = next;
-      } else if (listed != 0L) {
-        note(home, "du: ", path, pathLen, ": cannot read\n");
-        *failed = 1L;
-        long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
-        if (next < -1L) {
-          return;
-        }
-        sp = next;
-      } else {
-        long nameLen = obr::proc::slot(home, 256L);
-        if (nameLen == 0L) {
-          long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
-          if (next < -1L) {
-            return;
-          }
-          sp = next;
-        } else if (nameLen < 0L || nameLen > 512L) {
-          note(home, "du: ", path, pathLen, ": cannot read\n");
+  obr::abi::Meta meta;
+  long status = obr::abi::statPath(path, &meta);
+  if (status != 0L) {
+    writeErr("du: " + path + ": " + obr::status::reason(status) + "\n");
+    *failed = 1L;
+    return 0L;
+  }
+  long total = blocksOf(meta.size, block);
+  long dir = meta.kind == 2L ? 1L : 0L;
+  if (dir == 1L) {
+    try {
+      list[string] names = obr::directory::names(path)?;
+      string prefix = path;
+      if (length(prefix) > 0 && prefix[length(prefix) - 1] != '/') { prefix = prefix + "/"; }
+      for (string name in names) {
+        if (name == "." || name == "..") { continue; }
+        if (depth == 32L) {
+          writeErr("du: too deep\n");
           *failed = 1L;
-          long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
-          if (next < -1L) {
-            return;
-          }
-          sp = next;
-        } else {
-          obr::oct::copy(obr::proc::bytes(home), names, nameLen);
-          poke(frame + 128L, dent + 1L);
-          if (isDot(names, nameLen) == 0L) {
-            if (depth >= 32L) {
-              writeErr("du: too deep\n");
-              *failed = 1L;
-              long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
-              if (next < -1L) {
-                return;
-              }
-              sp = next;
-            } else {
-              long child = sp + 1L;
-              long childPath = paths + child * 65536L;
-              long childLen = joinPath(path, pathLen, names, nameLen, childPath);
-              if (childLen < 0L) {
-                writeErr("du: path too long\n");
-                *failed = 1L;
-              } else {
-                boot(frames + child * 1024L, childLen, depth + 1L);
-                sp = child;
-              }
-            }
-          }
+          break;
         }
+        long child = visit(prefix + name, depth + 1L, detail, block, depthCap, failed);
+        if (child < 0L) { return child; }
+        total = total + child;
       }
-    } else {
-      sp = sp - 1L;
+    } catch (fail bad) {
+      writeErr("du: " + path + ": cannot read: " + obr::status::reason(bad.code) + "\n");
+      *failed = 1L;
     }
   }
+  if (showWanted(detail, depth, dir, depthCap) == 1L && showLine(total, path) != 0L) { return -1L; }
+  return total;
 }
 
-deRfun showTotal(long home, long total): long {
-  if (putNum(home, total) != 0L) {
+deRfun showTotal(long total): long {
+  if (putNum(total) != 0L) {
     writeErr("du: write error\n");
     return 1L;
   }
-  if (obr::print::text(home, "\ttotal\n") != 0L) {
+  if (obr::stdout::text("\ttotal\n") != 0L) {
     writeErr("du: write error\n");
     return 1L;
   }
   return 0L;
-}
-
-deRfun plantArg(string text, long dest): long {
-  return obr::text::encode(dest, 8192L, text);
 }
 
 deRfun main(array[string] args): int {
@@ -471,34 +271,21 @@ deRfun main(array[string] args): int {
       options = false;
     }
   }
-  long home = obr::proc::home();
-  long paths = obr::proc::alloc(home, 32L * 65536L);
-  long frames = obr::proc::alloc(home, 32L * 1024L);
-  long names = obr::proc::alloc(home, 512L * 8L);
-  long scratch = obr::proc::alloc(home, 8192L * 8L);
-  if (paths == 0L || frames == 0L || names == 0L || scratch == 0L) {
-    writeErr("du: out of memory\n");
-    return stop(1L);
-  }
   long grand = 0L;
   long failed = 0L;
   if (index >= count) {
-    obr::oct::put(names, 0L, 46L);
-    visit(home, paths, frames, names, names, 1L, detail, block, depthCap, &grand, &failed);
+    grand = visit(".", 1L, detail, block, depthCap, &failed);
+    if (grand < 0L) { return stop(1L); }
   } else {
     while (index < count) {
-      long len = plantArg(take(args, index), scratch);
-      if (len < 0L) {
-        writeErr("du: path too long\n");
-        failed = 1L;
-      } else {
-        visit(home, paths, frames, names, scratch, len, detail, block, depthCap, &grand, &failed);
-      }
+      long total = visit(args[index], 1L, detail, block, depthCap, &failed);
+      if (total < 0L) { return stop(1L); }
+      grand = grand + total;
       index = index + 1;
     }
   }
   if (doTotal == 1L) {
-    if (showTotal(home, grand) != 0L) {
+    if (showTotal(grand) != 0L) {
       return stop(1L);
     }
   }

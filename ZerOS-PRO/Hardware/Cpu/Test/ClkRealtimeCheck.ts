@@ -29,16 +29,14 @@ import { ZerOS as RegisterRoot } from "../../Clock/Enum/TimerRegister";
 import { ZerOS as HostRoot } from "../../Clock/Bootstrap/HostClock";
 import { ZerOS as EntropyRoot } from "../../Entropy/Config/EntropyConfig";
 import { ZerOS as SeatRoot } from "../../Motherboard/Seat/ClockSeat";
-import { ZerOS as NativeRegisterRoot } from "../Enum/NativeRegister";
-import { ZerOS as NativeRoot } from "../Native/NativeRun";
 import { ZerOS as GateRoot } from "../Native/ClkGate";
 import { ZerOS as TrngGateRoot } from "../Native/TrngGate";
-import { ZerOS as StateRoot } from "../Structure/NativeState";
+
+import { ZerOS as MmioRoot } from "./ZbinMmio";
 
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Cpu {
-      const WordBytes = ClockConfigRoot.Hardware.Clock.WordBytes;
       const ZclkMagic = ClockConfigRoot.Hardware.Clock.ZclkMagic;
       const BarBaseBytes = WindowRoot.Hardware.Clock.BarBaseBytes;
       const BarSizeBytes = WindowRoot.Hardware.Clock.BarSizeBytes;
@@ -51,15 +49,10 @@ export namespace ZerOS {
       const routeClockAccess = SeatRoot.Hardware.Motherboard.routeClockAccess;
       const routeClockSpanRead = SeatRoot.Hardware.Motherboard.routeClockSpanRead;
       const routeClockSpanWrite = SeatRoot.Hardware.Motherboard.routeClockSpanWrite;
-      const NativeRax = NativeRegisterRoot.Hardware.Cpu.NativeRax;
-      const stepNative = NativeRoot.Hardware.Cpu.stepNative;
-      const isNativeMiss = NativeRoot.Hardware.Cpu.isNativeMiss;
-      const nativeFaultDetail = NativeRoot.Hardware.Cpu.nativeFaultDetail;
       const createClkGate = GateRoot.Hardware.Cpu.createClkGate;
       const splitAroundClk = GateRoot.Hardware.Cpu.splitAroundClk;
       const clkOctet = GateRoot.Hardware.Cpu.clkOctet;
       const splitAroundTrng = TrngGateRoot.Hardware.Cpu.splitAroundTrng;
-      const freshNativeState = StateRoot.Hardware.Cpu.freshNativeState;
       const checkPrefix = "[ZerOS.Hardware.Cpu.ClkRealtimeCheck]";
 
       /* ------------------------------------------------------------------ */
@@ -67,16 +60,15 @@ export namespace ZerOS {
       /* ------------------------------------------------------------------ */
 
       /** 映像头之后的第一条指令。12 个八位组是 96 位。 */
-      const entryBit = 96n;
       /**
        * 和 ClkRealtime.obr 的 ClkWitness 相同。
        * 四个字都是位地址，相邻隔 64 位，不落在时钟窗里。
        */
       const ClkWitness = {
-        MonoZero: 630080000n,
-        RealZero: 630080064n,
-        MonoShift: 630080128n,
-        RealShift: 630080192n,
+        MonoZero: 78760000n,
+        RealZero: 78760008n,
+        MonoShift: 78760016n,
+        RealShift: 78760024n,
       } as const;
       /** 和 ClkRealtime.obr 的 ClkProbe 相同。0 是通过。 */
       const ClkProbe = {
@@ -112,7 +104,7 @@ export namespace ZerOS {
         readonly pageExcluded: true;
         readonly widthFault: true;
         readonly trngSeparated: true;
-        readonly rax: 0;
+        readonly r0: 0;
         readonly complete: false;
       }
 
@@ -128,7 +120,7 @@ export namespace ZerOS {
       }
 
       interface GuestSamples {
-        readonly rax: bigint;
+        readonly r0: bigint;
         readonly accesses: readonly ClkAccess[];
         readonly monoZero: bigint;
         readonly realZero: bigint;
@@ -273,8 +265,8 @@ export namespace ZerOS {
         return false;
       }
 
-      function readStored(ram: ReadonlyMap<number, number>, bit: bigint): bigint {
-        const start = Number(bit / 8n);
+      function readStored(ram: ReadonlyMap<number, number>, address: bigint): bigint {
+        const start = Number(address);
         let value = 0n;
         for (let index = 0; index < 8; index += 1) {
           value |= BigInt(ram.get(start + index) ?? 0) << BigInt(index * 8);
@@ -287,106 +279,25 @@ export namespace ZerOS {
        * 普通字节走调用方的表。时钟窗的 32 位读写交给设备。
        * 写只接受偏移的两个半字，比较器和向量不会从这里写进去。
        */
-      async function runGuest(image: Uint8Array): Promise<GuestSamples> {
+      function runGuest(image: Uint8Array): GuestSamples {
         const ram = new Map<number, number>();
-        for (let index = 0; index < image.length; index += 1) {
-          ram.set(index, image[index] ?? 0);
-        }
         const accesses: ClkAccess[] = [];
-        const gate = createClkGate();
-        const state = freshNativeState(entryBit);
-        const port: StateRoot.Hardware.Cpu.NativeOctetPort = {
-          limitBit: 1n << 48n,
-          load(bit: bigint): number {
-            const index = Number(bit / 8n);
-            if (!Number.isSafeInteger(index) || index < 0) {
-              fail("load address is not a byte");
-            }
-            if (clkOctet(index)) {
-              fail("clock octet was read through the page cache");
-            }
-            return ram.get(index) ?? 0;
+        const r0 = MmioRoot.Hardware.Cpu.runMmioImage(image, ram, clkOctet,
+          (address) => {
+            const read = routeClockSpanRead(address, 4);
+            if (read?.length !== 4) fail("clock read missed the device");
+            const offset = Number(address / 8n) - BarBaseBytes;
+            accesses.push({ kind: "read", offset, word: wordOf(read) });
+            return read;
           },
-          store(bit: bigint, value: number): void {
-            const index = Number(bit / 8n);
-            if (!Number.isSafeInteger(index) || index < 0) {
-              fail("store address is not a byte");
-            }
-            if (clkOctet(index)) {
-              fail("clock octet was stored through the page cache");
-            }
-            ram.set(index, value & 0xff);
-          },
-          loadWide(bit: bigint, count: number) {
-            return gate.loadWide(bit, count);
-          },
-          storeWide(bit: bigint, count: number, value: bigint) {
-            return gate.storeWide(bit, count, value);
-          },
-        };
-        let steps = 0;
-        let stopped = false;
-        while (steps < stepLimit && !stopped) {
-          steps += 1;
-          try {
-            const outcome = stepNative(state, port);
-            if (outcome === "halt") {
-              stopped = true;
-              break;
-            }
-            if (outcome === "fault") {
-              fail(`guest instruction faulted: ${nativeFaultDetail()}`);
-            }
-            if (outcome !== "cont") {
-              fail("guest left the instruction stream");
-            }
-          } catch (error: unknown) {
-            if (!isNativeMiss(error)) {
-              throw error;
-            }
-            const served = await gate.finish(
-              error.bit,
-              (address, length): Promise<Uint8Array> => {
-                if (length !== WordBytes) {
-                  fail("register read was not 32 bits");
-                }
-                const read = routeClockSpanRead(address, length) ?? new Uint8Array(0);
-                if (read.length !== WordBytes) {
-                  fail("register read missed the device");
-                }
-                accesses.push({
-                  kind: "read",
-                  offset: Number(address / 8n) - BarBaseBytes,
-                  word: wordOf(read),
-                });
-                return Promise.resolve(read);
-              },
-              (address, written): Promise<void> => {
-                if (written.length !== WordBytes) {
-                  fail("register write was not 32 bits");
-                }
-                const offset = Number(address / 8n) - BarBaseBytes;
-                if (offset !== TimerRegister.OffsetLo && offset !== TimerRegister.OffsetHi) {
-                  fail(`clock window write was not the offset (${String(offset)})`);
-                }
-                accesses.push({ kind: "write", offset, word: wordOf(written) });
-                if (!routeClockSpanWrite(address, written)) {
-                  fail("offset write missed the device");
-                }
-                return Promise.resolve();
-              },
-            );
-            if (!served) {
-              fail("MMIO miss was not a 32-bit register");
-            }
-          }
-        }
-        if (!stopped) {
-          fail("guest did not halt");
-        }
-        const rax = state.reg[NativeRax] ?? 0n;
+          (address, written) => {
+            const offset = Number(address / 8n) - BarBaseBytes;
+            if (offset !== TimerRegister.OffsetLo && offset !== TimerRegister.OffsetHi) fail("unexpected clock write");
+            accesses.push({ kind: "write", offset, word: wordOf(written) });
+            if (!routeClockSpanWrite(address, written)) fail("clock write missed the device");
+          }, stepLimit);
         return {
-          rax,
+          r0,
           accesses,
           monoZero: readStored(ram, ClkWitness.MonoZero),
           realZero: readStored(ram, ClkWitness.RealZero),
@@ -464,13 +375,9 @@ export namespace ZerOS {
        * 坐上时钟，让客程序在偏移为 0 和写下偏移之后各读一次两只钟。
        * 这一进程里的座位不会在中途换成另一只钟，所以上电偏移从 0 开始。
        */
-      export async function runClkRealtimeCheck(image: Uint8Array): Promise<ClkRealtimeReport> {
-        if (image.length < 12 || image[0] !== 0x5a || image[1] !== 0x4e || image[2] !== 0x42 || image[3] !== 0x31) {
-          fail("guest image is not ZNB1");
-        }
-        const barBit = BigInt(BarBaseBytes) * 8n;
-        if (!containsImmediate(image, barBit)) {
-          fail("guest image did not keep the clock bit address");
+      export function runClkRealtimeCheck(image: Uint8Array): ClkRealtimeReport {
+        if (!containsImmediate(image, BigInt(BarBaseBytes))) {
+          fail("guest image did not keep the clock byte address");
         }
         checkPageExcluded();
         checkTrngSeparated();
@@ -488,11 +395,11 @@ export namespace ZerOS {
           fail("clock magic was not ZCLK");
         }
         const before = nowNs();
-        const guest = await runGuest(image);
+        const guest = runGuest(image);
         const after = nowNs();
         checkScript(guest.accesses);
-        if (guest.rax !== ClkProbe.Pass) {
-          fail(`guest rejected the realtime pair (${guest.rax.toString()} ${guest.monoZero.toString()} ${guest.realZero.toString()} ${guest.monoShift.toString()} ${guest.realShift.toString()})`);
+        if (guest.r0 !== ClkProbe.Pass) {
+          fail(`guest rejected the realtime pair (${guest.r0.toString()} ${guest.monoZero.toString()} ${guest.realZero.toString()} ${guest.monoShift.toString()} ${guest.realShift.toString()})`);
         }
         const offset = writtenOffset(guest.accesses);
         const span = after - before;
@@ -532,7 +439,7 @@ export namespace ZerOS {
           pageExcluded: true,
           widthFault: true,
           trngSeparated: true,
-          rax: 0,
+          r0: 0,
           complete: false,
         };
       }

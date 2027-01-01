@@ -1,19 +1,10 @@
-/* M2 触发点 (d) 端到端探针的驱动任务：
-   派生 /bin/dtorvictim。命令行里的操作数留在原来的参数块里，受害任务继承后看见。
-   带操作数（语料是 dtorreap hold）时它挂起。这里 kill(9) 弃弃它，
-   等清扫交回后核对见证文件两个八位组：0 = LIFO 累积 21，1 = 调用次数 2。
-   核对通过退出 0；调用次数不对时退出码就是次数。0 次退 5，累积不是 21 退 6。
-   -s 不加：见证只认信号 9 的清扫。obr.proc.signal 能投别的号，投了就对不上 21 和 2。
-   -t 不加：等待仍是固定的一小段，不另做 -t。80 毫秒够受害任务挂起，整条命令要在 1 秒内回到提示符。
-   没有路径旗标：受害程序和见证路径写死。obr.fs 换路径会让语料读错文件。 */
+/* Two fresh children: explicit cancellation, then default TERM while held. */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.sys.oct;
-import obr.sys.os;
-import obr.proc.proc;
+import obr.abi.core;
+import obr.sys.stderr;
+import obr.sys.stdout;
 import obr.proc.exit;
-import obr.text.text;
 
 deRfun take(array[string] args, int index): string {
   return args[index];
@@ -31,26 +22,61 @@ deRfun isOption(string word): boolean {
 }
 
 deRfun writeErr(string text): void {
-  long home = obr::proc::home();
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  obr::print::flush(obr::proc::home());
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
 deRfun usage(long code): int {
-  obr::print::text(obr::proc::home(), "usage: dtorreap [-h] [--help] [--] [operand...]\n");
+  obr::stdout::text("usage: dtorreap [-h] [--help] [--] [operand...]\n");
   return stop(code);
 }
 
-deRfun plant(long home, string text): void {
-  obr::text::put(obr::proc::path(home), text);
+deRfun expectByte(long fd, long expected): boolean {
+  long value = 0L;
+  return obr::abi::read(fd, (long)&value, 1L) == 1L && value == expected;
+}
+
+deRfun trial(boolean force): boolean {
+  long gate = -1L; long control = -1L;
+  long reports = -1L; long writer = -1L;
+  if (obr::abi::pipePair(&gate, &control) != 0L) { return false; }
+  if (obr::abi::pipePair(&reports, &writer) != 0L) {
+    obr::abi::close(gate); obr::abi::close(control); return false;
+  }
+  array[string] argv = new array[string](2);
+  argv[0] = "/bin/dtorvictim"; argv[1] = "hold";
+  array[long] pairs = new array[long](4);
+  pairs[0] = gate; pairs[1] = 3L; pairs[2] = writer; pairs[3] = 4L;
+  long pid = obr::abi::spawnWithHandles(argv[0], argv, null, pairs);
+  long closedGate = obr::abi::close(gate);
+  long closedWriter = obr::abi::close(writer);
+  boolean ok = pid > 0L && closedGate == 0L && closedWriter == 0L && expectByte(reports, 2L);
+  if (ok && force) {
+    ok = obr::abi::kill(pid, 15L) == 0L;
+  } else if (ok) {
+    long cancel = 67L;
+    ok = obr::abi::write(control, (long)&cancel, 1L) == 1L;
+  }
+  /* Keep the gate open through wait: EOF must never stand in for TERM.
+     On setup failure release a blocked reader before reaping it. */
+  if (!ok) { obr::abi::close(control); }
+  long code = -1L;
+  long reaped = pid > 0L ? obr::abi::wait(pid, &code) : -1L;
+  if (ok && obr::abi::close(control) != 0L) { ok = false; }
+  ok = ok && reaped == pid && code == (force ? 143L : 0L);
+  if (ok && !force) {
+    ok = expectByte(reports, 2L) && expectByte(reports, 1L)
+      && expectByte(reports, 21L) && expectByte(reports, 2L);
+  }
+  /* The only remaining writer belonged to the victim. No extra drops. */
+  long extra = 0L;
+  ok = ok && obr::abi::read(reports, (long)&extra, 1L) == 0L;
+  return obr::abi::close(reports) == 0L && ok;
 }
 
 deRfun main(array[string] args): int {
@@ -71,41 +97,8 @@ deRfun main(array[string] args): int {
       options = false;
     }
   }
-  long home = obr::proc::home();
-  plant(home, "/bin/dtorvictim");
-  /* 操作数仍在参数块里。派生不改这块，受害任务才能看见 hold。 */
-  if (obr::proc::spawn(home, 0L) != 0L) {
-    return stop(1L);
-  }
-  long pid = obr::proc::slot(home, 192L);
-  /* 等受害任务构造完并挂起。清扫是微秒级，这里给足余量。 */
-  obr::os::dwell(80L);
-  if (obr::proc::kill(home, pid, 9L) != 0L) {
-    return stop(2L);
-  }
-  /* 清扫交回后才收得到它（清扫中的僵尸按未退出处理）。 */
-  obr::proc::wait(home, pid);
-  plant(home, "/temp/test/reap.txt");
-  if (obr::proc::open(home, 0L) != 0L) {
-    return stop(3L);
-  }
-  long fd = obr::proc::slot(home, 192L);
-  obr::proc::read(home, fd, 0L, 2L);
-  obr::proc::close(home, fd);
-  if (obr::proc::slot(home, 320L) != 2L) {
-    return stop(4L);
-  }
-  long sum = obr::oct::get(obr::proc::bytes(home));
-  long calls = obr::oct::get(obr::proc::bytes(home) + 8L);
-  if (calls != 2L) {
-    /* 0 不作退出码：读到全 0 的见证是读错了位置，退 5。 */
-    if (calls == 0L) {
-      return stop(5L);
-    }
-    return stop(calls);
-  }
-  if (sum == 21L) {
-    return stop(0L);
-  }
-  return stop(6L);
+  if (index < count && (index + 1 != count || args[index] != "hold")) { return usage(1L); }
+  if (!trial(false)) { writeErr("dtorreap: cancellation or LIFO check failed\n"); return stop(1L); }
+  if (!trial(true)) { writeErr("dtorreap: TERM or pipe release check failed\n"); return stop(1L); }
+  return stop(0L);
 }

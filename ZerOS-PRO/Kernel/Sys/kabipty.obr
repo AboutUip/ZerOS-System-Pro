@@ -1,0 +1,160 @@
+import kabi;
+import kabipty;
+import fd;
+import proc;
+import ptty;
+import devicebus;
+import Share;
+import terminals;
+import park;
+
+/* Inspect the original membership while the departing process is still
+   linked. A same-subject leaf can leave without changing the job. Never
+   suppress a transition on a mixed group, detached route or broken lineage. */
+private deRfun departingPty(long pid): long {
+  long tty = procCtty(pid);
+  if (tty < PtyFirstNode || tty >= PtyNodeLimit) { return -1L; }
+  long id = tty - PtyFirstNode;
+  long group = pttyGetFg(id);
+  if (group <= 0L || group != procPgid(pid)) { return -1L; }
+  long sid = pttyController(id);
+  long slot = terminalOf(pid);
+  long uid = procUid(pid); long gid = procGid(pid);
+  if (sid <= 0L || slot < 0L || uid < 0L || gid < 0L
+      || procSid(pid) != sid || procEuid(pid) != uid || procEgid(pid) != gid) { return id; }
+  long parent = procPpid(pid);
+  boolean subjectStays = false;
+  for (long member = procGroupFirst(group); member > 0L; member = procGroupNext(member)) {
+    if (member == pid || procState(member) != 1L) { continue; }
+    if (procPgid(member) != group || procSid(member) != sid || procCtty(member) != tty || terminalOf(member) != slot
+        || procUid(member) != uid || procGid(member) != gid || procEuid(member) != uid || procEgid(member) != gid
+        || procPpid(member) == pid) { return id; }
+    /* Pipeline siblings remain in the same job when their leader exits. */
+    if (member == parent || (procPpid(member) == parent && procState(parent) == 1L && procSid(parent) == sid)) {
+      subjectStays = true;
+    }
+  }
+  return subjectStays ? -1L : id;
+}
+
+/* Normal, signal and fault exits all use this pre-teardown hook. */
+deRfun kabiPtyIdentityChanged(long pid): void {
+  long id = departingPty(pid);
+  long tty = procCtty(pid);
+  if (tty >= PtyFirstNode && tty < PtyNodeLimit) { pttyJobDeparture(tty - PtyFirstNode, pid); }
+  if (id >= 0L && pttyGetFg(id) > 0L) { deviceChannelPtyChanged(id); parkDeviceChanged(); }
+}
+
+deRfun kabiGroupMember(long sid, long group): boolean {
+  if (group <= 0L || group > procCapacity()) { return false; }
+  return procGroupGeneration(sid, group) > 0L;
+}
+
+deRfun kabiJobTerminal(long pid, long placement, long tty, long mode, long* id): long {
+  if (placement < 0L || placement > 2L || mode < 0L || mode > 7L
+      || (placement != 2L && (mode != 0L || tty != 0L))) { return -22L; }
+  if (pid <= 0L || procCurrentPid() != pid || procState(pid) != 1L || procIsRestrictedDriver(pid) != 0L) { return -1L; }
+  long sid = procSid(pid); long group = procPgid(pid);
+  if (!kabiGroupMember(sid, group)) { return -3L; }
+  if (placement == 0L) { *id = -1L; return 0L; }
+  long node = procCtty(pid);
+  if (node < PtyFirstNode || node >= PtyNodeLimit) { return -25L; }
+  long pty = node - PtyFirstNode;
+  if (pttyController(pty) != sid || pttyGetFg(pty) != group) { return -1L; }
+  if (pttyEvents(pty, 1L) >= 4L) { return -5L; }
+  if (placement == 1L) {
+    long checked = pttyJobCheck(pty, pid);
+    if (checked != 0L) { return checked; }
+  }
+  if (placement == 2L) {
+    long table = procFdTable(pid);
+    long file = fdResolveHandle(table, tty);
+    if (file < 0L) { return file; }
+    if (fdPty(table, file, 2L) != pty || fdNode(table, file) != node) { return -25L; }
+    long status = pttyJobPrepare(pty, pid, tty, mode);
+    if (status != 0L) { return status; }
+  }
+  *id = pty;
+  return 0L;
+}
+
+deRfun kabiJobHandoff(long pid, long id, long group, long mode): long {
+  if (pid <= 0L || procCurrentPid() != pid || procState(pid) != 1L || procIsRestrictedDriver(pid) != 0L) { return -1L; }
+  if (id < 0L || group <= 0L || mode < 0L || mode > 7L) { return -22L; }
+  return pttyJobCommit(id, pid, group, mode);
+}
+
+deRfun kabiPtyPair(long pid, long table, long columns, long rows, long buf): long {
+  if (columns <= 0L || rows <= 0L) { return 1L; }
+  long uid = procEuid(pid);
+  long id = pttyOpenMaster(uid, pid);
+  if (id < 0L) { return kabiStatus(id); }
+  pttyUnlock(id);
+  long status = pttyOpenSlave(id, uid);
+  if (status != 0L) { pttyRelease(id, 1L); return kabiStatus(status); }
+  pttyLock(id);
+  status = pttyConfigure(id, procSid(pid), columns, rows, 7L, procPgid(pid));
+  if (status != 0L) { pttyRelease(id, 2L); pttyRelease(id, 1L); return kabiStatus(status); }
+  long master = fdOpenPty(table, 17L, 2L, id, 1L);
+  if (master < 0L) { pttyRelease(id, 1L); pttyRelease(id, 2L); return kabiStatus(master); }
+  long slave = fdOpenPty(table, 19L + id, 2L, id, 2L);
+  if (slave < 0L) { pttyRelease(id, 2L); fdClose(table, master); return kabiStatus(slave); }
+  long a = fdHandle(table, master); long b = fdHandle(table, slave);
+  if (a < 0L || b < 0L) { fdClose(table, master); fdClose(table, slave); return 6L; }
+  kabiStore(buf, a); kabiStore(buf + 8L, b);
+  return 0L;
+}
+
+deRfun kabiTerminal(long pid, long op, long buf): long {
+  long sid = procSid(pid);
+  if (op == 48L) {
+    long oldTty = procCtty(pid);
+    long oldPty = departingPty(pid);
+    long session = procSetSid(pid);
+    if (session < 0L) { return kabiStatus(session); }
+    procSetCtty(pid, -1L);
+    if (oldTty >= PtyFirstNode && oldTty < PtyNodeLimit) { pttyJobDeparture(oldTty - PtyFirstNode, pid); }
+    if (oldPty >= 0L && pttyGetFg(oldPty) > 0L) { deviceChannelPtyChanged(oldPty); }
+    kabiStore(buf, session); kabiStore(buf + 8L, procPgid(pid));
+    return 0L;
+  }
+  long arg = kabiLoad(buf);
+  if (op == 49L) {
+    long group = kabiLoad(buf + 8L);
+    if (arg < 1L || group < 0L) { return 1L; }
+    if (procState(arg) != 1L) { return 10L; }
+    if ((arg != pid && procPpid(arg) != pid) || procSid(arg) != sid) { return 3L; }
+    if (group != 0L && !kabiGroupMember(sid, group)) { return 3L; }
+    long oldGroup = procPgid(arg);
+    /* Joining the active group is itself a foreground admission. A
+       background process may not bypass terminal control via setpgid. */
+    long tty = procCtty(arg);
+    long next = group == 0L ? arg : group;
+    if (tty >= PtyFirstNode && tty < PtyNodeLimit && oldGroup != next
+        && pttyGetFg(tty - PtyFirstNode) == next && procPgid(pid) != next) { return 3L; }
+    long oldPty = departingPty(arg);
+    long changed = procSetPgid(arg, group);
+    if (changed == 0L && procPgid(arg) != oldGroup) {
+      if (tty >= PtyFirstNode && tty < PtyNodeLimit) { pttyJobDeparture(tty - PtyFirstNode, arg); }
+      if (oldPty >= 0L && pttyGetFg(oldPty) > 0L) { deviceChannelPtyChanged(oldPty); }
+    }
+    return kabiStatus(changed);
+  }
+  long table = procFdTable(pid);
+  if (op == 45L) { return kabiPtyPair(pid, table, arg, kabiLoad(buf + 8L), buf); }
+  long fd = fdResolveHandle(table, arg);
+  if (fd < 0L) { return kabiStatus(fd); }
+  long id = fdPty(table, fd, 1L);
+  if (id < 0L) { id = fdPty(table, fd, 2L); }
+  if (id < 0L) { return 21L; }
+  if (op == 46L) {
+    kabiStore(buf, pttyCols(id)); kabiStore(buf + 8L, pttyRows(id));
+    kabiStore(buf + 16L, pttyTermios(id, 0L, 0L)); kabiStore(buf + 24L, pttyGetFg(id));
+    return 0L;
+  }
+  if (pttyController(id) != sid) { return 3L; }
+  long group = kabiLoad(buf + 32L);
+  if (!kabiGroupMember(sid, group)) { return 3L; }
+  return kabiStatus(pttyJobControl(id, pid, kabiLoad(buf + 8L), kabiLoad(buf + 16L), kabiLoad(buf + 24L), group,
+      fdPty(table, fd, 1L) == id));
+}

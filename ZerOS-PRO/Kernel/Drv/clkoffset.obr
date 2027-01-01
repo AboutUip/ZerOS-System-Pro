@@ -9,22 +9,21 @@ import clkoffset;
 
 /* 计数是 MMIO。int 一次 32 位；long 会读成 64 位，设备直接拒绝。
    读出的 int 带着符号，拼回纳秒之前先留下低 32 位。 */
-private deRfun offsetLoad(long bit): long {
-  volatile int* cell = (volatile int*)bit;
+private deRfun offsetLoad(long address): long {
+  volatile int* cell = (volatile int*)address;
   long raw = (long)(*cell);
   return raw & (long)ClkHalf::Mask;
 }
 
 private deRfun offsetAt(long byteOffset): long {
   long base = (long)ClkMmio::BarBase;
-  long step = (long)ClkMmio::Octet;
-  return offsetLoad(base + byteOffset * step);
+  return offsetLoad(base + byteOffset);
 }
 
 /* 一次写下 32 位。低半字和高半字各写一次，中间不空等。 */
 private deRfun offsetPut(long byteOffset, long value): void {
-  long bit = (long)ClkMmio::BarBase + byteOffset * (long)ClkMmio::Octet;
-  volatile int* cell = (volatile int*)bit;
+  long address = (long)ClkMmio::BarBase + byteOffset;
+  volatile int* cell = (volatile int*)address;
   *cell = (int)value;
 }
 

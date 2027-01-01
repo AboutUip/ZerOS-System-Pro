@@ -35,6 +35,7 @@ deRfun schedHoldSeen(long which): long;
 /* 只接受 0 普通、1 FIFO、2 RR。其它策略号返回 -22。缺省仍是 0。 */
 deRfun schedSetPolicy(long tid, long policy): long;
 deRfun schedPolicy(long tid): long;
+deRfun schedClearThread(long tid): void;
 /* waitqueue：seq 快照 + 入队后条件重检，覆盖丢唤醒。 */
 deRfun waitqCapacity(): long;
 deRfun waitqQueueCapacity(): long;

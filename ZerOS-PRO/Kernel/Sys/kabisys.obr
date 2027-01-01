@@ -1,0 +1,101 @@
+/* Common process queries and descriptor replacement. The caller's real
+   credentials are never installed as effective credentials, even briefly. */
+import kabi;
+import proc;
+import fd;
+import ptty;
+import park;
+import devicebus;
+import vfs;
+import Share;
+import machine;
+import vm;
+import charge;
+import obr.text.text;
+
+deRfun kabiSysconf(long pid, long selector): long {
+  if (selector == 0L) { return KabiArgumentBytes; }
+  if (selector == 2L) { return 1000000000L / KabiAccountingTickNs; }
+  if (selector == 4L) { return fdWireLimit(pid); }
+  if (selector == 30L) { return MachineVmPageBytes; }
+  if (selector == 84L) {
+    long online = procUserCoresOnline();
+    long count = 0L;
+    while (online != 0L) { online = online & (online - 1L); count++; }
+    return count;
+  }
+  if (selector == 200L) { return KabiTextLineBytes; }
+  if (selector == 201L) { return VfsNameMax; }
+  if (selector == 202L) { return VfsPathMax; }
+  return -22L;
+}
+
+deRfun kabiTerminalPath(long pid, long handle, long buf, long room, long* used): long {
+  long node = -1L; long slave = -1L;
+  if (handle == -1L) {
+    node = procCtty(pid);
+    if (node < 0L) { return 30L; }
+    if (node >= PtyFirstNode) {
+      slave = node - PtyFirstNode;
+      if (pttyController(slave) < 0L) { return 9L; }
+    } else if (node != 11L) { return 21L; }
+  } else {
+    if (deviceChannelHandle(handle) != 0L) { return 21L; }
+    long table = procFdTable(pid);
+    long fd = fdResolveHandle(table, handle);
+    if (fd < 0L) { return kabiStatus(fd); }
+    if (fdNasOf(table, fd) > 0L) { return 21L; }
+    node = fdNode(table, fd);
+    slave = fdPty(table, fd, 2L);
+    if (slave < 0L && node != 11L && fdPty(table, fd, 1L) < 0L) { return 21L; }
+  }
+  string name = slave >= 0L ? vfsPtyPath(slave) : vfsPathOf(node);
+  long bytes = obr::text::span(name);
+  if (bytes <= 0L) { return 9L; }
+  if (bytes > VfsPathMax) { return 22L; }
+  *used = 8L + bytes;
+  if (room < *used) { return 11L; }
+  if (obr::text::encode(buf + 8L, bytes, name) != bytes) { return 14L; }
+  kabiStore(buf, bytes);
+  return 0L;
+}
+
+deRfun kabiSystem(long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  if (op == 71L) {
+    if (input <= 16L) { return 1L; }
+    kabiCopy(sq + 48L, 0L, buf, 16L, false);
+    long want = kabiLoad(buf);
+    if (want < 0L || want > 7L || kabiLoad(buf + 8L) != input - 16L) { return 1L; }
+    if (input - 16L > VfsPathMax) { return 22L; }
+    long path = kabiPath(pid, sq, 16L, input - 16L, buf);
+    if (path < 0L) { return kabiStatus(path); }
+    return kabiStatus(vfsAccessReal(pid, path, want, kabiLoad(buf) != 0L));
+  }
+  long header = op == 70L || op == 75L ? 0L : (op == 73L ? 24L : 8L);
+  if (input != header) { return 1L; }
+  kabiCopy(sq + 48L, 0L, buf, header, false);
+  if (op == 72L) { return kabiTerminalPath(pid, kabiLoad(buf), buf, room, used); }
+  *used = op == 70L ? 32L : (op == 75L ? 16L : 8L);
+  if (room < *used) { return 11L; }
+  if (op == 70L) {
+    kabiStore(buf, procUid(pid)); kabiStore(buf + 8L, procGid(pid));
+    kabiStore(buf + 16L, procEuid(pid)); kabiStore(buf + 24L, procEgid(pid));
+  } else if (op == 73L) {
+    long source = kabiLoad(buf); long target = kabiLoad(buf + 8L);
+    if (deviceChannelHandle(source) != 0L || deviceChannelHandle(target) != 0L) { return 3L; }
+    long handle = fdRedirect(procFdTable(pid), source, target, kabiLoad(buf + 16L));
+    if (handle < 0L) { return kabiStatus(handle); }
+    if (handle != source) { parkDeviceChanged(); }
+    kabiStore(buf, handle);
+  } else if (op == 74L) {
+    long value = kabiSysconf(pid, kabiLoad(buf));
+    if (value < 0L) { return kabiStatus(value); }
+    kabiStore(buf, value);
+  } else if (op == 75L) {
+    long total = vmTotalPages(); long free = chargeAvailable();
+    if (total < 0L || free < 0L || free > total || total > 0x7FFFFFFFFFFFFFFFL / MachineVmPageBytes) { return 14L; }
+    kabiStore(buf, total * MachineVmPageBytes);
+    kabiStore(buf + 8L, free * MachineVmPageBytes);
+  } else { return 2L; }
+  return 0L;
+}

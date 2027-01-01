@@ -12,17 +12,17 @@
    w/r 命令（obr.fs.file 能追加和读，这一版不改命令表），跨文件连续行号（仍按文件清零）。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.env.args;
-import obr.sys.print;
 import obr.sys.oct;
-import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 import obr.text.num;
 import obr.fs.file;
 
 struct Sed {
-  long home;
   long quiet;
   long script;
   long scriptLen;
@@ -61,38 +61,31 @@ deRfun take(array[string] args, int index): string {
   }
 }
 
-deRfun writeErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun finish(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
   return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: sed [-n] [-u] [-i] [-e script] [-f file] [--] [script] [file...]\n");
-  obr::print::text(home, "-h, --help  print this help\n");
-  obr::print::text(home, "-n          suppress automatic printing\n");
-  obr::print::text(home, "-e script   add a script\n");
-  obr::print::text(home, "-f file     read a script from a file\n");
-  obr::print::text(home, "-u          flush after each line of output\n");
-  obr::print::text(home, "-i          edit named files in place\n");
-  return finish(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: sed [-n] [-u] [-i] [-e script] [-f file] [--] [script] [file...]\n");
+  obr::stdout::text("-h, --help  print this help\n");
+  obr::stdout::text("-n          suppress automatic printing\n");
+  obr::stdout::text("-e script   add a script\n");
+  obr::stdout::text("-f file     read a script from a file\n");
+  obr::stdout::text("-u          flush after each line of output\n");
+  obr::stdout::text("-i          edit named files in place\n");
+  return finish(0L);
 }
 
 deRfun sedDie(Sed* s, string msg): void {
-  writeErr(s.home, msg);
+  writeErr(msg);
   s.fail = 1L;
 }
 
-deRfun plantPath(long home, string path): long {
-  return obr::text::put(obr::proc::path(home), path);
-}
 
 deRfun octetsText(long addr, long count): string {
   if (count < 1L) {
@@ -102,7 +95,7 @@ deRfun octetsText(long addr, long count): string {
   array[long] units = new array[long](total);
   int index = 0;
   while (index < total) {
-    units[index] = obr::oct::get(addr + (long)index * 8L);
+    units[index] = obr::oct::get(addr + (long)index);
     index = index + 1;
   }
   return obr::text::from(units, count);
@@ -116,7 +109,7 @@ deRfun emitOut(Sed* s, long addr, long count): void {
     s.kept = s.kept + octetsText(addr, count);
     return;
   }
-  obr::print::out(s.home, addr, count);
+  obr::stdout::out(addr, count);
 }
 
 deRfun emitByte(Sed* s, long octet): void {
@@ -126,13 +119,13 @@ deRfun emitByte(Sed* s, long octet): void {
     s.kept = s.kept + obr::text::from(one, 1L);
     return;
   }
-  obr::print::byte(s.home, octet);
+  obr::stdout::byte(octet);
 }
 
 deRfun emitEnd(Sed* s): void {
   emitByte(s, 10L);
   if (s.inplace == 0L && s.unbuf == 1L) {
-    obr::print::flush(s.home);
+    obr::stdout::flush();
   }
 }
 
@@ -165,7 +158,7 @@ deRfun breFind(long text, long tlen, long pat, long plen, long from, long* ms, l
     long ts = sp;
     long ok = 1L;
     while (ok == 1L && tp < plen) {
-      long op = u8(pat + tp * 8L);
+      long op = u8(pat + tp);
       if (op == 46L) {
         if (ts >= tlen) {
           ok = 0L;
@@ -188,15 +181,15 @@ deRfun breFind(long text, long tlen, long pat, long plen, long from, long* ms, l
           tp = tp + 1L;
         }
       } else if (op == 92L && tp + 1L < plen) {
-        long esc = u8(pat + (tp + 1L) * 8L);
-        if (ts >= tlen || u8(text + ts * 8L) != esc) {
+        long esc = u8(pat + (tp + 1L));
+        if (ts >= tlen || u8(text + ts) != esc) {
           ok = 0L;
         } else {
           ts = ts + 1L;
           tp = tp + 2L;
         }
       } else {
-        if (ts >= tlen || u8(text + ts * 8L) != op) {
+        if (ts >= tlen || u8(text + ts) != op) {
           ok = 0L;
         } else {
           ts = ts + 1L;
@@ -218,7 +211,7 @@ deRfun breFind(long text, long tlen, long pat, long plen, long from, long* ms, l
 }
 
 deRfun doSubst(Sed* s, long pat, long plen, long rep, long rlen, long global): long {
-  long buf = obr::proc::alloc(s.home, 8192L * 8L);
+  long buf = obr::mem::alloc(8192L);
   if (buf == 0L) {
     return 0L;
   }
@@ -232,7 +225,7 @@ deRfun doSubst(Sed* s, long pat, long plen, long rep, long rlen, long global): l
     long me = 0L;
     if (breFind(s.line, s.lineLen, pat, plen, pos, &ms, &me) != 1L) {
       if (pos < s.lineLen) {
-        obr::oct::put(buf + out * 8L, 0L, u8(s.line + pos * 8L));
+        obr::oct::put(buf + out, 0L, u8(s.line + pos));
         out = out + 1L;
         pos = pos + 1L;
       } else {
@@ -241,32 +234,32 @@ deRfun doSubst(Sed* s, long pat, long plen, long rep, long rlen, long global): l
     } else {
       long ri = 0L;
       while (ri < rlen) {
-        long rb = u8(rep + ri * 8L);
+        long rb = u8(rep + ri);
         if (rb == 38L) {
           long k = ms;
           while (k < me) {
-            obr::oct::put(buf + out * 8L, 0L, u8(s.line + k * 8L));
+            obr::oct::put(buf + out, 0L, u8(s.line + k));
             out = out + 1L;
             k = k + 1L;
           }
           ri = ri + 1L;
         } else if (rb == 92L && ri + 1L < rlen) {
-          long dig = u8(rep + (ri + 1L) * 8L);
+          long dig = u8(rep + (ri + 1L));
           if (dig >= 49L && dig <= 57L) {
             long k = ms;
             while (k < me) {
-              obr::oct::put(buf + out * 8L, 0L, u8(s.line + k * 8L));
+              obr::oct::put(buf + out, 0L, u8(s.line + k));
               out = out + 1L;
               k = k + 1L;
             }
             ri = ri + 2L;
           } else {
-            obr::oct::put(buf + out * 8L, 0L, rb);
+            obr::oct::put(buf + out, 0L, rb);
             out = out + 1L;
             ri = ri + 1L;
           }
         } else {
-          obr::oct::put(buf + out * 8L, 0L, rb);
+          obr::oct::put(buf + out, 0L, rb);
           out = out + 1L;
           ri = ri + 1L;
         }
@@ -275,7 +268,7 @@ deRfun doSubst(Sed* s, long pat, long plen, long rep, long rlen, long global): l
       pos = me;
       if (global == 0L) {
         while (pos < s.lineLen) {
-          obr::oct::put(buf + out * 8L, 0L, u8(s.line + pos * 8L));
+          obr::oct::put(buf + out, 0L, u8(s.line + pos));
           out = out + 1L;
           pos = pos + 1L;
         }
@@ -289,10 +282,10 @@ deRfun doSubst(Sed* s, long pat, long plen, long rep, long rlen, long global): l
     s.lineCap = 8192L;
     s.lastSub = 1L;
     if (oldLine != 0L) {
-      obr::proc::free(s.home, oldLine, oldCap * 8L);
+      obr::mem::free(oldLine, oldCap);
     }
   } else {
-    obr::proc::free(s.home, buf, 8192L * 8L);
+    obr::mem::free(buf, 8192L);
   }
   return 1L;
 }
@@ -300,12 +293,12 @@ deRfun doSubst(Sed* s, long pat, long plen, long rep, long rlen, long global): l
 deRfun holdCopy(Sed* s): void {
   long old = s.hold;
   long oldCap = s.holdCap;
-  s.hold = obr::proc::alloc(s.home, s.lineLen * 8L);
+  s.hold = obr::mem::alloc(s.lineLen);
   obr::oct::copy(s.line, s.hold, s.lineLen);
   s.holdLen = s.lineLen;
   s.holdCap = s.lineLen;
   if (old != 0L) {
-    obr::proc::free(s.home, old, oldCap * 8L);
+    obr::mem::free(old, oldCap);
   }
 }
 
@@ -313,31 +306,31 @@ deRfun holdAppend(Sed* s): void {
   long old = s.hold;
   long oldCap = s.holdCap;
   long neoLen = s.holdLen + s.lineLen + 1L;
-  long neo = obr::proc::alloc(s.home, neoLen * 8L);
+  long neo = obr::mem::alloc(neoLen);
   if (s.holdLen > 0L) {
     obr::oct::copy(s.hold, neo, s.holdLen);
   }
   if (s.lineLen > 0L) {
-    obr::oct::put(neo + s.holdLen * 8L, 0L, 10L);
-    obr::oct::copy(s.line, neo + (s.holdLen + 1L) * 8L, s.lineLen);
+    obr::oct::put(neo + s.holdLen, 0L, 10L);
+    obr::oct::copy(s.line, neo + (s.holdLen + 1L), s.lineLen);
     s.holdLen = s.holdLen + 1L + s.lineLen;
   }
   s.hold = neo;
   s.holdCap = neoLen;
   if (old != 0L) {
-    obr::proc::free(s.home, old, oldCap * 8L);
+    obr::mem::free(old, oldCap);
   }
 }
 
 deRfun lineFromHold(Sed* s): void {
   long old = s.line;
   long oldCap = s.lineCap;
-  s.line = obr::proc::alloc(s.home, s.holdLen * 8L);
+  s.line = obr::mem::alloc(s.holdLen);
   obr::oct::copy(s.hold, s.line, s.holdLen);
   s.lineLen = s.holdLen;
   s.lineCap = s.holdLen;
   if (old != 0L) {
-    obr::proc::free(s.home, old, oldCap * 8L);
+    obr::mem::free(old, oldCap);
   }
 }
 
@@ -355,11 +348,11 @@ deRfun swapHold(Sed* s): void {
 
 deRfun addrMatch(Sed* s, long cmd, long len, long* pos, long* inv): long {
   *inv = 0L;
-  if (*pos < len && u8(cmd + *pos * 8L) == 33L) {
+  if (*pos < len && u8(cmd + *pos) == 33L) {
     *inv = 1L;
     *pos = *pos + 1L;
   }
-  if (*pos < len && u8(cmd + *pos * 8L) == 36L) {
+  if (*pos < len && u8(cmd + *pos) == 36L) {
     *pos = *pos + 1L;
     long ok = 1L;
     if (*inv == 1L) {
@@ -367,10 +360,10 @@ deRfun addrMatch(Sed* s, long cmd, long len, long* pos, long* inv): long {
     }
     return ok;
   }
-  if (*pos < len && u8(cmd + *pos * 8L) == 47L) {
+  if (*pos < len && u8(cmd + *pos) == 47L) {
     long start = *pos + 1L;
     *pos = start;
-    while (*pos < len && u8(cmd + *pos * 8L) != 47L) {
+    while (*pos < len && u8(cmd + *pos) != 47L) {
       *pos = *pos + 1L;
     }
     if (*pos >= len) {
@@ -380,7 +373,7 @@ deRfun addrMatch(Sed* s, long cmd, long len, long* pos, long* inv): long {
     *pos = *pos + 1L;
     long ms = 0L;
     long me = 0L;
-    long hit = breFind(s.line, s.lineLen, cmd + start * 8L, plen, 0L, &ms, &me);
+    long hit = breFind(s.line, s.lineLen, cmd + start, plen, 0L, &ms, &me);
     if (*inv == 1L) {
       if (hit == 1L) {
         hit = 0L;
@@ -390,10 +383,10 @@ deRfun addrMatch(Sed* s, long cmd, long len, long* pos, long* inv): long {
     }
     return hit;
   }
-  if (*pos < len && u8(cmd + *pos * 8L) >= 48L && u8(cmd + *pos * 8L) <= 57L) {
+  if (*pos < len && u8(cmd + *pos) >= 48L && u8(cmd + *pos) <= 57L) {
     long num = 0L;
     while (*pos < len) {
-      long d = u8(cmd + *pos * 8L);
+      long d = u8(cmd + *pos);
       if (d < 48L || d > 57L) {
         break;
       }
@@ -422,14 +415,14 @@ deRfun addrMatchRange(Sed* s, long cmd, long len, long* pos, long* inv): long {
   if (hit1 < 0L) {
     return -1L;
   }
-  if (*pos < len && u8(cmd + *pos * 8L) == 44L) {
+  if (*pos < len && u8(cmd + *pos) == 44L) {
     *pos = *pos + 1L;
     long n1 = 0L;
     long gotN1 = 0L;
-    if (save < len && u8(cmd + save * 8L) >= 48L && u8(cmd + save * 8L) <= 57L) {
+    if (save < len && u8(cmd + save) >= 48L && u8(cmd + save) <= 57L) {
       long p = save;
       while (p < len) {
-        long d = u8(cmd + p * 8L);
+        long d = u8(cmd + p);
         if (d < 48L || d > 57L) {
           break;
         }
@@ -447,17 +440,17 @@ deRfun addrMatchRange(Sed* s, long cmd, long len, long* pos, long* inv): long {
       long n2 = s.lineNr;
       if (*pos > save + 1L) {
         long p = *pos - 1L;
-        if (p < len && u8(cmd + p * 8L) == 36L) {
+        if (p < len && u8(cmd + p) == 36L) {
           n2 = s.lineNr;
         }
       }
       long p2 = save;
-      while (p2 < len && u8(cmd + p2 * 8L) >= 48L && u8(cmd + p2 * 8L) <= 57L) {
+      while (p2 < len && u8(cmd + p2) >= 48L && u8(cmd + p2) <= 57L) {
         p2 = p2 + 1L;
       }
-      if (p2 < len && u8(cmd + p2 * 8L) == 44L) {
+      if (p2 < len && u8(cmd + p2) == 44L) {
         p2 = p2 + 1L;
-        if (p2 < len && u8(cmd + p2 * 8L) == 36L) {
+        if (p2 < len && u8(cmd + p2) == 36L) {
           if (s.lineNr >= n1) {
             return 1L;
           }
@@ -466,7 +459,7 @@ deRfun addrMatchRange(Sed* s, long cmd, long len, long* pos, long* inv): long {
         long n2v = 0L;
         long got2 = 0L;
         while (p2 < len) {
-          long d = u8(cmd + p2 * 8L);
+          long d = u8(cmd + p2);
           if (d < 48L || d > 57L) {
             break;
           }
@@ -494,15 +487,15 @@ deRfun findLabel(Sed* s, long name, long nlen): long {
   long pos = 0L;
   while (pos < s.scriptLen) {
     long start = pos;
-    while (pos < s.scriptLen && u8(s.script + pos * 8L) != 10L) {
+    while (pos < s.scriptLen && u8(s.script + pos) != 10L) {
       pos = pos + 1L;
     }
     long clen = pos - start;
-    if (clen > nlen + 1L && u8(s.script + start * 8L) == 58L) {
+    if (clen > nlen + 1L && u8(s.script + start) == 58L) {
       long ok = 1L;
       long k = 0L;
       while (k < nlen) {
-        if (u8(s.script + (start + 1L + k) * 8L) != u8(name + k * 8L)) {
+        if (u8(s.script + (start + 1L + k)) != u8(name + k)) {
           ok = 0L;
         }
         k = k + 1L;
@@ -529,7 +522,7 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
   if (pos >= len) {
     return 0L;
   }
-  long letter = u8(cmd + pos * 8L);
+  long letter = u8(cmd + pos);
   pos = pos + 1L;
   if (letter == 100L) {
     s.lineLen = 0L;
@@ -539,7 +532,7 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     long k = 0L;
     long cut = s.lineLen;
     while (k < s.lineLen) {
-      if (u8(s.line + k * 8L) == 10L) {
+      if (u8(s.line + k) == 10L) {
         cut = k + 1L;
         break;
       }
@@ -549,18 +542,18 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
       long old = s.line;
       long oldCap = s.lineCap;
       long neoLen = s.lineLen - cut;
-      long neo = obr::proc::alloc(s.home, neoLen * 8L);
-      obr::oct::copy(s.line + cut * 8L, neo, neoLen);
+      long neo = obr::mem::alloc(neoLen);
+      obr::oct::copy(s.line + cut, neo, neoLen);
       s.line = neo;
       s.lineLen = neoLen;
       s.lineCap = neoLen;
       if (old != 0L) {
-        obr::proc::free(s.home, old, oldCap * 8L);
+        obr::mem::free(old, oldCap);
       }
       s.restart = 1L;
     } else {
       if (s.line != 0L) {
-        obr::proc::free(s.home, s.line, s.lineCap * 8L);
+        obr::mem::free(s.line, s.lineCap);
       }
       s.line = 0L;
       s.lineLen = 0L;
@@ -577,15 +570,15 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
       long old = s.line;
       long oldCap = s.lineCap;
       long neoLen = s.lineLen + 1L + s.holdLen;
-      long neo = obr::proc::alloc(s.home, neoLen * 8L);
+      long neo = obr::mem::alloc(neoLen);
       obr::oct::copy(s.line, neo, s.lineLen);
-      obr::oct::put(neo + s.lineLen * 8L, 0L, 10L);
-      obr::oct::copy(s.hold, neo + (s.lineLen + 1L) * 8L, s.holdLen);
+      obr::oct::put(neo + s.lineLen, 0L, 10L);
+      obr::oct::copy(s.hold, neo + (s.lineLen + 1L), s.holdLen);
       s.line = neo;
       s.lineLen = neoLen;
       s.lineCap = neoLen;
       if (old != 0L) {
-        obr::proc::free(s.home, old, oldCap * 8L);
+        obr::mem::free(old, oldCap);
       }
     }
     return 1L;
@@ -620,26 +613,26 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     if (st != 1L) {
       s.quit = 1L;
       if (old != 0L) {
-        obr::proc::free(s.home, old, oldCap * 8L);
+        obr::mem::free(old, oldCap);
       }
     } else {
       long newLine = s.line;
       long newLen = s.lineLen;
       long newCap = s.lineCap;
       long neoLen = oldLen + 1L + newLen;
-      long neo = obr::proc::alloc(s.home, neoLen * 8L);
+      long neo = obr::mem::alloc(neoLen);
       obr::oct::copy(old, neo, oldLen);
-      obr::oct::put(neo + oldLen * 8L, 0L, 10L);
-      obr::oct::copy(newLine, neo + (oldLen + 1L) * 8L, newLen);
+      obr::oct::put(neo + oldLen, 0L, 10L);
+      obr::oct::copy(newLine, neo + (oldLen + 1L), newLen);
       s.line = neo;
       s.lineLen = neoLen;
       s.lineCap = neoLen;
       s.lineNr = s.lineNr + 1L;
       if (old != 0L) {
-        obr::proc::free(s.home, old, oldCap * 8L);
+        obr::mem::free(old, oldCap);
       }
       if (newLine != 0L) {
-        obr::proc::free(s.home, newLine, newCap * 8L);
+        obr::mem::free(newLine, newCap);
       }
     }
     return 1L;
@@ -649,12 +642,12 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     return 1L;
   }
   if (letter == 121L) {
-    if (pos >= len || u8(cmd + pos * 8L) != 47L) {
+    if (pos >= len || u8(cmd + pos) != 47L) {
       return 0L;
     }
     pos = pos + 1L;
     long ys = pos;
-    while (pos < len && u8(cmd + pos * 8L) != 47L) {
+    while (pos < len && u8(cmd + pos) != 47L) {
       pos = pos + 1L;
     }
     if (pos >= len) {
@@ -663,7 +656,7 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     long ylen = pos - ys;
     pos = pos + 1L;
     long yd = pos;
-    while (pos < len && u8(cmd + pos * 8L) != 47L) {
+    while (pos < len && u8(cmd + pos) != 47L) {
       pos = pos + 1L;
     }
     if (pos >= len || pos - yd != ylen) {
@@ -671,11 +664,11 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     }
     long k = 0L;
     while (k < s.lineLen) {
-      long bit = u8(s.line + k * 8L);
+      long bit = u8(s.line + k);
       long j = 0L;
       while (j < ylen) {
-        if (u8(cmd + (ys + j) * 8L) == bit) {
-          obr::oct::put(s.line + k * 8L, 0L, u8(cmd + (yd + j) * 8L));
+        if (u8(cmd + (ys + j)) == bit) {
+          obr::oct::put(s.line + k, 0L, u8(cmd + (yd + j)));
           j = ylen;
         }
         j = j + 1L;
@@ -692,7 +685,7 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     long end = s.lineLen;
     long k = 0L;
     while (k < s.lineLen) {
-      if (u8(s.line + k * 8L) == 10L) {
+      if (u8(s.line + k) == 10L) {
         end = k;
         break;
       }
@@ -716,18 +709,18 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     if (s.inplace == 1L) {
       s.kept = s.kept + digits;
     } else {
-      obr::print::text(s.home, digits);
+      obr::stdout::text(digits);
     }
     emitEnd(s);
     return 1L;
   }
   if (letter == 115L) {
-    if (pos >= len || u8(cmd + pos * 8L) != 47L) {
+    if (pos >= len || u8(cmd + pos) != 47L) {
       return 0L;
     }
     pos = pos + 1L;
     long ps = pos;
-    while (pos < len && u8(cmd + pos * 8L) != 47L) {
+    while (pos < len && u8(cmd + pos) != 47L) {
       pos = pos + 1L;
     }
     if (pos >= len) {
@@ -736,7 +729,7 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     long plen = pos - ps;
     pos = pos + 1L;
     long rs = pos;
-    while (pos < len && u8(cmd + pos * 8L) != 47L) {
+    while (pos < len && u8(cmd + pos) != 47L) {
       pos = pos + 1L;
     }
     if (pos >= len) {
@@ -745,13 +738,13 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     long rlen = pos - rs;
     pos = pos + 1L;
     long g = 0L;
-    if (pos < len && u8(cmd + pos * 8L) == 103L) {
+    if (pos < len && u8(cmd + pos) == 103L) {
       g = 1L;
       pos = pos + 1L;
-    } else if (pos < len && u8(cmd + pos * 8L) >= 49L && u8(cmd + pos * 8L) <= 57L) {
+    } else if (pos < len && u8(cmd + pos) >= 49L && u8(cmd + pos) <= 57L) {
       pos = pos + 1L;
     }
-    doSubst(s, cmd + ps * 8L, plen, cmd + rs * 8L, rlen, g);
+    doSubst(s, cmd + ps, plen, cmd + rs, rlen, g);
     return 1L;
   }
   if (letter == 98L) {
@@ -760,7 +753,7 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     if (llen < 1L) {
       s.branch = s.scriptLen;
     } else {
-      long lab = findLabel(s, cmd + ls * 8L, llen);
+      long lab = findLabel(s, cmd + ls, llen);
       if (lab < 0L) {
         return 0L;
       }
@@ -777,7 +770,7 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     if (llen < 1L) {
       s.branch = s.scriptLen;
     } else {
-      long lab = findLabel(s, cmd + ls * 8L, llen);
+      long lab = findLabel(s, cmd + ls, llen);
       if (lab < 0L) {
         return 0L;
       }
@@ -786,8 +779,8 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
     return 1L;
   }
   if (letter == 123L) {
-    while (pos < len && u8(cmd + pos * 8L) != 125L) {
-      long inner = u8(cmd + pos * 8L);
+    while (pos < len && u8(cmd + pos) != 125L) {
+      long inner = u8(cmd + pos);
       if (inner == 100L) {
         s.lineLen = 0L;
       } else if (inner == 112L) {
@@ -838,12 +831,12 @@ deRfun runScript(Sed* s): void {
         s.branch = -1L;
       }
       long start = pos;
-      while (pos < s.scriptLen && u8(s.script + pos * 8L) != 10L) {
+      while (pos < s.scriptLen && u8(s.script + pos) != 10L) {
         pos = pos + 1L;
       }
       long clen = pos - start;
-      if (clen > 0L && u8(s.script + start * 8L) != 58L) {
-        if (runCmd(s, s.script + start * 8L, clen) != 1L) {
+      if (clen > 0L && u8(s.script + start) != 58L) {
+        if (runCmd(s, s.script + start, clen) != 1L) {
           sedDie(s, "sed: bad script\n");
           return;
         }
@@ -861,32 +854,34 @@ deRfun runScript(Sed* s): void {
 }
 
 deRfun readLine(Sed* s, long fd): long {
+  long inputWord = 0L;
   if (s.line != 0L) {
-    obr::proc::free(s.home, s.line, s.lineCap * 8L);
+    obr::mem::free(s.line, s.lineCap);
     s.line = 0L;
   }
   s.lineCap = 8192L;
-  long buf = obr::proc::alloc(s.home, 8192L * 8L);
+  long buf = obr::mem::alloc(8192L);
   if (buf == 0L) {
     return 2L;
   }
   long filled = 0L;
   while (filled < 8192L) {
-    if (obr::proc::read(s.home, fd, s.fileOff, 1L) != 0L) {
-      obr::proc::free(s.home, buf, 8192L * 8L);
+    long n = fd == 0L ? obr::stream::read(fd, (long)&inputWord, 1L)
+        : obr::stream::readInto(fd, s.fileOff, (long)&inputWord, 1L);
+    if (n < 0L) {
+      obr::mem::free(buf, 8192L);
       return 0L;
     }
-    long n = obr::proc::slot(s.home, 320L);
     if (n < 1L) {
-      obr::proc::free(s.home, buf, 8192L * 8L);
+      obr::mem::free(buf, 8192L);
       return 2L;
     }
     s.fileOff = s.fileOff + n;
-    long bit = u8(obr::proc::bytes(s.home));
+    long bit = u8((long)&inputWord);
     if (bit == 10L) {
       break;
     }
-    obr::oct::put(buf + filled * 8L, 0L, bit);
+    obr::oct::put(buf + filled, 0L, bit);
     filled = filled + 1L;
   }
   s.line = buf;
@@ -899,10 +894,10 @@ deRfun processFd(Sed* s, long fd): void {
   s.inFd = fd;
   s.fileOff = 0L;
   if (s.line != 0L) {
-    obr::proc::free(s.home, s.line, s.lineCap * 8L);
+    obr::mem::free(s.line, s.lineCap);
   }
   if (s.hold != 0L) {
-    obr::proc::free(s.home, s.hold, s.holdCap * 8L);
+    obr::mem::free(s.hold, s.holdCap);
   }
   s.line = 0L;
   s.lineLen = 0L;
@@ -936,15 +931,15 @@ deRfun processFd(Sed* s, long fd): void {
 deRfun appendScript(Sed* s, long text, long len): void {
   long old = s.script;
   long oldLen = s.scriptLen;
-  long neo = obr::proc::alloc(s.home, (s.scriptLen + len) * 8L);
+  long neo = obr::mem::alloc((s.scriptLen + len));
   if (s.scriptLen > 0L) {
     obr::oct::copy(s.script, neo, s.scriptLen);
   }
-  obr::oct::copy(text, neo + s.scriptLen * 8L, len);
+  obr::oct::copy(text, neo + s.scriptLen, len);
   s.script = neo;
   s.scriptLen = s.scriptLen + len;
   if (old != 0L) {
-    obr::proc::free(s.home, old, oldLen * 8L);
+    obr::mem::free(old, oldLen);
   }
 }
 
@@ -956,7 +951,7 @@ deRfun appendText(Sed* s, string text): long {
   if (room == 0L) {
     return 1L;
   }
-  long buf = obr::proc::alloc(s.home, room * 8L);
+  long buf = obr::mem::alloc(room);
   if (buf == 0L) {
     return 0L;
   }
@@ -969,7 +964,7 @@ deRfun appendText(Sed* s, string text): long {
 }
 
 deRfun appendNewline(Sed* s): long {
-  long nl = obr::proc::alloc(s.home, 8L);
+  long nl = obr::mem::alloc(8L);
   if (nl == 0L) {
     return 0L;
   }
@@ -991,9 +986,7 @@ deRfun loadScriptFile(Sed* s, string path): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   Sed s;
-  s.home = home;
   s.quiet = 0L;
   s.unbuf = 0L;
   s.inplace = 0L;
@@ -1018,7 +1011,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1L;
     } else if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     } else if (item == "-n") {
       s.quiet = 1L;
       index = index + 1;
@@ -1033,7 +1026,7 @@ deRfun main(array[string] args): int {
       index = index + 1;
       if (index >= count) {
         sedDie(&s, "sed: bad script\n");
-        return finish(home, 1L);
+        return finish(1L);
       }
       string value = take(args, index);
       long loaded = 0L;
@@ -1047,13 +1040,13 @@ deRfun main(array[string] args): int {
       }
       if (loaded != 1L) {
         sedDie(&s, "sed: bad script\n");
-        return finish(home, 1L);
+        return finish(1L);
       }
       hasScript = 1L;
       index = index + 1;
     } else if (length(item) >= 2 && item[0] == '-') {
-      writeErr(home, "sed: invalid option\n");
-      return finish(home, 1L);
+      writeErr("sed: invalid option\n");
+      return finish(1L);
     } else {
       ended = 1L;
     }
@@ -1061,17 +1054,17 @@ deRfun main(array[string] args): int {
   if (hasScript == 0L) {
     if (index >= count) {
       sedDie(&s, "sed: bad script\n");
-      return finish(home, 1L);
+      return finish(1L);
     }
     if (appendText(&s, take(args, index)) != 1L) {
       sedDie(&s, "sed: bad script\n");
-      return finish(home, 1L);
+      return finish(1L);
     }
     index = index + 1;
   }
   if (s.inplace == 1L && index >= count) {
     sedDie(&s, "sed: cannot edit stdin\n");
-    return finish(home, 1L);
+    return finish(1L);
   }
   if (index >= count) {
     processFd(&s, 0L);
@@ -1081,28 +1074,28 @@ deRfun main(array[string] args): int {
     if (item == "-") {
       if (s.inplace == 1L) {
         sedDie(&s, "sed: cannot edit stdin\n");
-        return finish(home, 1L);
+        return finish(1L);
       }
       processFd(&s, 0L);
     } else {
       s.kept = "";
-      if (plantPath(home, item) != 0L || obr::proc::open(home, 0L) != 0L) {
-        writeErr(home, "sed: read error\n");
+      long fd = obr::stream::open(item, obr::stream::OpenRead);
+      if (fd < 0L) {
+        writeErr("sed: read error\n");
         s.fail = 1L;
       } else {
-        long fd = obr::proc::slot(home, 192L);
         processFd(&s, fd);
         if (fd != 0L) {
-          obr::proc::close(home, fd);
+          obr::stream::close(fd);
         }
         if (s.inplace == 1L && s.fail == 0L) {
           try {
             obr::file::write(item, s.kept);
           } catch (fail unwritten) {
             if (unwritten.code == (long)obr::file::Status::Io) {
-              writeErr(home, "sed: write error\n");
+              writeErr("sed: write error\n");
             } else {
-              writeErr(home, "sed: write error\n");
+              writeErr("sed: write error\n");
             }
             s.fail = 1L;
           }
@@ -1112,7 +1105,7 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (s.fail != 0L) {
-    return finish(home, 1L);
+    return finish(1L);
   }
-  return finish(home, 0L);
+  return finish(0L);
 }

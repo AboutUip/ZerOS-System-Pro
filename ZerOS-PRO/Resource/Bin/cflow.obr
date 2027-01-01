@@ -12,29 +12,22 @@
    不做完整 C 语法。-r 反向。-d 的数字是下一项，限制深度。-o 的路径是下一项，写到那个文件。
    没有文件写 cflow: missing operand，退出 1。
    打不开写 cflow: 路径: No such file or directory，继续后面的文件，最终退出 1。
-   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+   标准输出用 obr.sys.stdout 的 text。退出只用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
 import obr.fs.file;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.os;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.text.num;
 
 deRfun show(string text): void {
-  long home = obr::proc::home();
-  obr::print::text(home, text);
-  obr::print::flush(home);
+  obr::stdout::text(text);
+  obr::stdout::flush();
 }
 
 deRfun complain(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {

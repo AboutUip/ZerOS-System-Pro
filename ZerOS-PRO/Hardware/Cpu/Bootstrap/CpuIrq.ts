@@ -6,7 +6,7 @@
  * 文件职责
  * ---------------------------------------------------------------------------
  * 持有唯一的 ZIRQ2 控制器实例，以及每核的 CPU-local IRQ_ACTIVE/IRQ_NEST/
- * IRQ_MASK。NativeCore 在指令边界调用 peek/pick；trap return 调用 complete。
+ * IRQ_MASK。Zcp3Core 在指令边界调用 peek/pick；trap return 调用 complete。
  * 本模块不实现 device MMIO，也不提供第二条 EOI 路径；EOI 只经过 ZIRQ2 模型的
  * eoiLine。设备电平只走这一台控制器的 registerLine / raiseLine / lowerLine。
  *
@@ -417,15 +417,6 @@ export namespace ZerOS {
         readonly lastVector: number;
       }
 
-      /** One compat/U-mode irq.* escape attempt, recorded by the host bridge. */
-      export interface CpuIrqCompatOp {
-        readonly op: string;
-        readonly fault: boolean;
-        readonly code: string;
-        readonly dest: bigint;
-        readonly rip: bigint;
-      }
-
       export interface CpuIrqSnapshot {
         readonly controller: Zirq1Snapshot;
         readonly cpus: readonly CpuIrqCpuSnapshot[];
@@ -475,7 +466,7 @@ export namespace ZerOS {
         return { line: picked.line, vector: picked.vector, trigger: lineTrigger(picked.line) };
       }
 
-      /** ack 一条线并登记 CPU-local active/nest/mask；由 NativeCore 在注入前调用。 */
+      /** ack 一条线并登记 CPU-local active/nest/mask；由 Zcp3Core 在注入前调用。 */
       export function pickCpuIrq(cpu: number): CpuIrqDelivery | null {
         if (!validCpu(cpu)) {
           return null;
@@ -755,9 +746,9 @@ export namespace ZerOS {
         readonly schedule?: (cpu: number) => void;
         readonly setTvbrEntry?: (cpu: number, vector: number, pc: bigint, flags: bigint) => Promise<number>;
         readonly restoreTvbrEntry?: (cpu: number, vector: number) => Promise<number>;
-        readonly readGuestWord?: (cpu: number, offsetBits: number) => Promise<bigint | null>;
-        readonly writeGuestWord?: (cpu: number, offsetBits: number, value: bigint) => Promise<boolean>;
-        /** Host-only M2c test ops (core3 re-seat, compat #PRIV, guest span). */
+        readonly readGuestWord?: (cpu: number, offsetBytes: number) => Promise<bigint | null>;
+        readonly writeGuestWord?: (cpu: number, offsetBytes: number, value: bigint) => Promise<boolean>;
+        /** Host-only M2c test ops (ZBIN re-seat, guest span). */
         readonly extra?: (op: string, record: Record<string, unknown>) => Promise<CpuIrqTestResult | null>;
       }
 
@@ -772,10 +763,8 @@ export namespace ZerOS {
         readonly eoi?: number;
         readonly guestCount?: bigint;
         readonly guestHex?: string;
-        readonly zapPageBase?: bigint;
         readonly coreState?: unknown;
         readonly irqStack?: unknown;
-        readonly zapState?: unknown;
         readonly status?: number;
         readonly message?: string;
         readonly waiterId?: number;
@@ -797,13 +786,6 @@ export namespace ZerOS {
         readonly dataPath?: unknown;
         readonly perLine?: readonly { readonly cpu: number; readonly line: number; readonly woken: number; readonly code: string; readonly elapsedMs: number }[];
         readonly irqWait?: IrqWaitSnapshot;
-        readonly compatOps?: readonly CpuIrqCompatOp[];
-        readonly compatBase?: bigint;
-        readonly compatBefore?: CpuIrqCpuSnapshot;
-        readonly compatAfter?: CpuIrqCpuSnapshot;
-        readonly compatControllerBefore?: Zirq1Snapshot;
-        readonly compatControllerAfter?: Zirq1Snapshot;
-        readonly compatUnchanged?: boolean;
         readonly snapshot?: CpuIrqSnapshot;
         readonly mmio?: Zirq1MmioSnapshot;
         readonly format?: string;
@@ -998,8 +980,8 @@ export namespace ZerOS {
             if (cpu === null || hooks.readGuestWord === undefined) {
               return { ok: false, code: "GUEST_READ_UNAVAILABLE" };
             }
-            const offsetBits = readNumber(record["offsetBits"]) ?? 3264;
-            const value = await hooks.readGuestWord(cpu, offsetBits);
+            const offsetBytes = readNumber(record["offsetBytes"]) ?? 408;
+            const value = await hooks.readGuestWord(cpu, offsetBytes);
             return value === null
               ? { ok: false, code: "GUEST_READ_FAILED" }
               : { ok: true, code: "OK", guestCount: value };
@@ -1008,16 +990,16 @@ export namespace ZerOS {
             if (cpu === null || hooks.writeGuestWord === undefined) {
               return { ok: false, code: "GUEST_WRITE_UNAVAILABLE" };
             }
-            const offsetBits = readNumber(record["offsetBits"]);
+            const offsetBytes = readNumber(record["offsetBytes"]);
             const rawValue = record["value"];
             const value = typeof rawValue === "bigint" ? rawValue
               : typeof rawValue === "number" && Number.isSafeInteger(rawValue) ? BigInt(rawValue)
                 : typeof rawValue === "string" && /^(0x[0-9a-f]+|[0-9]+)$/i.test(rawValue) ? BigInt(rawValue)
                   : null;
-            if (offsetBits === null || value === null) {
+            if (offsetBytes === null || value === null) {
               return { ok: false, code: "INVALID_COMMAND" };
             }
-            const written = await hooks.writeGuestWord(cpu, offsetBits, value);
+            const written = await hooks.writeGuestWord(cpu, offsetBytes, value);
             return written
               ? { ok: true, code: "OK" }
               : { ok: false, code: "GUEST_WRITE_FAILED" };

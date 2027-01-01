@@ -1,21 +1,10 @@
 /**
  * @module ZerOS.Hardware.Cpu.ImageContract
- * @description 四种映像容器的共享契约、有效 imageBytes、只读映射计划与内容键解析缓存
- *
- * ---------------------------------------------------------------------------
- * 文件职责
- * ---------------------------------------------------------------------------
- * 统一消费 ZbinImage 的严格 ZBIN 解析/事务映射计划与 NativeHeader 的严格 ZNB1
- * 有效 imageBytes 校验；为遗留 ZPB1（ProgramBinary 解码）和 ZZAP 文本头补齐同样
- * 严格的版本、种类、权限、截断/尾部填充校验。所有上限来自 MachineSpec 生成的
- * ImageBudgetOctets（64 MiB 矩阵），不再由各消费者各写一份 32 MiB 字面量。
- * 内容键缓存只按 SHA-256 内容和长度命中，不看路径或修改时间。
+ * @description ZBIN 解析、角色与预算验证、只读映射计划和按内容缓存。
  */
 
 import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
 import { ZerOS as ZbinRoot } from "./ZbinImage";
-import { ZerOS as NativeHeaderRoot } from "./NativeHeader";
-import { ZerOS as ProgramRoot } from "../Structure/ProgramBinary";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -29,20 +18,16 @@ export namespace ZerOS {
       type ZbinSpaceState = ZbinRoot.Hardware.Cpu.ZbinSpaceState;
       type ZbinSpaceRange = ZbinRoot.Hardware.Cpu.ZbinSpaceRange;
       type ZbinErrorClass = InstanceType<typeof ZbinRoot.Hardware.Cpu.ZbinError>;
-      type ParsedNativeImage = NativeHeaderRoot.Hardware.Cpu.ParsedNativeImage;
-      type ProgramImage = ProgramRoot.Hardware.Cpu.ProgramImage;
 
       const parseZbin = ZbinRoot.Hardware.Cpu.parseZbin;
       const planZbinLoad = ZbinRoot.Hardware.Cpu.planZbinLoad;
       const ZbinError = ZbinRoot.Hardware.Cpu.ZbinError;
-      const parseNativeImage = NativeHeaderRoot.Hardware.Cpu.parseNativeImage;
-      const decodeProgramImage = ProgramRoot.Hardware.Cpu.decodeProgramImage;
       const Machine = MachineLayoutRoot.Hardware.Machine;
 
       /** 共享有效 imageBytes 上限（字节）；与 MachineLayout.generated 的 ImageBudgetOctets 一致。 */
       export const ImageBudgetOctets = Machine.ImageBudgetOctets;
 
-      export type ImageFormat = "ZBIN" | "ZNB1" | "ZPB1" | "ZZAP";
+      export type ImageFormat = "ZBIN";
       export type ImageRole = "any" | "exec" | "driver" | "library";
 
       export class ImageContractError extends Error {
@@ -63,14 +48,6 @@ export namespace ZerOS {
         throw new ImageContractError(code, offset, reason, value);
       }
 
-      export interface ZapImageInfo {
-        readonly lines: readonly string[];
-        readonly entryLine: number;
-        readonly flags: number;
-        readonly payloadBytes: number;
-        readonly digestVerified: boolean;
-      }
-
       export interface ImageParseResult {
         readonly format: ImageFormat;
         readonly version: number;
@@ -81,10 +58,7 @@ export namespace ZerOS {
         readonly executable: boolean;
         readonly loadable: boolean;
         readonly readOnlyImage: boolean;
-        readonly zbin: ZbinImage | null;
-        readonly native: ParsedNativeImage | null;
-        readonly program: ProgramImage | null;
-        readonly zap: ZapImageInfo | null;
+        readonly zbin: ZbinImage;
       }
 
       export interface ImageInspection extends ImageParseResult {
@@ -175,23 +149,41 @@ export namespace ZerOS {
         state[7] = ((state[7] ?? 0) + h) >>> 0;
       }
 
-      /** 同步 SHA-256；内容键缓存与 ZZAP 可选摘要共用。 */
+      /** 同步内容键。 */
       export function sha256Bytes(bytes: Uint8Array): Uint8Array {
+        return sha256Parts([bytes]);
+      }
+
+      /** Hash the concatenation without allocating a second copy of the entire image closure. */
+      export function sha256Parts(parts: readonly Uint8Array[]): Uint8Array {
         const state = new Uint32Array([
           0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
           0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
         ]);
         const words = new Uint32Array(64);
-        let offset = 0;
-        while (offset + 64 <= bytes.length) {
-          sha256Block(bytes, offset, state, words);
-          offset += 64;
+        const block = new Uint8Array(64);
+        let remaining = 0, total = 0;
+        for (const bytes of parts) {
+          total += bytes.length;
+          let offset = 0;
+          if (remaining !== 0) {
+            offset = Math.min(64 - remaining, bytes.length);
+            block.set(bytes.subarray(0, offset), remaining);
+            remaining += offset;
+            if (remaining < 64) continue;
+            sha256Block(block, 0, state, words);
+          }
+          while (offset + 64 <= bytes.length) {
+            sha256Block(bytes, offset, state, words);
+            offset += 64;
+          }
+          remaining = bytes.length - offset;
+          block.set(bytes.subarray(offset));
         }
-        const remaining = bytes.length - offset;
         const tail = new Uint8Array(remaining <= 55 ? 64 : 128);
-        tail.set(bytes.subarray(offset));
+        tail.set(block.subarray(0, remaining));
         tail[remaining] = 0x80;
-        const bitLength = bytes.length * 8;
+        const bitLength = total * 8;
         const high = Math.floor(bitLength / 0x100000000) >>> 0;
         const low = bitLength >>> 0;
         const lengthAt = tail.length - 8;
@@ -227,158 +219,8 @@ export namespace ZerOS {
         return text;
       }
 
-      function u16At(bytes: Uint8Array, at: number): number {
-        return (bytes[at] ?? 0) | ((bytes[at + 1] ?? 0) << 8);
-      }
-
-      function u32At(bytes: Uint8Array, at: number): number {
-        return (
-          (bytes[at] ?? 0)
-          | ((bytes[at + 1] ?? 0) << 8)
-          | ((bytes[at + 2] ?? 0) << 16)
-          | ((bytes[at + 3] ?? 0) << 24)
-        ) >>> 0;
-      }
-
-      function decodeUtf8Strict(bytes: Uint8Array, what: string): string {
-        try {
-          const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-          if (text.includes("\0")) {
-            imageFail("IMAGE_UTF8", 64n, `${what} contains NUL byte`);
-          }
-          return text;
-        } catch (error: unknown) {
-          if (error instanceof ImageContractError) {
-            throw error;
-          }
-          imageFail("IMAGE_UTF8", 64n, `${what} is not valid UTF-8`);
-        }
-      }
-
       function zbinError(code: string, offset: bigint, reason: string, value: bigint | null): never {
         throw new ImageContractError(code, offset, reason, value);
-      }
-
-      function parseZapContent(octets: Uint8Array): ImageParseResult {
-        if (octets.length < 64) {
-          imageFail("IMAGE_TRUNCATED", BigInt(octets.length), "ZZAP header requires 64 bytes");
-        }
-        if (
-          octets[0] !== 0x5a || octets[1] !== 0x5a || octets[2] !== 0x41 || octets[3] !== 0x50
-        ) {
-          imageFail("IMAGE_MAGIC", 0n, "expected ZZAP magic");
-        }
-        const version = u16At(octets, 4);
-        const headerBytes = u16At(octets, 6);
-        const flags = u32At(octets, 8);
-        const payloadBytes = u32At(octets, 12);
-        if (version !== 1) {
-          imageFail("IMAGE_VERSION", 4n, `unsupported ZZAP version ${version.toString()}`, BigInt(version));
-        }
-        if (headerBytes !== 64) {
-          imageFail("IMAGE_HEADER", 6n, `ZZAP headerBytes must be 64, got ${headerBytes.toString()}`, BigInt(headerBytes));
-        }
-        if (flags !== 1) {
-          imageFail("IMAGE_PERMISSION", 8n, `ZZAP flags must be executable-only 1, got ${flags.toString()}`, BigInt(flags));
-        }
-        for (let index = 20; index < 32; index += 1) {
-          if ((octets[index] ?? 0) !== 0) {
-            imageFail("IMAGE_RESERVED", BigInt(index), "ZZAP reserved bytes must be zero", BigInt(octets[index] ?? 0));
-          }
-        }
-        if (payloadBytes < 1 || octets.length < 64 + payloadBytes) {
-          imageFail("IMAGE_TRUNCATED", 12n, `ZZAP payload length ${payloadBytes.toString()} exceeds file`, BigInt(payloadBytes));
-        }
-        if (octets.length > 64 + payloadBytes) {
-          imageFail("IMAGE_TRAILING_BYTES", BigInt(64 + payloadBytes), "ZZAP trailing bytes after payload", BigInt(octets.length));
-        }
-        const payload = octets.subarray(64);
-        const text = decodeUtf8Strict(payload, "ZZAP payload");
-        const lines = text.split(/\r?\n/).filter((line) => line.length > 0);
-        if (lines.length === 0) {
-          imageFail("IMAGE_FORMAT", 64n, "ZZAP payload has no instructions");
-        }
-        const storedDigest = octets.subarray(48, 64);
-        let digestVerified = false;
-        let hasDigest = false;
-        for (const value of storedDigest) {
-          if (value !== 0) {
-            hasDigest = true;
-            break;
-          }
-        }
-        if (hasDigest) {
-          const digest = sha256Bytes(payload);
-          for (let index = 0; index < 16; index += 1) {
-            if ((digest[index] ?? 0) !== (storedDigest[index] ?? 0)) {
-              imageFail("IMAGE_DIGEST", 48n, "ZZAP payload SHA-256 prefix mismatch");
-            }
-          }
-          digestVerified = true;
-        }
-        return {
-          format: "ZZAP",
-          version,
-          kind: 1,
-          kindName: "text",
-          fileBytes: BigInt(octets.length),
-          effectiveImageBytes: BigInt(octets.length),
-          executable: true,
-          loadable: true,
-          readOnlyImage: true,
-          zbin: null,
-          native: null,
-          program: null,
-          zap: {
-            lines,
-            entryLine: u32At(octets, 16),
-            flags,
-            payloadBytes,
-            digestVerified,
-          },
-        };
-      }
-
-      function parseZpB1Content(octets: Uint8Array): ImageParseResult {
-        let program: ProgramImage;
-        try {
-          program = decodeProgramImage(octets);
-        } catch (error: unknown) {
-          const message = error instanceof Error ? error.message : String(error);
-          imageFail("IMAGE_FORMAT", 0n, message, null);
-        }
-        const version = u16At(octets, 4);
-        const seen = new Set<string>();
-        for (const symbol of program.symbols) {
-          if (seen.has(symbol.name)) {
-            imageFail("IMAGE_SYMBOL", 12n, `duplicate export ${JSON.stringify(symbol.name)}`, null);
-          }
-          seen.add(symbol.name);
-        }
-        for (const reloc of program.relocs) {
-          if (reloc.field === 0 && reloc.addend <= 0n) {
-            imageFail("IMAGE_RELOCATION", 0n, `data relocation addend ${reloc.addend.toString()} must be positive`, reloc.addend);
-          }
-          if (reloc.field === 1 && (reloc.addend < 0n || reloc.addend >= BigInt(program.steps.length))) {
-            imageFail("IMAGE_RELOCATION", 0n, `code relocation addend ${reloc.addend.toString()} outside steps`, reloc.addend);
-          }
-        }
-        const kind = program.kind;
-        return {
-          format: "ZPB1",
-          version,
-          kind,
-          kindName: kind === 2 ? "shared" : "executable",
-          fileBytes: BigInt(octets.length),
-          effectiveImageBytes: BigInt(octets.length),
-          executable: kind === 1,
-          loadable: true,
-          readOnlyImage: true,
-          zbin: null,
-          native: null,
-          program,
-          zap: null,
-        };
       }
 
       function parseImageContent(octets: Uint8Array): ImageParseResult {
@@ -418,37 +260,7 @@ export namespace ZerOS {
             loadable: kind === 1 || kind === 2 || kind === 3,
             readOnlyImage: true,
             zbin: image,
-            native: null,
-            program: null,
-            zap: null,
           };
-        }
-        if (magic === "ZNB1") {
-          const parsed = parseNativeImage(octets);
-          if (parsed === null) {
-            imageFail("IMAGE_FORMAT", 0n, "invalid ZNB1 native image layout", null);
-          }
-          return {
-            format: "ZNB1",
-            version: 1,
-            kind: 1,
-            kindName: "native",
-            fileBytes: BigInt(octets.length),
-            effectiveImageBytes: BigInt(octets.length),
-            executable: true,
-            loadable: true,
-            readOnlyImage: true,
-            zbin: null,
-            native: parsed,
-            program: null,
-            zap: null,
-          };
-        }
-        if (magic === "ZPB1") {
-          return parseZpB1Content(octets);
-        }
-        if (magic === "ZZAP") {
-          return parseZapContent(octets);
         }
         imageFail("IMAGE_MAGIC", 0n, `unknown image magic ${JSON.stringify(magic)}`);
       }
@@ -598,25 +410,6 @@ export namespace ZerOS {
           );
         }
         let plan: ZbinLoadPlan | null = null;
-        if (parsed.format === "ZNB1") {
-          if (role === "library") {
-            imageFail("IMAGE_ROLE", 0n, "ZNB1 native image cannot be a shared library", null);
-          }
-        } else if (parsed.format === "ZPB1") {
-          if (role === "library" && parsed.kind !== 2) {
-            imageFail("IMAGE_ROLE", 0n, "library role requires ZPB1 shared kind 2", BigInt(parsed.kind));
-          }
-          if ((role === "exec" || role === "driver") && parsed.kind !== 1) {
-            imageFail("IMAGE_ROLE", 0n, `${role} role requires ZPB1 executable kind 1`, BigInt(parsed.kind));
-          }
-        } else if (parsed.format === "ZZAP") {
-          if (role === "library") {
-            imageFail("IMAGE_ROLE", 0n, "ZZAP text image cannot be a shared library", null);
-          }
-        } else {
-          if (parsed.zbin === null) {
-            imageFail("ZBIN_PARSE", 0n, "parsed ZBIN payload missing", null);
-          }
           if (role !== "any") {
             const planRole: ZbinLoadRole = role === "library" ? "library" : role === "driver" ? "driver" : "exec";
             try {
@@ -630,7 +423,6 @@ export namespace ZerOS {
               imageFail("ZBIN_PLAN", 0n, message, null);
             }
           }
-        }
         return { ...parsed, role, plan };
       }
 

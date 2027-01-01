@@ -39,10 +39,11 @@ import { ZerOS as EntropySeatRoot } from "../../Motherboard/Seat/EntropySeat";
 import { ZerOS as EntropyLineRoot } from "../../Motherboard/Seat/EntropyLine";
 import { ZerOS as IrqRoot } from "../Bootstrap/CpuIrq";
 import { ZerOS as RuntimeRoot } from "../Bootstrap/CpuRuntime";
-import { ZerOS as HeaderRoot } from "../Native/NativeHeader";
-import { ZerOS as NativeCoreRoot } from "../Native/NativeCore";
+import { ZerOS as HeaderRoot } from "../Native/ImageContract";
 import { ZerOS as ApBootRoot } from "../../Machine/ApBoot.cores.generated";
 import { ZIRQ2_MAGIC_U32, zirqVectorForLine } from "../../Irq/Model/Zirq1.ts";
+
+import { irqBus } from "./IrqBus";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -83,26 +84,24 @@ export namespace ZerOS {
       const declareCoreCount = RuntimeRoot.Hardware.Cpu.declareCoreCount;
       const acceptMountedCore = RuntimeRoot.Hardware.Cpu.acceptMountedCore;
       const dropCore = RuntimeRoot.Hardware.Cpu.dropCore;
-      const nativeInstallTestImage = RuntimeRoot.Hardware.Cpu.nativeInstallTestImage;
+      const nativeInstallTestZbinImage = RuntimeRoot.Hardware.Cpu.nativeInstallTestZbinImage;
       const nativeZirqEntry = RuntimeRoot.Hardware.Cpu.nativeZirqEntry;
       const nativeTvbrSet = RuntimeRoot.Hardware.Cpu.nativeTvbrSet;
       const nativeTestSetTvbrEntry = RuntimeRoot.Hardware.Cpu.nativeTestSetTvbrEntry;
       const schedule = RuntimeRoot.Hardware.Cpu.schedule;
       const startedRun = RuntimeRoot.Hardware.Cpu.startedRun;
-      const readNativeFrame = RuntimeRoot.Hardware.Cpu.readNativeFrame;
-      const nativeSymbols = HeaderRoot.Hardware.Cpu.nativeSymbols;
+      const zcp3CoreReport = RuntimeRoot.Hardware.Cpu.zcp3CoreReport;
       const CoreApBoot = ApBootRoot.Hardware.Machine.CoreApBoot;
-      const keepNativeImage = NativeCoreRoot.Hardware.Cpu.runNativeOnCore;
       const checkPrefix = "[ZerOS.Hardware.Cpu.IrqDispatchCheck]";
       const GuestCore = 1;
       const CallerCore = 0;
       /** 控制器向量。线 18、线 20 按现有 ZIRQ2 从 0x20 起编。 */
       const ClockVector = 50;
       const ReseedVector = 52;
-      /** 与 clkirq.mr 的 ClkIrqMark 是同一组位地址。 */
-      const ClockWitness = 630120000n;
-      /** 与 rng.mr 的 RngWitness::Base 是同一个位地址。 */
-      const SeedWitness = 630030000n;
+      /** 与 clkirq.mr 的 ClkIrqMark 是同一组字节地址。 */
+      const ClockWitness = 78765000n;
+      /** 与 rng.mr 的 RngWitness::Base 是同一个字节地址。 */
+      const SeedWitness = 78753750n;
       const SeedWords = 10;
       const FifoAfterReseed = FifoWords - SeedWords;
       const ZirqMagicBits = 0xffff0000n;
@@ -247,8 +246,8 @@ export namespace ZerOS {
         });
       }
 
-      function readStoredWord(ram: ReadonlyMap<number, number>, bit: bigint): bigint {
-        const start = Number(bit / 8n);
+      function readStoredWord(ram: ReadonlyMap<number, number>, address: bigint): bigint {
+        const start = Number(address);
         let value = 0n;
         for (let index = 0; index < 8; index += 1) {
           value |= BigInt(ram.get(start + index) ?? 0) << BigInt(index * 8);
@@ -257,7 +256,7 @@ export namespace ZerOS {
       }
 
       function witnessWord(ram: ReadonlyMap<number, number>, base: bigint, index: number): bigint {
-        return readStoredWord(ram, base + BigInt(index) * 64n);
+        return readStoredWord(ram, base + BigInt(index) * 8n);
       }
 
       /** 端口在回调里追加。直接读 length 会被收成常量 0，这里重新数一次。 */
@@ -523,11 +522,7 @@ export namespace ZerOS {
        * 内层后投递，返回后 lastVector 是 52。两条都返回后 nest 回到 0。重播种仍只弹出 10 个字。
        */
       export async function runIrqDispatchCheck(image: Uint8Array): Promise<IrqDispatchReport> {
-        void keepNativeImage;
-        const symbols = nativeSymbols(image);
-        if (symbols === null) {
-          fail("dispatch image has no symbol table");
-        }
+        const symbols = HeaderRoot.Hardware.Cpu.inspectImage(image, { role: "exec" }).zbin.symbols;
         const entryCount = symbols.filter((item) => item.name === "zirqTrapEntry").length;
         const clockExport = symbols.some((item) => item.name === "clkIrqAccount");
         const reseedExport = symbols.some((item) => item.name === "rngIrqReseed");
@@ -617,12 +612,16 @@ export namespace ZerOS {
             fail("a line was delivered before the entry was published");
           }
           /* (3) 同一份入口填进 0x20..0x3F。标志沿用现有的 K-only 与每核 IRQ 栈。 */
-          await nativeInstallTestImage(CallerCore, BigInt(GuestCore), image);
+          const busRam = guestRam;
+          await nativeInstallTestZbinImage(CallerCore, BigInt(GuestCore), image, irqBus(
+            (bit, length) => readVisible(busRam, dataWords, bit, length),
+            (bit, bytes) => writeVisible(busRam, bit, bytes),
+          ));
           const entryPc = nativeZirqEntry(GuestCore);
           if (entryPc === 0n || entryPc % 8n !== 0n) {
             fail("zirqTrapEntry was not published from the same link");
           }
-          const tvbr = CoreApBoot.TvbrBaseBits(GuestCore);
+          const tvbr = RuntimeRoot.Hardware.Cpu.busByteAddress(CoreApBoot.TvbrBaseBits(GuestCore));
           if (nativeTvbrSet(GuestCore, tvbr) !== 0) {
             fail("TVBR base was rejected");
           }
@@ -664,8 +663,8 @@ export namespace ZerOS {
           } catch (error: unknown) {
             const message = error instanceof Error ? error.message : "dispatch entry failed";
             if (message.includes("timed out")) {
-              const frame = readNativeFrame(GuestCore);
-              fail(`dispatch entry timed out at rip ${String(frame?.rip ?? 0n)}`);
+              const frame = zcp3CoreReport(GuestCore);
+              fail(`dispatch entry timed out at pc ${frame?.pc ?? "unknown"}`);
             }
             throw error;
           }

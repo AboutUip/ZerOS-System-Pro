@@ -12,25 +12,22 @@
    不带 -c 时每个文件名先写到标准输出，符号表仍在全部文件扫完后输出一次。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.env.args;
 import obr.text.text;
 import obr.text.num;
 import obr.fs.file;
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun sayErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun usage(): string {
@@ -374,7 +371,6 @@ deRfun report(array[string] names, array[long] funcs, array[long] refs, array[lo
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long combined = 0L;
   long silent = 0L;
   long width = 80L;
@@ -397,15 +393,15 @@ deRfun main(array[string] args): int {
     try {
       item = obr::args::at(args, (long)index)?;
     } catch (fail e) {
-      sayErr(home, "cxref: invalid option\n");
-      return stop(home, 1L);
+      sayErr("cxref: invalid option\n");
+      return stop(1L);
     }
     if (obr::text::same(item, "--") == 1L) {
       index = index + 1;
       ended = 1;
     } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
-      obr::print::text(home, usage());
-      return stop(home, 0L);
+      obr::stdout::text(usage());
+      return stop(0L);
     } else if (length(item) >= 2 && item[0] == '-') {
       if (obr::text::same(item, "-c") == 1L) {
         combined = 1L;
@@ -417,15 +413,15 @@ deRfun main(array[string] args): int {
         string flag = item;
         index = index + 1;
         if (index >= count) {
-          sayErr(home, "cxref: option requires an argument\n");
-          return stop(home, 1L);
+          sayErr("cxref: option requires an argument\n");
+          return stop(1L);
         }
         string value = "";
         try {
           value = obr::args::at(args, (long)index)?;
         } catch (fail e) {
-          sayErr(home, "cxref: option requires an argument\n");
-          return stop(home, 1L);
+          sayErr("cxref: option requires an argument\n");
+          return stop(1L);
         }
         index = index + 1;
         if (obr::text::same(flag, "-o") == 1L) {
@@ -440,8 +436,8 @@ deRfun main(array[string] args): int {
             bad = 1;
           }
           if (bad == 1 || wide < 1L) {
-            sayErr(home, "cxref: invalid width\n");
-            return stop(home, 1L);
+            sayErr("cxref: invalid width\n");
+            return stop(1L);
           }
           if (wide < 51L) {
             wide = 51L;
@@ -453,8 +449,8 @@ deRfun main(array[string] args): int {
           dropMacro(names, macros, funcs, refs, lines, decls, &symCount, value);
         }
       } else {
-        sayErr(home, "cxref: invalid option\n");
-        return stop(home, 1L);
+        sayErr("cxref: invalid option\n");
+        return stop(1L);
       }
     } else {
       ended = 1;
@@ -464,12 +460,12 @@ deRfun main(array[string] args): int {
   try {
     ops = obr::args::rest(args, (long)index)?;
   } catch (fail e) {
-    sayErr(home, "cxref: missing operand\n");
-    return stop(home, 1L);
+    sayErr("cxref: missing operand\n");
+    return stop(1L);
   }
   if (length(ops) < 1) {
-    sayErr(home, "cxref: missing operand\n");
-    return stop(home, 1L);
+    sayErr("cxref: missing operand\n");
+    return stop(1L);
   }
   long failed = 0L;
   int first = 1;
@@ -482,15 +478,15 @@ deRfun main(array[string] args): int {
       body = obr::file::read(path)?;
       opened = 1;
     } catch (fail e) {
-      sayErr(home, "cxref: " + path + ": No such file or directory\n");
+      sayErr("cxref: " + path + ": No such file or directory\n");
       failed = 1L;
     }
     if (opened == 1) {
       if (combined == 0L && silent == 0L) {
         if (first == 0) {
-          obr::print::text(home, "\n");
+          obr::stdout::text("\n");
         }
-        obr::print::text(home, path + "\n");
+        obr::stdout::text(path + "\n");
         first = 0;
       }
       scanFile(body, names, macros, funcs, refs, lines, decls, funs, &symCount, &funCount);
@@ -503,14 +499,14 @@ deRfun main(array[string] args): int {
     try {
       obr::file::write(outPath, table)?;
     } catch (fail e) {
-      sayErr(home, "cxref: cannot open output\n");
-      return stop(home, 1L);
+      sayErr("cxref: cannot open output\n");
+      return stop(1L);
     }
   } else {
-    obr::print::text(home, table);
+    obr::stdout::text(table);
   }
   if (failed == 1L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

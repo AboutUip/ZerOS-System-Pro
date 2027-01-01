@@ -1,0 +1,9 @@
+#VERSION 2
+import networkspace;
+import obr.abi.core;
+
+deRfun network::workspace(): long {
+  static long storage = 0L;
+  if (storage == 0L) storage = obr::abi::alloc(6291456L);
+  return storage;
+}

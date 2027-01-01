@@ -9,6 +9,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { install, recover, rollback, status } from "./release-install.mjs";
 import { parseProgramImage } from "./release-integrity.mjs";
+import { sdkSampleArgs } from "./build-sdk.mjs";
 import { convertLegacyVolume, restoreVolumeBundle, snapshotTree, verifyVolumeBundle } from "./volume-offline.mjs";
 
 function run(file, args, cwd, logFile) {
@@ -73,16 +74,10 @@ export function runReleaseDrill(options) {
 
     /* SDK inside the cold-installed release must compile a sample without repo paths. */
     const sdkRoot = path.join(coldStatus.activePath, "SDK");
-    const sampleSource = path.join(sdkRoot, "examples", "hello.obr");
-    const sampleOut = path.join(work, "sdk-hello.bin");
-    run(path.join(sdkRoot, "bin", "obrc.exe"), [
-      sampleSource,
-      "-I", path.join(sdkRoot, "include"),
-      "-I", path.join(sdkRoot, "lib"),
-      "-pie", "-slot", "0",
-      "-o", sampleOut,
-    ], work, path.join(logs, "cold-install-sdk-compile.log"));
-    const sampleImage = parseProgramImage(fs.readFileSync(sampleOut));
+    const sampleOut = path.join(work, "sdk-hello.zbin");
+    run(path.join(sdkRoot, "bin", "obrc.exe"), sdkSampleArgs(sampleOut),
+      sdkRoot, path.join(logs, "cold-install-sdk-compile.log"));
+    const sampleImage = parseProgramImage(fs.readFileSync(sampleOut), { role: "exec" });
     if (sampleImage.format !== "ZBIN" || sampleImage.kind !== 1) throw new Error("installed SDK sample did not compile to ZBIN executable");
     report.steps.coldInstall.sdkSample = { format: sampleImage.format, kind: sampleImage.kind, bytes: fs.statSync(sampleOut).size };
 

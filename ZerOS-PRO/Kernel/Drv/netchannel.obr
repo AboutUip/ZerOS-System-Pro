@@ -1,0 +1,163 @@
+#VERSION 2
+import netchannel;
+import memory;
+import board;
+import arena;
+
+/* One admission-bound lease owns the physical session and its queues. */
+class NetChannel {
+  list[long] grants;
+  long owner;
+  long handle;
+  long generation;
+  boolean inFlight;
+  long reply;
+  long offset;
+  long available;
+}
+
+private deRfun channel(): NetChannel {
+  static NetChannel state = new NetChannel();
+  if (state.grants == null) state.grants = new list[long]();
+  return state;
+}
+
+/* Endpoint 6 write ceiling is 65584. ZNC2 headers are part of it.
+   RX permits a full IPv4 Ethernet frame plus length, and reads can split it. */
+const long ChannelBatchBytes = 65560L;
+const long ChannelReplyBytes = ChannelBatchBytes + 16L;
+const long ChannelRequestBytes = ChannelBatchBytes + 24L;
+const long ChannelStorageBytes = ChannelRequestBytes + 8L;
+const long ChannelPoll = 2147483648L;
+const long ChannelCancel = 4L;
+const long ChannelReady = 5L;
+
+private deRfun storeWord(long address, long value): void { memory::store64(value, address); }
+
+private deRfun granted(NetChannel state, long pid): long {
+  long i = 0L;
+  while (i < (long)length(state.grants)) {
+    if (state.grants[i] == pid) return i;
+    i += 1L;
+  }
+  return -1L;
+}
+
+deRfun netChannelGrant(long pid): long {
+  if (pid <= 0L) return -22L;
+  NetChannel state = channel();
+  if (granted(state, pid) >= 0L) return 0L;
+  long free = granted(state, 0L);
+  if (free >= 0L) state.grants[free] = pid;
+  else state.grants.push(pid);
+  return 0L;
+}
+
+deRfun netChannelOpen(long pid, long rights): long {
+  NetChannel state = channel();
+  if (pid <= 0L || rights != 3L || granted(state, pid) < 0L) return -13L;
+  if (state.owner != 0L || state.inFlight) return -16L;
+  if (state.generation == 2147483647L) return -24L;
+  state.generation += 1L;
+  state.handle = state.generation * 4294967296L + 0x40000001L;
+  state.owner = pid;
+  return state.handle;
+}
+
+private deRfun owns(NetChannel state, long pid, long fd): boolean {
+  return pid > 0L && state.owner == pid && state.handle == fd;
+}
+
+private deRfun discardReply(NetChannel state): void {
+  if (state.reply != 0L) kernelArenaFree(state.reply, ChannelStorageBytes);
+  state.reply = 0L;
+  state.offset = 0L;
+  state.available = 0L;
+}
+
+private deRfun release(NetChannel state): void {
+  if (port::state(1L) == 2L) xchg(1L, 0L, ChannelCancel + state.generation * 256L);
+  state.inFlight = false;
+  discardReply(state);
+  state.owner = 0L;
+  state.handle = 0L;
+}
+
+deRfun netChannelClose(long pid, long fd): long {
+  NetChannel state = channel();
+  if (!owns(state, pid, fd)) return -9L;
+  release(state);
+  return 0L;
+}
+
+deRfun netChannelRevoke(long pid): long {
+  if (pid <= 0L) return -22L;
+  NetChannel state = channel();
+  long index = granted(state, pid);
+  if (index >= 0L) state.grants[index] = 0L;
+  if (state.owner == pid) release(state);
+  return 0L;
+}
+
+deRfun netChannelReady(long pid, long fd, long mask): long {
+  if (mask < 1L || mask > 7L) return -22L;
+  NetChannel state = channel();
+  if (!owns(state, pid, fd)) return (long)(mask & 4L) != 0L ? 4L : -9L;
+  collect(state);
+  if (state.inFlight) return 0L;
+  return (long)(mask & (state.available > 0L ? 1L : 2L));
+}
+
+deRfun netChannelRead(long pid, long fd, long address, long count): long {
+  NetChannel state = channel();
+  if (!owns(state, pid, fd)) return -9L;
+  if (count < 0L || count > 4096L) return -22L;
+  if (count == 0L) return 0L;
+  if (address <= 0L) return -14L;
+  collect(state);
+  if (state.available == 0L) return -11L;
+  long actual = count < state.available ? count : state.available;
+  memory::move(address, (state.reply + state.offset), actual);
+  state.offset += actual;
+  state.available -= actual;
+  if (state.available == 0L) discardReply(state);
+  return actual;
+}
+
+private deRfun completeError(NetChannel state, long status): void {
+  storeWord(state.reply, status);
+  state.inFlight = false;
+  state.available = 8L;
+}
+
+/* This physical Carry only dequeues a completed reply; it never waits for RX. */
+private deRfun collect(NetChannel state): void {
+  if (!state.inFlight) return;
+  if (port::state(1L) != 2L) { completeError(state, 16L); return; }
+  long size = xchg(1L, 0L, ChannelReady + state.generation * 256L);
+  if (size == 0L) return;
+  if (size < 8L || size > ChannelReplyBytes) { completeError(state, 16L); return; }
+  long got = carry(1L, ChannelPoll, state.generation, state.reply, size);
+  if (got != size) { completeError(state, 16L); return; }
+  state.inFlight = false;
+  state.available = got;
+}
+
+deRfun netChannelWrite(long pid, long fd, long address, long count): long {
+  NetChannel state = channel();
+  if (!owns(state, pid, fd)) return -9L;
+  if (count < 0L || count > ChannelRequestBytes) return -22L;
+  if (count == 0L) return 0L;
+  if (address <= 0L) return -14L;
+  if (state.available != 0L || state.inFlight) return -16L;
+  if (count < 8L) return -22L;
+  state.reply = kernelArenaAlloc(ChannelStorageBytes);
+  if (state.reply == 0L) return -12L;
+  storeWord(state.reply, state.generation);
+  memory::move((state.reply + 8L), address, count);
+  if (port::state(1L) != 2L) { completeError(state, 15L); return count; }
+  state.inFlight = true;
+  long result = offer(1L, state.reply, count + 8L, (state.reply + 8L), 1L);
+  if (result != 0L) completeError(state, 15L);
+  return count;
+}

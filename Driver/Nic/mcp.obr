@@ -4,37 +4,30 @@
    响应仍由 https 写在 ReplyAt。result 写在 resultAt，长度写在 resultLenAt。 */
 import mcp;
 import memory;
-import obr.sys.os;
+import obr.abi.core;
 
 deRfun mcpNow(long home): long {
-  long status = obr::os::svc(30L);
-  if (status != 0L) {
-    return 0L;
-  }
-  return memory::load64(home + 128L);
+  return obr::abi::monotonicMs();
 }
 
 deRfun octet(long base, long index): long {
-  return memory::loadOctet(base + index * 8L) & 255L;
+  return memory::loadOctet(base + index) & 255L;
 }
 
 deRfun putOctet(long dest, long index, long value): void {
-  memory::storeOctet(value & 255L, dest + index * 8L);
+  memory::storeOctet(value & 255L, dest + index);
 }
 
 deRfun mcp::resultAt(long home): long {
-  /* 1048576。乘积不小于数据下限，不能收成一条 place。 */
-  return home + 65536L * 16L;
+  return home + 131072L;
 }
 
 deRfun mcp::resultLenAt(long home): long {
-  /* 1114112。 */
-  return home + 65536L * 17L;
+  return home + 139264L;
 }
 
 deRfun mcp::requestAt(long home): long {
-  /* 1179648。在结果长度字和 SSE 事件块之后，不落进 TCP 接收帧/环区。 */
-  return home + 65536L * 18L;
+  return home + 147456L;
 }
 
 /* 一个标量的 UTF-8 长度。代理项和超出 U+10FFFF 的值返回 -1。 */
@@ -470,7 +463,7 @@ deRfun payload(long base, long count, long* at, long* len): long {
   }
   long index = skipWs(base, count, begin);
   if (index < count && octet(base, index) == 123L) {
-    *at = base + index * 8L;
+    *at = base + index;
     *len = count - index;
     return 0L;
   }
@@ -494,7 +487,7 @@ deRfun payload(long base, long count, long* at, long* len): long {
         cursor = cursor + 1L;
       }
       if (cursor < stop && octet(base, cursor) == 123L) {
-        *at = base + cursor * 8L;
+        *at = base + cursor;
         *len = stop - cursor;
         return 0L;
       }
@@ -526,7 +519,7 @@ deRfun mcp::accept(long home, long body, long count): long {
     return -5L;
   }
   /* 一次搬走 result 的原文，不逐字节拆开。 */
-  long moved = memory::move(mcp::resultAt(home), at + from * 8L, size);
+  long moved = memory::moveBytes(mcp::resultAt(home), at + from, size);
   if (moved != size) {
     return -5L;
   }

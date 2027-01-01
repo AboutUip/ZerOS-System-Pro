@@ -1,0 +1,25 @@
+import imeindex;
+
+struct ImeDict {
+    /* Set by the caller before imeDictStart. */
+    long line; long lineCap;
+    long sources; long sourceCap;
+    long edges; long edgeCap;
+
+    long status; long diagSource; long diagLine; long diagColumn; long diagOther;
+    long bytes; long lines; long rowsChecked; long rowsAccepted; long sourcesDone;
+    long sourceCount; long edgeCount;
+
+    long active; long activeLine; long lineLen; long phase; long section;
+    long named; long columnsSeen; long importsSeen;
+    long columns; long textCol; long codeCol; long weightCol;
+}
+
+deRfun imeDictSourceBytes(long capacity): long;
+deRfun imeDictEdgeBytes(long capacity): long;
+deRfun imeDictStart(ImeDict* dict, long rootName, long nameLen): long;
+deRfun imeDictName(ImeDict* dict, long sourceId, long* length): long;
+deRfun imeDictFeed(ImeDict* dict, ImeIndex* idx, long src, long len): long;
+deRfun imeDictFinishSource(ImeDict* dict, ImeIndex* idx): long;
+deRfun imeDictMissing(ImeDict* dict): long;
+deRfun imeDictBuildStart(ImeDict* dict, ImeIndex* idx, ImeIndexWork* work): long;

@@ -1,32 +1,31 @@
 /* MCP 客户。只组 JSON-RPC 2.0 并读回 result。
    不握手、不重传、不解析 TLS。传输只调用 https::request。
-   地址都是 ZMP2 位地址，相邻八位组隔 8 位。
+   地址都是 字节地址。
    函数体在 mcp.obr。夹具在 mcpcheck.obr，不连外网。 */
 
 namespace https {
 /* 与另一路 https 的 request 同一签名。本模块不提供函数体。
    客程序把 https.obr 链进来。离线夹具在 mcpcheck.obr 里交一段固定应答。
    keyName 为空串时不带这一对。Authorization 仍由 https 写成 Authorization: Bearer 和 keyValue；其它名字按 keyName: keyValue 写入。
-   成功时返回值是 HTTP 状态码，响应体在 home+786432，八位组数在 home+851968。 */
+   成功时返回值是 HTTP 状态码，响应体在 home + ReplyAt，八位组数在 home + ReplyLenAt。 */
 deRfun request(long home, string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs): long;
 }
 
 namespace mcp {
-/* https 写下响应体的位偏移。和 https::BodyAt 是同一格。 */
-const long ReplyAt = 786432L;
+/* https 写下响应体的字节偏移。和 https::BodyAt 是同一格。 */
+const long ReplyAt = 98304L;
 /* 响应体八位组数。紧跟在 8192 个八位组之后，不和正文重叠。 */
-const long ReplyLenAt = 851968L;
+const long ReplyLenAt = 106496L;
 /* 一次请求或一段 result 最多这么多个八位组。再长就盖住后面的长度字。 */
 const long Room = 8192L;
 /* 交给 https::request 的等待。应答已经到了由那一层马上返回。 */
 const long Timeout = 8000L;
 
-/* 结果 JSON 的位地址。数值是 1048576，拆成乘法，避免可重定位程序把大立即数当成数据地址。 */
+/* 结果 JSON 的字节地址。 */
 deRfun resultAt(long home): long;
-/* 结果八位组数的位地址。数值是 1114112。 */
+/* 结果八位组数的字节地址。 */
 deRfun resultLenAt(long home): long;
-/* 请求正文的位地址。数值是 1179648。
-   落在 https 响应、TCP 接收槽、SSE 事件（917504）和事件块（1118208 到 1122368）之外。 */
+/* 请求正文的字节地址。 */
 deRfun requestAt(long home): long;
 
 /* JSON-RPC 2.0。initialize、tools/list、tools/call。

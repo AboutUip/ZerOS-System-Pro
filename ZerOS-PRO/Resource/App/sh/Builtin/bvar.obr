@@ -1,12 +1,11 @@
+#DYN
 /* 变量类特殊内建：export readonly set shift unset。
    普通赋值保留旧导出标志；命令前缀、继承环境、export 和 set -a 标记可导出变量。
    readonly 记在 bstate 的 readonly 表里，赋值路径都先过 bvAssign。
    su 只换本壳的用户号。root 换成别人不需要口令；别人换回 root 必须口令正确。
    口令错就不调用换号，当前用户号保持原样。sudo 是单独的命令，不在这里提权。 */
-#DYN
-#LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
 import obr.sys.oct;
-import obr.proc.proc;
+import obr.abi.core;
 import obr.text.line;
 import bcore;
 import bstate;
@@ -35,29 +34,29 @@ deRfun bvAssign(long bs, long env, long name, long nameLen, long value, long val
 
 
 /* NAME='value'；最坏情况下每个单引号展开成四个字节。 */
-deRfun bvSayVar(long home, long work, string prefix, long name, long nameLen, long value, long valueLen): void {
-  long bits = (nameLen + valueLen * 4L + (long)length(prefix) + 5L) * 8L;
-  long buf = obr::proc::alloc(home, bits);
-  if (buf <= 0L) { sayErr(home, "sh: out of memory\n"); return; }
+deRfun bvSayVar(long streams, long work, string prefix, long name, long nameLen, long value, long valueLen): void {
+  long bits = (nameLen + valueLen * 4L + (long)length(prefix) + 5L);
+  long buf = shAlloc(bits);
+  if (buf <= 0L) { sayErr(streams, "sh: out of memory\n"); return; }
   long at = putText(buf, 0L, prefix);
-  memory::move(buf + at * 8L, name, nameLen);
+  memory::move(buf + at, name, nameLen);
   at = at + nameLen;
   bcPut(buf, at, 61L);
   at = at + 1L;
-  long quoted = bcQuote(buf + at * 8L, value, valueLen);
+  long quoted = bcQuote(buf + at, value, valueLen);
   at = at + quoted;
-  saySpan(home, work, buf, at);
-  obr::proc::free(home, buf, bits);
-  say(home, work, "\n");
+  saySpan(streams, work, buf, at);
+  shFree(buf, bits);
+  say(streams, work, "\n");
 }
 
 
-deRfun bvListAll(long home, long work, long env, string prefix): long {
+deRfun bvListAll(long streams, long work, long env, string prefix): long {
   long count = envCount(env);
   long index = 0L;
   while (index < count) {
     if (prefix == "" || envExported(env, index) == 1L) {
-      bvSayVar(home, work, prefix, envNameAt(env, index), envNameLen(env, index), envValueAt(env, index), envValueLen(env, index));
+      bvSayVar(streams, work, prefix, envNameAt(env, index), envNameLen(env, index), envValueAt(env, index), envValueLen(env, index));
     }
     index = index + 1L;
   }
@@ -68,7 +67,7 @@ deRfun bvListAll(long home, long work, long env, string prefix): long {
 /* 丢一个操作数：要么 NAME=VALUE，要么是 NAME。返回 0 记下，1 不是标识符。 */
 deRfun bvOperand(long word, long wordLen, long* nameLen, long* value, long* valueLen): long {
   if (isAssign(word, wordLen, nameLen) == 1L) {
-    *value = word + (*nameLen + 1L) * 8L;
+    *value = word + (*nameLen + 1L);
     *valueLen = wordLen - *nameLen - 1L;
   } else {
     *nameLen = wordLen;
@@ -82,9 +81,9 @@ deRfun bvOperand(long word, long wordLen, long* nameLen, long* value, long* valu
 }
 
 
-deRfun bvExport(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bvExport(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   if (cmdArgc(cmd) <= command + 1L) {
-    return bvListAll(home, work, env, "export ");
+    return bvListAll(streams, work, env, "export ");
   }
   long code = 0L;
   long index = command + 1L;
@@ -94,15 +93,15 @@ deRfun bvExport(long home, long bs, long state, long work, long out, long env, l
     long value = 0L;
     long valueLen = 0L;
     if (bvOperand(word, cmdArgLen(cmd, index), &nameLen, &value, &valueLen) != 0L) {
-      sayErrMissing(home, "sh: export: ", word, nameLen, ": not an identifier\n");
+      sayErrMissing(streams, "sh: export: ", word, nameLen, ": not an identifier\n");
       code = 1L;
     } else if (valueLen > 0L || value != 0L) {
       long saved = bvAssign(bs, env, word, nameLen, value, valueLen);
       if (saved == 1L) {
-        sayErrMissing(home, "sh: export: ", word, nameLen, ": readonly variable\n");
+        sayErrMissing(streams, "sh: export: ", word, nameLen, ": readonly variable\n");
         code = 1L;
       } else if (saved == 2L) {
-        sayErr(home, "sh: export: cannot set variable\n");
+        sayErr(streams, "sh: export: cannot set variable\n");
         code = 1L;
       } else {
         envExport(env, envFind(env, word, nameLen), 1L);
@@ -118,12 +117,12 @@ deRfun bvExport(long home, long bs, long state, long work, long out, long env, l
 }
 
 
-deRfun bvReadonly(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bvReadonly(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   if (cmdArgc(cmd) <= command + 1L) {
     long count = bsRoCount(bs);
     long index = 0L;
     while (index < count) {
-      bvSayVar(home, work, "readonly ", bsRoNameAt(bs, index), bsRoNameLen(bs, index), 0L, 0L);
+      bvSayVar(streams, work, "readonly ", bsRoNameAt(bs, index), bsRoNameLen(bs, index), 0L, 0L);
       index = index + 1L;
     }
     return 0L;
@@ -136,20 +135,20 @@ deRfun bvReadonly(long home, long bs, long state, long work, long out, long env,
     long value = 0L;
     long valueLen = 0L;
     if (bvOperand(word, cmdArgLen(cmd, index), &nameLen, &value, &valueLen) != 0L) {
-      sayErrMissing(home, "sh: readonly: ", word, nameLen, ": not an identifier\n");
+      sayErrMissing(streams, "sh: readonly: ", word, nameLen, ": not an identifier\n");
       code = 1L;
     } else {
       if (valueLen > 0L || value != 0L) {
         long saved = bvAssign(bs, env, word, nameLen, value, valueLen);
         if (saved != 0L) {
-          sayErrMissing(home, "sh: readonly: ", word, nameLen, ": cannot set\n");
+          sayErrMissing(streams, "sh: readonly: ", word, nameLen, ": cannot set\n");
           code = 1L;
           index = index + 1L;
           continue;
         }
       }
       if (bsRoAdd(bs, word, nameLen) != 0L) {
-        sayErr(home, "sh: readonly: table full\n");
+        sayErr(streams, "sh: readonly: table full\n");
         code = 1L;
       }
     }
@@ -159,19 +158,19 @@ deRfun bvReadonly(long home, long bs, long state, long work, long out, long env,
 }
 
 
-deRfun bvUnset(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bvUnset(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long mode = 1L;
   long code = 0L;
   long index = command + 1L;
   while (index < cmdArgc(cmd)) {
     long word = cmdArgAt(cmd, index);
     long len = cmdArgLen(cmd, index);
-    if (len == 2L && bcU8(word) == 45L && bcU8(word + 8L) == 102L) {
+    if (len == 2L && bcU8(word) == 45L && bcU8(word + 1L) == 102L) {
       mode = 0L;
       index = index + 1L;
       continue;
     }
-    if (len == 2L && bcU8(word) == 45L && bcU8(word + 8L) == 118L) {
+    if (len == 2L && bcU8(word) == 45L && bcU8(word + 1L) == 118L) {
       mode = 1L;
       index = index + 1L;
       continue;
@@ -185,7 +184,7 @@ deRfun bvUnset(long home, long bs, long state, long work, long out, long env, lo
       continue;
     }
     if (bsRoHas(bs, word, len) == 1L) {
-      sayErrMissing(home, "sh: unset: ", word, len, ": readonly variable\n");
+      sayErrMissing(streams, "sh: unset: ", word, len, ": readonly variable\n");
       code = 1L;
       index = index + 1L;
       continue;
@@ -198,16 +197,16 @@ deRfun bvUnset(long home, long bs, long state, long work, long out, long env, lo
 }
 
 
-deRfun bvShift(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bvShift(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long n = 1L;
   if (cmdArgc(cmd) > command + 1L) {
     if (bcDec(cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L), &n) != 0L) {
-      sayErr(home, "sh: shift: numeric argument required\n");
+      sayErr(streams, "sh: shift: numeric argument required\n");
       return 2L;
     }
   }
   if (bsPosShift(bs, n) != 0L) {
-    sayErr(home, "sh: shift: can't shift that many\n");
+    sayErr(streams, "sh: shift: can't shift that many\n");
     return 1L;
   }
   return 0L;
@@ -216,7 +215,7 @@ deRfun bvShift(long home, long bs, long state, long work, long out, long env, lo
 
 /* set 的开关字母：a=1 e=2 f=4 n=8 u=16 v=32 x=64 C=128。
    u 和 v 要改词法展开和读行回显，本壳没接，明确报错。 */
-deRfun bvSetLetter(long home, long bs, long letter, long on): long {
+deRfun bvSetLetter(long streams, long bs, long letter, long on): long {
   if (letter == 97L) {
     bsOptSet(bs, 1L, on);
     return 0L;
@@ -241,18 +240,18 @@ deRfun bvSetLetter(long home, long bs, long letter, long on): long {
     bsOptSet(bs, 128L, on);
     return 0L;
   }
-  sayErrByte(home, 45L);
-  sayErrByte(home, letter);
-  sayErr(home, " is not supported\n");
+  sayErrByte(streams, 45L);
+  sayErrByte(streams, letter);
+  sayErr(streams, " is not supported\n");
   return 2L;
 }
 
 
-deRfun bvSet(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bvSet(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long first = command + 1L;
   long argc = cmdArgc(cmd);
   if (argc <= first) {
-    return bvListAll(home, work, env, "");
+    return bvListAll(streams, work, env, "");
   }
   long code = 0L;
   long at = first;
@@ -266,19 +265,19 @@ deRfun bvSet(long home, long bs, long state, long work, long out, long env, long
     if (bcU8(word) != 45L && bcU8(word) != 43L) {
       break;
     }
-    if (len == 1L || (len == 2L && bcU8(word + 8L) == 45L)) {
+    if (len == 1L || (len == 2L && bcU8(word + 1L) == 45L)) {
       sawMarker = 1L;
       at = at + 1L;
       break;
     }
-    if (bcU8(word + 8L) == 111L) {
-      if (at + 1L == argc) { say(home, work, surface(work).mode == 1L ? "vi on\nemacs off\n" : "vi off\nemacs on\n"); return 0L; }
+    if (bcU8(word + 1L) == 111L) {
+      if (at + 1L == argc) { say(streams, work, surface(work).mode == 1L ? "vi on\nemacs off\n" : "vi off\nemacs on\n"); return 0L; }
       at++;
       long opt = cmdArgAt(cmd, at);
       long size = cmdArgLen(cmd, at);
-      boolean vi = size == 2L && bcU8(opt) == 118L && bcU8(opt + 8L) == 105L;
+      boolean vi = size == 2L && bcU8(opt) == 118L && bcU8(opt + 1L) == 105L;
       if (!vi && !(size == 5L && memory::compare(opt, scratchAt(work), putText(scratchAt(work), 0L, "emacs")) == 0L)) {
-        sayErr(home, "sh: set: invalid option name\n"); return 2L;
+        sayErr(streams, "sh: set: invalid option name\n"); return 2L;
       }
       long enabled = vi ? 1L : 0L;
       if (bcU8(word) == 43L) { enabled = 1L - enabled; }
@@ -293,7 +292,7 @@ deRfun bvSet(long home, long bs, long state, long work, long out, long env, long
     }
     long index = 1L;
     while (index < len) {
-      code = bvSetLetter(home, bs, bcU8(word + index * 8L), on);
+      code = bvSetLetter(streams, bs, bcU8(word + index), on);
       if (code != 0L) {
         return code;
       }
@@ -303,16 +302,16 @@ deRfun bvSet(long home, long bs, long state, long work, long out, long env, long
   }
   if (at < argc || sawMarker == 1L) {
     long count = argc - at;
-    if (count > 128L) { sayErr(home, "sh: set: too many positional arguments\n"); return 2L; }
+    if (count > 128L) { sayErr(streams, "sh: set: too many positional arguments\n"); return 2L; }
     long total = 0L;
     for (long i = 0L; i < count; i++) {
       total += cmdArgLen(cmd, at + i);
-      if (total > 8192L) { sayErr(home, "sh: set: argument list too long\n"); return 2L; }
+      if (total > 8192L) { sayErr(streams, "sh: set: argument list too long\n"); return 2L; }
     }
     long index = 0L;
     while (index < count) {
       if (bsPosSet(bs, index, cmdArgAt(cmd, at + index), cmdArgLen(cmd, at + index)) != 0L) {
-        sayErr(home, "sh: set: positional parameter too long\n");
+        sayErr(streams, "sh: set: positional parameter too long\n");
         return 1L;
       }
       index = index + 1L;

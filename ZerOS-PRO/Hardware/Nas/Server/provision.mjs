@@ -11,11 +11,15 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { applicationAliases, applicationInstall, paths, takeGuestRoot } from "../../../../Toolchain/Build/Plan.mjs";
+import { atomicWriteFileSync, collectZbinOutputArtifacts, writeZbinArtifactBundle } from "../../../../Toolchain/Build/ZbinSupport.mjs";
+import { hashFile } from "../../../../Toolchain/Build/Cache.mjs";
+import { validateBootRomImages, validateProvisionedImages as validateImages } from "./provision-images.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(here, "../Root");
+const repo = path.resolve(here, "../../../..");
+const guestRoot = () => paths(repo).root;
 const resourceFont = path.resolve(here, "../../../Resource/Font");
 const resourceTimeZones = path.resolve(here, "../../../Resource/TimeZone/zoneinfo");
 const resourceEnvironment = path.resolve(here, "../../../Resource/Etc/environment");
@@ -51,7 +55,7 @@ function pair(driver, driverName, host, hostName) {
 }
 
 /** 缺文件时写成一个八位组 0。已有文件不改。0 是关，1 是开，和固件的 8128 同一档。 */
-export function seedDebug() {
+export function seedDebug(root = guestRoot()) {
   const boot = path.join(root, "boot");
   fs.mkdirSync(boot, { recursive: true });
   const debug = path.join(boot, "debug");
@@ -62,19 +66,19 @@ export function seedDebug() {
 }
 
 /** /var/log 是系统日志目录（logger 默认 /var/log/syslog 落在这里）。缺就建，不覆盖已有内容。 */
-export function seedVarLog() {
+export function seedVarLog(root = guestRoot()) {
   fs.mkdirSync(path.join(root, "var", "log"), { recursive: true });
 }
 
 /** 客根运行所需的标准空目录。只建目录，不改写已经存在的文件。 */
-export function seedRuntimeDirs() {
+export function seedRuntimeDirs(root = guestRoot()) {
   for (const dir of ["temp", "tmp", "share/man"]) {
     fs.mkdirSync(path.join(root, dir), { recursive: true });
   }
 }
 
 /** /etc/rc 登录入口脚本。缺文件才从资源目录放一份，已有内容不覆盖。 */
-export function seedRc() {
+export function seedRc(root = guestRoot()) {
   if (!fs.existsSync(resourceRc)) {
     throw new Error(`没有 /etc/rc 资源 ${resourceRc}`);
   }
@@ -87,7 +91,7 @@ export function seedRc() {
 }
 
 /** Seed /etc/init.conf only when absent; runtime enable/disable edits stay intact. */
-export function seedInitConf() {
+export function seedInitConf(root = guestRoot()) {
   if (!fs.existsSync(resourceInitConf)) {
     throw new Error(`missing /etc/init.conf resource ${resourceInitConf}`);
   }
@@ -100,7 +104,7 @@ export function seedInitConf() {
 }
 
 /** 诊断启动（/boot/diagnostics 存在且不是故障屏模式 2/50）才需要 ZXD2 完整自检夹具。 */
-export function diagnosticBootRequested(rootDir = root) {
+export function diagnosticBootRequested(rootDir = guestRoot()) {
   const marker = path.join(rootDir, "boot", "diagnostics");
   try {
     if (!fs.statSync(marker).isFile()) return false;
@@ -113,7 +117,7 @@ export function diagnosticBootRequested(rootDir = root) {
 }
 
 /** 客机内核 ZXD2 诊断自检所需的确定性 512 MiB 夹具与数据文件；正常客根不生成。 */
-export function seedZxd2Fixture(rootDir = root) {
+export function seedZxd2Fixture(rootDir = guestRoot()) {
   const tmp = path.join(rootDir, "tmp");
   fs.mkdirSync(tmp, { recursive: true });
   const bigPath = path.join(tmp, "big512.bin");
@@ -161,14 +165,14 @@ export function seedZxd2Fixture(rootDir = root) {
 }
 
 /** 仅在诊断启动标记存在时生成 ZXD2 夹具；正常启动直接返回 false，不创建大文件。 */
-export function seedZxd2FixtureIfDiagnostic(rootDir = root) {
+export function seedZxd2FixtureIfDiagnostic(rootDir = guestRoot()) {
   if (!diagnosticBootRequested(rootDir)) return false;
   seedZxd2Fixture(rootDir);
   return true;
 }
 
 /** 正常客根清理遗留 ZXD2 诊断夹具；诊断启动则补齐夹具。 */
-export function syncZxd2Fixture(rootDir = root) {
+export function syncZxd2Fixture(rootDir = guestRoot()) {
   if (diagnosticBootRequested(rootDir)) {
     seedZxd2Fixture(rootDir);
     return true;
@@ -178,8 +182,44 @@ export function syncZxd2Fixture(rootDir = root) {
   return false;
 }
 
+/** Migrate the old Windows 0666 default only for freshly verified system
+ * libraries. Never confer trust on arbitrary files found in an existing volume.
+ * Use on an offline volume; the running NAS owns its in-memory metadata. */
+export function repairInstalledLibraryModes(rootDir, expected) {
+  if (expected.size === 0) return [];
+  const metaPath = path.join(rootDir, '.zeros-meta.json');
+  const meta = fs.lstatSync(metaPath, { throwIfNoEntry: false });
+  if (!meta) return [];
+  if (!meta.isFile() || meta.nlink !== 1) throw new Error('invalid volume metadata file');
+  const original = fs.readFileSync(metaPath);
+  const data = JSON.parse(original);
+  const changed = [];
+  const lib = path.join(rootDir, 'lib');
+  if (!fs.lstatSync(lib).isDirectory()) throw new Error('invalid system library directory');
+  for (const [name, digest] of expected) {
+    if (!/^[A-Za-z_][\w.-]*\.zdll$/u.test(name)) throw new Error('invalid installed library name');
+    const key = `/lib/${name}`;
+    const record = data[key];
+    if (record?.mode !== 0o666 || record.uid !== 0 || record.gid !== 0 ||
+        record.context !== 'system_u:object_r:bin_t:s0' || (record.generation ?? 1) !== 1) continue;
+    const file = path.join(lib, name);
+    const info = fs.lstatSync(file);
+    if (!info.isFile() || info.nlink !== 1 || hashFile(file) !== digest) {
+      throw new Error(`installed library differs from the verified image: ${key}`);
+    }
+    record.mode = 0o644;
+    record.generation = 2;
+    changed.push(key);
+  }
+  if (changed.length) {
+    if (!fs.readFileSync(metaPath).equals(original)) throw new Error('volume metadata changed during installation');
+    atomicWriteFileSync(metaPath, `${JSON.stringify(data)}\n`);
+  }
+  return changed;
+}
+
 /** 新客卷的权限/属主侧车。已有条目保留，只补齐标准系统路径。 */
-export function seedVolumeMeta(rootDir = root) {
+export function seedVolumeMeta(rootDir = guestRoot()) {
   const metaPath = path.join(rootDir, ".zeros-meta.json");
   let metadata = {};
   if (fs.existsSync(metaPath)) {
@@ -207,6 +247,19 @@ export function seedVolumeMeta(rootDir = root) {
     "/etc/sudoers": { mode: 288, uid: 0, gid: 0, context: secret },
     "/etc/init.conf": { mode: 420, uid: 0, gid: 0, context: etc },
   };
+  // A Windows host may report ordinary files as 0666. Assign the guest's
+  // permissions at installation time. Existing owner/mode decisions survive.
+  const binaries = "system_u:object_r:bin_t:s0";
+  for (const dir of ["app", "bin", "os", "drivers", "kernel", "lib"]) {
+    const folder = path.join(rootDir, dir);
+    if (!fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) continue;
+    defaults[`/${dir}`] = { mode: 0o755, uid: 0, gid: 0, context: binaries, defaultContext: binaries };
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const data = dir === "lib" || /\.(?:debug|manifest|obrmeta|drvmeta|index)$/u.test(entry.name);
+      defaults[`/${dir}/${entry.name}`] = { mode: data ? 0o644 : 0o755, uid: 0, gid: 0, context: binaries };
+    }
+  }
   let changed = false;
   for (const [key, value] of Object.entries(defaults)) {
     if (metadata[key] === undefined) {
@@ -228,7 +281,7 @@ export function seedVolumeMeta(rootDir = root) {
 }
 
 /** 系统环境变量文件。缺文件时从资源目录放一份，已有内容不覆盖。 */
-export function seedEnvironment() {
+export function seedEnvironment(root = guestRoot()) {
   if (!fs.existsSync(resourceEnvironment)) {
     throw new Error(`没有系统环境资源 ${resourceEnvironment}`);
   }
@@ -241,13 +294,13 @@ export function seedEnvironment() {
 }
 
 /** 默认用户主目录。缺目录才建，不用它清掉用户文件。 */
-export function seedHome() {
+export function seedHome(root = guestRoot()) {
   fs.mkdirSync(path.join(root, "home", "root"), { recursive: true });
   fs.mkdirSync(path.join(root, "home", "guest"), { recursive: true });
 }
 
 /** 用户数据库。缺文件时从资源目录放一份，已有内容不覆盖。 */
-export function seedUsers() {
+export function seedUsers(root = guestRoot()) {
   for (const [source, name] of [[resourcePasswd, "passwd"], [resourceShadow, "shadow"], [resourceGroup, "group"], [resourceSudoers, "sudoers"]]) {
     if (!fs.existsSync(source)) {
       throw new Error(`没有用户数据库资源 ${source}`);
@@ -262,7 +315,7 @@ export function seedUsers() {
 }
 
 /** /etc/profile 登录脚本。缺文件才从资源目录放一份。 */
-export function seedProfile() {
+export function seedProfile(root = guestRoot()) {
   for (const leaf of ['terminal.conf', 'shrc']) {
     const dest = path.join(root, 'etc', leaf);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -280,7 +333,7 @@ export function seedProfile() {
 }
 
 /** 发行版标识。缺文件才从资源目录放一份，已有内容不覆盖。 */
-export function seedRelease() {
+export function seedRelease(root = guestRoot()) {
   if (!fs.existsSync(resourceRelease)) {
     throw new Error(`没有发行版标识 ${resourceRelease}`);
   }
@@ -293,7 +346,7 @@ export function seedRelease() {
 }
 
 /** 系统默认 CA bundle。缺文件或资源更新时同步默认路径，不碰用户自建 cert。 */
-export function seedCaBundle(rootDir = root) {
+export function seedCaBundle(rootDir = guestRoot()) {
   if (!fs.existsSync(resourceCaBundle)) {
     throw new Error(`没有 CA 证书 bundle 资源 ${resourceCaBundle}`);
   }
@@ -313,7 +366,7 @@ export function seedCaBundle(rootDir = root) {
 }
 
 /** 默认网络配置（wire=radio + ip=dhcp：radio station 取 MAC 后 DHCP 配置地址/网关/DNS；显式 virtual/loopback/udp/静态地址由配置覆盖）。缺文件才从资源目录放一份，已有内容不覆盖。 */
-export function seedNetwork() {
+export function seedNetwork(root = guestRoot()) {
   if (!fs.existsSync(resourceNetwork)) {
     throw new Error(`没有网络配置资源 ${resourceNetwork}`);
   }
@@ -326,7 +379,7 @@ export function seedNetwork() {
 }
 
 /** 缺文件时写成小端 16 位宽、小端 16 位高。已有文件不改。 */
-export function seedDisplay() {
+export function seedDisplay(root = guestRoot()) {
   const boot = path.join(root, "boot");
   const display = path.join(boot, "display");
   if (fs.existsSync(display)) {
@@ -341,7 +394,7 @@ export function seedDisplay() {
 }
 
 /** 用资源目录覆盖 /font，然后把每个文件标成只读。 */
-export function copyFonts() {
+export function copyFonts(root = guestRoot()) {
   if (!fs.existsSync(resourceFont)) {
     throw new Error(`没有字体资源 ${resourceFont}`);
   }
@@ -362,7 +415,7 @@ export function copyFonts() {
 }
 
 /** 用随系统发布的 IANA 数据覆盖客根时区数据库。 */
-export function copyTimeZones() {
+export function copyTimeZones(root = guestRoot()) {
   if (!fs.existsSync(resourceTimeZones)) {
     throw new Error(`没有时区数据库 ${resourceTimeZones}`);
   }
@@ -411,36 +464,20 @@ export function copyTimeZones() {
   setTreeMode(destDir, 0o444, 0o555);
 }
 
-export function validateProvisionedImages() {
-  const validator = path.join(here, "provision-images.mjs");
-  const repoRoot = path.resolve(here, "../../../..");
-  const firmware = path.join(repoRoot, "Toolchain", "Zap");
-  const args = [validator];
-  if (fs.existsSync(firmware) && fs.statSync(firmware).isDirectory()) {
-    args.push("--firmware", firmware);
+export { validateImages as validateProvisionedImages };
+
+/** Install PATH aliases as copies of the same image, including on Windows. */
+function installAppAliases({ output: source, aliases }) {
+  if (!fs.existsSync(source)) return;
+  const primaryName = path.basename(source);
+  const artifacts = collectZbinOutputArtifacts(source, primaryName);
+  for (const dest of aliases) {
+    writeZbinArtifactBundle({ artifacts, outputPath: dest, primaryName, removeAbsentModuleMeta: true });
   }
-  const checked = spawnSync(process.execPath, args, { encoding: "utf8" });
-  if (checked.status !== 0) {
-    const detail = (checked.stderr || checked.stdout || checked.error?.message || "provision image validation failed").trim();
-    throw new Error(detail);
-  }
-  return checked.stdout;
 }
 
-/** /app/vim 仍是应用目标。安装到 PATH 的入口使用同一次构建的映像，
- *  不引入额外进程或 argv 转换；Windows 上也不要求符号链接权限。 */
-export function installVim(guestRoot = root) {
-  const source = path.join(guestRoot, 'app', 'vim');
-  if (!fs.existsSync(source)) return;
-  const dest = path.join(guestRoot, 'bin', 'vim');
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  const tmp = `${dest}.install-${process.pid}`;
-  try {
-    fs.copyFileSync(source, tmp);
-    fs.renameSync(tmp, dest);
-  } finally {
-    fs.rmSync(tmp, { force: true });
-  }
+export function installVim(root = guestRoot()) {
+  installAppAliases(applicationInstall(root, "vim"));
 }
 
 function isDirectRun() {
@@ -451,27 +488,43 @@ function isDirectRun() {
   return pathToFileURL(path.resolve(entry)).href === pathToFileURL(fileURLToPath(import.meta.url)).href;
 }
 
+export function provisionGuestRoot(root = guestRoot()) {
+  const summary = validateImages(root);
+  seedDisplay(root);
+  seedDebug(root);
+  seedVarLog(root);
+  seedRuntimeDirs(root);
+  seedRc(root);
+  seedInitConf(root);
+  seedEnvironment(root);
+  seedHome(root);
+  seedProfile(root);
+  seedUsers(root);
+  seedNetwork(root);
+  seedRelease(root);
+  seedCaBundle(root);
+  for (const entry of applicationAliases(root)) installAppAliases(entry);
+  syncZxd2Fixture(root);
+  seedVolumeMeta(root);
+  copyFonts(root);
+  copyTimeZones(root);
+  return summary;
+}
+
 if (isDirectRun()) {
-  seedDisplay();
-  seedDebug();
-  seedVarLog();
-  seedRuntimeDirs();
-  seedRc();
-  seedInitConf();
-  seedEnvironment();
-  seedHome();
-  seedProfile();
-  seedUsers();
-  seedNetwork();
-  seedRelease();
-  seedCaBundle();
-  installVim();
-  syncZxd2Fixture();
-  seedVolumeMeta();
-  copyFonts();
-  copyTimeZones();
-  const summary = validateProvisionedImages();
-  if (summary.length > 0) {
-    process.stdout.write(summary);
+  try {
+    const args = process.argv.slice(2);
+    const root = paths(repo, { root: takeGuestRoot(args) }).root;
+    if (args[0] === "--firmware" && args.length === 2) {
+      const rom = validateBootRomImages(args[1]);
+      console.log(`provision firmware ok checked=${rom.checked} formats=${JSON.stringify(rom.formats)}`);
+    } else if (args.length > 0) {
+      throw new Error(`unknown arguments: ${args.join(" ")}`);
+    }
+    const summary = provisionGuestRoot(root);
+    console.log(`provision images ok checked=${summary.checked} formats=${JSON.stringify(summary.formats)}`);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
   }
 }

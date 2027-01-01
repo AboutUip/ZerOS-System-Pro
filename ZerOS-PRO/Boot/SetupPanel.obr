@@ -1,6 +1,6 @@
-/* 设置页上的显示器选择栏。只画尺寸和比例，并在点选、滚轮、方向键时写下 7360 和 7424。
+/* 设置页上的显示器选择栏。只画尺寸和比例，并在点选、滚轮、方向键时写下 920 和 928。
    不读 /boot/display，也不直接发显卡命令。档位怎么生效在 Panel.obr 的 commitPanel。
-   7360、7424、7488、7616 的含义只记在 Bios.obr，这里按那些地址读写，不另抄一张表。
+   920、928、936、952 的含义只记在 Bios.obr，这里按那些地址读写，不另抄一张表。
    尺寸 0 到 4 是原来的五档。5 是 auto：跟着当前窗口，不是另一档固定宽高。 */
 import SetupPanel;
 import firmware;
@@ -9,13 +9,13 @@ import obr.draw.widget;
 
 /* 固件类别里的显示器页。详情层不算。子类编号的含义在 Bios.obr。 */
 deRfun onDisplay(): int {
-  if (*(long*)5248 != 0L) {
+  if (*(long*)656 != 0L) {
     return 0;
   }
-  if (*(long*)4160 != 4L) {
+  if (*(long*)520 != 4L) {
     return 0;
   }
-  if (*(long*)5376 != 0L) {
+  if (*(long*)672 != 0L) {
     return 0;
   }
   return 1;
@@ -82,7 +82,7 @@ deRfun drawAspect(long index, long x, long y, long on): void {
 }
 
 deRfun drawSizeBar(long openFlag): void {
-  long index = *(long*)7360;
+  long index = *(long*)920;
   long x = boxLeft();
   long y = sizeTop(obr::ui::height());
   long ink = obr::ui::rgb(232L, 236L, 242L);
@@ -113,7 +113,7 @@ deRfun drawSizeBar(long openFlag): void {
 }
 
 deRfun drawAspectBar(long openFlag): void {
-  long index = *(long*)7424;
+  long index = *(long*)928;
   long x = boxLeft();
   long y = aspectTop(obr::ui::height());
   long ink = obr::ui::rgb(232L, 236L, 242L);
@@ -153,16 +153,16 @@ deRfun clickPanel(long x, long y): int {
   if (onDisplay() == 0) {
     return 0;
   }
-  long open = *(long*)7488;
+  long open = *(long*)936;
   long high = obr::ui::height();
   long left = boxLeft();
   long wide = boxWide();
   if (open == 1L) {
     long hit = hitList(x, y, sizeTop(high), 6L);
     if (hit >= 0L) {
-      set(5184L, 2L);
-      set(7360L, hit);
-      set(7488L, 0L);
+      set(648L, 2L);
+      set(920L, hit);
+      set(936L, 0L);
       commitPanel();
       return 1;
     }
@@ -170,34 +170,34 @@ deRfun clickPanel(long x, long y): int {
   if (open == 2L) {
     long hit = hitList(x, y, aspectTop(high), 4L);
     if (hit >= 0L) {
-      set(5184L, 2L);
-      set(7424L, hit);
-      set(7488L, 0L);
+      set(648L, 2L);
+      set(928L, hit);
+      set(936L, 0L);
       commitPanel();
       return 1;
     }
   }
   if (obr::ui::hit(x, y, left, sizeTop(high), wide, 28L) == 1L) {
-    set(5184L, 2L);
-    set(7616L, 0L);
+    set(648L, 2L);
+    set(952L, 0L);
     if (open == 1L) {
-      set(7488L, 0L);
+      set(936L, 0L);
     } else {
-      set(7488L, 1L);
+      set(936L, 1L);
     }
     return 1;
   }
   if (obr::ui::hit(x, y, left, aspectTop(high), wide, 28L) == 1L) {
-    set(5184L, 2L);
-    set(7616L, 1L);
+    set(648L, 2L);
+    set(952L, 1L);
     if (open == 2L) {
-      set(7488L, 0L);
+      set(936L, 0L);
     } else {
-      set(7488L, 2L);
+      set(936L, 2L);
     }
     return 1;
   }
-  set(7488L, 0L);
+  set(936L, 0L);
   return 0;
 }
 
@@ -206,7 +206,7 @@ deRfun overSelector(long x, long y): int {
   if (onDisplay() == 0) {
     return 0;
   }
-  long open = *(long*)7488;
+  long open = *(long*)936;
   long high = obr::ui::height();
   long left = boxLeft();
   long wide = boxWide();
@@ -241,9 +241,9 @@ deRfun wheelPanel(long x, long y, long raw): void {
   if (dy < 0L) {
     step = 0L - 1L;
   }
-  long open = *(long*)7488;
+  long open = *(long*)936;
   if (open == 1L) {
-    long next = *(long*)7360 + step;
+    long next = *(long*)920 + step;
     if (next < 0L) {
       next = 0L;
     }
@@ -251,19 +251,19 @@ deRfun wheelPanel(long x, long y, long raw): void {
     if (next > 5L) {
       next = 5L;
     }
-    set(7360L, next);
+    set(920L, next);
     commitPanel();
     return;
   }
   if (open == 2L) {
-    long next = *(long*)7424 + step;
+    long next = *(long*)928 + step;
     if (next < 0L) {
       next = 0L;
     }
     if (next > 3L) {
       next = 3L;
     }
-    set(7424L, next);
+    set(928L, next);
     commitPanel();
   }
 }
@@ -271,13 +271,13 @@ deRfun wheelPanel(long x, long y, long raw): void {
 /* 显示器页底部两个选择器。打开的列表盖在选择条上面。尺寸列表含 auto。 */
 deRfun panelFace(): void {
   if (onDisplay() == 0) {
-    set(7488L, 0L);
+    set(936L, 0L);
     return;
   }
   long high = obr::ui::height();
   long dim = obr::ui::rgb(132L, 144L, 162L);
   long left = boxLeft();
-  long open = *(long*)7488;
+  long open = *(long*)936;
   obr::ui::text(left, sizeTop(high) - 18L, 16L, "SIZE", dim, 255L);
   long sizeOpen = 0L;
   if (open == 1L) {
@@ -293,14 +293,14 @@ deRfun panelFace(): void {
   if (open == 0L) {
     long accent = obr::ui::rgb(88L, 168L, 255L);
     long mark = sizeTop(high) + 26L;
-    if (*(long*)7616 != 0L) {
+    if (*(long*)952 != 0L) {
       mark = aspectTop(high) + 26L;
     }
     obr::ui::rect(left, mark, boxWide(), 2L, accent, 255L);
   }
   if (open == 1L) {
     long row = 0L;
-    long pick = *(long*)7360;
+    long pick = *(long*)920;
     while (row < 6L) {
       long on = 0L;
       if (row == pick) {
@@ -312,7 +312,7 @@ deRfun panelFace(): void {
   }
   if (open == 2L) {
     long row = 0L;
-    long pick = *(long*)7424;
+    long pick = *(long*)928;
     while (row < 4L) {
       long on = 0L;
       if (row == pick) {
@@ -324,21 +324,21 @@ deRfun panelFace(): void {
   }
 }
 
-/* 焦点在右侧时才调用。7616 是当前选择器：0 尺寸，1 比例。回车打开或关上它。
+/* 焦点在右侧时才调用。952 是当前选择器：0 尺寸，1 比例。回车打开或关上它。
    方向键在尺寸列表里于 0 到 5 之间绕回。5 是 auto。 */
 deRfun panelKey(): int {
-  long name = *(long*)4864;
-  long open = *(long*)7488;
-  long field = *(long*)7616;
+  long name = *(long*)608;
+  long open = *(long*)936;
+  long field = *(long*)952;
   if (name == 0x7265746e45L) {
     long which = 1L;
     if (field != 0L) {
       which = 2L;
     }
     if (open == which) {
-      set(7488L, 0L);
+      set(936L, 0L);
     } else {
-      set(7488L, which);
+      set(936L, which);
     }
     return 1;
   }
@@ -354,32 +354,32 @@ deRfun panelKey(): int {
   }
   if (open == 0L) {
     if (dir < 0L) {
-      set(7616L, 0L);
+      set(952L, 0L);
     } else {
-      set(7616L, 1L);
+      set(952L, 1L);
     }
     return 1;
   }
   if (open == 1L) {
-    long next = *(long*)7360 + dir;
+    long next = *(long*)920 + dir;
     if (next < 0L) {
       next = 5L;
     }
     if (next > 5L) {
       next = 0L;
     }
-    set(7360L, next);
+    set(920L, next);
     commitPanel();
     return 1;
   }
-  long next = *(long*)7424 + dir;
+  long next = *(long*)928 + dir;
   if (next < 0L) {
     next = 3L;
   }
   if (next > 3L) {
     next = 0L;
   }
-  set(7424L, next);
+  set(928L, next);
   commitPanel();
   return 1;
 }

@@ -5,14 +5,13 @@
    给出名字时写出它的值。-e 写成 name=value；没有名字时 -e 列出全部环境变量。
    -u 删掉下一项那个名字，删完再打印。-0 用空八位组分隔，不用换行。
    没有这个名字写 arg: 名字: not found。
-   还做不到，不要当成已经完成：
-   参数块的位地址、另一任务窗口里的参数、按八位组而不是标量计的长度。
+   只读取本次调用的参数与当前进程的环境。
    obr.fs、obr.stat、obr.proc 没有能加到这条命令上的旗标：它不读文件，也不列进程。
    粘在一起的短旗标和等号赋值都不认。值是下一项。
    诊断英文 ASCII，描述符 2。-h 与 --help 把用法写到标准输出后退出 0。 */
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.env.args;
 import obr.env.env;
@@ -20,11 +19,7 @@ import obr.text.text;
 import obr.text.num;
 
 deRfun cmdErr(string text): void {
-  long home = obr::proc::home();
-  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (n > 0L) {
-    obr::proc::write(home, 2L, 0L, n);
-  }
+  obr::stderr::write(text);
 }
 
 deRfun cmdDie(string text): int {
@@ -34,9 +29,8 @@ deRfun cmdDie(string text): int {
 }
 
 deRfun cmdHelp(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: arg [-h] [--help] [-n] [-e] [-0] [-u name] [--] [name...]\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: arg [-h] [--help] [-n] [-e] [-0] [-u name] [--] [name...]\n");
+  obr::stdout::flush();
   obr::exit::once(0L);
   return 0;
 }
@@ -50,8 +44,7 @@ deRfun cmdAt(array[string] args, int index): string {
 }
 
 deRfun emit(string text): void {
-  long home = obr::proc::home();
-  obr::print::text(home, text);
+  obr::stdout::text(text);
 }
 
 deRfun main(array[string] args): int {
@@ -160,8 +153,7 @@ deRfun main(array[string] args): int {
       cursor = cursor + 1;
     }
   }
-  long home = obr::proc::home();
-  obr::print::flush(home);
+  obr::stdout::flush();
   obr::exit::once(failed);
   return failed;
 }

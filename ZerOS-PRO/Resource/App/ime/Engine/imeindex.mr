@@ -1,0 +1,36 @@
+struct ImeIndex {
+    long base; long capacity;
+    long rows; long textBytes; long leaf; long rowLimit;
+    long text; long flat; long spaced; long size;
+    long ready;
+    long boundaries; long uniform;
+}
+
+struct ImeIndexWork {
+    long stage; long done; long total;
+    long cursor; long side; long hash;
+    long received; long textEnd; long oldText;
+    long width; long mergePasses; long lower; long upper; long mid; long end; long dest;
+    long source;
+    long orderChecks;
+}
+
+deRfun imeIndexBytes(long rows, long textBytes): long;
+deRfun imeIndexStart(ImeIndex* idx, long arena, long capacity, long rowCapacity): long;
+deRfun imeIndexAdd(ImeIndex* idx, long text, long textLen, long code, long codeLen, long weight): long;
+deRfun imeBuildStart(ImeIndex* idx, ImeIndexWork* work): long;
+deRfun imeBuildStep(ImeIndex* idx, ImeIndexWork* work, long budget): long;
+deRfun imeIndexPull(ImeIndex* idx, long offset, long dest, long cap): long;
+deRfun imeLoadStart(ImeIndex* idx, ImeIndexWork* work, long arena, long capacity): long;
+deRfun imeLoadFeed(ImeIndex* idx, ImeIndexWork* work, long src, long len): long;
+deRfun imeLoadFinish(ImeIndex* idx, ImeIndexWork* work): long;
+deRfun imeLoadStep(ImeIndex* idx, ImeIndexWork* work, long budget): long;
+
+/* Shared with the parser and composition modules. */
+deRfun imeUtf8(long src, long len): long;
+deRfun imeKeyCompare(ImeIndex* idx, long row, long side, long key, long len, long prefix): long;
+deRfun imeKeyLength(ImeIndex* idx, long row, long side): long;
+deRfun imeTreeRow(ImeIndex* idx, long side, long pos): long;
+deRfun imeRankBetter(ImeIndex* idx, long a, long b): boolean;
+deRfun imeRangeBest(ImeIndex* idx, long side, long lo, long hi): long;
+deRfun imeRowText(ImeIndex* idx, long row, long* length): long;

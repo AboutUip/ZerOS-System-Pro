@@ -9,40 +9,25 @@
 import obr.env.args;
 import obr.env.env;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
 deRfun stop(long code): int {
   long got = obr::exit::once(code);
   return (int)got;
 }
 
-deRfun errPut(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  if (count > 4096L) {
-    count = 4096L;
-  }
-  int index = 0;
-  while (index < raw && (long)index < count) {
-    long scalar = text[index];
-    obr::oct::put(obr::proc::bytes(home), index, scalar & 255L);
-    index = index + 1;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun errPut(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: logname [-h] [--]\n");
-  obr::print::flush(home);
+deRfun usage(): int {
+  obr::stdout::text("usage: logname [-h] [--]\n");
+  obr::stdout::flush();
   return stop(0L);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long count = length(args);
   long index = 1L;
   long ended = 0L;
@@ -65,9 +50,9 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0L && dash == 1L) {
-      errPut(home, "logname: invalid option\n");
+      errPut("logname: invalid option\n");
       return stop(1L);
     } else {
       operands = operands + 1L;
@@ -75,7 +60,7 @@ deRfun main(array[string] args): int {
     index = index + 1L;
   }
   if (operands > 0L) {
-    errPut(home, "logname: too many operands\n");
+    errPut("logname: too many operands\n");
     return stop(1L);
   }
   string value = "";
@@ -87,11 +72,11 @@ deRfun main(array[string] args): int {
     ok = 0L;
   }
   if (ok != 1L || length(value) < 1) {
-    errPut(home, "logname: no login name\n");
+    errPut("logname: no login name\n");
     return stop(1L);
   }
-  obr::print::text(home, value);
-  obr::print::text(home, "\n");
-  obr::print::flush(home);
+  obr::stdout::text(value);
+  obr::stdout::text("\n");
+  obr::stdout::flush();
   return stop(0L);
 }

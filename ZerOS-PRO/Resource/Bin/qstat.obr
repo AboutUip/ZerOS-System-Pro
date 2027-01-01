@@ -14,9 +14,9 @@
    作业文件必须是合法 UTF-8，file::read 读不了原始八位组。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.env.args;
 import obr.text.num;
 import obr.text.text;
@@ -30,43 +30,29 @@ struct JobText {
   string body;
 }
 
-deRfun err(long home, string text): void {
-  obr::print::flush(home);
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int n = total - at;
-    if (n > 512) {
-      n = 512;
-    }
-    string piece = text.sub(at, n);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, piece);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + n;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: qstat [-J] [-f] [-p] [-t] [-u user] [-x] [-h] [--help] [--] [job|queue]...\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: qstat [-J] [-f] [-p] [-t] [-u user] [-x] [-h] [--help] [--] [job|queue]...\n");
+  return stop(0L);
 }
 
-deRfun badOpt(long home): int {
-  err(home, "qstat: invalid option\n");
-  return stop(home, 1L);
+deRfun badOpt(): int {
+  err("qstat: invalid option\n");
+  return stop(1L);
 }
 
-deRfun needArg(long home): int {
-  err(home, "qstat: option requires an argument\n");
-  return stop(home, 1L);
+deRfun needArg(): int {
+  err("qstat: option requires an argument\n");
+  return stop(1L);
 }
 
 deRfun argAt(array[string] args, long index): string {
@@ -186,7 +172,7 @@ deRfun selected(string id, string queue, string owner, string user, long haveUse
   return 0L;
 }
 
-deRfun show(long home, string id, string header, string body, long full, long showP, long showT): void {
+deRfun show(string id, string header, string body, long full, long showP, long showT): void {
   string state = field(header, "state");
   if (state == "") {
     state = "?";
@@ -198,7 +184,7 @@ deRfun show(long home, string id, string header, string body, long full, long sh
   if (showT == 1L) {
     line = line + "  at=" + field(header, "atime");
   }
-  obr::print::text(home, line + "\n");
+  obr::stdout::text(line + "\n");
   if (full == 1L) {
     int n = length(header);
     int i = 0;
@@ -213,7 +199,7 @@ deRfun show(long home, string id, string header, string body, long full, long sh
       if (brk == 1L) {
         int len = i - start;
         if (len > 0) {
-          obr::print::text(home, "  " + header.sub(start, len) + "\n");
+          obr::stdout::text("  " + header.sub(start, len) + "\n");
         }
         start = i + 1;
       }
@@ -223,12 +209,11 @@ deRfun show(long home, string id, string header, string body, long full, long sh
     if (bytes < 0L) {
       bytes = 0L;
     }
-    obr::print::text(home, "  script-bytes: " + obr::num::text(bytes) + "\n");
+    obr::stdout::text("  script-bytes: " + obr::num::text(bytes) + "\n");
   }
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long ended = 0L;
@@ -243,11 +228,11 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0L && item == "-u") {
       index = index + 1;
       if (index >= count) {
-        return needArg(home);
+        return needArg();
       }
       user = argAt(args, (long)index);
       haveUser = 1L;
@@ -260,7 +245,7 @@ deRfun main(array[string] args): int {
     } else if (ended == 0L && item == "-t") {
       showT = 1L;
     } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
-      return badOpt(home);
+      return badOpt();
     } else {
       filters.push(item);
     }
@@ -272,10 +257,10 @@ deRfun main(array[string] args): int {
   } catch (fail missed) {
     var[obr::dir::Status] status = (obr::dir::Status)missed.code;
     if (status == obr::dir::Status::Missing) {
-      return stop(home, 0L);
+      return stop(0L);
     }
-    err(home, "qstat: cannot read queue\n");
-    return stop(home, 1L);
+    err("qstat: cannot read queue\n");
+    return stop(1L);
   }
   int n = length(names);
   int i = 0;
@@ -311,11 +296,11 @@ deRfun main(array[string] args): int {
         string owner = field(job.header, "owner");
         string queue = field(job.header, "queue");
         if (selected(id, queue, owner, user, haveUser, filters) == 1L) {
-          show(home, id, job.header, job.body, full, showP, showT);
+          show(id, job.header, job.body, full, showP, showT);
         }
       }
     }
     i = i + 1;
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

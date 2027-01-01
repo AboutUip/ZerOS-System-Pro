@@ -4,7 +4,7 @@ import os from "node:os";
  * 有界并发池。任务按输入顺序返回结果；错误等全部任务结束后聚合。
  * 不引入依赖，也不限制 jobs 上限。
  */
-export async function runPool(items, limit, worker) {
+export async function runPool(items, limit, worker, { onFailure } = {}) {
   const results = new Array(items.length);
   const errors = [];
   let next = 0;
@@ -18,13 +18,15 @@ export async function runPool(items, limit, worker) {
         results[index] = await worker(items[index], index);
       } catch (error) {
         errors.push({ index, error });
+        onFailure?.(items[index], error);
       }
     }
   }
   await Promise.all(Array.from({ length: count }, () => consume()));
   if (errors.length > 0) {
-    const first = errors[0];
-    const error = new Error(`并发任务失败 ${errors.length} 个；第一个是 ${items[first.index]?.id ?? first.index}: ${first.error?.message ?? first.error}`);
+    errors.sort((left, right) => left.index - right.index);
+    const details = errors.map(({ index, error }) => `${items[index]?.id ?? index}: ${error?.message ?? error}`);
+    const error = new Error(`并发任务失败 ${errors.length} 个\n${details.join("\n")}`);
     error.failures = errors;
     throw error;
   }

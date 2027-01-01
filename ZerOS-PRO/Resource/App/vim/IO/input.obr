@@ -1,113 +1,174 @@
-/* 一批输入先从系统调用窗复制出来，再解释；按键中途的 :write 也可以重用该窗。
-   UTF-8 跨 read 保持解码状态，单独的 Escape 不为探测方向键等待下次输入。 */
+#VERSION 2
+#DYN
 import editor;
-import memory;
-import obr.proc.proc;
+import obr.abi.core;
+import obr.keymap;
+import obr.term.key;
 
-deRfun special(int c, int n): int {
-  switch (c) {
-    case 65: return Up;
-    case 66: return Down;
-    case 67: return Right;
-    case 68: return Left;
-    case 70: return End;
-    case 72: return Home;
-    case 90: return BackTab;
-    case 126:
-      switch (n) {
-        case 1: case 7: return Home;
-        case 2: return InsKey;
-        case 3: return DeleteKey;
-        case 4: case 8: return End;
-        case 5: return PageUp;
-        case 6: return PageDown;
+const long EscNs = 30000000L;
+const long ResizeNs = 250000000L;
+const int PasteLimit = 65536;
+
+private deRfun bindVimKey(long* table, long key, long mods, long phase, long action): long {
+  long token = obr::keymap::event(key, mods, phase);
+  return obr::keymap::bind(table, 0L, &token, 1L, action);
+}
+
+deRfun initInput(Vim* v): boolean {
+  if (v.decoder == null) { v.decoder = (long*)storage(obr::term::key::stateBytes()); }
+  if (v.keyTable == null) { v.keyTable = (long*)storage(obr::keymap::storageBytes(7L)); }
+  if (v.keyState == null) { v.keyState = (long*)storage(obr::keymap::stateBytes()); }
+  if (v.decoder == null || v.keyTable == null || v.keyState == null) { return false; }
+  if (obr::term::key::init(v.decoder, EscNs) != 0L || obr::term::key::setPaste(v.decoder, 1L) != 0L
+      || obr::keymap::init(v.keyTable, 7L) != 0L || obr::keymap::reset(v.keyState, 0L) != 0L) { return false; }
+  // Transport aliases still enter the existing editing/recording state machine.
+  for (long phase = 1L; phase <= 2L; phase++) {
+    if (bindVimKey(v.keyTable, 9L, 1L, phase, 4L) != 0L
+        || bindVimKey(v.keyTable, 118L, 4L, phase, 22L) != 0L
+        || bindVimKey(v.keyTable, 122L, 4L, phase, 26L) != 0L) { return false; }
+  }
+  array[byte, 32] buf;
+  long now = 0L; long wall = 0L;
+  if (obr::abi::clock(&now, &wall) != 0L) { return false; }
+  long n = obr::term::key::probe(v.decoder, now, ResizeNs, &buf[0], 32L);
+  return n > 0L && obr::abi::writeAll(1L, (long)&buf[0], n) == n;
+}
+
+deRfun stopInput(Vim* v): void {
+  v.inputEpoch++;
+  v.acceptAssociated = false;
+  v.bracketed = false; v.pasteOverflow = false; clearChars(v.paste);
+  v.mapPrefix = "";
+  if (v.keyState != null) { obr::keymap::cancel(v.keyState); }
+  if (v.decoder != null && obr::term::key::flags(v.decoder) != 0L) {
+    array[byte, 32] buf;
+    long n = obr::term::key::disable(v.decoder, &buf[0], 32L);
+    if (n <= 0L || obr::abi::writeAll(1L, (long)&buf[0], n) != n) { v.failed = true; }
+  }
+  if (v.decoder != null) { obr::term::key::resetInput(v.decoder); }
+}
+
+private deRfun vimKey(Vim* v, long token, long now): int {
+  long phase = token / 536870912L;
+  if (phase == 3L) { return -1; }
+  long key = token % 2097152L;
+  long mods = token / 2097152L % 64L;
+  array[long, 10] match;
+  long normalized = obr::keymap::event(key, mods, phase);
+  if (obr::keymap::dispatch(v.keyTable, v.keyState, normalized, now, EscNs, &match[0]) == 2L) {
+    if (match[0] == 4L && v.mode != Insert && v.mode != Replace) { return BackTab; }
+    return (int)match[0];
+  }
+  if (mods >= 8L || mods / 2L % 2L != 0L) { return -1; }
+  switch (key) {
+    case 57352L: return Up;
+    case 57353L: return Down;
+    case 57350L: return Left;
+    case 57351L: return Right;
+    case 57356L: return Home;
+    case 57357L: return End;
+    case 57349L: return DeleteKey;
+    case 57354L: return PageUp;
+    case 57355L: return PageDown;
+    case 57348L: return InsKey;
+    case 57414L: return 13;
+  }
+  // Keep keypad navigation distinct until Vim's own mappings have run.
+  if (key >= 57417L && key <= 57426L) { return (int)key; }
+  if (key >= 57344L && key <= 63743L) { return -1; }
+  if (mods / 4L % 2L != 0L) {
+    if (mods % 2L != 0L) { return -1; }
+    if (key >= 97L && key <= 122L) { return (int)(key - 96L); }
+    if (key >= 91L && key <= 95L) { return (int)(key - 64L); }
+    if (key == 32L || key == 64L) { return 0; }
+  }
+  if (mods % 2L == 1L && key >= 97L && key <= 122L) { return (int)(key - 32L); }
+  return (int)key;
+}
+
+private deRfun finishPaste(Vim* v): void {
+  v.bracketed = false;
+  if (v.pasteOverflow) { clearChars(v.paste); problem(v, "E1240: Invalid or oversized paste; discarded"); return; }
+  if (length(v.paste) == 0 || (v.mode != Normal && v.mode != Insert && v.mode != Replace)) { clearChars(v.paste); return; }
+  boolean normal = v.mode == Normal;
+  if (normal) { feedKey(v, 105); }
+  v.literal = false; v.prefix = 0;
+  boolean prior = v.opt.paste;
+  v.opt.paste = true;
+  for (long cp in v.paste) { insertKey(v, (int)cp); }
+  clearChars(v.paste);
+  v.opt.paste = prior;
+  if (normal) { feedKey(v, 27); }
+}
+
+private deRfun consumeInput(Vim* v, long kind, long value, long aux, long now, boolean legacyAlt): boolean {
+  if (kind == 1L) {
+    long mods = value / 2097152L % 64L;
+    if (mods / 2L % 2L != 0L) {
+      v.acceptAssociated = false;
+      if (value / 536870912L == 3L) { return true; }
+      int plain = vimKey(v, value - 4194304L, now);
+      if (mods < 4L && plain >= 32 && plain < 127 && altBinding(v, AltKeyBase + plain)) {
+        feedKey(v, AltKeyBase + plain); v.changedKeys++;
+      } else if (legacyAlt && plain >= 0) {
+        long epoch = v.inputEpoch;
+        feedKey(v, 27); v.changedKeys++;
+        if (!v.quit && !v.failed && v.inputEpoch == epoch) { feedKey(v, plain); v.changedKeys++; }
       }
+      return true;
+    }
+    int key = vimKey(v, value, now);
+    // A printable Kitty key plus associated text is one input. In command
+    // modes use its text as the key; in editing modes insert it only once.
+    long code = value % 2097152L;
+    v.acceptAssociated = aux == 1L && (key < 0 || (code >= 32L && code != 127L && (code < 57344L || code > 63743L)));
+    if (key >= 0 && !v.acceptAssociated) { feedKey(v, key); v.changedKeys++; }
+  } else if (kind == 2L) {
+    if (aux == 0L || v.acceptAssociated) { feedKey(v, (int)value); v.changedKeys++; }
+    if (aux == 2L) { v.acceptAssociated = false; }
+  } else if (kind == 3L) {
+    v.bracketed = true; v.pasteOverflow = false; clearChars(v.paste);
+  } else if (kind == 4L) {
+    if (length(v.paste) == PasteLimit || (value < 32L && value != 9L && value != 10L) || (value >= 127L && value <= 159L)) {
+      v.pasteOverflow = true;
+    }
+    if (!v.pasteOverflow) { v.paste.push(value); }
+  } else if (kind == 5L) {
+    finishPaste(v);
+  } else if (kind == 7L) {
+    array[byte, 32] buf;
+    // Printable characters stay UTF-8. Escape and control combinations are
+    // disambiguated, and explicit repeat/release are available for commands.
+    long n = obr::term::key::enable(v.decoder, 3L, &buf[0], 32L);
+    if (n <= 0L || obr::abi::writeAll(1L, (long)&buf[0], n) != n) { return false; }
   }
-  return 0;
+  return true;
 }
-/* CSI 参数跨 read 保存；单独的 Esc 立即交还模式机。HID 的多字节按键
-   在内核输入环里保持完整，文本提交仍可能从参数中间分段。 */
-deRfun inputScalar(Vim* v, int c): void {
-  if (v.bracketed) {
-    if (c == 10 || c == 13) { insertKey(v, 10); }
-    else if (c >= 32 || c == 9) { insertKey(v, c); }
-  } else { feedKey(v, c); }
-}
-deRfun terminalKey(Vim* v, int b): void {
-  if (digit(b)) {
-    if (v.csiSecond) { v.csiExtra = low(9999, v.csiExtra * 10 + b - 48); }
-    else { v.csiParam = low(9999, v.csiParam * 10 + b - 48); }
-    return;
-  }
-  if (b == 59) { v.csiSecond = true; return; }
-  v.csi = 0;
-  int n = v.csiParam;
-  if (b == 116 && n == 8) { return; }
-  if (b == 126 && n == 200 && !v.bracketed && (v.mode == Normal || v.mode == Insert || v.mode == Replace)) {
-    v.pasteWasInsert = v.mode != Normal;
-    if (!v.pasteWasInsert) { feedKey(v, 105); }
-    v.priorPaste = v.opt.paste;
-    v.opt.paste = true;
-    v.bracketed = true;
-    return;
-  }
-  if (b == 126 && n == 201 && v.bracketed) {
-    v.bracketed = false;
-    v.opt.paste = v.priorPaste;
-    if (!v.pasteWasInsert) { feedKey(v, 27); }
-    return;
-  }
-  int key = special(b, n);
-  if (key == BackTab && v.mode == Insert) { insertKey(v, 4); return; }
-  if (key != 0 && !v.bracketed) { feedKey(v, key); }
-}
+
 deRfun input(Vim* v): boolean {
-  static array[int] batch = new array[int](256);
-  if (obr::proc::read(v.home, 0L, 0L, 256L) != 0L) { return false; }
-  int n = (int)obr::proc::slot(v.home, 320L);
-  if (n < 1 || n > 256) { return false; }
-  long buf = obr::proc::bytes(v.home);
-  for (int i = 0; i < n; i++) { batch[i] = (int)memory::loadOctet(buf + i * 8L) & 255; }
-  v.changedKeys += n;
-  for (int i = 0; i < n && !v.quit; i++) {
-    int b = batch[i];
-    if (v.csi != 0) { terminalKey(v, b); continue; }
-    if (v.utfNeed > 0) {
-      if (b >= 128 && b <= 191) {
-        v.utfCode = v.utfCode * 64 + b - 128;
-        v.utfNeed -= 1;
-        if (v.utfNeed == 0) {
-          int c = v.utfCode;
-          if (c < v.utfMin || (c >= 55296 && c <= 57343) || c / 65536 > 16) { c = 65533; }
-          inputScalar(v, c);
-        }
-        continue;
-      }
-      v.utfNeed = 0;
-      feedKey(v, 65533);
-    }
-    if (b >= 194 && b <= 244) {
-      v.utfNeed = b < 224 ? 1 : (b < 240 ? 2 : 3);
-      v.utfMin = b < 224 ? 128 : (b < 240 ? 2048 : 65536);
-      v.utfCode = b % (b < 224 ? 32 : (b < 240 ? 16 : 8));
-      continue;
-    }
-    // O 既是 SS3 前缀，也是 Normal 模式在上方新建一行。只消费完整且识别的 SS3 按键。
-    if (b == 27 && i + 1 < n && (batch[i + 1] == 91 || (batch[i + 1] == 79 && i + 2 < n && special(batch[i + 2], 0) != 0))) {
-      i++;
-      v.csi = batch[i]; v.csiParam = 0; v.csiExtra = 0; v.csiSecond = false;
-      continue;
-    }
-    // 一批连续的普通移动与其计数形式落在相同目标；逐键映射、宏、
-    // 操作符、选择区和已经输入的计数仍逐个送入状态机。
-    if ((b == 106 || b == 107 || b == 104 || b == 108) && v.mode == Normal && v.keys == ""
-        && v.prefix == 0 && v.op == 0 && v.count == 0 && v.recording == 0 && !v.bracketed
-        && length(v.mappings) == 0 && length(v.doc.folds) == 0 && i + 1 < n && batch[i + 1] == b) {
-      int start = i;
-      while (i + 1 < n && batch[i + 1] == b) { i++; }
-      v.count = i - start + 1;
-    }
-    inputScalar(v, b >= 128 ? 65533 : b);
+  array[byte, 256] data;
+  array[long, 3] event;
+  long now = 0L; long wall = 0L;
+  if (obr::abi::clock(&now, &wall) != 0L) { v.failed = true; return false; }
+  long when = now + ResizeNs;
+  long deadline = obr::term::key::deadline(v.decoder);
+  if (deadline >= 0L && deadline < when) { when = deadline; }
+  long n = 0L;
+  if (when > now) { n = obr::abi::readUntil(0L, (long)&data[0], 256L, when); }
+  if (n == -110L) { n = 0L; }
+  else if (n < 0L) { v.failed = true; return false; }
+  else if (n == 0L && when > now) { return false; } // EOF, not a deadline
+  if (obr::abi::clock(&now, &wall) != 0L) { v.failed = true; return false; }
+  long offset = 0L;
+  long epoch = v.inputEpoch;
+  while (!v.quit) {
+    long used = 0L;
+    long kind = obr::term::key::read(v.decoder, &data[0] + offset, n - offset, now, &used, &event[0]);
+    offset += used;
+    if (kind == 0L) { return true; }
+    boolean legacyAlt = kind == 1L && obr::term::key::legacyAlt(v.decoder);
+    if (kind < 0L || !consumeInput(v, kind, event[1], event[2], now, legacyAlt) || v.failed || !notifyInput(v)) { v.failed = true; return false; }
+    if (epoch != v.inputEpoch) { return true; }
   }
   return true;
 }

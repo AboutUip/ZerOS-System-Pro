@@ -148,8 +148,6 @@ export namespace ZerOS {
             return "bios-panel-done";
           case 52:
             return "boot-loading";
-          case 53:
-            return "prompt";
           default:
             return "guest-" + String(id);
         }

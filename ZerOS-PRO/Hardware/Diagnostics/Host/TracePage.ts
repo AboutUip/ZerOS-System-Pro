@@ -42,9 +42,9 @@ export namespace ZerOS {
       type TraceEntry = EntryRoot.Hardware.Diagnostics.TraceEntry;
       const SvcOp = OpRoot.Hardware.Diagnostics.TraceOp.Svc;
       const SvcReplyOp = OpRoot.Hardware.Diagnostics.TraceOp.SvcReply;
-      const PromptOp = OpRoot.Hardware.Diagnostics.TraceOp.Prompt;
       /** exit 不回复，不能算进未回复计数；否则每条命令之后 pending 只增不减。 */
-      const ExitService = 28;
+      const ExitService = OpRoot.Hardware.Diagnostics.TraceExitService;
+      const ExitServiceWide = BigInt(ExitService);
 
       /** 头部由配置决定；当前是 1280 字节（320 个 32 位字）。 */
       const HeaderInts = Config.HeaderBytes / 4;
@@ -141,18 +141,16 @@ export namespace ZerOS {
 
       /**
        * 页面线程建立诊断页。同一模式、容量和审计设置已经建立时返回同一块。
-       * statusOnly 为 true 时只记提示符计数和退出码，不写完整记录。
        * 只有页面线程调用；主板和 CPU 线程用 attachTracePage。
        */
-      export function openTracePage(statusOnly = false, options: TraceOpenOptions = {}): SharedArrayBuffer {
-        const want = statusOnly ? 2 : 1;
-        const wantAudit = options.audit === true && !statusOnly;
+      export function openTracePage(options: TraceOpenOptions = {}): SharedArrayBuffer {
+        const wantAudit = options.audit === true;
         const wantCapacity = chooseCapacity(options);
         const existing = owned;
         if (existing !== null) {
           const existingHeader = headerBytesValid(existing);
           if (existingHeader !== null
-            && Atomics.load(existingHeader, Config.EnabledSlot) === want
+            && Atomics.load(existingHeader, Config.EnabledSlot) === 1
             && Atomics.load(existingHeader, Config.CapacitySlot) === wantCapacity
             && (Atomics.load(existingHeader, Config.AuditSlot) === 1) === wantAudit) {
             return existing;
@@ -179,7 +177,7 @@ export namespace ZerOS {
         Atomics.store(header, Config.VersionSlot, Config.Version);
         Atomics.store(header, Config.MagicSlot, Config.Magic);
         clock[0] = performance.timeOrigin + performance.now();
-        Atomics.store(header, Config.EnabledSlot, want);
+        Atomics.store(header, Config.EnabledSlot, 1);
         return buffer;
       }
 
@@ -194,7 +192,7 @@ export namespace ZerOS {
         }
         /* 页版本不同说明写入方和读取方的记录布局不一致；宁可不挂，也不按错偏移读。 */
         const mode = Atomics.load(header, Config.EnabledSlot);
-        if (mode !== 1 && mode !== 2) {
+        if (mode !== 1) {
           detachTracePage();
         }
       }
@@ -298,8 +296,6 @@ export namespace ZerOS {
         readonly Capacity: number;
         readonly PageBytes: number;
         readonly Audit: boolean;
-        readonly Prompts: number;
-        readonly Status: number;
       }
 
       export interface TraceMem {
@@ -334,8 +330,6 @@ export namespace ZerOS {
             Capacity: 0,
             PageBytes: 0,
             Audit: false,
-            Prompts: 0,
-            Status: 0,
           };
         }
         const head = Atomics.load(header, Config.HeadSlot);
@@ -349,8 +343,6 @@ export namespace ZerOS {
           Capacity: capacity,
           PageBytes: Config.HeaderBytes + capacity * Config.RecordBytes,
           Audit: auditMode,
-          Prompts: Atomics.load(header, Config.PromptSlot),
-          Status: Atomics.load(header, Config.StatusSlot),
         };
       }
 
@@ -378,13 +370,6 @@ export namespace ZerOS {
           return;
         }
         const mode = Atomics.load(header, Config.EnabledSlot);
-        if (mode === 2) {
-          if (op === PromptOp) {
-            Atomics.store(header, Config.StatusSlot, Number(a0));
-            Atomics.add(header, Config.PromptSlot, 1);
-          }
-          return;
-        }
         if (mode !== 1) {
           return;
         }
@@ -394,14 +379,10 @@ export namespace ZerOS {
         if (marks === null || view === null || clock === null) {
           return;
         }
-        if (op === SvcOp && a0 !== ExitService) {
+        if (op === SvcOp && a0 !== ExitService && a0 !== ExitServiceWide) {
           Atomics.add(header, Config.PendingSlot, 1);
         } else if (op === SvcReplyOp && Atomics.load(header, Config.PendingSlot) > 0) {
           Atomics.sub(header, Config.PendingSlot, 1);
-        }
-        if (op === PromptOp) {
-          Atomics.store(header, Config.StatusSlot, Number(a0));
-          Atomics.add(header, Config.PromptSlot, 1);
         }
         let writtenIndex: number;
         const cap = capacity;
@@ -449,20 +430,6 @@ export namespace ZerOS {
         view.setInt32(base + 36, a1High, true);
         view.setBigUint64(base + 40, payloadBits(request), true);
         Atomics.store(marks, slot * RecordInts, seq);
-      }
-
-      /** 只更新提示符计数和退出码；快速系统调用不经过完整记录时也要调用。 */
-      export function tracePromptStatus(code: number): void {
-        const header = words;
-        if (header === null) {
-          return;
-        }
-        const mode = Atomics.load(header, Config.EnabledSlot);
-        if (mode !== 1 && mode !== 2) {
-          return;
-        }
-        Atomics.store(header, Config.StatusSlot, code);
-        Atomics.add(header, Config.PromptSlot, 1);
       }
 
       /**
@@ -671,8 +638,6 @@ export namespace ZerOS {
         Atomics.store(header, Config.RejectedSlot, 0);
         Atomics.store(header, Config.WrittenSlot, 0);
         Atomics.store(header, Config.PendingSlot, 0);
-        Atomics.store(header, Config.PromptSlot, 0);
-        Atomics.store(header, Config.StatusSlot, 0);
         Atomics.store(header, Config.SpanSlot, 0);
         Atomics.store(header, Config.MemCountSlot, 0);
         Atomics.store(header, Config.MemTotalSlot, 0);

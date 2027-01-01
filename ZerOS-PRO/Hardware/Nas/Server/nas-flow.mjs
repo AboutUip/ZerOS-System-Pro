@@ -282,7 +282,7 @@ export function createZxd2Flow(options = {}) {
       return false;
     }
     const code = Number(status);
-    if (!Number.isInteger(code) || code < 0 || code > 17) {
+    if (!Number.isInteger(code) || code < 0 || code > 31) {
       return false;
     }
     const usedBytes = Number.isSafeInteger(used) && used >= 0 ? used : 0;

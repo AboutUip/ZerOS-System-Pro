@@ -13,27 +13,26 @@ export deRfun clkIrqAccount(long meta): void {
   long line = (meta >> (long)ClkIrq::LineShift) & (long)ClkIrq::LineMask;
   if (line == (long)ClkIrq::Line) {
     long at = (long)ClkIrqMark::Base;
-    long seen = memory::load64(at + (long)ClkIrqMark::Mark * 64L);
+    long seen = memory::load64(at + (long)ClkIrqMark::Mark * 8L);
     /* 电平线在返回后仍可能为高。只记第一次，避免同一次到点被写成许多次。 */
     if (seen == 0L) {
-      long step = (long)ClkMmio::Octet;
       long base = (long)ClkMmio::BarBase;
-      long bit = base + (long)ClkReg::Status * step;
-      volatile int* cell = (volatile int*)bit;
+      long address = base + (long)ClkReg::Status;
+      volatile int* cell = (volatile int*)address;
       /* 读 STATUS 只是观察设备已经算好的到点。不写命令，判断规则不动。 */
       long status = (long)(*cell) & (long)ClkHalf::Mask;
-      bit = base + (long)ClkReg::DeadlineLo * step;
-      cell = (volatile int*)bit;
+      address = base + (long)ClkReg::DeadlineLo;
+      cell = (volatile int*)address;
       long lo = (long)(*cell) & (long)ClkHalf::Mask;
-      bit = base + (long)ClkReg::DeadlineHi * step;
-      cell = (volatile int*)bit;
+      address = base + (long)ClkReg::DeadlineHi;
+      cell = (volatile int*)address;
       long hi = (long)(*cell) & (long)ClkHalf::Mask;
       long deadline = hi * (long)ClkHalf::Scale + lo;
-      memory::store64(1L, at + (long)ClkIrqMark::Mark * 64L);
-      memory::store64(line, at + (long)ClkIrqMark::Line * 64L);
-      memory::store64(status, at + (long)ClkIrqMark::Status * 64L);
-      memory::store64(deadline, at + (long)ClkIrqMark::Deadline * 64L);
-      memory::store64(1L, at + (long)ClkIrqMark::Count * 64L);
+      memory::store64(1L, at + (long)ClkIrqMark::Mark * 8L);
+      memory::store64(line, at + (long)ClkIrqMark::Line * 8L);
+      memory::store64(status, at + (long)ClkIrqMark::Status * 8L);
+      memory::store64(deadline, at + (long)ClkIrqMark::Deadline * 8L);
+      memory::store64(1L, at + (long)ClkIrqMark::Count * 8L);
     }
   }
 }

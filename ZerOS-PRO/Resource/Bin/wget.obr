@@ -2,15 +2,17 @@
    每个响应独占一个句柄；文件先写到同目录的临时文件，完整接收后才替换目标。 */
 #VERSION 2
 #DYN
+import obr.abi.core;
+import obr.mem.heap;
+import obr.fs.stream;
 import netlib;
 import memory;
-import obr.proc.proc;
 import obr.proc.id;
 import obr.proc.exit;
 import obr.proc.signal;
 import obr.term.termio;
 import obr.fs.name;
-import obr.sys.os;
+import obr.sys.status;
 import obr.text.text;
 import obr.text.num;
 
@@ -21,7 +23,6 @@ const string WgUsage = "Usage: wget [OPTIONS]... URL...\n";
 const string WgVersion = "wget (ZerOS) 2.0, netlib/2, HTTP/1.1, HTTPS (TLS 1.3, verified)\n";
 
 struct WgOptions {
-  long home;
   long buf;
   long connectMs;
   long readMs;
@@ -69,31 +70,22 @@ struct WgSink {
   boolean skip;
 }
 
-deRfun wgWrite(long home, long fd, long addr, long n): boolean {
-  long i = 0L;
-  while (i < n) {
-    if (obr::proc::writeFrom(home, fd, 0L, addr + i * 8L, n - i) != 0L) { return false; }
-    long sent = obr::proc::slot(home, 320L);
-    if (sent < 1L || sent > n - i) { return false; }
-    i = i + sent;
-  }
-  return true;
+deRfun wgWrite(long fd, long addr, long n): boolean {
+  return obr::abi::writeAll(fd, addr, n) == n;
 }
 
-deRfun wgPrint(long home, long fd, string text): void {
-  long addr = obr::proc::bytes(home);
-  long n = obr::text::encode(addr, WgBuffer, text);
-  if (n > 0L) { wgWrite(home, fd, addr, n); }
+deRfun wgPrint(long fd, string text): void {
+  obr::stream::writeText(fd, text);
 }
 
 deRfun wgLog(WgOptions* o, string text): void {
-  if (o.showing) { wgPrint(o.home, 2L, "\n"); o.showing = false; }
-  if (!o.quiet) { wgPrint(o.home, 2L, text + "\n"); }
+  if (o.showing) { wgPrint(2L, "\n"); o.showing = false; }
+  if (!o.quiet) { wgPrint(2L, text + "\n"); }
 }
 
-deRfun wgNow(long home): long {
-  if (obr::proc::clock(home) != 0L) { return 0L; }
-  return obr::proc::slot(home, 128L);
+deRfun wgNow(): long {
+  long now = obr::abi::monotonicMs();
+  return now >= 0L ? now : 0L;
 }
 
 /* 临时文件存在时由下载器自行收尾。先处理信号再打开文件，避免
@@ -116,8 +108,8 @@ deRfun wgInterrupted(WgOptions* o): int {
   return 0;
 }
 
-deRfun wgHelp(long home): void {
-  wgPrint(home, 1L, WgUsage +
+deRfun wgHelp(): void {
+  wgPrint(1L, WgUsage +
     "Download HTTP and HTTPS URLs. HTTPS verifies the certificate chain and hostname.\n" +
     "  -O, --output-document=FILE   write to FILE, or - for stdout\n" +
     "  -P, --directory-prefix=DIR   save named downloads under DIR\n" +
@@ -257,8 +249,8 @@ deRfun wgParse(WgOptions* o, array[string] argv): int {
     int n = length(item);
     if (ended || n < 2 || item[0] != '-') { o.urls.push(item); continue; }
     if (item == "--") { ended = true; continue; }
-    if (item == "-h" || item == "--help") { wgHelp(o.home); return 0; }
-    if (item == "-V" || item == "--version") { wgPrint(o.home, 1L, WgVersion); return 0; }
+    if (item == "-h" || item == "--help") { wgHelp(); return 0; }
+    if (item == "-V" || item == "--version") { wgPrint(1L, WgVersion); return 0; }
     if (item == "--quiet") { o.quiet = true; continue; }
     if (item == "--verbose") { o.quiet = false; o.brief = false; continue; }
     if (item == "-nv" || item == "--no-verbose") { o.brief = true; continue; }
@@ -304,17 +296,21 @@ deRfun wgEncode(WgOptions* o, string raw): string {
   string hex = "0123456789ABCDEF";
   long i = 0L;
   long out = 0L;
-  long dest = o.buf + WgUrlMax * 8L;
+  long dest = o.buf + WgUrlMax;
   while (i < n) {
-    long c = memory::loadOctet(o.buf + i * 8L) & 255L;
+    long c = memory::loadOctet(o.buf + i) & 255L;
     if (c < 32L || c == 127L || c == 92L) { return ""; }
     if (c == 32L || c >= 128L || c == 34L || c == 60L || c == 62L) {
-      memory::storeOctet(37L, dest + out * 8L);
-      memory::storeOctet((long)hex[(int)(c / 16L)], dest + (out + 1L) * 8L);
-      memory::storeOctet((long)hex[(int)(c % 16L)], dest + (out + 2L) * 8L);
+      if (out > WgUrlMax - 3L) { return ""; }
+      memory::storeOctet(37L, dest + out);
+      memory::storeOctet((long)hex[(int)(c / 16L)], dest + out + 1L);
+      memory::storeOctet((long)hex[(int)(c % 16L)], dest + out + 2L);
       out = out + 3L;
-    } else { memory::storeOctet(c, dest + out * 8L); out = out + 1L; }
-    if (out > WgUrlMax) { return ""; }
+    } else {
+      if (out >= WgUrlMax) { return ""; }
+      memory::storeOctet(c, dest + out);
+      out = out + 1L;
+    }
     i = i + 1L;
   }
   if (n == out) { return raw; }
@@ -398,30 +394,26 @@ deRfun wgUrl(WgOptions* o, string raw, WgUrl* base, WgUrl* dest): boolean {
   return (long)length(dest.url) <= WgUrlMax;
 }
 
-deRfun wgPath(long home, string path): boolean {
-  long n = obr::text::span(path);
-  return n > 0L && n < 8192L && obr::text::put(obr::proc::path(home), path) == 0L;
-}
+
 
 /* 返回普通文件长度，-1 表示不存在，-2 表示目录或不可访问。 */
-deRfun wgSize(long home, string path): long {
-  if (!wgPath(home, path)) { return -2L; }
-  long status = obr::proc::stat(home);
-  if (status == 2L) { return -1L; }
-  if (status != 0L || obr::proc::slot(home, 128L) != 1L) { return -2L; }
-  return obr::proc::slot(home, 192L);
+deRfun wgSize(string path): long {
+  obr::abi::Meta meta;
+  long status = obr::abi::statPath(path, &meta);
+  if (status == (long)obr::status::Status::Missing) { return -1L; }
+  return status == 0L && meta.kind == 1L && meta.size >= 0L ? meta.size : -2L;
 }
 
-deRfun wgDirectories(long home, string path): boolean {
+deRfun wgDirectories(string path): boolean {
   int i = 1;
   while (i < length(path)) {
     if (path[i] == '/') {
       string part = path.sub(0, i);
-      if (!wgPath(home, part)) { return false; }
-      long st = obr::proc::stat(home);
-      if (st == 2L) {
-        if (!wgPath(home, part) || obr::proc::mkdir(home) != 0L) { return false; }
-      } else if (st != 0L || obr::proc::slot(home, 128L) != 2L) { return false; }
+      obr::abi::Meta meta;
+      long st = obr::abi::statPath(part, &meta);
+      if (st == (long)obr::status::Status::Missing) {
+        if (obr::abi::makeDirectory(part, 511L, 1L) != 0L) { return false; }
+      } else if (st != 0L || meta.kind != 2L) { return false; }
     }
     i = i + 1;
   }
@@ -446,7 +438,7 @@ deRfun wgDestination(WgOptions* o, WgUrl* url, WgSink* sink): boolean {
     if (o.directory != "") { sink.file = o.directory + "/" + sink.file; }
   }
   if (sink.file == "" || sink.file[length(sink.file) - 1] == '/') { return false; }
-  long size = wgSize(o.home, sink.file);
+  long size = wgSize(sink.file);
   if (size == -2L) { return false; }
   if (size < 0L) { return true; }
   if (o.exclusive) { sink.skip = true; return true; }
@@ -457,7 +449,7 @@ deRfun wgDestination(WgOptions* o, WgUrl* url, WgSink* sink): boolean {
   while (size >= 0L) {
     suffix = suffix + 1L;
     sink.file = base + "." + obr::num::text(suffix);
-    size = wgSize(o.home, sink.file);
+    size = wgSize(sink.file);
   }
   return size == -1L;
 }
@@ -465,19 +457,19 @@ deRfun wgDestination(WgOptions* o, WgUrl* url, WgSink* sink): boolean {
 /* 续传只从网络读取缺失的后缀。前缀也在临时文件中拼接，响应中断、
    分块错误或磁盘写满时，原来的部分文件仍可用于下一次续传。 */
 deRfun wgCopyPrefix(WgOptions* o, WgSink* sink): boolean {
-  if (wgSize(o.home, sink.file) != sink.offset || !wgPath(o.home, sink.file) || obr::proc::open(o.home, 0L) != 0L) { return false; }
-  long fd = obr::proc::slot(o.home, 192L);
+  if (wgSize(sink.file) != sink.offset) { return false; }
+  long fd = obr::stream::open(sink.file, obr::stream::OpenRead);
+  if (fd < 0L) { return false; }
   long copied = 0L;
   while (copied < sink.offset) {
     if (wgInterrupted(o) != 0) { break; }
     long take = sink.offset - copied;
     if (take > WgBuffer) { take = WgBuffer; }
-    if (obr::proc::readInto(o.home, fd, copied, o.buf, take) != 0L) { break; }
-    long n = obr::proc::slot(o.home, 320L);
-    if (n < 1L || n > take || !wgWrite(o.home, sink.fd, o.buf, n)) { break; }
+    long n = obr::stream::readInto(fd, copied, o.buf, take);
+    if (n < 1L || n > take || !wgWrite(sink.fd, o.buf, n)) { break; }
     copied = copied + n;
   }
-  return obr::proc::close(o.home, fd) == 0L && copied == sink.offset;
+  return obr::stream::close(fd) == 0L && copied == sink.offset;
 }
 
 deRfun wgOpenOutput(WgOptions* o, WgSink* sink): boolean {
@@ -485,36 +477,37 @@ deRfun wgOpenOutput(WgOptions* o, WgSink* sink): boolean {
   if (sink.stdout) { sink.fd = 1L; return true; }
   string path = sink.file;
   if (path != "/dev/null") {
-    if (o.output == "" && o.directory != "" && !wgDirectories(o.home, path)) { return false; }
+    if (o.output == "" && o.directory != "" && !wgDirectories(path)) { return false; }
     string prefix = path.sub(0, wgLastSlash(path)) + ".wget-" + obr::num::text(obr::id::pid()) + "-";
     long serial = 0L;
     while (true) {
       path = prefix + obr::num::text(serial) + ".part";
-      long existing = wgSize(o.home, path);
+      long existing = wgSize(path);
       if (existing == -2L) { return false; }
       if (existing == -1L && path != sink.file) { break; }
       serial = serial + 1L;
     }
   }
-  if (!wgPath(o.home, path) || obr::proc::open(o.home, 1L) != 0L) { return false; }
-  sink.fd = obr::proc::slot(o.home, 192L);
+  const long createExclusive = 14L; /* write | create | exclusive */
+  sink.fd = obr::stream::open(path, path != sink.file ? createExclusive : obr::stream::OpenWrite);
+  if (sink.fd < 0L) { return false; }
   if (path != sink.file) { sink.temp = path; }
   return sink.fd >= 0L && (!sink.keepPrefix || wgCopyPrefix(o, sink));
 }
 
 deRfun wgFinishOutput(WgOptions* o, WgSink* sink, int code): int {
-  if (sink.fd >= 0L && !sink.stdout && obr::proc::close(o.home, sink.fd) != 0L) { code = 3; }
+  if (sink.fd >= 0L && !sink.stdout && obr::stream::close(sink.fd) != 0L) { code = 3; }
   sink.fd = -1L;
   int interrupted = wgInterrupted(o);
   if (interrupted != 0) { code = interrupted; }
   if (sink.temp == "") { return code; }
-  if (code == 0 && !sink.replace && wgSize(o.home, sink.file) != -1L) { code = 3; }
-  if (code == 0 && sink.keepPrefix && wgSize(o.home, sink.file) != sink.offset) { code = 3; }
+  if (code == 0 && !sink.replace && wgSize(sink.file) != -1L) { code = 3; }
+  if (code == 0 && sink.keepPrefix && wgSize(sink.file) != sink.offset) { code = 3; }
   if (code == 0) {
     try { obr::name::move(sink.temp, sink.file)?; }
     catch (fail denied) { code = 3; }
   }
-  if (code != 0 && (!wgPath(o.home, sink.temp) || obr::proc::unlink(o.home) != 0L)) { code = 3; }
+  if (code != 0 && obr::abi::remove(sink.temp) != 0L) { code = 3; }
   sink.temp = "";
   return code;
 }
@@ -645,25 +638,25 @@ deRfun wgBody(WgOptions* o, WgSink* out, WgResponse* r, long handle, boolean tls
   if (!o.brief && !o.quiet) { wgLog(o, "Saving to: " + out.file); }
   long received = 0L;
   long buffered = 0L;
-  long nextProgress = o.progress ? wgNow(o.home) + 1000L : 0L;
+  long nextProgress = o.progress ? wgNow() + 1000L : 0L;
   long remaining = o.readMs;
   long reads = 0L;
   while (true) {
     /* httpRead 超时保留已经收到的 TCP 帧和半条 TLS 记录。分段等待
        让旧内核也能及时交付信号；只在读到正文后重置用户设置的超时。 */
     long wait = remaining > 250L ? 250L : remaining;
-    long n = netlib::httpRead(handle, o.buf + buffered * 8L, WgBuffer - buffered, wait);
+    long n = netlib::httpRead(handle, o.buf + buffered, WgBuffer - buffered, wait);
     reads++;
     if (n <= 0L || reads >= 4L || tls || n >= 8192L || buffered + n == WgBuffer) {
       reads = 0L;
       int interrupted = wgInterrupted(o);
       if (interrupted != 0) { return interrupted; }
       if (o.progress && n != 0L) {
-        long now = wgNow(o.home);
+        long now = wgNow();
         if (now >= nextProgress) {
           string line = "\r  " + obr::num::text(received);
           if (r.size > 0L) { line = line + " / " + obr::num::text(r.size); }
-          wgPrint(o.home, 2L, line + " bytes    ");
+          wgPrint(2L, line + " bytes    ");
           o.showing = true;
           nextProgress = now + 1000L;
         }
@@ -680,7 +673,7 @@ deRfun wgBody(WgOptions* o, WgSink* out, WgResponse* r, long handle, boolean tls
     received = received + n;
     /* 合并小的 TCP 交付，避免逐包写 NAS；管道仍立即交付。 */
     if (buffered > 0L && (out.stdout || buffered == WgBuffer || n == 0L)) {
-      if (!wgWrite(o.home, out.fd, o.buf, buffered)) { return 3; }
+      if (!wgWrite(out.fd, o.buf, buffered)) { return 3; }
       out.written = out.written + buffered;
       buffered = 0L;
     }
@@ -697,7 +690,7 @@ deRfun wgRedirect(long status): boolean {
 deRfun wgRetry(WgOptions* o): void {
   wgLog(o, "wget: transient failure, retrying");
   long left = o.waitMs;
-  while (left > 0L && wgInterrupted(o) == 0) { long step = left > 200L ? 200L : left; obr::os::dwell(step); left = left - step; }
+  while (left > 0L && wgInterrupted(o) == 0) { long step = left > 200L ? 200L : left; if (obr::abi::sleepNanos(0L, step * 1000000L) != 0L) { return; } left = left - step; }
 }
 
 deRfun wgFetch(WgOptions* o, WgUrl* initial, WgSink* out): int {
@@ -814,13 +807,12 @@ deRfun wgRun(WgOptions* o): int {
 
 deRfun main(array[string] args): int {
   WgOptions opts;
-  opts.home = obr::proc::home();
   int code = wgParse(&opts, args);
-  if (code == 2) { wgPrint(opts.home, 2L, "wget: invalid arguments\n" + WgUsage + "Try 'wget --help' for more options.\n"); }
+  if (code == 2) { wgPrint(2L, "wget: invalid arguments\n" + WgUsage + "Try 'wget --help' for more options.\n"); }
   if (code < 0) {
-    opts.buf = obr::proc::alloc(opts.home, WgBuffer * 8L);
+    opts.buf = obr::mem::alloc(WgBuffer);
     if (opts.buf == 0L) { wgLog(&opts, "wget: out of memory"); code = 1; }
-    else { code = wgRun(&opts); obr::proc::free(opts.home, opts.buf, WgBuffer * 8L); }
+    else { code = wgRun(&opts); obr::mem::free(opts.buf, WgBuffer); }
   }
   if (code == 130 || code == 143) { wgLog(&opts, "wget: interrupted"); }
   obr::exit::once((long)code);

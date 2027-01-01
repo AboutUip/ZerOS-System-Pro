@@ -2,55 +2,41 @@
    作业文件 job.<N>：头为键值行（`key: value`，键小写），空行后是脚本正文。
    平台口径：无批处理守护进程——入队/查询/挂起/释放/改属性为文件操作；
    执行用平台扩展 runner（qsub -X 或 uux -X 同款）手动触发，交 /os/sh。
-   状态块 st（位）：+0 头行数 +64 正文偏移 +128 正文长
-   行表 1024 起：32 行 × 2048 位：键长 0、键 64(16 八位组)、值长 192、值 256(224 八位组)。 */
+   状态块 st（字节偏移）：+0 头行数、+8 正文偏移、+16 正文长度。
+   行表从 +128 开始，最多 32 行，每行 256 B：+0 键长、+8 键（16 B）、+24 值长、+32 值（224 B）。 */
 #DYN
+import obr.abi.core;
+import obr.mem.heap;
+import obr.fs.stream;
 import memory;
 import obr.sys.oct;
-import obr.proc.proc;
-import arg;
 import binutil;
 
 deRfun nqsRow(long st, long i): long {
-  return st + 1024L + i * 2048L;
+  return st + 128L + i * 256L;
 }
 
 /* 读作业文件到 buf 并解析头。0 成功，1 失败。 */
-deRfun nqsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
-  plant(home, pathAt, pathLen);
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
+deRfun nqsLoad(long st, long buf, long pathAt, long pathLen): long {
+  long fd = obr::abi::openBytes(pathAt, pathLen, obr::stream::OpenRead);
+  if (fd < 0L) { return 1L; }
+  defer obr::stream::close(fd);
   long total = 0L;
   while (total < 65536L) {
-    long ask = 65536L - total;
-    if (ask > obr::proc::ioOctets()) {
-      ask = obr::proc::ioOctets();
-    }
-    if (obr::proc::read(home, fd, total, ask) != 0L) {
-      break;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got <= 0L) {
-      break;
-    }
-    if (got > ask) {
-      got = ask;
-    }
-    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
-    total = total + got;
-    if (got < ask) {
-      break;
-    }
+    long got = obr::stream::readInto(fd, total, buf + total, 65536L - total);
+    if (got < 0L) { return 1L; }
+    if (got == 0L) { break; }
+    total += got;
   }
-  obr::proc::close(home, fd);
+  long extra = 0L;
+  if (total == 65536L && obr::stream::readInto(fd, total, (long)&extra, 1L) != 0L) { return 1L; }
+
   memory::store64(0L, st);
   long pos = 0L;
   long rows = 0L;
   while (pos < total) {
     long start = pos;
-    while (pos < total && byteAt(buf + pos * 8L) != 10L) {
+    while (pos < total && byteAt(buf + pos) != 10L) {
       pos = pos + 1L;
     }
     long len = pos - start;
@@ -64,7 +50,7 @@ deRfun nqsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
     long colon = -1L;
     long k = 0L;
     while (k < len) {
-      if (byteAt(buf + (start + k) * 8L) == 58L) {
+      if (byteAt(buf + (start + k)) == 58L) {
         colon = k;
         k = len;
       }
@@ -77,23 +63,23 @@ deRfun nqsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
         kl = 16L;
       }
       memory::store64(kl, e);
-      obr::oct::copy(buf + start * 8L, e + 64L, kl);
+      obr::oct::copy(buf + start, e + 8L, kl);
       long vs = colon + 1L;
-      while (vs < len && byteAt(buf + (start + vs) * 8L) == 32L) {
+      while (vs < len && byteAt(buf + (start + vs)) == 32L) {
         vs = vs + 1L;
       }
       long vl = len - vs;
       if (vl > 224L) {
         vl = 224L;
       }
-      memory::store64(vl, e + 192L);
-      obr::oct::copy(buf + (start + vs) * 8L, e + 256L, vl);
+      memory::store64(vl, e + 24L);
+      obr::oct::copy(buf + (start + vs), e + 32L, vl);
       rows = rows + 1L;
     }
   }
   memory::store64(rows, st);
-  memory::store64(pos, st + 64L);
-  memory::store64(total - pos, st + 128L);
+  memory::store64(pos, st + 8L);
+  memory::store64(total - pos, st + 16L);
   return 0L;
 }
 
@@ -116,14 +102,14 @@ deRfun nqsGet(long st, string key, long* valAt, long* valLen): long {
       long c = 0L;
       while (c < kl) {
         long ch = key[c];
-        if (byteAt(e + 64L + c * 8L) != ch) {
+        if (byteAt(e + 8L + c) != ch) {
           same = 0L;
         }
         c = c + 1L;
       }
       if (same == 1L) {
-        *valAt = e + 256L;
-        *valLen = memory::load64(e + 192L);
+        *valAt = e + 32L;
+        *valLen = memory::load64(e + 24L);
         return 1L;
       }
     }
@@ -151,7 +137,7 @@ deRfun nqsSet(long st, string key, long valAt, long valLen): long {
       long c = 0L;
       while (c < kl) {
         long ch = key[c];
-        if (byteAt(e + 64L + c * 8L) != ch) {
+        if (byteAt(e + 8L + c) != ch) {
           same = 0L;
         }
         c = c + 1L;
@@ -161,8 +147,8 @@ deRfun nqsSet(long st, string key, long valAt, long valLen): long {
         if (vl > 224L) {
           vl = 224L;
         }
-        memory::store64(vl, e + 192L);
-        obr::oct::copy(valAt, e + 256L, vl);
+        memory::store64(vl, e + 24L);
+        obr::oct::copy(valAt, e + 32L, vl);
         return 0L;
       }
     }
@@ -176,94 +162,79 @@ deRfun nqsSet(long st, string key, long valAt, long valLen): long {
   long c = 0L;
   while (c < kl) {
     long ch = key[c];
-    memory::storeOctet(ch, e + 64L + c * 8L);
+    memory::storeOctet(ch, e + 8L + c);
     c = c + 1L;
   }
   long vl = valLen;
   if (vl > 224L) {
     vl = 224L;
   }
-  memory::store64(vl, e + 192L);
-  obr::oct::copy(valAt, e + 256L, vl);
+  memory::store64(vl, e + 24L);
+  obr::oct::copy(valAt, e + 32L, vl);
   memory::store64(rows + 1L, st);
   return 0L;
 }
 
 /* 重写作业文件（头 + 空行 + 正文）。 */
-deRfun nqsSave(long home, long st, long buf, long pathAt, long pathLen): long {
-  plant(home, pathAt, pathLen);
-  if (obr::proc::open(home, 1L) != 0L) {
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long out = obr::proc::alloc(home, 65536L * 8L);
+deRfun nqsSave(long st, long buf, long pathAt, long pathLen): long {
+  long out = obr::mem::alloc(65536L);
+  if (out == 0L) { return 1L; }
+  defer obr::mem::free(out, 65536L);
   long at = 0L;
   long rows = memory::load64(st);
   long i = 0L;
   while (i < rows) {
     long e = nqsRow(st, i);
     long kl = memory::load64(e);
-    obr::oct::copy(e + 64L, out + at * 8L, kl);
+    obr::oct::copy(e + 8L, out + at, kl);
     at = at + kl;
     at = putText(out, at, ": ");
-    long vl = memory::load64(e + 192L);
-    obr::oct::copy(e + 256L, out + at * 8L, vl);
+    long vl = memory::load64(e + 24L);
+    obr::oct::copy(e + 32L, out + at, vl);
     at = at + vl;
-    memory::storeOctet(10L, out + at * 8L);
+    memory::storeOctet(10L, out + at);
     at = at + 1L;
     i = i + 1L;
   }
-  memory::storeOctet(10L, out + at * 8L);
+  memory::storeOctet(10L, out + at);
   at = at + 1L;
-  long bodyAt = memory::load64(st + 64L);
-  long bodyLen = memory::load64(st + 128L);
+  long bodyAt = memory::load64(st + 8L);
+  long bodyLen = memory::load64(st + 16L);
+  if (bodyAt < 0L || bodyLen < 0L || bodyAt > 65536L - bodyLen || bodyLen > 65536L - at) { return 1L; }
   if (bodyLen > 0L) {
-    obr::oct::copy(buf + bodyAt * 8L, out + at * 8L, bodyLen);
+    obr::oct::copy(buf + bodyAt, out + at, bodyLen);
     at = at + bodyLen;
   }
-  long off = 0L;
-  while (off < at) {
-    long chunk = at - off;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    if (obr::proc::writeFrom(home, fd, off, out + off * 8L, chunk) != 0L) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L || wrote > chunk) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    off = off + wrote;
-  }
-  obr::proc::close(home, fd);
-  return 0L;
+  long fd = obr::abi::openBytes(pathAt, pathLen, obr::stream::OpenWrite);
+  if (fd < 0L) { return 1L; }
+  long wrote = obr::stream::writeAll(fd, 0L, out, at);
+  long closed = obr::stream::close(fd);
+  return wrote == at && closed == 0L ? 0L : 1L;
 }
 
 /* 取下一个作业号（<dir>/.next 自增）。 */
-deRfun nqsNext(long home, long dir, long dirLen): long {
-  long p = obr::proc::alloc(home, 8192L * 8L);
-  obr::oct::copy(dir, p, dirLen);
-  putText(p, dirLen, "/.next");
+deRfun nqsNext(long dir, long dirLen): long {
+  string base = bytePath(dir, dirLen);
+  if (base == "") { return 1L; }
+  string path = base + "/.next";
   long job = 1L;
-  plant(home, p, dirLen + 5L);
-  if (obr::proc::open(home, 0L) == 0L) {
-    long fd = obr::proc::slot(home, 192L);
-    obr::proc::read(home, fd, 0L, 8L);
-    long v = memory::load64(obr::proc::bytes(home));
-    if (v >= 1L && v < 1000000L) {
-      job = v;
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd >= 0L) {
+    long value = 0L;
+    long total = 0L;
+    while (total < 8L) {
+      long got = obr::stream::readInto(fd, total, (long)&value + total, 8L - total);
+      if (got <= 0L) { break; }
+      total += got;
     }
-    obr::proc::close(home, fd);
+    if (total == 8L && value >= 1L && value < 1000000L) { job = value; }
+    obr::stream::close(fd);
   }
-  plant(home, p, dirLen + 5L);
-  if (obr::proc::open(home, 1L) == 0L) {
-    long fd = obr::proc::slot(home, 192L);
-    memory::store64(job + 1L, obr::proc::bytes(home));
-    obr::proc::write(home, fd, 0L, 8L);
-    obr::proc::close(home, fd);
+  fd = obr::stream::open(path, obr::stream::OpenWrite);
+  if (fd >= 0L) {
+    long value = job + 1L;
+    obr::stream::writeAll(fd, 0L, (long)&value, 8L);
+    obr::stream::close(fd);
   }
   return job;
 }
@@ -276,14 +247,9 @@ deRfun nqsPath(long dir, long dirLen, long n, long out): long {
 }
 
 /* 建队列目录（/var、/var/spool、<dir>）。 */
-deRfun nqsEnsure(long home, long dir, long dirLen): void {
-  long p = obr::proc::alloc(home, 8192L * 8L);
-  putText(p, 0L, "/var");
-  plant(home, p, 4L);
-  obr::proc::mkdir(home);
-  putText(p, 0L, "/var/spool");
-  plant(home, p, 10L);
-  obr::proc::mkdir(home);
-  plant(home, dir, dirLen);
-  obr::proc::mkdir(home);
+deRfun nqsEnsure(long dir, long dirLen): void {
+  obr::abi::makeDirectory("/var", 511L, 1L);
+  obr::abi::makeDirectory("/var/spool", 511L, 1L);
+  string path = bytePath(dir, dirLen);
+  if (path != "") { obr::abi::makeDirectory(path, 511L, 1L); }
 }

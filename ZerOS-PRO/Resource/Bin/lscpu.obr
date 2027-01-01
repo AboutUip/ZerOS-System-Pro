@@ -7,25 +7,20 @@
    标识是空的就不打那一行。 */
 #VERSION 2
 #DYN
-import board;
-import obr.sys.os;
-import obr.sys.print;
+import obr.abi.core;
+import obr.sys.status;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.fs.fd;
 import obr.text.num;
 import obr.text.text;
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  long home = obr::proc::home();
-  if (obr::print::flush(home) != 0L && code == 0L) {
+  if (obr::stdout::flush() != 0L && code == 0L) {
     err("lscpu: write error\n");
     code = 1L;
   }
@@ -33,18 +28,22 @@ deRfun stop(long code): int {
   return 0;
 }
 
-deRfun ident(long field): string {
+private @Fails deRfun cpuInfo(long field, long index): long {
+  long value = 0L;
+  long status = obr::abi::hardwareInfo(1L, field, index, &value);
+  if (status != 0L) { throw fail.of(status); }
+  return value;
+}
+
+private @Fails deRfun ident(long field): string {
   array[long] chars = new array[long](64);
   long count = 0L;
-  long more = 1L;
-  while (more == 1L && count < 64L) {
-    long ch = query(1L, field, count);
-    if (ch < 32L || ch > 126L) {
-      more = 0L;
-    } else {
-      chars[count] = ch;
-      count = count + 1L;
-    }
+  while (count < 64L) {
+    long ch = cpuInfo(field, count)?;
+    if (ch == 0L) { break; }
+    if (ch < 32L || ch > 126L) { throw fail.of(obr::status::Status::Io); }
+    chars[count] = ch;
+    count = count + 1L;
   }
   if (count == 0L) {
     return "";
@@ -52,52 +51,45 @@ deRfun ident(long field): string {
   return obr::text::from(chars, count);
 }
 
-deRfun show(long home, string name, string value): long {
+deRfun show(string name, string value): long {
   if (obr::text::same(value, "") == 1L) {
     return 0L;
   }
-  return obr::print::text(home, name + ": " + value + "\n");
+  return obr::stdout::text(name + ": " + value + "\n");
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   while (index < count) {
     string item = args[index];
     if (item == "-h" || item == "--help") {
-      obr::print::text(home, "usage: lscpu [-h|--help]\n");
+      if (obr::stdout::text("usage: lscpu [-h|--help]\n") != 0L) {
+        err("lscpu: write error\n");
+        return stop(1L);
+      }
       return stop(0L);
     }
     err("lscpu: invalid option\n");
     return stop(1L);
   }
-  long cpus = query(1L, 0L, 0L);
-  long registers = query(1L, 1L, 0L);
-  long core = obr::os::core();
-  long hz = query(1L, 6L, core);
-  if (hz < 0L) {
-    hz = 0L;
-  }
-  if (show(home, "Architecture", ident(4L)) != 0L) {
-    return stop(1L);
-  }
-  if (show(home, "Vendor", ident(3L)) != 0L) {
-    return stop(1L);
-  }
-  if (show(home, "Model name", ident(2L)) != 0L) {
-    return stop(1L);
-  }
-  if (show(home, "CPU(s)", obr::num::text(cpus)) != 0L) {
-    return stop(1L);
-  }
-  if (show(home, "Registers", obr::num::text(registers)) != 0L) {
-    return stop(1L);
-  }
-  if (show(home, "CPU", obr::num::text(core)) != 0L) {
-    return stop(1L);
-  }
-  if (show(home, "CPU MHz", obr::num::text(hz / 1000000L)) != 0L) {
+  try {
+    long cpus = cpuInfo(0L, 0L)?;
+    long registers = cpuInfo(1L, 0L)?;
+    long core = cpuInfo(5L, 0L)?;
+    long hz = cpuInfo(6L, 0L)?;
+    string architecture = ident(4L)?;
+    string vendor = ident(3L)?;
+    string model = ident(2L)?;
+    if (show("Architecture", architecture) != 0L || show("Vendor", vendor) != 0L
+        || show("Model name", model) != 0L || show("CPU(s)", obr::num::text(cpus)) != 0L
+        || show("Registers", obr::num::text(registers)) != 0L || show("CPU", obr::num::text(core)) != 0L
+        || show("CPU MHz", obr::num::text(hz / 1000000L)) != 0L) {
+      err("lscpu: write error\n");
+      return stop(1L);
+    }
+  } catch (fail problem) {
+    err("lscpu: cannot query processor (status " + obr::num::text(problem.code) + ")\n");
     return stop(1L);
   }
   return stop(0L);

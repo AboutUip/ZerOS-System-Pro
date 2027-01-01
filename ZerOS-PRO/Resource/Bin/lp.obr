@@ -12,49 +12,30 @@
    作业正文和 .next 的 64 位计数不是 UTF-8 文本，obr.fs.file 写不了，仍走 obr.proc.proc。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.env.args;
 import obr.fs.dir;
-import obr.proc.exit;
-import obr.proc.proc;
 import obr.sys.oct;
-import obr.sys.print;
 import obr.text.num;
 import obr.text.text;
 
 deRfun stop(long code): int {
-  long got = obr::exit::once(code);
-  return (int)got;
+  return (int)code;
 }
 
-deRfun errPut(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  if (count > obr::proc::ioOctets()) {
-    count = obr::proc::ioOctets();
-  }
-  int index = 0;
-  while (index < raw && (long)index < count) {
-    long scalar = text[index];
-    obr::oct::put(obr::proc::bytes(home), index, scalar & 255L);
-    index = index + 1;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun errPut(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: lp [-c] [-d destination] [-m] [-n copies] [-o option] [-P page-list] [-q priority] [-s] [-t title] [-T type] [-w] [-h] [--] [file...]\n");
-  obr::print::flush(home);
+deRfun usage(): int {
+  obr::stdout::text("usage: lp [-c] [-d destination] [-m] [-n copies] [-o option] [-P page-list] [-q priority] [-s] [-t title] [-T type] [-w] [-h] [--] [file...]\n");
+  obr::stdout::flush();
   return stop(0L);
 }
 
-deRfun plant(long home, string path): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return -1L;
-  }
-  return obr::text::len(obr::proc::path(home));
-}
 
 deRfun ensureDir(string path): void {
   try {
@@ -76,82 +57,26 @@ deRfun takeValue(array[string] args, long index, long count, out string value): 
   return 1L;
 }
 
-deRfun readBody(long home, long fd, long body, long bodyLen): long {
+deRfun readBody(long fd, long body, long bodyLen): long {
   while (bodyLen < 65536L) {
     long ask = 65536L - bodyLen;
-    if (ask > obr::proc::ioOctets()) {
-      ask = obr::proc::ioOctets();
-    }
-    if (obr::proc::read(home, fd, bodyLen, ask) != 0L) {
-      return bodyLen;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got <= 0L) {
-      return bodyLen;
-    }
-    if (got > ask) {
-      got = ask;
-    }
-    obr::oct::copy(obr::proc::bytes(home), body + bodyLen * 8L, got);
+    long got = obr::stream::read(fd, body + bodyLen, ask);
+    if (got < 0L) { return -1L; }
+    if (got == 0L) { return bodyLen; }
     bodyLen = bodyLen + got;
-    if (got < ask) {
-      return bodyLen;
-    }
   }
-  return bodyLen;
+  long extra = 0L;
+  return obr::stream::read(fd, (long)&extra, 1L) == 0L ? bodyLen : -1L;
 }
 
-deRfun writeSpan(long home, long fd, long at, long addr, long count): long {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    if (obr::proc::writeFrom(home, fd, at + offset, addr + offset * 8L, chunk) != 0L) {
-      return at + offset;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L || wrote > chunk) {
-      return at + offset;
-    }
-    offset = offset + wrote;
-  }
-  return at + count;
-}
-
-deRfun writeText(long home, long fd, long at, string text): long {
-  long n = obr::text::span(text);
-  if (n < 1L) {
-    return at;
-  }
-  if (n > obr::proc::ioOctets()) {
-    n = obr::proc::ioOctets();
-  }
-  if (obr::text::encode(obr::proc::bytes(home), n, text) < 0L) {
-    return at;
-  }
-  long done = 0L;
-  while (done < n) {
-    if (obr::proc::writeFrom(home, fd, at + done, obr::proc::bytes(home) + done * 8L, n - done) != 0L) {
-      return at + done;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L || wrote > n - done) {
-      return at + done;
-    }
-    done = done + wrote;
-  }
-  return at + n;
-}
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long body = obr::proc::alloc(home, 65536L * 8L);
+  long body = obr::mem::alloc(65536L);
   if (body == 0L) {
-    errPut(home, "lp: out of memory\n");
+    errPut("lp: out of memory\n");
     return stop(1L);
   }
+  defer obr::mem::free(body, 65536L);
   string head = "";
   long copies = 1L;
   long silent = 0L;
@@ -180,7 +105,7 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0L && dash == 1L) {
       if (item == "-c") {
       } else if (item == "-s") {
@@ -193,7 +118,7 @@ deRfun main(array[string] args): int {
       } else if (item == "-d" || item == "-t" || item == "-T" || item == "-o" || item == "-P" || item == "-n" || item == "-q") {
         string value = "";
         if (takeValue(args, index, count, value) != 1L) {
-          errPut(home, "lp: option requires an argument\n");
+          errPut("lp: option requires an argument\n");
           return stop(1L);
         }
         index = index + 1L;
@@ -208,13 +133,13 @@ deRfun main(array[string] args): int {
           }
           if (item == "-n") {
             if (ok != 1L || number < 1L || number > 100L) {
-              errPut(home, "lp: invalid copies\n");
+              errPut("lp: invalid copies\n");
               return stop(1L);
             }
             copies = number;
           } else {
             if (ok != 1L || number < 1L || number > 39L) {
-              errPut(home, "lp: invalid priority\n");
+              errPut("lp: invalid priority\n");
               return stop(1L);
             }
             head = head + "priority: " + obr::num::text(number) + "\n";
@@ -231,69 +156,88 @@ deRfun main(array[string] args): int {
           head = head + "option: " + value + "\n";
         }
       } else {
-        errPut(home, "lp: invalid option\n");
+        errPut("lp: invalid option\n");
         return stop(1L);
       }
     } else {
       files = files + 1L;
       if (item == "-") {
-        bodyLen = readBody(home, 0L, body, bodyLen);
+        bodyLen = readBody(0L, body, bodyLen);
       } else {
-        if (plant(home, item) < 0L || obr::proc::open(home, 0L) != 0L) {
-          errPut(home, "lp: " + item + ": No such file or directory\n");
+        long fd = obr::stream::open(item, obr::stream::OpenRead);
+        if (fd < 0L) {
+          errPut("lp: " + item + ": No such file or directory\n");
           failed = 1L;
         } else {
-          long fd = obr::proc::slot(home, 192L);
-          bodyLen = readBody(home, fd, body, bodyLen);
-          obr::proc::close(home, fd);
+          bodyLen = readBody(fd, body, bodyLen);
+          if (obr::stream::close(fd) != 0L) { failed = 1L; }
         }
+      }
+      if (bodyLen < 0L) {
+        errPut("lp: cannot read input or input is too large\n");
+        return stop(1L);
       }
     }
     index = index + 1L;
   }
   if (files == 0L) {
-    bodyLen = readBody(home, 0L, body, bodyLen);
+    bodyLen = readBody(0L, body, bodyLen);
+    if (bodyLen < 0L) {
+      errPut("lp: cannot read input or input is too large\n");
+      return stop(1L);
+    }
   }
   ensureDir("/var");
   ensureDir("/var/spool");
   ensureDir("/var/spool/lp");
   string nextPath = "/var/spool/lp/.next";
   long job = 1L;
-  if (plant(home, nextPath) >= 0L && obr::proc::open(home, 0L) == 0L) {
-    long fd = obr::proc::slot(home, 192L);
-    obr::proc::read(home, fd, 0L, 8L);
-    long value = obr::oct::le64(obr::proc::bytes(home));
-    if (value >= 1L && value < 1000000L) {
-      job = value;
+  long nextFd = obr::stream::open(nextPath, obr::stream::OpenRead);
+  if (nextFd >= 0L) {
+    long value = 0L;
+    long used = 0L;
+    while (used < 8L) {
+      long got = obr::stream::readInto(nextFd, used, (long)&value + used, 8L - used);
+      if (got <= 0L) { break; }
+      used = used + got;
     }
-    obr::proc::close(home, fd);
+    obr::stream::close(nextFd);
+    if (used == 8L && value > 0L && value < 9223372036854775807L) { job = value; }
   }
   string jobPath = "/var/spool/lp/lp-" + obr::num::text(job);
-  if (plant(home, jobPath) < 0L || obr::proc::open(home, 1L) != 0L) {
-    errPut(home, "lp: cannot queue job\n");
+  long fd = obr::stream::open(jobPath, obr::stream::OpenWrite);
+  if (fd < 0L) {
+    errPut("lp: cannot queue job\n");
     return stop(1L);
   }
-  long fd = obr::proc::slot(home, 192L);
   head = head + "copies: " + obr::num::text(copies) + "\n\n";
-  long at = writeText(home, fd, 0L, head);
+  long at = obr::stream::writeText(fd, head);
+  if (at != obr::text::span(head)) { obr::stream::close(fd); return stop(1L); }
   long round = 0L;
   while (round < copies) {
-    at = writeSpan(home, fd, at, body, bodyLen);
+    if (obr::stream::writeAll(fd, at, body, bodyLen) != bodyLen) {
+      obr::stream::close(fd);
+      errPut("lp: cannot write job\n");
+      return stop(1L);
+    }
+    at = at + bodyLen;
     round = round + 1L;
   }
-  obr::proc::close(home, fd);
-  if (plant(home, nextPath) >= 0L && obr::proc::open(home, 1L) == 0L) {
-    fd = obr::proc::slot(home, 192L);
-    obr::oct::le64(obr::proc::bytes(home), job + 1L);
-    obr::proc::write(home, fd, 0L, 8L);
-    obr::proc::close(home, fd);
+  if (obr::stream::close(fd) != 0L) { return stop(1L); }
+  nextFd = obr::stream::open(nextPath, obr::stream::OpenWrite);
+  if (nextFd < 0L) { errPut("lp: cannot update queue\n"); return stop(1L); }
+  long nextJob = job + 1L;
+  long wrote = obr::stream::writeAll(nextFd, 0L, (long)&nextJob, 8L);
+  if (obr::stream::close(nextFd) != 0L || wrote != 8L) {
+    errPut("lp: cannot update queue\n");
+    return stop(1L);
   }
   if (silent == 0L) {
-    obr::print::text(home, "request id is lp-" + obr::num::text(job) + "\n");
-    obr::print::flush(home);
+    obr::stdout::text("request id is lp-" + obr::num::text(job) + "\n");
+    obr::stdout::flush();
   }
   if (notify == 1L) {
-    errPut(home, "lp: request lp-" + obr::num::text(job) + " queued\n");
+    errPut("lp: request lp-" + obr::num::text(job) + " queued\n");
   }
   return stop(failed);
 }

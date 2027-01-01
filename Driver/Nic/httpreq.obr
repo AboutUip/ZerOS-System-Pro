@@ -1,20 +1,15 @@
 /* 把 GET 或 POST 交给 tcp::send。发送成功之后才 recv，并用 http::parseStatus 读状态码。
    不调用 tcp::connect，也不另外重传。encodeRequest 失败后不再发送，发送失败后也不再接收。
-   POST 的正文先放在 home + 8192，再由 encodeRequest 抄进请求缓冲。这段只够 4096 个八位组，
-   再长会盖住 home + 65536 的结果字。
+   POST 的正文先放在 home + 1024，再由 encodeRequest 抄进请求缓冲。上限 4096 字节。
    这次收到的八位组数和头后面的八位组数写在 home + httpreq::ReceivedAt，不改返回值。 */
 import httpreq;
 import http;
 import tcp;
 import memory;
-import obr.sys.os;
+import obr.abi.core;
 
 deRfun httpreqNow(long home): long {
-  long status = obr::os::svc(30L);
-  if (status != 0L) {
-    return 0L;
-  }
-  return memory::load64(home + 128L);
+  return obr::abi::monotonicMs();
 }
 
 deRfun copyBody(long home, string body): long {
@@ -22,14 +17,14 @@ deRfun copyBody(long home, string body): long {
   if (count > 4096L) {
     return -7L;
   }
-  long scratch = home + 8192L;
+  long scratch = home + 1024L;
   long index = 0L;
   while (index < count) {
     long value = (long)body[index];
     if (value < 0L) {
       value = value + 256L;
     }
-    memory::storeOctet(value, scratch + index * 8L);
+    memory::storeOctet(value, scratch + index);
     index = index + 1L;
   }
   return count;
@@ -37,11 +32,11 @@ deRfun copyBody(long home, string body): long {
 
 deRfun noteDelivery(long home, long got, long body): void {
   memory::store64(got, home + httpreq::ReceivedAt);
-  memory::store64(body, home + httpreq::ReceivedAt + 64L);
+  memory::store64(body, home + httpreq::ReceivedAt + 8L);
 }
 
 deRfun responseOctet(long base, long index): long {
-  long value = memory::loadOctet(base + index * 8L);
+  long value = memory::loadOctet(base + index);
   if (value < 0L) {
     value = value + 256L;
   }
@@ -73,7 +68,7 @@ deRfun exchange(long home, long conn, long wrote, long timeoutMs): long {
     return -7L;
   }
   long deadline = httpreqNow(home) + timeoutMs;
-  long sent = tcp::sendTimeout(home, conn, home + http::RequestAt, wrote, timeoutMs);
+  long sent = tcp::sendTimeout(conn, home + http::RequestAt, wrote, timeoutMs);
   if (sent != 0L) {
     return sent;
   }
@@ -81,7 +76,7 @@ deRfun exchange(long home, long conn, long wrote, long timeoutMs): long {
   if (left < 0L) {
     left = 0L;
   }
-  long got = tcp::recv(home, conn, left);
+  long got = tcp::recv(conn, left);
   if (got < 0L) {
     noteDelivery(home, got, -1L);
     return got;
@@ -91,12 +86,12 @@ deRfun exchange(long home, long conn, long wrote, long timeoutMs): long {
     return -4L;
   }
   long status = 0L;
-  long parsed = http::parseStatus(home + 262144L, got, &status);
+  long parsed = http::parseStatus(tcp::received(conn), got, &status);
   if (parsed != 0L) {
     noteDelivery(home, got, -1L);
     return parsed;
   }
-  noteDelivery(home, got, bodyOctets(home + 262144L, got));
+  noteDelivery(home, got, bodyOctets(tcp::received(conn), got));
   return status;
 }
 
@@ -119,7 +114,7 @@ deRfun httpreq::postTimeout(long home, long conn, string target, string host, st
   }
   long scratch = 0L;
   if (count > 0L) {
-    scratch = home + 8192L;
+    scratch = home + 1024L;
   }
   return exchange(home, conn, http::encodeRequest(home, "POST", target, host, scratch, count), timeoutMs);
 }

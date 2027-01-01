@@ -1,26 +1,18 @@
-/* 终端回滚。屏幕是一段按当前列宽排布的行环的窗口。
-   只记已经滚出活动网格顶部的行，并记住视图离最新内容有多远。
-   不绘制，不读键盘，不取鼠标；鼠标由 console.obr 在 consoleTakePointer 里取走再交滚轮行数。
-
-   行环放在调用方给的窗口基址上，容量由调用方按可用内存传入，不再写死 128 行。
-   区域从 base 起：
-   +384 已初始化，+448 行数，+512 最老一行的槽，+576 视图，+640 屏幕行数，
-   +704 列数，+768 容量，+832 每行位宽。
-   行环从 +1024 起；每行：长度字 64 位、cols 个 32 位格子、cols 个 64 位属性。 */
+/* Kernel log rows, byte offsets. Each row stores length, u32 scalars, u64 attributes. */
 import conscroll;
 import memory;
 
-const long ConScrollHead = 1024L;
-const long ConScrollLenBits = 64L;
-const long ConScrollInited = 384L;
-const long ConScrollCount = 448L;
-const long ConScrollOrigin = 512L;
-const long ConScrollView = 576L;
-const long ConScrollRowsAt = 640L;
-const long ConScrollColsAt = 704L;
-const long ConScrollCapAt = 768L;
-const long ConScrollRowBitsAt = 832L;
-const long ConScrollBaseAt = 896L;
+const long ConScrollHead = 128L;
+const long ConScrollLenBytes = 8L;
+const long ConScrollInited = 48L;
+const long ConScrollCount = 56L;
+const long ConScrollOrigin = 64L;
+const long ConScrollView = 72L;
+const long ConScrollRowsAt = 80L;
+const long ConScrollColsAt = 88L;
+const long ConScrollCapAt = 96L;
+const long ConScrollRowBytesAt = 104L;
+const long ConScrollBaseAt = 112L;
 
 /* 行环起点只放这一份。op 1 写入，其余读取。 */
 deRfun conScrollAt(long op, long value): long {
@@ -43,9 +35,9 @@ deRfun conScrollPut(long offset, long value): void {
   memory::store64(value, conScrollAt(0L, 0L) + offset);
 }
 
-deRfun conScrollRowBits(long cols): long {
+deRfun conScrollRowBytes(long cols): long {
   if (cols < 1L) { cols = 1L; }
-  return ((ConScrollLenBits + cols * 96L + 63L) / 64L) * 64L;
+  return ((ConScrollLenBytes + cols * 12L + 7L) / 8L) * 8L;
 }
 
 /* 控制台走 conScrollBindLayout 按实际列宽和可用内存绑定。 */
@@ -56,12 +48,12 @@ deRfun conScrollBindLayout(long base, long cols, long cap): void {
   conScrollAt(1L, base);
   if (cols < 1L) { cols = 1L; }
   if (cap < 1L) { cap = 1L; }
-  long rowBits = conScrollRowBits(cols);
+  long rowBytes = conScrollRowBytes(cols);
   if (memory::load64(base + ConScrollInited) == 1L
       && memory::load64(base + ConScrollBaseAt) == base
       && memory::load64(base + ConScrollColsAt) == cols
       && memory::load64(base + ConScrollCapAt) == cap
-      && memory::load64(base + ConScrollRowBitsAt) == rowBits) {
+      && memory::load64(base + ConScrollRowBytesAt) == rowBytes) {
     return;
   }
   memory::store64(1L, base + ConScrollInited);
@@ -72,7 +64,7 @@ deRfun conScrollBindLayout(long base, long cols, long cap): void {
   memory::store64(0L, base + ConScrollRowsAt);
   memory::store64(cols, base + ConScrollColsAt);
   memory::store64(cap, base + ConScrollCapAt);
-  memory::store64(rowBits, base + ConScrollRowBitsAt);
+  memory::store64(rowBytes, base + ConScrollRowBytesAt);
 }
 
 /* 屏幕区搬到新基址后沿用原行环内容，只写新基址和扩大的容量。 */
@@ -90,7 +82,7 @@ deRfun conScrollResizeBase(long base, long cols, long cap): void {
   memory::store64(base, base + ConScrollBaseAt);
   memory::store64(cols, base + ConScrollColsAt);
   memory::store64(cap, base + ConScrollCapAt);
-  memory::store64(conScrollRowBits(cols), base + ConScrollRowBitsAt);
+  memory::store64(conScrollRowBytes(cols), base + ConScrollRowBytesAt);
 }
 
 deRfun conScrollRows(long rows): void {
@@ -148,8 +140,8 @@ deRfun conScrollSlot(long index): long {
   if (slot >= cap) {
     slot = slot - cap;
   }
-  long rowBits = conScrollField(ConScrollRowBitsAt);
-  return conScrollAt(0L, 0L) + ConScrollHead + slot * rowBits;
+  long rowBytes = conScrollField(ConScrollRowBytesAt);
+  return conScrollAt(0L, 0L) + ConScrollHead + slot * rowBytes;
 }
 
 /* (1) 满了就盖掉最老的一行，槽号跟着向前转。
@@ -188,12 +180,12 @@ deRfun conScrollSave(long len, long cellAt, long attrAt): void {
     count = count + 1L;
     memory::store64(count, base + ConScrollCount);
   }
-  long rowBits = memory::load64(base + ConScrollRowBitsAt);
-  long at = base + ConScrollHead + slot * rowBits;
+  long rowBytes = memory::load64(base + ConScrollRowBytesAt);
+  long at = base + ConScrollHead + slot * rowBytes;
   memory::store64(len, at);
   if (len > 0L) {
-    memory::move(at + ConScrollLenBits, cellAt, len * 4L);
-    memory::move(at + ConScrollLenBits + cols * 32L, attrAt, len * 8L);
+    memory::move(at + ConScrollLenBytes, cellAt, len * 4L);
+    memory::move(at + ConScrollLenBytes + cols * 4L, attrAt, len * 8L);
   }
 }
 
@@ -231,12 +223,12 @@ deRfun conScrollAppendAt(long base, long len, long cellAt, long attrAt): void {
     count = count + 1L;
     memory::store64(count, base + ConScrollCount);
   }
-  long rowBits = memory::load64(base + ConScrollRowBitsAt);
-  long at = base + ConScrollHead + slot * rowBits;
+  long rowBytes = memory::load64(base + ConScrollRowBytesAt);
+  long at = base + ConScrollHead + slot * rowBytes;
   memory::store64(len, at);
   if (len > 0L) {
-    memory::move(at + ConScrollLenBits, cellAt, len * 4L);
-    memory::move(at + ConScrollLenBits + cols * 32L, attrAt, len * 8L);
+    memory::move(at + ConScrollLenBytes, cellAt, len * 4L);
+    memory::move(at + ConScrollLenBytes + cols * 4L, attrAt, len * 8L);
   }
   long back = memory::load64(base + ConScrollView);
   if (back >= 1L) {
@@ -358,8 +350,8 @@ deRfun conScrollSource(long row, out long live, out long cellAt, out long len, o
   long cols = conScrollField(ConScrollColsAt);
   if (cols < 1L) { cols = 1L; }
   live = -1L;
-  cellAt = at + ConScrollLenBits;
+  cellAt = at + ConScrollLenBytes;
   len = memory::load64(at);
-  attrAt = at + ConScrollLenBits + cols * 32L;
+  attrAt = at + ConScrollLenBytes + cols * 4L;
   return 1L;
 }

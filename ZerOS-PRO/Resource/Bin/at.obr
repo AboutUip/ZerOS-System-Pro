@@ -29,39 +29,28 @@
    登录名没有表，user 行只记 obr.proc.id 的数字 uid。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.sys.oct;
+import obr.mem.heap;
 import obr.fs.file;
 import obr.fs.item;
 import obr.fs.layer;
 import obr.proc.exit;
 import obr.proc.id;
-import obr.proc.proc;
 import obr.proc.run;
-import obr.sys.print;
 import obr.text.cut;
 import obr.text.lead;
 import obr.text.num;
 import obr.text.text;
 
-deRfun writeErr(long home, string text): void {
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int count = total - at;
-    if (count > 512) {
-      count = 512;
-    }
-    string chunk = text.sub(at, count);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + count;
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
   return (int)code;
 }
 
@@ -210,44 +199,39 @@ deRfun commandBody(string text): string {
   return text;
 }
 
-deRfun readAll(long home, long fd, long* bad): string {
-  *bad = 0L;
-  string all = "";
-  long offset = 0L;
-  long more = 1L;
-  while (more == 1L) {
-    if (obr::proc::read(home, fd, offset, 262144L) != 0L) {
-      *bad = 1L;
-      return "";
+deRfun readAll(long fd, long* bad): string {
+  long cap = 4096L;
+  long buffer = obr::mem::alloc(cap);
+  if (buffer == 0L) { *bad = 1L; return ""; }
+  defer obr::mem::free(buffer, cap);
+  long used = 0L;
+  while (true) {
+    if (used == cap) {
+      if (cap >= 2147483647L / 2L) { *bad = 1L; return ""; }
+      long next = cap * 2L;
+      long grown = obr::mem::alloc(next);
+      if (grown == 0L) { *bad = 1L; return ""; }
+      obr::oct::copy(buffer, grown, used);
+      obr::mem::free(buffer, cap);
+      buffer = grown;
+      cap = next;
     }
-    long count = obr::proc::slot(home, 320L);
-    if (count < 0L) {
-      *bad = 1L;
-      return "";
-    }
-    if (count == 0L) {
-      more = 0L;
-    } else {
-      if (count > 262144L) {
-        count = 262144L;
-      }
-      long ok = 0L;
-      string chunk = obr::text::decode(obr::proc::bytes(home), count, &ok);
-      if (ok != 1L) {
-        *bad = 1L;
-        return "";
-      }
-      all = all + chunk;
-      offset = offset + count;
-      if (count < 262144L) {
-        more = 0L;
-      }
-    }
+    long room = cap - used;
+    if (room > obr::stream::chunkOctets()) { room = obr::stream::chunkOctets(); }
+    long got = fd == 0L ? obr::stream::read(fd, buffer + used, room)
+        : obr::stream::readInto(fd, used, buffer + used, room);
+    if (got < 0L) { *bad = 1L; return ""; }
+    if (got == 0L) { break; }
+    used = used + got;
   }
-  return all;
+  long valid = 0L;
+  string value = obr::text::decode(buffer, used, &valid);
+  if (valid != 1L) { *bad = 1L; return ""; }
+  *bad = 0L;
+  return value;
 }
 
-deRfun listJobs(long home, long haveQueue, string queue): int {
+deRfun listJobs(long haveQueue, string queue): int {
   long next = readNext();
   long job = 1L;
   while (job < next) {
@@ -259,9 +243,9 @@ deRfun listJobs(long home, long haveQueue, string queue): int {
         show = 0L;
       }
       if (show == 1L) {
-        if (obr::print::text(home, "job " + id + "\n") != 0L) {
-          writeErr(home, "at: write error\n");
-          return stop(home, 1L);
+        if (obr::stdout::text("job " + id + "\n") != 0L) {
+          writeErr("at: write error\n");
+          return stop(1L);
         }
       }
     } catch (fail miss) {
@@ -271,10 +255,10 @@ deRfun listJobs(long home, long haveQueue, string queue): int {
     }
     job = job + 1L;
   }
-  return stop(home, 0L);
+  return stop(0L);
 }
 
-deRfun catJobs(long home, list[string] ids): int {
+deRfun catJobs(list[string] ids): int {
   int count = length(ids);
   int index = 0;
   long failed = 0L;
@@ -282,22 +266,22 @@ deRfun catJobs(long home, list[string] ids): int {
     string id = ids[index];
     try {
       string text = obr::file::read(jobPath(id));
-      if (obr::print::text(home, text) != 0L) {
-        writeErr(home, "at: write error\n");
-        return stop(home, 1L);
+      if (obr::stdout::text(text) != 0L) {
+        writeErr("at: write error\n");
+        return stop(1L);
       }
     } catch (fail miss) {
       if (miss.code == miss.code) {
-        writeErr(home, "at: " + id + ": No such file or directory\n");
+        writeErr("at: " + id + ": No such file or directory\n");
         failed = failed + 1L;
       }
     }
     index = index + 1;
   }
-  return stop(home, failed);
+  return stop(failed);
 }
 
-deRfun removeJobs(long home, list[string] ids): int {
+deRfun removeJobs(list[string] ids): int {
   int count = length(ids);
   int index = 0;
   long failed = 0L;
@@ -307,16 +291,16 @@ deRfun removeJobs(long home, list[string] ids): int {
       obr::item::remove(jobPath(id));
     } catch (fail miss) {
       if (miss.code == miss.code) {
-        writeErr(home, "at: " + id + ": cannot remove\n");
+        writeErr("at: " + id + ": cannot remove\n");
         failed = failed + 1L;
       }
     }
     index = index + 1;
   }
-  return stop(home, failed);
+  return stop(failed);
 }
 
-deRfun runJobs(long home): int {
+deRfun runJobs(): int {
   long next = readNext();
   long job = 1L;
   while (job < next) {
@@ -357,7 +341,7 @@ deRfun runJobs(long home): int {
         }
       } catch (fail err) {
         if (err.code == err.code) {
-          writeErr(home, "at: cannot run job\n");
+          writeErr("at: cannot run job\n");
         }
       }
     } catch (fail miss) {
@@ -367,11 +351,10 @@ deRfun runJobs(long home): int {
     }
     job = job + 1L;
   }
-  return stop(home, 0L);
+  return stop(0L);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int total = length(args);
   long index = 1L;
   long ended = 0L;
@@ -392,8 +375,8 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      obr::print::text(home, "usage: at [-m] [-f file] [-q letter] [-t time] [-c job] [-d job] [-l] [-r job] [-X] [-h] [--help] [--] [timespec...]\n");
-      obr::print::flush(home);
+      obr::stdout::text("usage: at [-m] [-f file] [-q letter] [-t time] [-c job] [-d job] [-l] [-r job] [-X] [-h] [--help] [--] [timespec...]\n");
+      obr::stdout::flush();
       obr::exit::once(0L);
       return 0;
     } else if (ended == 0L && item == "-m") {
@@ -405,8 +388,8 @@ deRfun main(array[string] args): int {
     } else if (ended == 0L && (item == "-f" || item == "-q" || item == "-t" || item == "-r" || item == "-d" || item == "-c")) {
       index = index + 1L;
       if (index >= (long)total) {
-        writeErr(home, "at: option requires an argument\n");
-        return stop(home, 1L);
+        writeErr("at: option requires an argument\n");
+        return stop(1L);
       }
       string value = argOf(args, index);
       if (item == "-f") {
@@ -414,15 +397,15 @@ deRfun main(array[string] args): int {
         haveFile = 1L;
       } else if (item == "-q") {
         if (length(value) != 1) {
-          writeErr(home, "at: invalid queue\n");
-          return stop(home, 1L);
+          writeErr("at: invalid queue\n");
+          return stop(1L);
         }
         queue = value;
         haveQueue = 1L;
       } else if (item == "-t") {
         if (clockShape(value) == 0L) {
-          writeErr(home, "at: unrecognized time\n");
-          return stop(home, 1L);
+          writeErr("at: unrecognized time\n");
+          return stop(1L);
         }
         timed = value;
         haveTimed = 1L;
@@ -432,8 +415,8 @@ deRfun main(array[string] args): int {
         removeIds.push(value);
       }
     } else if (ended == 0L && isFlag(item) == 1L) {
-      writeErr(home, "at: invalid option\n");
-      return stop(home, 1L);
+      writeErr("at: invalid option\n");
+      return stop(1L);
     } else {
       if (length(spec) > 0) {
         spec = spec + " ";
@@ -443,31 +426,31 @@ deRfun main(array[string] args): int {
     index = index + 1L;
   }
   if (list == 1L) {
-    return listJobs(home, haveQueue, queue);
+    return listJobs(haveQueue, queue);
   }
   if (length(catIds) > 0) {
-    return catJobs(home, catIds);
+    return catJobs(catIds);
   }
   if (runner == 1L) {
-    return runJobs(home);
+    return runJobs();
   }
   if (length(removeIds) > 0) {
-    return removeJobs(home, removeIds);
+    return removeJobs(removeIds);
   }
   if (haveTimed == 1L && length(spec) > 0) {
-    writeErr(home, "at: extra operand\n");
-    return stop(home, 1L);
+    writeErr("at: extra operand\n");
+    return stop(1L);
   }
   if (haveTimed == 1L) {
     spec = timed;
   }
   if (length(spec) < 1) {
-    writeErr(home, "at: missing operand\n");
-    return stop(home, 1L);
+    writeErr("at: missing operand\n");
+    return stop(1L);
   }
   if (haveTimed == 0L && accepted(spec) == 0L) {
-    writeErr(home, "at: unrecognized time\n");
-    return stop(home, 1L);
+    writeErr("at: unrecognized time\n");
+    return stop(1L);
   }
   string commands = "";
   if (haveFile == 1L) {
@@ -475,24 +458,24 @@ deRfun main(array[string] args): int {
       commands = obr::file::read(file);
     } catch (fail err) {
       if (err.code == err.code) {
-        writeErr(home, "at: cannot read commands\n");
-        return stop(home, 1L);
+        writeErr("at: cannot read commands\n");
+        return stop(1L);
       }
     }
   } else {
     long bad = 0L;
-    commands = readAll(home, 0L, &bad);
+    commands = readAll(0L, &bad);
     if (bad != 0L) {
-      writeErr(home, "at: cannot read commands\n");
-      return stop(home, 1L);
+      writeErr("at: cannot read commands\n");
+      return stop(1L);
     }
   }
   try {
     obr::layer::make("/var/spool/at");
   } catch (fail err) {
     if (err.code == err.code) {
-      writeErr(home, "at: cannot queue job\n");
-      return stop(home, 1L);
+      writeErr("at: cannot queue job\n");
+      return stop(1L);
     }
   }
   long job = readNext();
@@ -509,13 +492,13 @@ deRfun main(array[string] args): int {
     obr::file::write("/var/spool/at/.next", obr::num::text(job + 1L) + "\n");
   } catch (fail err) {
     if (err.code == err.code) {
-      writeErr(home, "at: cannot queue job\n");
-      return stop(home, 1L);
+      writeErr("at: cannot queue job\n");
+      return stop(1L);
     }
   }
-  if (obr::print::text(home, "job " + id + " at " + spec + "\n") != 0L) {
-    writeErr(home, "at: write error\n");
-    return stop(home, 1L);
+  if (obr::stdout::text("job " + id + " at " + spec + "\n") != 0L) {
+    writeErr("at: write error\n");
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

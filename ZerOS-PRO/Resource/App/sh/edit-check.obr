@@ -1,10 +1,7 @@
-/* 行编辑、拆词和路径的自检。编成原生映像后由宿主核对三格：用例数、失败数、第一处失败。
-   不进引导，也不打开终端。这份自检自己的函数只给自己调用。
-   入口是 deRfun main(array[string] args): int。这不是交互壳，不解析 -h，也不跑脚本。
-   结束用 obr.proc.exit 的 once(0)。 */
-#LINK /edit-check.obr
 #DYN
-import obr.proc.exit;
+/* In-process checks for the byte-addressed Shell. Return the first failing case. */
+import memory;
+import obr.text.text;
 import obr.sys.oct;
 import obr.text.line;
 import obr.fs.path;
@@ -12,60 +9,22 @@ import parse;
 import builtin;
 import expand;
 
-/* 三块暂存挪到映像之后的高位。映像超过 512KiB 后，原来的 4194304 等位址落进了代码里。 */
-deRfun stateAt(): long {
-  return 33554432L;
+deRfun checkMemory(): long {
+  static long base = 0L;
+  if (base == 0L) { base = (long)memory::alloc(524288L); }
+  return base;
 }
 
-deRfun outAt(): long {
-  return 33685504L;
-}
-
-deRfun blobAt(): long {
-  return 33947648L;
-}
-
-/* 三个计数先记在安全区。宿主认的三格落在映像代码里，跑完由 report 一次抄过去。 */
-deRfun casesBit(): long {
-  return 33488896L;
-}
-
-deRfun failsBit(): long {
-  return 33488960L;
-}
-
-deRfun firstBit(): long {
-  return 33489024L;
-}
+deRfun stateAt(): long { return checkMemory() + 8L; }
+deRfun outAt(): long { return checkMemory() + 136L; }
+deRfun blobAt(): long { return checkMemory() + 256L; }
 
 deRfun expect(boolean ok, long id): void {
-  obr::oct::le64(casesBit(), obr::oct::le64(casesBit()) + 1L);
-  if (!ok) {
-    if (obr::oct::le64(firstBit()) == 0L) {
-      obr::oct::le64(firstBit(), id);
-    }
-    obr::oct::le64(failsBit(), obr::oct::le64(failsBit()) + 1L);
-  }
-}
-
-
-/* 编成原生映像后由宿主核对三格：用例数、失败数、第一处失败。
-   中途写这三格会盖住指令，全部用例跑完再抄。 */
-deRfun report(): void {
-  obr::oct::le64(2097152L, obr::oct::le64(casesBit()));
-  obr::oct::le64(2097216L, obr::oct::le64(failsBit()));
-  obr::oct::le64(2097280L, obr::oct::le64(firstBit()));
+  if (!ok && memory::load64(checkMemory()) == 0L) { memory::store64(id, checkMemory()); }
 }
 
 deRfun plant(long addr, string text): long {
-  int raw = length(text);
-  int index = 0;
-  while (index < raw) {
-    obr::oct::put(addr + index * 8L, 0L, text[index]);
-    index = index + 1;
-  }
-  long count = raw;
-  return count;
+  return obr::text::encode(addr, obr::text::span(text), text);
 }
 
 deRfun lineIs(long state, string text): long {
@@ -184,7 +143,7 @@ deRfun editCases(): void {
   }
   expect(obr::line::editLen(state) == 600L && obr::line::editFeed(state, 98L) == 0L && obr::line::editLen(state) == 601L, 36L);
   expect(obr::line::editAt(state, 599L) == 97L && obr::line::editAt(state, 600L) == 98L, 180L);
-  obr::line::editClear(state);
+  obr::line::editInit(state);
   long histFill = 0L;
   while (histFill < 300L) {
     obr::line::editFeed(state, 99L);
@@ -227,7 +186,7 @@ deRfun editCases(): void {
   expect(obr::line::editLen(state) == 0L, 185L);
   obr::line::editInit(state);
   obr::line::editInit(state);
-  expect(obr::line::editFeed(state, 27L) == 0L && obr::line::editFeed(state, 65L) == 0L && obr::line::editLen(state) == 0L, 41L);
+  expect(obr::line::editKey(state, 8L) == 6L && obr::line::editKey(state, 1L) == 6L && obr::line::editLen(state) == 0L, 41L);
   long echoLen = plant(dest, "echo");
   expect(builtinId(dest, echoLen) == 12L, 42L);
   obr::line::editInit(state);
@@ -244,6 +203,22 @@ deRfun editCases(): void {
   expect(feedText(state, "ab") == 0L && obr::line::editFeed(state, 8L) == 0L && lineIs(state, "a") == 1L && obr::line::editCursor(state) == 1L, 47L);
   obr::line::editInit(state);
   expect(feedText(state, "ab") == 0L && obr::line::editFeed(state, 1L) == 0L && obr::line::editFeed(state, 4L) == 0L && lineIs(state, "b") == 1L, 48L);
+  obr::line::editClear(state);
+  obr::line::editVi(state, 1L);
+  long bytes = plant(dest, "a文");
+  obr::line::editSplice(state, 0L, 0L, dest, bytes);
+  obr::line::editKey(state, 8L);
+  expect(obr::line::commandMode(state) && obr::line::editCursor(state) == 1L, 186L);
+  obr::line::editFeed(state, 120L);
+  expect(lineIs(state, "a") == 1L, 187L);
+  obr::line::editFeed(state, 105L);
+  expect(!obr::line::commandMode(state), 188L);
+  obr::line::editClear(state);
+  feedText(state, "echo xyz");
+  obr::line::editKey(state, 8L);
+  feedText(state, "hxiA");
+  obr::line::editKey(state, 8L);
+  expect(lineIs(state, "echo xAz") == 1L && obr::line::editFeed(state, 13L) == 1L, 189L);
 }
 
 deRfun feedCmd(string text, long status): long {
@@ -309,7 +284,7 @@ deRfun parseCases(): void {
   cmd = cmdOf(out, listCmd(out, 0L));
   expect(argIs(cmd, 1L, "0") == 1L, 86L);
   expect(feedCmd("a |", 0L) == 1L, 87L);
-  expect(feedCmd("a & b", 0L) == 1L, 88L);
+  expect(feedCmd("a & b", 0L) == 0L && listCount(out) == 2L && listBack(out, 0L) == 1L, 88L);
   expect(feedCmd("a ; ; b", 0L) == 1L, 89L);
   expect(feedCmd("a | b > f", 0L) == 0L, 90L);
   cmd = cmdOf(out, 1L);
@@ -336,7 +311,7 @@ deRfun parseCases(): void {
   expect(feedCmd("a | b | c", 0L) == 0L && listCount(out) == 1L && listCmdCount(out, 0L) == 3L, 126L);
   expect(argIs(cmdOf(out, 2L), 0L, "c") == 1L, 127L);
   expect(feedCmd("a | b | c | d | e", 0L) == 0L && listCmdCount(out, 0L) == 5L, 128L);
-  expect(feedCmd("a|a|a|a|a|a|a|a|a|a|a|a|a|a|a|a|a", 0L) == 1L, 139L);
+  expect(feedCmd("a|a|a|a|a|a|a|a|a|a|a|a|a|a|a|a|a", 0L) == 0L && listCmdCount(out, 0L) == 17L, 189L);
   expect(feedCmd("echo '$?'", 4L) == 0L && argIs(cmdOf(out, 0L), 1L, "$?") == 1L, 129L);
   expect(feedCmd("  # c", 0L) == 0L && listCount(out) == 0L, 130L);
   expect(builtinId(blobAt(), 0L) == 0L, 131L);
@@ -374,7 +349,7 @@ deRfun parseCases(): void {
 deRfun setFlags(long addr, long count, long literal): void {
   long index = 0L;
   while (index < count) {
-    obr::oct::put(addr + index * 8L, 0L, literal);
+    obr::oct::put(addr + index, 0L, literal);
     index = index + 1L;
   }
 }
@@ -446,16 +421,10 @@ deRfun pathCases(): void {
 }
 
 deRfun main(array[string] args): int {
-  int seen = length(args);
-  if (seen < 0) {
-    obr::exit::once(2L);
-    return 2;
-  }
+  if (checkMemory() == 0L) { return 255; }
   editCases();
   parseCases();
   globCases();
   pathCases();
-  report();
-  obr::exit::once(0L);
-  return 0;
+  return (int)memory::load64(checkMemory());
 }

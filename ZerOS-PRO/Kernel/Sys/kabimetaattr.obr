@@ -1,0 +1,186 @@
+/* Attributes are bytes. Decode only names and security labels as text. */
+import fsmeta;
+import kabi;
+import memory;
+import proc;
+import vfs;
+import Share;
+import security;
+import obr.text.text;
+
+deRfun fmOct(long address): long { return memory::loadOctet(address) & 255L; }
+
+/* 0 invalid, 1 user, 2 privileged. */
+deRfun fmNamespace(string name): long {
+  int n = length(name);
+  for (int i = 0; i < n; i++) {
+    if ((long)name[i] <= 32L || (long)name[i] == 127L) { return 0L; }
+  }
+  if (n > 5 && name.sub(0, 5) == "user.") { return 1L; }
+  if (n > 8 && name.sub(0, 8) == "trusted.") { return 2L; }
+  if (n > 9 && name.sub(0, 9) == "security.") { return 2L; }
+  return 0L;
+}
+
+deRfun fmFilterList(long address, long bytes, boolean privileged): long {
+  long pos = 0L; long kept = 0L;
+  while (pos < bytes) {
+    long start = pos;
+    while (pos < bytes && fmOct(address + pos) != 0L) { pos++; }
+    long n = pos - start;
+    if (pos == bytes || n == 0L || n > 255L) { return -1L; }
+    long ok = 0L;
+    string name = obr::text::decode(address + start, n, &ok);
+    long scope = fmNamespace(name);
+    if (ok != 1L || scope == 0L) { return -1L; }
+    if (privileged || scope == 1L) {
+      if (kept != start) { memory::move(address + kept, address + start, n + 1L); }
+      kept += n + 1L;
+    }
+    pos++;
+  }
+  return kept;
+}
+
+/* VFS bags store u16 name size, u16 value size, UTF-8 name bytes and opaque
+   value bytes as octets in a string. Build the replacement before publishing. */
+deRfun fmBag(long node, long action, long flags, string name, long rawName, long nl, long value, long vl, long out): long {
+  boolean context = name == "security.selinux";
+  boolean defaults = name == "security.selinux_default";
+  if (context || defaults) {
+    if (action == 1L) {
+      string label = context ? vfsContext(node) : vfsDefaultContext(node);
+      long bytes = obr::text::encode(out + 8L, 255L, label);
+      if (bytes < 0L) { return 14L; }
+      kabiStore(out, bytes); return 0L;
+    }
+    if (flags == 1L) { return 17L; }
+    if (action == 4L) { return kabiStatus(vfsSetDefaultContext(node, vfsContext(node))); }
+    long ok = 0L;
+    string label = obr::text::decode(value, vl, &ok);
+    if (ok != 1L) { return 1L; }
+    return kabiStatus(context ? vfsSetContext(node, label, 0L) : vfsSetDefaultContext(node, label));
+  }
+  string bag = vfsXattrRaw(node);
+  long total = (long)length(bag);
+  long pos = 0L; long found = -1L; long end = 0L; long list = 0L;
+  if (action == 3L) {
+    string labels = "security.selinux" + (char)0L + "security.selinux_default" + (char)0L;
+    list = obr::text::encode(out + 8L, 64L, labels);
+    if (list < 0L) { return 14L; }
+  }
+  while (pos < total) {
+    if (total - pos < 4L) { return 14L; }
+    long n = (long)bag[pos] + (long)bag[pos + 1L] * 256L;
+    long v = (long)bag[pos + 2L] + (long)bag[pos + 3L] * 256L;
+    long next = pos + 4L + n + v;
+    if (n <= 0L || n > 255L || v > 4096L || next > total) { return 14L; }
+    if (action == 3L) {
+      if (list + n + 1L > 65528L) { return 25L; }
+      for (long i = 0L; i < n; i++) { memory::storeOctet((long)bag[pos + 4L + i], out + 8L + list + i); }
+      memory::storeOctet(0L, out + 8L + list + n); list += n + 1L;
+    } else if (n == nl) {
+      long i = 0L;
+      while (i < n && (long)bag[pos + 4L + i] == fmOct(rawName + i)) { i++; }
+      if (i == n) { found = pos; end = next; break; }
+    }
+    pos = next;
+  }
+  if (action == 3L) { kabiStore(out, list); return 0L; }
+  if (found < 0L && (action != 2L || flags == 2L)) { return 26L; }
+  if (found >= 0L && flags == 1L) { return 17L; }
+  if (action == 1L) {
+    long start = found + 4L + nl;
+    for (long i = start; i < end; i++) { memory::storeOctet((long)bag[i], out + 8L + i - start); }
+    kabiStore(out, end - start); return 0L;
+  }
+  if (found >= 0L) { bag = bag.sub(0L, found) + bag.sub(end, total - end); }
+  if (action == 2L) {
+    long count = 4L + nl + vl;
+    if ((long)length(bag) + count > 65536L) { return 23L; }
+    array[long] data = new array[long](count);
+    data[0L] = nl; data[1L] = 0L; data[2L] = vl % 256L; data[3L] = vl / 256L;
+    for (long i = 0L; i < nl; i++) { data[4L + i] = fmOct(rawName + i); }
+    for (long i = 0L; i < vl; i++) { data[4L + nl + i] = fmOct(value + i); }
+    bag = bag + obr::text::from(data, count);
+  }
+  return kabiStatus(vfsSetXattrRaw(node, bag));
+}
+
+deRfun fmAttribute(long pid, long op, long sq, long input, long room, long buf, long* used, long work): long {
+  boolean label = op == 95L;
+  long head = label ? 16L : 24L;
+  if (input < head + (label ? 8L : 16L)) { return 1L; }
+  long action = kabiLoad(buf); long flags = label ? 0L : kabiLoad(buf + 8L);
+  long n = kabiLoad(buf + head - 8L);
+  if (action < 1L || action > (label ? 2L : 4L) || flags < 0L || flags > 2L
+      || (action != 2L && flags != 0L) || n <= 0L || n > input - head - (label ? 8L : 16L)) { return 1L; }
+  long field = buf + head + n;
+  long nl = label ? 16L : kabiLoad(field);
+  if (nl < 0L || nl > 255L || (!label && nl > input - head - n - 16L)
+      || (action == 3L && nl != 0L) || (action != 3L && nl == 0L)) { return 1L; }
+  long value = label ? field + 8L : field + 16L + nl;
+  long vl = kabiLoad(value - 8L);
+  if (vl != buf + input - value || (action != 2L && vl != 0L)) { return 1L; }
+  if (vl > 4096L) { return 25L; }
+  string name = "security.selinux";
+  boolean privileged = procCap(pid, SecurityCap) == 1L;
+  if (!label) {
+    name = "";
+    if (nl > 0L) {
+      long ok = 0L;
+      name = obr::text::decode(field + 8L, nl, &ok);
+      long scope = fmNamespace(name);
+      if (ok != 1L || scope == 0L) { return 1L; }
+      if (scope == 2L && !privileged) { return 3L; }
+    }
+  }
+  boolean write = action == 2L || action == 4L;
+  if (label && write && !privileged) { return 3L; }
+  if (action == 4L && name == "security.selinux") { return 3L; }
+  if (action == 2L && (name == "security.selinux" || name == "security.selinux_default")
+      && securityValidRaw(value, vl) != 1L) { return 1L; }
+  long path = fmPath(pid, sq, head, n, work);
+  if (path < 0L) { return kabiStatus(path); }
+  long node = -1L; long nas = 0L;
+  long status = fmGuard(pid, path, write ? 2L : 4L, &node, &nas);
+  if (status != 0L) { return status; }
+  if (write && room < 8L) { *used = 8L; return 11L; }
+  long budget = action == 3L ? 65536L : (write ? 8L : 4104L);
+  long out = kabiAlloc(budget);
+  if (out == 0L) { return 6L; }
+  defer kabiFree(out, budget);
+  if (kabiExpired(sq)) { return 13L; }
+  if (nas == 1L) {
+    /* The normalized name and both counted fields fit in the two path
+       work areas. The NAS bridge snapshots input before writing output. */
+    long next = path + 8L + kabiLoad(path);
+    if (action != 3L) {
+      if (obr::text::put(next, name) != 0L) { return 1L; }
+      next += 8L + nl;
+    }
+    long request = path;
+    if (action == 2L) {
+      request -= 8L; kabiStore(request, flags);
+      memory::move(next, value - 8L, vl + 8L); next += 8L + vl;
+    }
+    long verb = action == 1L ? 18L : (action == 2L ? 26L : (action == 3L ? 20L : 21L));
+    long got = 0L;
+    status = fmNas(verb, request, next - request, out, write ? 0L : budget, &got);
+    if (status != 0L) { return status; }
+    if (write) { fsEventCounted(path, FsEventAttrib); }
+    else if (got < 8L || kabiLoad(out) != got - 8L) { return 14L; }
+  } else {
+    status = fmBag(node, action, flags, name, field + 8L, nl, value, vl, out);
+    if (status != 0L) { return status; }
+  }
+  long bytes = write ? 0L : kabiLoad(out);
+  if (action == 3L) { bytes = fmFilterList(out + 8L, bytes, privileged); }
+  if (bytes < 0L || bytes > budget - 8L) { return 14L; }
+  if (label && !write && securityValidRaw(out + 8L, bytes) != 1L) { return 14L; }
+  *used = bytes + 8L;
+  if (room < *used) { return 11L; }
+  kabiStore(buf, bytes);
+  if (bytes > 0L) { memory::move(buf + 8L, out + 8L, bytes); }
+  return 0L;
+}

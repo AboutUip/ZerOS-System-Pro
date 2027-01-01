@@ -19,35 +19,23 @@
    跨过 262144 八位组边界的半个 UTF-8 序列解不开，按读失败停。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.sys.oct;
+import obr.mem.heap;
 import obr.fs.file;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
 import obr.text.cut;
 import obr.text.text;
 
 /* 标准错误不走 obr.sys.print，也不走 obr.sys.io。print 只写描述符 1。 */
-deRfun writeErr(long home, string text): void {
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int count = total - at;
-    if (count > 512) {
-      count = 512;
-    }
-    /* 一段标量编成 UTF-8 再写描述符 2。512 个标量放得进 4096 个八位组。 */
-    string chunk = text.sub(at, count);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + count;
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
   return (int)code;
 }
 
@@ -108,10 +96,10 @@ deRfun formFeed(): string {
 }
 
 /* 排一行。pageTop 为 1 表示自上次换页后还没写过正文。 */
-deRfun oneLine(long home, string line, long* pageTop): long {
+deRfun oneLine(string line, long* pageTop): long {
   int count = length(line);
   if (count < 1) {
-    return obr::print::text(home, "\n");
+    return obr::stdout::text("\n");
   }
   char bit = line[0];
   long controlled = 0L;
@@ -119,7 +107,7 @@ deRfun oneLine(long home, string line, long* pageTop): long {
     controlled = 1L;
   }
   if (controlled == 0L) {
-    long status = obr::print::text(home, line + "\n");
+    long status = obr::stdout::text(line + "\n");
     *pageTop = 0L;
     return status;
   }
@@ -148,17 +136,17 @@ deRfun oneLine(long home, string line, long* pageTop): long {
       prefix = "\n";
     }
   }
-  long status = obr::print::text(home, prefix + body + "\n");
+  long status = obr::stdout::text(prefix + body + "\n");
   *pageTop = 0L;
   return status;
 }
 
-deRfun pour(long home, string text, long* pageTop): long {
+deRfun pour(string text, long* pageTop): long {
   array[string] rows = linesOf(text);
   int count = length(rows);
   int index = 0;
   while (index < count) {
-    if (oneLine(home, rows[index], pageTop) != 0L) {
+    if (oneLine(rows[index], pageTop) != 0L) {
       return 1L;
     }
     index = index + 1;
@@ -167,45 +155,39 @@ deRfun pour(long home, string text, long* pageTop): long {
 }
 
 /* 描述符按块读，每块必须自己是合法 UTF-8。ASCII 跨块没有问题。 */
-deRfun readAll(long home, long fd, long* bad): string {
-  *bad = 0L;
-  string all = "";
-  long offset = 0L;
-  long more = 1L;
-  while (more == 1L) {
-    if (obr::proc::read(home, fd, offset, 262144L) != 0L) {
-      *bad = 1L;
-      return "";
+deRfun readAll(long fd, long* bad): string {
+  long cap = 4096L;
+  long buffer = obr::mem::alloc(cap);
+  if (buffer == 0L) { *bad = 1L; return ""; }
+  defer obr::mem::free(buffer, cap);
+  long used = 0L;
+  while (true) {
+    if (used == cap) {
+      if (cap >= 2147483647L / 2L) { *bad = 1L; return ""; }
+      long next = cap * 2L;
+      long grown = obr::mem::alloc(next);
+      if (grown == 0L) { *bad = 1L; return ""; }
+      obr::oct::copy(buffer, grown, used);
+      obr::mem::free(buffer, cap);
+      buffer = grown;
+      cap = next;
     }
-    long count = obr::proc::slot(home, 320L);
-    if (count < 0L) {
-      *bad = 1L;
-      return "";
-    }
-    if (count == 0L) {
-      more = 0L;
-    } else {
-      if (count > 262144L) {
-        count = 262144L;
-      }
-      long ok = 0L;
-      string chunk = obr::text::decode(obr::proc::bytes(home), count, &ok);
-      if (ok != 1L) {
-        *bad = 1L;
-        return "";
-      }
-      all = all + chunk;
-      offset = offset + count;
-      if (count < 262144L) {
-        more = 0L;
-      }
-    }
+    long room = cap - used;
+    if (room > obr::stream::chunkOctets()) { room = obr::stream::chunkOctets(); }
+    long got = fd == 0L ? obr::stream::read(fd, buffer + used, room)
+        : obr::stream::readInto(fd, used, buffer + used, room);
+    if (got < 0L) { *bad = 1L; return ""; }
+    if (got == 0L) { break; }
+    used = used + got;
   }
-  return all;
+  long valid = 0L;
+  string value = obr::text::decode(buffer, used, &valid);
+  if (valid != 1L) { *bad = 1L; return ""; }
+  *bad = 0L;
+  return value;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int total = length(args);
   long index = 1L;
   long ended = 0L;
@@ -215,13 +197,13 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      obr::print::text(home, "usage: asa [-h] [--help] [--] [file...]\n");
-      obr::print::flush(home);
+      obr::stdout::text("usage: asa [-h] [--help] [--] [file...]\n");
+      obr::stdout::flush();
       obr::exit::once(0L);
       return 0;
     } else if (ended == 0L && isFlag(item) == 1L) {
-      writeErr(home, "asa: invalid option\n");
-      return stop(home, 1L);
+      writeErr("asa: invalid option\n");
+      return stop(1L);
     } else {
       ended = 1L;
       files.push(item);
@@ -233,41 +215,41 @@ deRfun main(array[string] args): int {
   int count = length(files);
   if (count < 1) {
     long bad = 0L;
-    string text = readAll(home, 0L, &bad);
+    string text = readAll(0L, &bad);
     if (bad != 0L) {
-      writeErr(home, "asa: read error\n");
-      return stop(home, 1L);
+      writeErr("asa: read error\n");
+      return stop(1L);
     }
-    if (pour(home, text, &pageTop) != 0L) {
-      writeErr(home, "asa: write error\n");
-      return stop(home, 1L);
+    if (pour(text, &pageTop) != 0L) {
+      writeErr("asa: write error\n");
+      return stop(1L);
     }
-    return stop(home, 0L);
+    return stop(0L);
   }
   int cursor = 0;
   while (cursor < count) {
     string path = files[cursor];
     if (path == "-") {
       long bad = 0L;
-      string text = readAll(home, 0L, &bad);
+      string text = readAll(0L, &bad);
       if (bad != 0L) {
-        writeErr(home, "asa: read error\n");
-        return stop(home, 1L);
+        writeErr("asa: read error\n");
+        return stop(1L);
       }
-      if (pour(home, text, &pageTop) != 0L) {
-        writeErr(home, "asa: write error\n");
-        return stop(home, 1L);
+      if (pour(text, &pageTop) != 0L) {
+        writeErr("asa: write error\n");
+        return stop(1L);
       }
     } else {
       try {
         string text = obr::file::read(path);
-        if (pour(home, text, &pageTop) != 0L) {
-          writeErr(home, "asa: write error\n");
-          return stop(home, 1L);
+        if (pour(text, &pageTop) != 0L) {
+          writeErr("asa: write error\n");
+          return stop(1L);
         }
       } catch (fail err) {
         if (err.code == err.code) {
-          writeErr(home, "asa: " + path + ": No such file or directory\n");
+          writeErr("asa: " + path + ": No such file or directory\n");
           failed = 1L;
         }
       }
@@ -275,7 +257,7 @@ deRfun main(array[string] args): int {
     cursor = cursor + 1;
   }
   if (failed != 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

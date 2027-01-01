@@ -8,7 +8,6 @@
 
 import { ZerOS as MemoryConfigRoot } from "../../Config/MemoryConfig";
 import type { ZerOS as Uint32Root } from "../../Structure/Uint32";
-import { ZerOS as BlockSpanRoot } from "../../Structure/BlockSpan";
 import { ZerOS as ResultRoot } from "../../Structure/MemoryTestCaseResult";
 import { ZerOS as TemporaryRoot } from "../TemporaryMemory";
 
@@ -33,7 +32,7 @@ export namespace ZerOS {
           for (const unit of controller.Units.values()) {
             ordered[unit.UnitOrdinal] = unit.CellCount;
           }
-          const cellCounts: Uint32Root.Hardware.Memory.Uint32[] = [];
+          let total = 0n;
           for (const count of ordered) {
             if (count === undefined) {
               return ResultRoot.Hardware.Memory.memoryTestCaseResult(
@@ -42,9 +41,8 @@ export namespace ZerOS {
                 "序号不连续，无法拼接位元线",
               );
             }
-            cellCounts.push(count);
+            total += BigInt(count);
           }
-          const total = BlockSpanRoot.Hardware.Memory.totalBitCount(cellCounts);
 
           let lengthSum = 0n;
           let minLength: number | null = null;

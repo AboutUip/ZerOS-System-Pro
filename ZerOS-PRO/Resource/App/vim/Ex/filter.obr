@@ -1,63 +1,71 @@
 /* Ex 的外部命令走客机 /os/sh。临时输入输出位于独立目录，成功读回后再一次变更选区，
    无需让生产者和消费者在同一进程内互相等待。命令失败保留原文。 */
 import editor;
-import obr.proc.proc;
-import obr.proc.process;
-import obr.env.env;
-import obr.fs.ops;
-import obr.text.text;
-import memory;
+import obr.abi.core;
 
-deRfun dropFilter(string dir): void {
-  try { obr::ops::remove(dir + "/in"); } catch (fail ignored) { }
-  try { obr::ops::remove(dir + "/out"); } catch (fail ignored) { }
-  try { obr::ops::remove(dir); } catch (fail ignored) { }
+private deRfun dropFilterFile(string path, obr::abi::ExtendedMeta* owned, boolean* known): void {
+  obr::abi::ExtendedMeta found;
+  if (*known && owned.basic.kind == 1L && owned.nlink == 1L
+      && obr::abi::statExtended(-1L, path, &found) == 0L && sameFile(owned, &found)) {
+    obr::abi::removeChecked(path, 13L, owned.basic.object, owned.basic.modified);
+  }
 }
-deRfun filterFd(long h, string path, long mode): long {
-  if (obr::text::put(obr::proc::path(h), path) != 0L || obr::proc::open(h, mode) != 0L) { return -1L; }
-  return obr::proc::slot(h, 192L);
+private deRfun dropFilterDirectory(string dir, obr::abi::ExtendedMeta* owned): void {
+  obr::abi::ExtendedMeta found;
+  // Our own file creation and removal change the directory times. Recheck
+  // its stable metadata and compare the freshly observed mtime at removal.
+  if (obr::abi::statExtended(-1L, dir, &found) == 0L && found.basic.kind == 2L
+      && found.basic.object == owned.basic.object && found.dev == owned.dev && found.generation == owned.generation
+      && found.basic.uid == owned.basic.uid && found.basic.gid == owned.basic.gid
+      && found.basic.mode == owned.basic.mode && found.context == owned.context) {
+    obr::abi::removeChecked(dir, 14L, found.basic.object, found.basic.modified);
+  }
 }
 deRfun shellFilter(Vim* v, string command, int a, int b, boolean input, boolean output): void {
   if (command == "!") { command = v.lastShell; }
   if (command == "") { problem(v, "E34: No previous command"); return; }
   v.lastShell = command;
-  long h = v.home;
   static int serial = 0;
   serial++;
-  obr::process::Identity id = obr::process::identify();
-  string dir = "/tmp/.vim-filter-" + number((int)id.pid) + "-" + number(serial);
-  try { obr::ops::makeDirectoryMode(dir, 448L); }
-  catch (fail err) { problem(v, "E247: Cannot create filter input"); return; }
-  defer dropFilter(dir);
-  long writer = filterFd(h, dir + "/in", 1L);
+  string dir = "/tmp/.vim-filter-" + number((int)obr::abi::pid()) + "-" + number(serial);
+  if (obr::abi::makeDirectory(dir, 448L, 1L) != 0L) { problem(v, "E247: Cannot create filter input"); return; }
+  obr::abi::ExtendedMeta folder;
+  if (obr::abi::statExtended(-1L, dir, &folder) != 0L || folder.basic.kind != 2L) {
+    problem(v, "E247: Cannot verify filter directory"); return;
+  }
+  defer dropFilterDirectory(dir, &folder);
+  long writer = obr::abi::open(dir + "/in", 14L);
   if (writer < 0L) { problem(v, "E247: Cannot write filter input"); return; }
   long size = 0L;
-  boolean valid = !input || writeBody(h, writer, v.doc, a, b, true, size);
-  if (obr::proc::close(h, writer) != 0L || !valid) { problem(v, "E247: Filter input failed"); return; }
-  long inFd = filterFd(h, dir + "/in", 0L);
-  long outFd = filterFd(h, dir + "/out", 1L);
+  boolean valid = !input || writeBody(writer, 0L, v.doc, a, b, true, size);
+  obr::abi::ExtendedMeta written;
+  boolean inputKnown = obr::abi::statExtended(writer, "", &written) == 0L;
+  defer dropFilterFile(dir + "/in", &written, &inputKnown);
+  if (obr::abi::close(writer) != 0L || !valid || !inputKnown) { problem(v, "E247: Filter input failed"); return; }
+  long inFd = obr::abi::open(dir + "/in", 1L);
+  long outFd = obr::abi::open(dir + "/out", 14L);
   long result = -1L;
   if (inFd >= 0L && outFd >= 0L) {
-    try {
-      array[string] argv = new array[string](3);
-      argv[0] = "/os/sh"; argv[1] = "-c"; argv[2] = command;
-      array[string] names = obr::env::names();
-      array[string] env = new array[string](length(names));
-      for (int i = 0; i < length(names); i++) { env[i] = names[i] + "=" + obr::env::get(names[i]); }
-      obr::process::WaitResult done = obr::process::run("/os/sh", argv, env, inFd, outFd, 0L);
-      result = done.code;
-    } catch (fail err) { result = err.code; }
+    array[string] argv = new array[string](3);
+    argv[0] = "/os/sh"; argv[1] = "-c"; argv[2] = command;
+    long child = obr::abi::spawn("/os/sh", argv, null, inFd, outFd, 0L);
+    if (child >= 0L) {
+      if (obr::abi::wait(child, &result) < 0L) { result = -1L; }
+    } else { result = child; }
   }
-  if (inFd >= 0L) { obr::proc::close(h, inFd); }
-  if (outFd >= 0L && obr::proc::close(h, outFd) != 0L) { result = -1L; }
-  if (v.grid) { v.frameNumber++; memory::repeat(v.shadow, 255L, (long)v.rows * v.cols * 16L); }
+  if (inFd >= 0L) { obr::abi::close(inFd); }
+  obr::abi::ExtendedMeta received;
+  boolean outputKnown = outFd >= 0L && obr::abi::statExtended(outFd, "", &received) == 0L;
+  defer dropFilterFile(dir + "/out", &received, &outputKnown);
+  if (outFd >= 0L && (obr::abi::close(outFd) != 0L || !outputKnown)) { result = -1L; }
+  if (v.alternateScreen) { invalidateScreen(v); }
   if (result != 0L) { problem(v, "Shell returned " + number((int)result)); return; }
   Document* data = readDoc(v, dir + "/out", false);
   if (data == null) { return; }
   defer releaseSource(data);
   int count = data.emptyFile ? 0 : lineCount(data);
   if (!output) {
-    if (v.batchMode) { for (int i = 0; i < count; i++) { emitText(h, 1L, rowAt(data, i) + "\n"); } }
+    if (v.batchMode) { for (int i = 0; i < count; i++) { emitText(1L, rowAt(data, i) + "\n"); } }
     tell(v, count > 0 ? rowAt(data, 0) : "Shell returned 0");
     return;
   }

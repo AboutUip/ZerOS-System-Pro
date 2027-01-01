@@ -1,0 +1,202 @@
+#VERSION 2
+import imeio;
+import imeindex;
+import obr.abi.core;
+import obr.text.text;
+import obr.zcp3;
+import memory;
+
+deRfun imeArg(long n, boolean env): string {
+    long address = 0L; long size = 0L; long ok = 0L;
+    if (obr::abi::entryItem(env, n, &address, &size) != 0L || size > 4096L) return "";
+    if (imeUtf8(address, size) != -1L) return "";
+    return obr::text::decode(address, size, &ok);
+}
+
+deRfun imePrefix(string text, string prefix): boolean {
+    int n = length(prefix);
+    return length(text) >= n && text.sub(0, n) == prefix;
+}
+
+deRfun imeSuffix(string text, string suffix): boolean {
+    int n = length(suffix);
+    return length(text) >= n && text.sub(length(text) - n, n) == suffix;
+}
+
+deRfun imeEnv(string name): string {
+    string prefix = name + "=";
+    long count = obr::abi::entryCount(true);
+    long n = 0L;
+    while (n < count) {
+        string entry = imeArg(n, true);
+        if (imePrefix(entry, prefix)) return entry.sub(length(prefix), length(entry) - length(prefix));
+        n = n + 1L;
+    }
+    return "";
+}
+
+deRfun imeNum(long n): string {
+    if (n < 0L) return "-" + imeNum(-n);
+    if (n == 0L) return "0";
+    string out = "";
+    while (n > 0L) {
+        out = (char)(48L + n % 10L) + out;
+        n = n / 10L;
+    }
+    return out;
+}
+
+deRfun imeNumber(string text, long max): long {
+    if (length(text) == 0) return -1L;
+    long n = 0L;
+    int i = 0;
+    while (i < length(text)) {
+        long c = (long)text[i] - 48L;
+        if (c < 0L || c > 9L || c > max || n > (max - c) / 10L) return -1L;
+        n = n * 10L + c;
+        i = i + 1;
+    }
+    return n;
+}
+
+deRfun imeSay(long fd, string text): void { obr::abi::writeText(fd, text + "\n"); }
+
+deRfun imeError(string what, long code): long {
+    string reason = " (" + imeNum(code) + ")";
+    if (code == -38L) reason = " (ZKABI2 operation unsupported by kernel)";
+    else if (code == -67L) reason = " (completion unknown; recheck state before retrying)";
+    else if (code == -2L) reason = " (not found)";
+    else if (code == -17L) reason = " (already exists)";
+    imeSay(2L, "ime: " + what + reason);
+    return code;
+}
+
+deRfun imePathOk(string path): boolean {
+    if (length(path) == 0 || path[0] != '/' || obr::text::span(path) > ImePathLimit) return false;
+    int i = 0;
+    while (i < length(path)) {
+        long ch = (long)path[i];
+        if (ch < 32L || ch == 127L) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+deRfun imeNameOk(string name): boolean {
+    if (length(name) == 0 || length(name) > 64 || name[0] == '.') return false;
+    int i = 0;
+    while (i < length(name)) {
+        long ch = (long)name[i];
+        if (!((ch >= 48L && ch <= 57L) || (ch >= 65L && ch <= 90L) || (ch >= 97L && ch <= 122L) ||
+            ch == 45L || ch == 46L || ch == 95L)) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+deRfun imeJoin(string dir, string file): string {
+    if (length(dir) > 0 && dir[length(dir) - 1] == '/') return dir + file;
+    return dir + "/" + file;
+}
+
+deRfun imeParent(string path): string {
+    int i = length(path) - 1;
+    while (i > 0 && path[i] != '/') i = i - 1;
+    if (i <= 0) return "/";
+    return path.sub(0, i);
+}
+
+deRfun imeLeaf(string path): string {
+    int i = length(path) - 1;
+    while (i >= 0 && path[i] != '/') i = i - 1;
+    return path.sub(i + 1, length(path) - i - 1);
+}
+
+deRfun imeAbsolute(string path): string {
+    if (length(path) == 0) return "";
+    if (path[0] == '/') return path;
+    array[long, 100] data;
+    array[long, 2] vec;
+    vec[0] = (long)&data[0]; vec[1] = 800L;
+    long used = 0L; long detail = 0L; long ok = 0L;
+    long status = obr::abi::request(30L, 0L, 0L, (long)&vec[0], 1L, 0L, &used, &detail);
+    if (status != 0L || used < 8L || data[0] != used - 8L) return "";
+    string cwd = obr::text::decode((long)&data[1], used - 8L, &ok);
+    if (ok != 1L || !imePathOk(cwd)) return "";
+    return imeJoin(cwd, path);
+}
+
+/* Registered path operations use length-prefixed UTF-8 and no terminating zero. */
+deRfun pathCall(long op, string first, string second): long {
+    array[long, 210] bytes;
+    array[long, 2] vector;
+    long base = (long)&bytes[0];
+    long start = base;
+    if (op == 32L) {
+        memory::store64(448L, start);
+        start = start + 8L;
+    }
+    long count = obr::text::encode(start + 8L, ImePathLimit, first);
+    if (count <= 0L) return -22L;
+    memory::store64(count, start);
+    long end = start + 8L + count;
+    if (op == 34L) {
+        count = obr::text::encode(end + 8L, ImePathLimit, second);
+        if (count <= 0L) return -22L;
+        memory::store64(count, end);
+        end = end + 8L + count;
+    }
+    vector[0] = base; vector[1] = end - base;
+    long used = 0L; long detail = 0L;
+    return obr::abi::requestStatus(obr::abi::request(op, (long)&vector[0], 1L, 0L, 0L, 0L, &used, &detail));
+}
+
+deRfun imeMkdir(string path): long { return pathCall(32L, path, ""); }
+deRfun imeRemove(string path): long { return pathCall(33L, path, ""); }
+deRfun imeRename(string source, string target): long { return pathCall(34L, source, target); }
+deRfun imeSyncDir(string path): long { return pathCall(37L, path, ""); }
+
+deRfun imeClock(long* wall): long {
+    array[long, 2] times;
+    array[long, 2] vector;
+    vector[0] = (long)&times[0]; vector[1] = 16L;
+    long used = 0L; long detail = 0L;
+    long status = obr::abi::request(41L, 0L, 0L, (long)&vector[0], 1L, 0L, &used, &detail);
+    if (status != 0L) return obr::abi::requestStatus(status);
+    if (used != 16L || times[0] < 0L) return -67L;
+    *wall = times[1];
+    return times[0];
+}
+
+deRfun imeReadExact(long fd, long dest, long size): long {
+    long count = 0L;
+    while (count < size) {
+        long got = obr::abi::read(fd, dest + count, size - count);
+        if (got <= 0L) return got == 0L ? count : got;
+        count = count + got;
+    }
+    return count;
+}
+
+deRfun imeReadBounded(long fd, long buffer, long cap): long {
+    long total = 0L;
+    while (total < cap) {
+        long count = cap - total;
+        if (count > ImeIoChunk) count = ImeIoChunk;
+        long got = obr::abi::read(fd, buffer + total, count);
+        if (got <= 0L) return got == 0L ? total : got;
+        total = total + got;
+    }
+    return -75L;
+}
+
+deRfun imeGetLine(long buffer, long size, long offset): long {
+    long newline = obr::zcp3::locate(buffer + offset, size - offset, 10L, 1L);
+    if (newline < 0L) return -1L;
+    return offset + newline;
+}
+
+deRfun imeField(long buffer, long start, long end): string {
+    long ok = 0L;
+    return obr::text::decode(buffer + start, end - start, &ok);
+}

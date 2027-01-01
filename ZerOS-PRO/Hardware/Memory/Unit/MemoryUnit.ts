@@ -42,7 +42,6 @@ import { ZerOS as IntegerWidthRoot } from "../Enum/IntegerWidth";
 import { ZerOS as LittleEndianRoot } from "../Structure/LittleEndian";
 import { ZerOS as SparseSpaceRoot } from "../Space/SparseByteSpace";
 import { ZerOS as RamPagePoolRoot } from "../Space/RamPagePool";
-import { ZerOS as BitCompatRoot } from "../Compatibility/Zmp1BitProtocol";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -368,7 +367,7 @@ export namespace ZerOS {
           CellIndex: Uint32Root.Hardware.Memory.Uint32,
         ): BitValueRoot.Hardware.Memory.BitValue {
           this.requireActiveForPort();
-          const place: BitCompatRoot.Hardware.Memory.UnitBitSite | null = this.locateBit(CellIndex);
+          const place = this.locateBit(CellIndex);
           if (place === null) {
             this.failPort({
               ExceptionCode:
@@ -388,7 +387,7 @@ export namespace ZerOS {
           }
 
           const octet: number = this.readOctetAt(place.octetIndex);
-          return BitCompatRoot.Hardware.Memory.readBitFromOctet(octet, place);
+          return (octet & place.mask) === 0 ? 0 : 1;
         }
 
         /**
@@ -402,7 +401,7 @@ export namespace ZerOS {
           BitValue: number,
         ): void {
           this.requireActiveForPort();
-          const place: BitCompatRoot.Hardware.Memory.UnitBitSite | null = this.locateBit(CellIndex);
+          const place = this.locateBit(CellIndex);
           if (place === null) {
             this.failPort({
               ExceptionCode:
@@ -439,8 +438,8 @@ export namespace ZerOS {
           }
 
           const octet: number = this.readOctetAt(place.octetIndex);
-          const next = BitCompatRoot.Hardware.Memory.writeBitInOctet(octet, place, BitValue === 0 ? 0 : 1);
-          this.writeOctetAt(place.octetIndex, next & 0xff);
+          const next = BitValue === 0 ? octet & ~place.mask : octet | place.mask;
+          this.writeOctetAt(place.octetIndex, next);
         }
 
         /**
@@ -766,18 +765,18 @@ export namespace ZerOS {
          */
         private locateBit(
           cellIndex: Uint32Root.Hardware.Memory.Uint32,
-        ): BitCompatRoot.Hardware.Memory.UnitBitSite | null {
+        ): { readonly octetIndex: number; readonly mask: number } | null {
           const gated: Uint32Root.Hardware.Memory.Uint32 | null =
             Uint32Root.Hardware.Memory.toUint32(cellIndex);
           if (gated === null || gated >= this.CellCount) {
             return null;
           }
-          /* 配置面 BitsPerByte 固定为 8；位元协议由 Zmp1BitProtocol 隔离换算。 */
-          const site = BitCompatRoot.Hardware.Memory.splitUnitBitCell(gated);
-          if (site === null || site.octetIndex >= this.SizeBytes) {
+          const bit = gated % 8;
+          const octetIndex = (gated - bit) / 8;
+          if (octetIndex >= this.SizeBytes) {
             return null;
           }
-          return site;
+          return { octetIndex, mask: 1 << bit };
         }
 
         /**

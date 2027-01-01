@@ -1,11 +1,14 @@
 /* 只读 VFS：initramfs 静态表 + 路径查找；NAS 路径随后接上。
    节点索引是稳定句柄；真正的 inode/dentry 对象随后接入。 */
-/* 统一路径上限：与 procUserCStringOk、sysconf PATH_MAX、obr::path::norm 一致。 */
+/* UTF-8 正文的字节上限，不含 NUL。 */
 const long VfsPathMax = 8192L;
 const long VfsNameMax = 512L;
-/* 内核路径规范化暂存区：两段 8 KiB counted 路径；每段前 64 位留作目录边带。 */
-const long VfsScratchPathBits = 644100032L;
-const long VfsScratchPath2Bits = 644165760L;
+/* Byte offsets in a KABI work slot: sideband, counted C path, raw C path. */
+const long VfsPathRawOffset = VfsPathMax + 32L;
+const long VfsPathWorkBytes = VfsPathRawOffset + VfsPathMax + 8L;
+/* Launch scratch: raw C path, then normalized count with sideband at -8 bytes. */
+const long VfsScratchPathBytes = 80512504L;
+const long VfsScratchPath2Bytes = 80520720L;
 struct VfsNode {
   long kind;
   long size;
@@ -45,8 +48,11 @@ deRfun vfsChown(long node, long uid, long gid, long callerUid, long caps): long;
 deRfun vfsCreateUser(long cwd, long address, long mode, long uid, long gid, long caps): long;
 deRfun vfsMkdirUser(long cwd, long address, long mode, long uid, long gid, long caps): long;
 deRfun vfsUnlinkUser(long cwd, long address, long uid, long caps): long;
+/* Serialized KABI remove: verify the effective subject and conditions before retiring the slot. */
+deRfun vfsRemoveChecked(long pid, long counted, long flags, long expected, long modified): long;
 /* rename：双路径先按同一 cwd 独立规范化；counted +8 保存末尾目录约束。 */
 deRfun vfsNormalizeUser(long cwd, long address, long dest): long;
+deRfun vfsNormalizePid(long pid, long address, long dest): long;
 deRfun vfsCountedText(long counted): string;
 deRfun vfsParentText(string path): string;
 deRfun vfsRenameCounted(long oldCounted, long newCounted, long uid, long caps, long pid): long;
@@ -57,14 +63,21 @@ deRfun vfsRenameUserPid(long cwd, long oldAddress, long newAddress, long pid): l
 deRfun vfsPermit(long node, long uid, long gid, long caps, long want): long;
 /* 按进程有效身份与附加组判断静态 VFS 节点权限。 */
 deRfun vfsPermitPid(long node, long pid, long caps, long want): long;
-/* NAS 路径权限：0 允许，-1 拒绝，2 不存在。counted 为计数字符串位地址。 */
+deRfun vfsSearchPid(long node, long pid, long caps): long;
+deRfun vfsAccessReal(long pid, long path, long want, boolean needDir): long;
+/* NAS 路径权限：0 允许，-1 拒绝，2 不存在。counted 为计数字符串字节地址。 */
 deRfun nasPermitPath(long counted, long pid, long caps, long want): long;
+deRfun managedName(long path, long n): boolean;
+deRfun nasPermitSubject(long fuid, long fgid, long fmode, long ctxLen, long pid, long caps, long want, boolean real): long;
+deRfun nasPermitPathObject(long counted, long pid, long caps, long want, boolean real,
+                         long* objectKind, long* objectDev, long* objectIno): long;
 /* 统一路径授权门：同时检查存在的 VFS 节点与 NAS 路径，任一拒绝即 -13；
    两者都不存在返回 -2；成功返回 0，并给出是否 NAS 及 VFS 节点（-1 表示无）。 */
 deRfun vfsGuardPath(long counted, long pathByte, long pid, long caps, long want,
                     long* isNasOut, long* nodeOut): long;
 /* NAS 父目录写+执行检查：0 允许，-1 拒绝。 */
 deRfun nasPermitParent(long counted, long pid, long caps): long;
+deRfun nasPermitParentResult(long counted, long pid, long caps): long;
 deRfun nasStickyDenied(long counted, long pid, long caps): long;
 deRfun nasPathEqual(long counted, string path): long;
 deRfun nasPathUnderEtc(long counted): long;
@@ -74,4 +87,8 @@ deRfun vfsData(long node): string;
 deRfun vfsReadUser(long node, long offset, long address, long count): long;
 deRfun vfsWriteUser(long node, long offset, long address, long count): long;
 deRfun vfsTruncate(long node): long;
+deRfun vfsResize(long node, long size): long;
+deRfun vfsObject(long node): long;
+deRfun vfsModified(long node): long;
+deRfun vfsSetMetadata(long node, long mode, long uid, long gid, long modified): long;
 deRfun vfsGetdents(long node, long index, long address, long maxBytes): long;

@@ -1,255 +1,130 @@
 /* 只处理派生时的装入、标准流继承和提交。退出、信号和等待不在这里处理。 */
 import user;
+import kabijoblaunch;
+import kabimanaged;
+import kabiguard;
+import kabi;
+import sched;
+import dynbind;
+import imagecheck;
 import machine;
 import proc;
+import entry;
 import fd;
 import cpu;
 import loader;
 import memory;
 import vfs;
+import Share;
+import obr.sys.nas;
 import terminals;
-import guestsvc;
+import devicebus;
+import ptty;
 import park;
 import board;
 import obr.sys.os;
 
-/* 参数窗口 ABI：argv 128 项/8192 字节，环境单独 128 项/16384 字节。
-   布局见 Resource/Bin/arg.obr：+0 argv 数、+64 环境数、+128 argv 字节数、
-   +192 环境字节数、+256 argv 长度表、+8448 环境长度表、+16640 argv 正文、+82176 环境正文。 */
-deRfun userArgOctet(long bit): long {
-  return memory::loadOctet(bit) & 255L;
+deRfun spawnProgramToken(long pathAt, long length): long {
+  /* Path validation and identity are separate. Identical filenames can name
+     different installations, including after an update or PID reuse. */
+  if (pathAt <= 0L || length <= 0L) { return -22L; }
+  if (length > VfsPathMax) { return -36L; }
+  return procNextProgToken();
 }
 
-/* 逐项校验严格 UTF-8 且禁止 NUL；项边界按各自长度切开，跨项序列不算合法。 */
-deRfun userTextOk(long bit, long bytes): long {
-  long index = 0L;
-  while (index < bytes) {
-    long lead = userArgOctet(bit + index * 8L);
-    if (lead == 0L) {
-      return 0L;
-    }
-    if (lead < 128L) {
-      index = index + 1L;
-    } else if (lead >= 194L && lead <= 223L) {
-      if (index + 1L >= bytes) { return 0L; }
-      long c1 = userArgOctet(bit + (index + 1L) * 8L);
-      if (c1 < 128L || c1 > 191L) { return 0L; }
-      index = index + 2L;
-    } else if (lead >= 224L && lead <= 239L) {
-      if (index + 2L >= bytes) { return 0L; }
-      long c1 = userArgOctet(bit + (index + 1L) * 8L);
-      long c2 = userArgOctet(bit + (index + 2L) * 8L);
-      if (c1 < 128L || c1 > 191L || c2 < 128L || c2 > 191L) { return 0L; }
-      if (lead == 224L && c1 < 160L) { return 0L; }
-      if (lead == 237L && c1 > 159L) { return 0L; }
-      index = index + 3L;
-    } else if (lead >= 240L && lead <= 244L) {
-      if (index + 3L >= bytes) { return 0L; }
-      long c1 = userArgOctet(bit + (index + 1L) * 8L);
-      long c2 = userArgOctet(bit + (index + 2L) * 8L);
-      long c3 = userArgOctet(bit + (index + 3L) * 8L);
-      if (c1 < 128L || c1 > 191L || c2 < 128L || c2 > 191L || c3 < 128L || c3 > 191L) { return 0L; }
-      if (lead == 240L && c1 < 144L) { return 0L; }
-      if (lead == 244L && c1 > 143L) { return 0L; }
-      index = index + 4L;
+/* Normalize a length-delimited path in supervisor scratch. Permission checks
+   and loading consume the same normalized counted name. */
+deRfun spawnAuthorizePath(long pid, long address, long bytes, long dest, long* node): long {
+  *node = -1L;
+  if (bytes <= 0L) { return -2L; }
+  if (bytes > VfsPathMax) { return -36L; }
+  if (procEntryTextOk(address, bytes) == 0L) { return -22L; }
+  if (memory::move(VfsScratchPathBytes, address, bytes) != bytes) { return -5L; }
+  memory::storeOctet(0L, VfsScratchPathBytes + bytes);
+  long normalized = vfsNormalizePid(pid, VfsScratchPathBytes, dest);
+  if (normalized < 1L) { return normalized < 0L ? normalized : -2L; }
+  if (memory::load64(dest - 8L) != 0L) { return -20L; }
+  long nas = 0L;
+  long matched = -1L;
+  long rc = vfsGuardPath(dest, dest + 8L, pid, procCapsEffective(pid), 1L, &nas, &matched);
+  if (rc != 0L) { return rc; }
+  if (nas != 1L) { return -2L; }
+  if (procSupervised(pid) && matched >= 0L
+      && (vfsFileCaps(matched) != 0L || (long)(vfsMode(matched) & 3072L) != 0L)) { return -13L; }
+  if (matched < 0L || (vfsFileCaps(matched) == 0L && (long)(vfsMode(matched) & 3072L) == 0L)) { return 0L; }
+  /* Only the exact, protected executable may supply file credentials. Never
+     derive a grant from argv, a basename, the program token or an alias. */
+  long kind = 0L; long size = 0L; long mode = 0L; long owner = 0L; long group = 0L;
+  if (vfsSystem(matched) != 1L || nasPathEqual(dest, vfsPathOf(matched)) != 1L || vfsKind(matched) != 2L
+      || vfsOwnerUid(matched) != 0L || (long)(vfsMode(matched) & 18L) != 0L
+      || obr::nas::statMeta64At(dest, &kind, &size, &mode, &owner, &group) != 0L
+      || kind != 1L || size <= 0L || owner != 0L || group < 0L || mode < 0L || mode > 4095L
+      || (long)(mode & 18L) != 0L || (long)(mode & 73L) == 0L) { return -13L; }
+  *node = matched;
+  return 0L;
+}
+
+/* Admission must bind permissions to the actual descriptor. Check the same
+   open description before and after reading, including identity, mode,
+   version and the authorized path's current single-link object. */
+private deRfun managedReadImage(long pid, long path, long handle, long* size): long {
+  long object = 0L; long stamp = 0L; long bytes = 0L; long device = 0L;
+  for (long pass = 0L; pass < 2L; pass++) {
+    long kind = 0L; long n = 0L; long mode = 0L; long uid = 0L; long gid = 0L;
+    long ino = 0L; long dev = 0L; long links = 0L; long ctx = 0L;
+    long status = obr::nas::statxAt(path, &kind, &n, &mode, &uid, &gid, &dev, &ino, &links, 0L, 0L, &ctx);
+    if (status != 0L || kind != 1L || dev <= 0L || ino <= 0L || links != 1L || mode < 0L || mode > 4095L
+        || (long)(mode & 3072L) != 0L || (long)(mode & 73L) == 0L || uid < 0L || gid < 0L
+        || procFileDenied(pid, path, dev, ino, -1L)) { return -13L; }
+    if (n <= 0L || n > MachineImageBudgetOctets) { return -7L; }
+    long nas = 0L; long node = -1L;
+    status = vfsGuardPath(path, path + 8L, pid, 0L, 1L, &nas, &node);
+    if (status != 0L || nas != 1L || (node >= 0L && (vfsFileCaps(node) != 0L
+        || (long)(vfsMode(node) & 3072L) != 0L))) { return -13L; }
+    long opened = 0L; long length = 0L; long version = 0L; long rights = 0L; long owner = 0L; long group = 0L;
+    status = obr::nas::statfd(handle, &opened, &kind, &length, &version, &rights, &owner, &group);
+    if (status != 0L || kind != 1L || opened != ino || n != length || rights != mode || owner != uid || group != gid) { return -116L; }
+    if (pass == 1L) {
+      if (object != ino || device != dev || stamp != version || bytes != n || *size != n) { return -116L; }
     } else {
-      return 0L;
+      object = ino; device = dev; stamp = version; bytes = n;
+      status = loaderReadAll(handle, loaderImageAt(), size);
+      if (status != 0L) { return status < 0L ? status : -5L; }
     }
-  }
-  return 1L;
-}
-
-/* 环境键按首个等号以前比较，重复键拒绝。 */
-deRfun userEnvKeySeen(long textBase, long lenBase, long upto, long keyBit, long keyLen): long {
-  long at = textBase;
-  long item = 0L;
-  while (item < upto) {
-    long len = memory::load64(lenBase + item * 64L);
-    long eq = 0L;
-    while (eq < len && userArgOctet(at + eq * 8L) != 61L) {
-      eq = eq + 1L;
-    }
-    if (eq == keyLen) {
-      long index = 0L;
-      long same = 1L;
-      while (index < keyLen) {
-        if (userArgOctet(at + index * 8L) != userArgOctet(keyBit + index * 8L)) {
-          same = 0L;
-          index = keyLen;
-        } else {
-          index = index + 1L;
-        }
-      }
-      if (same == 1L) {
-        return 1L;
-      }
-    }
-    at = at + len * 8L;
-    item = item + 1L;
   }
   return 0L;
 }
 
-deRfun userArgsOk(long fromHome): long {
-  if (fromHome <= 0L) {
-    return 0L;
+private deRfun spawnLoad(long pid, long core, long node, long path, long* size): long {
+  if (!procSupervised(pid)) { return node >= 0L ? loaderInstallTrusted(core, path, size) : loaderInstall(core, path, size); }
+  if (node >= 0L || procFileRuleSize(pid) <= 0L || procCapsBounding(pid) != 0L) { return -13L; }
+  long handle = 0L;
+  long status = loaderOpen(path, &handle);
+  if (status != 0L) { return status; }
+  status = managedReadImage(pid, path, handle, size);
+  long closed = obr::nas::close(handle);
+  if (status != 0L) { return status; }
+  if (closed != 0L) { return -5L; }
+  long base = loaderImageAt();
+  long count = dynbindPlan(core, *size, base, ImagecheckRoleExec, false, pid);
+  if (count < 0L) { return count; }
+  long span = 0L; long origin = loaderReserve(count, &span);
+  if (origin <= 0L) { return -12L; }
+  status = dynbindAttach(core, count);
+  if (status == 0L) {
+    procBound(core, origin, span);
+    status = obr::os::install(core, base, *size);
   }
-  long base = fromHome + MachineWindowArgBlockBits;
-  long argc = memory::load64(base);
-  long envc = memory::load64(base + 64L);
-  long argBytes = memory::load64(base + 128L);
-  long envBytes = memory::load64(base + 192L);
-  if (argc < 0L || argc > 128L || envc < 0L || envc > 128L) {
-    return 0L;
+  if (status != 0L) {
+    loaderWindowFree(origin, span);
+    return status < 0L ? status : -status;
   }
-  if (argBytes < 0L || argBytes > 8192L || envBytes < 0L || envBytes > 16384L) {
-    return 0L;
-  }
-  long sum = 0L;
-  long index = 0L;
-  while (index < argc) {
-    long len = memory::load64(base + 256L + index * 64L);
-    if (len < 0L || len > 8192L || len > 8192L - sum) {
-      return 0L;
-    }
-    sum = sum + len;
-    index = index + 1L;
-  }
-  if (sum != argBytes) {
-    return 0L;
-  }
-  sum = 0L;
-  index = 0L;
-  while (index < envc) {
-    long len = memory::load64(base + 8448L + index * 64L);
-    if (len < 0L || len > 16384L || len > 16384L - sum) {
-      return 0L;
-    }
-    sum = sum + len;
-    index = index + 1L;
-  }
-  if (sum != envBytes) {
-    return 0L;
-  }
-  /* argv 必含调用名（至少一项）；正文逐项无 NUL、严格 UTF-8。 */
-  if (argc < 1L) {
-    return 0L;
-  }
-  long argText = base + 16640L;
-  sum = 0L;
-  index = 0L;
-  while (index < argc) {
-    long len = memory::load64(base + 256L + index * 64L);
-    if (userTextOk(argText + sum * 8L, len) == 0L) {
-      return 0L;
-    }
-    sum = sum + len;
-    index = index + 1L;
-  }
-  /* 环境每项按首个等号分割：键非空、不得重复；值可为空，值内允许再有等号。 */
-  long envText = base + 82176L;
-  sum = 0L;
-  index = 0L;
-  while (index < envc) {
-    long len = memory::load64(base + 8448L + index * 64L);
-    long itemBit = envText + sum * 8L;
-    if (userTextOk(itemBit, len) == 0L) {
-      return 0L;
-    }
-    long eq = 0L;
-    while (eq < len && userArgOctet(itemBit + eq * 8L) != 61L) {
-      eq = eq + 1L;
-    }
-    if (eq < 1L || eq >= len) {
-      return 0L;
-    }
-    if (userEnvKeySeen(envText, base + 8448L, index, itemBit, eq) == 1L) {
-      return 0L;
-    }
-    sum = sum + len;
-    index = index + 1L;
-  }
-  return 1L;
+  loaderCacheCommit(base, *size, ImagecheckRoleExec);
+  dynbindCommit(count);
+  return 0L;
 }
 
-
-/* 只抄固定头和两张长度表，再按实际 argv/环境正文长度各抄一段，不再整块搬 512 KiB。 */
-deRfun userCopyArgs(long fromHome, long toHome): void {
-  long from = fromHome + MachineWindowArgBlockBits;
-  long to = toHome + MachineWindowArgBlockBits;
-  long argBytes = memory::load64(from + 128L);
-  long envBytes = memory::load64(from + 192L);
-  memory::move(to, from, 16640L / 8L);
-  if (argBytes > 0L) {
-    memory::move(to + 16640L, from + 16640L, argBytes);
-  }
-  if (envBytes > 0L) {
-    memory::move(to + 82176L, from + 82176L, envBytes);
-  }
-}
-
-deRfun userInstallStdio(long table, long consoleNode): void {
-  /* 标准流同时可读可写；只写说明会让继承来的 stdin 在读权限检查时被拒。 */
-  long source = fdOpenNode(table, consoleNode, 2L);
-  if (source < 0L) {
-    return;
-  }
-  fdDup2(table, source, 0L);
-  fdDup2(table, source, 1L);
-  fdDup2(table, source, 2L);
-  fdClose(table, source);
-}
-
-deRfun spawnProgramToken(long pathAt, long length): long {
-  long hash = 2166136261L;
-  long index = 0L;
-  while (index < length) {
-    long value = memory::loadOctet(pathAt + 64L + index * 8L);
-    if (value < 0L) { value = value + 256L; }
-    hash = ((hash ^ value) * 16777619L) & 4294967295L;
-    index = index + 1L;
-  }
-  hash = (hash ^ length) & 4294967295L;
-  return hash == 0L ? 1L : hash;
-}
-
-/* hold 为 1 时先不 schedule。调用方改完凭证、交完控制台后再让子任务跑。 */
-deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, long hold): long {
-  long parent = procByCore(caller);
-  if (parent < 1L) {
-    return -3L;
-  }
-  /* 路径是计数串而非 C 串。先校验用户窗口，再规范化为客根绝对路径；
-     权限检查和装载必须使用同一份规范化路径。 */
-  if (pathAt % 8L != 0L || procUserAccessOk(parent, pathAt / 8L, 8L) == 0L) {
-    return -14L;
-  }
-  long length = memory::load64(pathAt);
-  if (length < 1L || length > VfsPathMax || procUserAccessOk(parent, pathAt / 8L, 9L + length) == 0L) {
-    return -22L;
-  }
-  memory::storeOctet(0L, pathAt + 64L + length * 8L);
-  long index = 0L;
-  while (index < length) {
-    long octet = memory::loadOctet(pathAt + 64L + index * 8L) & 255L;
-    if (octet == 0L) { return -22L; }
-    memory::storeOctet(octet, VfsScratchPathBits + index * 8L);
-    index = index + 1L;
-  }
-  memory::storeOctet(0L, VfsScratchPathBits + length * 8L);
-  long normalized = vfsNormalizeUser(procCwd(parent), VfsScratchPathBits / 8L, VfsScratchPath2Bits);
-  if (normalized < 1L) {
-    return normalized == -36L ? -36L : -22L;
-  }
-  long launchPath = VfsScratchPath2Bits;
-  long launchByte = (launchPath + 64L) / 8L;
-  long caps = procCapsEffective(parent);
-  long isNas = 0L;
-  long node = -1L;
-  long authorized = vfsGuardPath(launchPath, launchByte, parent, caps, 1L, &isNas, &node);
-  if (authorized != 0L) {
-    return authorized;
-  }
+deRfun spawnChooseCore(long core): long {
   if (core < 0L) {
     /* 不再要求独占核心：选在线、可抢占/空闲且 rq 负载最小的核 4..15。 */
     long best = -1L;
@@ -288,75 +163,311 @@ deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, l
   if (cpuOnline(core) != 1L) {
     return -16L;
   }
-  /* 参数/环境窗口在装载前校验；超额或畸形返回 -E2BIG，不消耗核心、不分配 fd、
-     不调用 loader。argv 与环境的预算各自独立。 */
-  long fromHome = userHome(caller);
-  if (userArgsOk(fromHome) == 0L) {
-    return -7L;
-  }
-  /* 路径暂存区会复用。在装载前保存与权限检查相同的路径，不使用调用方提供的 argv[0]。 */
-  long image = procImagePrepare(launchPath, "");
-  if (image < 0L) { return image; }
-  long result = userSpawnPrepared(parent, fromHome, stdIn, stdOut, core, hold, node, launchPath, image);
-  procImageRelease(image);
-  return result;
+  return core;
 }
 
-deRfun userSpawnPrepared(long parent, long fromHome, long stdIn, long stdOut, long core, long hold,
-                        long node, long launchPath, long image): long {
+/* On failure the caller still owns table and image; this function owns the
+   target-core transaction and the new window until the child commits. */
+deRfun spawnInstall(long parent, long plan, long table, long core,
+                   long node, long launchPath, long image, long foregroundPty): long {
   long token = spawnProgramToken(launchPath, memory::load64(launchPath));
-  long prepared = procPrepareInstall(core);
-  if (prepared != 0L) {
-    return prepared;
-  }
+  if (token <= 0L) { return token; }
+  long previous = procPrepareInstall(core);
+  if (previous < 0L) { return previous; }
   long size = 0L;
-  long status = loaderInstall(core, launchPath, &size);
+  long status = spawnLoad(parent, core, node, launchPath, &size);
   if (status != 0L) {
+    procAbortInstall(core, previous, 0L);
     /* spawn 失败必须是负 errno；NAS/loader 有正数错误码，调用方按 pid 用时会把它们当成功。 */
     return status > 0L ? 0L - status : status;
   }
-  /* loaderInstall 已把新进程窗口绑到目标核；再按查询结果重划一次，
-     防止 ZZAP 文本 install 清掉 bound（childHome/argv/写缓冲落在窗口外）。 */
-  procBound(core, procCoreHome(core), procCoreSpan(core));
-  long table = fdTableAlloc();
-  if (table < 0L) {
-    procAbortInstall(core);
-    return table;
-  }
-  long parentTable = procFdTable(parent);
-  if (stdIn < 0L || stdOut < 0L) { userInstallStdio(table, 11L); }
-  if ((stdIn >= 0L && fdTransfer(parentTable, stdIn, table, 0L) < 0L)
-      || (stdOut >= 0L && fdTransfer(parentTable, stdOut, table, 1L) < 0L)
-      || fdTransfer(parentTable, 2L, table, 2L) < 0L) {
-    fdTableFree(table);
-    procAbortInstall(core);
-    return -9L;
-  }
-  long childHome = procCoreHome(core);
-  userCopyArgs(fromHome, childHome);
-  long child = procSpawnImage(parent, core, table, image);
+  long child = procSpawnImageWithEntry(parent, core, table, image, plan);
   if (child < 0L) {
-    fdTableFree(table);
-    procAbortInstall(core);
+    procAbortInstall(core, previous, 1L);
     return child;
   }
   procSetProgramToken(child, token, core);
   procSetWindowOwned(child, 1L);
   /* 只取实际匹配节点的文件能力，不能按最后一个路径分量借用另一文件的能力。 */
-  long binNode = node;
-  long fileCaps = binNode >= 0L ? vfsFileCaps(binNode) : 0L;
-  long bounding = procCapsBounding(child);
-  long granted = fileCaps & bounding;
-  if (procEuid(child) == 0L) {
-    granted = granted | procRootCaps();
-  }
-  procSetCaps(child, granted, granted);
   terminalInherit(child, parent);
-  guestReset(child);
-  parkForget(core);
-  if (hold == 0L) {
-    obr::os::schedule(core);
+  if (foregroundPty >= 0L) {
+    /* stdin was derived from an authorized slave description. Both the child
+       and PTY are live here, before either can run the new entry. */
+    procSetCtty(child, fdNode(table, 0L));
+    procSetPgid(child, 0L);
+    pttyManage(foregroundPty, child);
   }
+  procInstallFileCaps(child, node >= 0L ? vfsFileCaps(node) : 0L);
+  parkForget(core);
+  obr::os::schedule(core);
+  return child;
+}
+
+const long SpawnChildFdLimit = MachineFileCount;
+
+/* The wire pairs grant aliases of existing open descriptions; device endpoints
+   are process-local and cannot be inherited as file descriptors. */
+deRfun spawnWireInherit(long parent, long table, long pairs, long bytes): long {
+  if (bytes < 0L || bytes % 16L != 0L) { return -22L; }
+  if (pairs < 0L || pairs > MachineRamBytes || bytes > MachineRamBytes - pairs) { return -14L; }
+  long sourceTable = procFdTable(parent);
+  long offset = 0L;
+  while (offset < bytes) {
+    long source = memory::load64(pairs + offset);
+    long target = memory::load64(pairs + offset + 8L);
+    if (target < 0L || target >= SpawnChildFdLimit || fdUsed(table, target) != 0L) { return -22L; }
+    if (deviceChannelHandle(source) != 0L) { return -13L; }
+    long fd = fdResolveHandle(sourceTable, source);
+    if (fd < 0L) { return fd; }
+    if (procSupervised(parent) && (fdPty(sourceTable, fd, 1L) >= 0L || (fdPty(sourceTable, fd, 2L) >= 0L
+        && fdNode(sourceTable, fd) != procCtty(parent)))) { return -13L; }
+    long transferred = fdTransfer(sourceTable, fd, table, target);
+    if (transferred < 0L) { return transferred; }
+    offset = offset + 16L;
+  }
+  return 0L;
+}
+
+/* Only the initial attachment needs a master and installs a new foreground
+   group. Descendants already controlling this slave keep their inherited
+   session and group; pipelines can then arrange job control explicitly. */
+deRfun spawnPtyCheck(long parent, long childTable, long* foreground): long {
+  *foreground = -1L;
+  long pty = fdPty(childTable, 0L, 2L);
+  if (pty < 0L) { return 0L; }
+  long readable = fdCheckIo(childTable, 0L, false, false, 0L, 0L);
+  if (readable != 0L) { return readable; }
+  long sid = procSid(parent);
+  long events = pttyEvents(pty, 2L);
+  if (sid <= 0L || pttyController(pty) != sid || events < 0L || (long)(events & 4L) != 0L) { return -13L; }
+  if (procCtty(parent) == fdNode(childTable, 0L)) { return 0L; }
+  if (!pttyCreatedBy(pty, parent)) { return -13L; }
+  long parentTable = procFdTable(parent);
+  long count = fdSlotCount(parentTable);
+  long fd = 0L;
+  while (fd < count) {
+    if (fdPty(parentTable, fd, 1L) == pty) {
+      *foreground = pty;
+      return 0L;
+    }
+    fd = fd + 1L;
+  }
+  return -13L;
+}
+
+/* The transaction has captured the caller. Keep the original SQ, scheduler
+   ownership and lease intact; only the CPU installation is borrowed. */
+deRfun spawnJobStage(long parent, long core, long body, long bytes, long group, long* caps): long {
+  ProcLaunchInput stage;
+  long status = procLaunchInput(2L, body, bytes, &stage);
+  if (status != 0L) { return status; }
+  long path = VfsScratchPath2Bytes; long node = -1L;
+  status = spawnAuthorizePath(parent, stage.path, stage.pathBytes, path, &node);
+  if (status != 0L) { return status; }
+  long token = spawnProgramToken(path, memory::load64(path));
+  if (token <= 0L) { return token; }
+  long plan = procEntryFromWire(stage.args, stage.argBytes, stage.env, stage.envBytes);
+  if (plan < 0L) { return plan; }
+  defer procEntryRelease(plan);
+  long image = procImagePrepare(path, "");
+  if (image <= 0L) { return image; }
+  defer procImageRelease(image);
+  long table = fdTableAlloc();
+  if (table < 0L) { return table; }
+  status = spawnWireInherit(parent, table, stage.inherit, stage.inheritBytes);
+  /* Even a redirected stage keeps the caller's controlling terminal. Never
+     use ordinary spawn's initial PTY attachment path inside this batch. */
+  for (long fd = 0L; status == 0L && fd < fdSlotCount(table); fd++) {
+    long slave = fdPty(table, fd, 2L);
+    if (slave < 0L) { continue; }
+    long events = pttyEvents(slave, 1L);
+    if (pttyController(slave) != procSid(parent) || fdNode(table, fd) != procCtty(parent)
+        || events < 0L || (long)(events & 4L) != 0L) { status = -13L; }
+    else if (fd == 0L) { status = fdCheckIo(table, fd, false, false, 0L, 0L); }
+  }
+  if (status != 0L) { fdTableFree(table); return status; }
+  long size = 0L;
+  status = spawnLoad(parent, core, node, path, &size);
+  if (status != 0L) {
+    fdTableFree(table);
+    return status > 0L ? -status : status;
+  }
+  long child = procJobStage(parent, core, table, image, plan, group, token);
+  if (child <= 0L) {
+    fdTableFree(table);
+    procAbortInstall(core, 0L, 1L);
+    return child == 0L ? -5L : child;
+  }
+  *caps = node >= 0L ? vfsFileCaps(node) : 0L;
+  return child;
+}
+
+deRfun spawnWireInstall(long parent, long plan, long pairs, long pairBytes, long node, long launchPath, long image): long {
+  long core = spawnChooseCore(-1L);
+  if (core < 0L) { return core; }
+  long table = fdTableAlloc();
+  if (table < 0L) { return table; }
+  long result = spawnWireInherit(parent, table, pairs, pairBytes);
+  long foreground = -1L;
+  if (result == 0L) { result = spawnPtyCheck(parent, table, &foreground); }
+  if (result == 0L) { result = spawnInstall(parent, plan, table, core, node, launchPath, image, foreground); }
+  if (result < 0L) { fdTableFree(table); }
+  return result;
+}
+
+/* A owns the SQ framing, pinned input and output capacity. This function only
+   interprets its borrowed, contiguous kernel spans. */
+deRfun kabiLaunch(long core, long pid, long op, long buffer, long inputSize, long outputAddress): long {
+  if (op != 2L && op != 39L) { return -38L; }
+  if (pid <= 0L || procByCore(core) != pid || procState(pid) != 1L) { return -3L; }
+  if (procIsRestrictedDriver(pid) != 0L) { return -13L; }
+  if (op == 2L && (outputAddress <= 0L || outputAddress > MachineRamBytes - 8L)) { return -14L; }
+  ProcLaunchInput input;
+  long parsed = procLaunchInput(op, buffer, inputSize, &input);
+  if (parsed != 0L) { return parsed; }
+  if (op == 39L && (threadCount(pid) != 1L || obr::os::request(core) == 0L)) { return -16L; }
+
+  long launchPath = VfsScratchPath2Bytes;
+  long node = -1L;
+  long allowed = spawnAuthorizePath(pid, input.path, input.pathBytes, launchPath, &node);
+  if (allowed != 0L) { return allowed; }
+  long plan = procEntryFromWire(input.args, input.argBytes, input.env, input.envBytes);
+  if (plan < 0L) { return plan; }
+  long image = procImagePrepare(launchPath, "");
+  long result = image;
+  if (image > 0L && op == 2L) {
+    result = spawnWireInstall(pid, plan, input.inherit, input.inheritBytes, node, launchPath, image);
+    if (result > 0L) {
+      memory::store64(result, outputAddress);
+      result = 0L;
+    }
+  } else if (image > 0L) {
+    result = procSupervised(pid) ? managedExec(pid, core, plan, node, image, launchPath)
+                                : execLaunchPrepared(pid, core, plan, node, image, launchPath);
+  }
+  procImageRelease(image);
+  procEntryRelease(plan);
+  return result;
+}
+
+private deRfun managedExec(long pid, long core, long plan, long node, long image, long path): long {
+  if (!procManagedActive(pid)) { return -13L; }
+  long base = procWindowBase(pid); long span = procWindowSpan(pid);
+  long token = procNextProgToken();
+  if (token <= 0L) { return -75L; }
+  long slot = procCtxSlotAlloc(schedRunning(core));
+  if (slot < 0L) { return slot; }
+  obr::os::capture(core, slot);
+  long size = 0L;
+  long status = spawnLoad(pid, core, node, path, &size);
+  if (status == 0L) {
+    status = procExecSwitch(pid, core, core, procCoreHome(core), procCoreSpan(core), image, token, plan, slot);
+    if (status != 0L) { procAbortInstall(core, 0L, 1L); }
+  }
+  if (status != 0L) {
+    procBound(core, base, span);
+    obr::os::restore(core, slot);
+    procCtxSlotRelease(slot);
+    return status < 0L ? status : -5L;
+  }
+  terminalExec(pid);
+  procInstallFileCaps(pid, 0L);
+  procCtxSlotRelease(slot);
+  obr::os::schedule(core);
+  return UserRescheduled;
+}
+
+private deRfun managedTerminal(long owner, long pairs, long bytes): long {
+  if (bytes != 48L) { return -22L; }
+  long table = procFdTable(owner); long id = -1L; long seen = 0L;
+  for (long i = 0L; i < bytes; i += 16L) {
+    long target = memory::load64(pairs + i + 8L);
+    if (target < 0L || target > 2L || (long)(seen & (1L << target)) != 0L) { return -22L; }
+    seen = seen | (1L << target);
+    long source = memory::load64(pairs + i);
+    if (deviceChannelHandle(source) != 0L) { return -13L; }
+    long fd = fdResolveHandle(table, source);
+    if (fd < 0L) { return fd; }
+    long pty = fdPty(table, fd, 2L);
+    if (pty < 0L || pty >= PtyNodeLimit - PtyFirstNode || (i > 0L && pty != id)
+        || fdNode(table, fd) != PtyFirstNode + pty || fdCheckIo(table, fd, target != 0L, false, 0L, 0L) != 0L) { return -13L; }
+    id = pty;
+  }
+  if (!pttyCreatedBy(id, owner) || pttyController(id) != procSid(owner) || pttyOwner(id) != procUid(owner)
+      || procCtty(owner) == PtyFirstNode + id || pttyGetFg(id) != procPgid(owner) || pttyEvents(id, 1L) != 2L
+      || pttyLocked(id) != 1L || !pttyManagedFresh(id, owner)) { return -13L; }
+  for (long fd = 0L; fd < fdSlotCount(table); fd++) {
+    if (fdPty(table, fd, 1L) == id && fdNode(table, fd) == 17L) { return id; }
+  }
+  return -13L;
+}
+
+private deRfun managedStage(long core, long owner, long child, long sq, long path, long bytes, long plan): long {
+  long normalized = VfsScratchPath2Bytes; long node = -1L;
+  long status = spawnAuthorizePath(child, path, bytes, normalized, &node);
+  if (status != 0L) { return status; }
+  long image = procImagePrepare(normalized, "");
+  if (image <= 0L) { return image < 0L ? image : -5L; }
+  defer procImageRelease(image);
+  long token = procNextProgToken();
+  if (token <= 0L) { return -75L; }
+  long tid = schedRunning(core); long base = procCoreHome(core); long span = procCoreSpan(core);
+  if (procThreadPid(tid) != owner || procThreadResident(tid) != 1L || threadCore(tid) != core
+      || base <= 0L || base != procWindowBase(owner) || span <= 0L || span != procWindowSpan(owner)
+      || obr::os::request(core) != sq) { return -116L; }
+  if (kabiExpired(sq)) { return -110L; }
+  long slot = procCtxSlotAlloc(tid);
+  if (slot < 0L) { return slot; }
+  obr::os::capture(core, slot);
+  long size = 0L;
+  status = spawnLoad(child, core, node, normalized, &size);
+  if (status == 0L) {
+    status = procManagedInstall(child, core, image, plan, token);
+    if (status != 0L) { procAbortInstall(core, 0L, 1L); }
+  }
+  procBound(core, base, span);
+  obr::os::restore(core, slot);
+  procCtxSlotRelease(slot);
+  return status;
+}
+
+deRfun spawnManaged(long core, long owner, long body, long bytes, long cwd, long paths, long count, long sq): long {
+  ProcLaunchInput input;
+  long status = procLaunchInput(2L, body, bytes, &input);
+  if (status != 0L) { return status; }
+  long id = managedTerminal(owner, input.inherit, input.inheritBytes);
+  if (id < 0L) { return id; }
+  long generation = procGeneration(owner); long tag = kabiLoad(sq + 24L);
+  long plan = procEntryFromWire(input.args, input.argBytes, input.env, input.envBytes);
+  if (plan < 0L) { return plan; }
+  defer procEntryRelease(plan);
+  long table = fdTableAlloc();
+  if (table < 0L) { return table; }
+  status = spawnWireInherit(owner, table, input.inherit, input.inheritBytes);
+  if (status != 0L) { fdTableFree(table); return status; }
+  long child = procManagedPrepare(owner, table, PtyFirstNode + id);
+  if (child <= 0L) { fdTableFree(table); return child; }
+  status = managedFiles(owner, child, cwd, paths, count);
+  if (status == 0L && procFileRuleSize(child) <= 0L) { status = -13L; }
+  if (status == 0L) { status = managedStage(core, owner, child, sq, input.path, input.pathBytes, plan); }
+  if (status == 0L && (procGeneration(owner) != generation || !procManagedEligible(owner)
+      || procCurrentPid() != owner || procByCore(core) != owner || obr::os::request(core) != sq
+      || tag != kabiLoad(sq + 24L) || procSid(child) != procSid(owner) || procUid(child) != procUid(owner)
+      || procGid(child) != procGid(owner) || managedTerminal(owner, input.inherit, input.inheritBytes) != id)) { status = -116L; }
+  if (status == 0L) {
+    procJobLink(child);
+    if (procGroupGeneration(procSid(owner), child) <= 0L) { status = -116L; }
+    else if (kabiExpired(sq)) { status = -110L; }
+    else {
+      pttyManage(id, child);
+      if (pttyGetFg(id) != child) { status = -13L; }
+    }
+  }
+  if (status != 0L) {
+    if (procJobAbort(child) != 0L) { return -5L; }
+    return status < 0L ? status : -5L;
+  }
+  procJobCommit(child);
   return child;
 }
 

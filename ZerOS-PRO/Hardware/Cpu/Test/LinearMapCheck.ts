@@ -38,7 +38,6 @@ export namespace ZerOS {
       const DataFloor = CpuConfigRoot.Hardware.Cpu.Config.RelocateDataFloor;
       const SlotBits = CpuConfigRoot.Hardware.Cpu.Config.RelocateSlotBits;
       const CoreCount = CpuConfigRoot.Hardware.Cpu.Config.OfficialCoreCount;
-      const CompatTailBits = CpuConfigRoot.Hardware.Cpu.Config.CompatTailBits;
       const LineBits = CpuConfigRoot.Hardware.Cpu.Config.LineBits;
       const Machine = MachineLayoutRoot.Hardware.Machine;
       const UnitCount = MemoryConfigRoot.Hardware.Memory.Config.UnitCount;
@@ -62,8 +61,8 @@ export namespace ZerOS {
         if (machineMap().origin !== origin || machineMap().limit !== limit) {
           fail("the map arena is not the free range above the core windows");
         }
-        if (ram !== BigInt(Machine.MapEndBits) + BigInt(CompatTailBits)) {
-          fail("the compat tail is not at the end of installed memory");
+        if (ram !== BigInt(Machine.TaskPoolLimitBits) || limit * 8n !== BigInt(Machine.TaskPoolOriginBits)) {
+          fail("the task pool must span the end of the map arena to the end of RAM");
         }
         if (ram > BigInt(LineBits)) {
           fail("installed memory does not fit the cpu address line");

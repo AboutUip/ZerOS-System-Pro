@@ -32,6 +32,9 @@ export namespace ZerOS {
       const DeviceBusMailboxHeaderBytes = DeviceBusMailboxConfig.DeviceBusMailboxByte.HeaderBytes;
       const DeviceBusMailboxSecondRing = DeviceBusMailboxConfig.DeviceBusMailboxByte.SecondRing;
       const KeyboardConsumerOffset = KeyboardBaseOffset + Layout.InputHeaderOffset.Consumer;
+      const PointerConsumerOffset = PointerBaseOffset + Layout.InputHeaderOffset.Consumer;
+      // Host-only doorbell in the reserved tail of the shared bus region.
+      const ActivityIndex = (DeviceBusEndOffset - 8) >>> 3;
       const perfMark = PerfProbeRoot.Hardware.Diagnostics.perfMark;
       const perfCounter = PerfProbeRoot.Hardware.Diagnostics.perfCounter;
       const PerfProbeKind = PerfProbeEntryRoot.Hardware.Diagnostics.PerfProbeKind;
@@ -43,6 +46,34 @@ export namespace ZerOS {
 
       export function inputRingBuffer(): SharedArrayBuffer {
         return ringShared;
+      }
+
+      export function mailboxActivity(): bigint {
+        return Atomics.load(ringAtoms, ActivityIndex);
+      }
+
+      export function notifyMailboxActivity(): void {
+        Atomics.add(ringAtoms, ActivityIndex, 1n);
+        Atomics.notify(ringAtoms, ActivityIndex);
+      }
+
+      export async function waitMailboxActivity(observed: bigint): Promise<void> {
+        await Atomics.waitAsync(ringAtoms, ActivityIndex, observed).value;
+      }
+
+      function notifyGuestStore(offset: number): void {
+        if (offset === KeyboardConsumerOffset || offset === PointerConsumerOffset) {
+          notifyMailboxActivity();
+          return;
+        }
+        const local = offset - DeviceBusBaseOffset - DeviceBusMailboxConfig.DeviceBusMailboxByte.Base;
+        if (local < 0 || local >= DeviceBusMailboxStride * 16) return;
+        const within = local % DeviceBusMailboxStride;
+        if (within === DeviceBusMailboxConfig.DeviceBusMailboxByte.Consumer
+          || within === DeviceBusMailboxSecondRing + DeviceBusMailboxConfig.DeviceBusMailboxByte.Producer
+          || within === DeviceBusMailboxSecondRing + 32) {
+          notifyMailboxActivity();
+        }
       }
 
       function initializeRing(baseOffset: number, magic: bigint, events: bigint, param: bigint): void {
@@ -194,7 +225,8 @@ export namespace ZerOS {
             const next = (current & ~mask) | (BigInt(value & 0xff) << shift);
             const seen = Atomics.compareExchange(ringAtoms, index, current, next);
             if (seen === current) {
-              return true;
+               if (next !== current) notifyGuestStore(index * 8);
+               return true;
             }
             current = seen;
           }
@@ -246,6 +278,7 @@ export namespace ZerOS {
           const previous = Atomics.load(ringAtoms, offset >>> 3);
           const next = BigInt.asIntN(64, value);
           Atomics.store(ringAtoms, offset >>> 3, next);
+          if (next !== previous) notifyGuestStore(offset);
           if (offset === KeyboardConsumerOffset && next !== previous) {
             perfMark(PerfProbeKind.GuestInput, Number(BigInt.asUintN(64, next)), Number(BigInt.asUintN(64, previous)), 0, 0);
             perfCounter(PerfProbeKind.GuestInput);

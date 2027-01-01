@@ -6,22 +6,21 @@ import clkdeadline;
 
 /* 窗口是 MMIO。int 一次 32 位；long 会读成 64 位，设备直接拒绝。
    读出的 int 带着符号，拼回纳秒之前先留下低 32 位。 */
-private deRfun deadlineLoad(long bit): long {
-  volatile int* cell = (volatile int*)bit;
+private deRfun deadlineLoad(long address): long {
+  volatile int* cell = (volatile int*)address;
   long raw = (long)(*cell);
   return raw & (long)ClkHalf::Mask;
 }
 
 private deRfun deadlineAt(long byteOffset): long {
   long base = (long)ClkMmio::BarBase;
-  long step = (long)ClkMmio::Octet;
-  return deadlineLoad(base + byteOffset * step);
+  return deadlineLoad(base + byteOffset);
 }
 
 /* 一次写下 32 位。低半字和高半字各写一次，中间不空等。 */
 private deRfun deadlinePut(long byteOffset, long value): void {
-  long bit = (long)ClkMmio::BarBase + byteOffset * (long)ClkMmio::Octet;
-  volatile int* cell = (volatile int*)bit;
+  long address = (long)ClkMmio::BarBase + byteOffset;
+  volatile int* cell = (volatile int*)address;
   *cell = (int)value;
 }
 

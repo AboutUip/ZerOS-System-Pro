@@ -2,13 +2,13 @@
    以数字识别属主和属组。客机无符号链接，-H、-L、-P 不改变遍历。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
+import obr.sys.stderr;
+import obr.sys.status;
+import obr.fs.directory;
+import obr.abi.core;
 import obr.env.cli;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.os;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.text.num;
 import obr.text.text;
 
@@ -29,16 +29,12 @@ struct ChownOpt {
 }
 
 deRfun show(string text): void {
-  long home = obr::proc::home();
-  obr::print::text(home, text);
-  obr::print::flush(home);
+  obr::stdout::text(text);
+  obr::stdout::flush();
 }
 
 deRfun complain(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
@@ -178,10 +174,7 @@ deRfun parseOwner(string text, long* hasOwner, long* uid, long* hasGroup, long* 
 }
 
 deRfun dirKind(long kind): long {
-  if (kind == 2L || kind == 4L || kind == 6L) {
-    return 1L;
-  }
-  return 0L;
+  return kind == 2L ? 1L : 0L;
 }
 
 deRfun saw(list[string] seen, string path): long {
@@ -216,16 +209,12 @@ deRfun joinChild(string parent, string name): string {
 }
 
 deRfun loadIds(string path, long* kind, long* uid, long* gid): long {
-  long home = obr::proc::home();
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1L;
-  }
-  if (obr::proc::stat(home) != 0L) {
-    return 1L;
-  }
-  *kind = obr::proc::slot(home, 128L);
-  *uid = obr::proc::slot(home, 320L);
-  *gid = obr::proc::slot(home, 384L);
+  obr::abi::Meta meta;
+  long status = obr::abi::statPath(path, &meta);
+  if (status != 0L) { return status; }
+  *kind = meta.kind;
+  *uid = meta.uid;
+  *gid = meta.gid;
   return 0L;
 }
 
@@ -260,9 +249,11 @@ deRfun walkPath(ChownOpt opt, list[string] seen, string path, long depth): long 
     }
   }
   if (match == 1L) {
-    long home = obr::proc::home();
-    if (obr::text::put(obr::proc::path(home), path) != 0L || obr::proc::chown(home, uid, gid) != 0L) {
-      note(opt.quiet, "chown: ", path, ": cannot change owner\n");
+    long mask = opt.hasOwner * 2L + opt.hasGroup * 4L;
+    long changedStatus = obr::abi::updateMetadata(-1L, mask, 0L,
+      opt.hasOwner == 1L ? uid : 0L, opt.hasGroup == 1L ? gid : 0L, 0L, 0L, path);
+    if (changedStatus != 0L) {
+      note(opt.quiet, "chown: ", path, ": cannot change owner: " + obr::status::reason(changedStatus) + "\n");
       failed = 1L;
     } else {
       long changed = 0L;
@@ -286,53 +277,21 @@ deRfun walkPath(ChownOpt opt, list[string] seen, string path, long depth): long 
     return failed;
   }
   seen.push(path);
-  long home = obr::proc::home();
-  long index = 0L;
-  long more = 1L;
-  while (more == 1L) {
-    if (obr::text::put(obr::proc::path(home), path) != 0L) {
-      note(opt.quiet, "chown: ", path, ": cannot read\n");
-      return 1L;
-    }
-    long listed = obr::proc::readdir(home, index, 512L);
-    if (listed == 2L) {
-      more = 0L;
-    } else if (listed != 0L) {
-      note(opt.quiet, "chown: ", path, ": cannot read\n");
+  list[string] entries = new list[string]();
+  try {
+    entries = obr::directory::names(path)?;
+  } catch (fail bad) {
+    note(opt.quiet, "chown: ", path, ": cannot read: " + obr::status::reason(bad.code) + "\n");
+    return 1L;
+  }
+  for (string name in entries) {
+    if (name == "." || name == "..") { continue; }
+    string child = joinChild(path, name);
+    if (child == "") {
+      note(opt.quiet, "chown: ", path, ": path too long\n");
       failed = 1L;
-      more = 0L;
-    } else {
-      long nameLen = obr::proc::slot(home, 256L);
-      if (nameLen == 0L) {
-        more = 0L;
-      } else if (nameLen < 0L || nameLen > 512L) {
-        note(opt.quiet, "chown: ", path, ": cannot read\n");
-        failed = 1L;
-        more = 0L;
-      } else {
-        long ok = 0L;
-        string name = obr::text::decode(obr::proc::bytes(home), nameLen, &ok);
-        index = index + 1L;
-        if (ok == 0L) {
-          note(opt.quiet, "chown: ", path, ": cannot read\n");
-          failed = 1L;
-          more = 0L;
-        } else if (name != "." && name != "..") {
-          if (depth >= 32L) {
-            note(opt.quiet, "chown: too deep: ", path, "\n");
-            failed = 1L;
-            more = 0L;
-          } else {
-            string child = joinChild(path, name);
-            if (child == "") {
-              note(opt.quiet, "chown: ", path, ": path too long\n");
-              failed = 1L;
-            } else if (walkPath(opt, seen, child, depth + 1L) != 0L) {
-              failed = 1L;
-            }
-          }
-        }
-      }
+    } else if (walkPath(opt, seen, child, depth + 1L) != 0L) {
+      failed = 1L;
     }
   }
   return failed;

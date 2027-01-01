@@ -6,11 +6,34 @@ import ptty;
 import machine;
 import memory;
 import swaitq;
+import devicebus;
+import park;
+import auth;
+import session;
+import proc;
+import kabi;
+import fd;
+import Share;
 
 const long PtyInitialSlots = 8L;
 const long PtyInitialInput = 64L;
 const long PtyInitialLine = 64L;
 const long PtyInitialOutput = 128L;
+
+/* A return grant belongs to the caller that actually yielded the terminal.
+   Numeric process/group ids alone never restore an earlier grant. */
+class PtyReturn {
+  long pid;
+  long generation;
+  long group;
+  long groupGeneration;
+  long uid;
+  long gid;
+  long handle;
+  long mode;
+  boolean waitForForegroundExit;
+  PtyReturn previous;
+}
 
 class PtySlot {
   long used;
@@ -19,9 +42,18 @@ class PtySlot {
   long slaveRefs;
   long termios;
   long fgPgid;
+  long fgGeneration;
+  boolean foregroundEnded;
+  long creatorGeneration;
+  PtyReturn reservation;
+  PtyReturn restore;
+  PtyReturn unused;
   long ownerUid;
   long creatorPid;
+  long controller;
   boolean managed;
+  boolean usedForIo;
+  boolean privateJob;
   long rows;
   long cols;
   long hangup;
@@ -43,6 +75,7 @@ class PtySlot {
 
 /* 槽表按需增长；只有真正打开时才建对象，空槽不占缓冲。 */
 deRfun pttyWakeBoth(long id): void {
+  parkDeviceChanged();
   swqEventWake(SwqEventPtyIn, id, 1000000L);
   swqEventWake(SwqEventPtyOut, id, 1000000L);
 }
@@ -148,8 +181,11 @@ deRfun pttyGrowOut(PtySlot view, long need): void {
 
 deRfun pttyGrowLine(PtySlot view, long need): void {
   if (view.line == null) {
-    view.line = new array[long](PtyInitialLine);
-    view.lineCap = PtyInitialLine;
+    /* Reserve the advertised complete-line budget on first canonical input.
+       Raw streams allocate nothing here; longer lines can still grow. */
+    long initial = view.controller > 0L ? KabiTextLineBytes : PtyInitialLine;
+    view.line = new array[long](initial);
+    view.lineCap = initial;
   }
   if (view.lineCap < 1L) { view.lineCap = PtyInitialLine; }
   if (need <= view.lineCap) { return; }
@@ -184,6 +220,16 @@ deRfun pttyPushOut(long id, long octet): long {
   return 0L;
 }
 
+/* Display newlines share the slave output convention. Raw input echo
+   still goes straight to the output ring, with no byte translation. */
+private deRfun pttyPushDisplay(long id, long octet, boolean crlf): long {
+  if (octet == 10L && crlf) {
+    long status = pttyPushOut(id, 13L);
+    if (status != 0L) { return status; }
+  }
+  return pttyPushOut(id, octet);
+}
+
 deRfun pttyPushLine(long id, long octet): void {
   array[PtySlot] slots = pttySlots(0L);
   pttyGrowLine(slots[id], slots[id].lineCount + 1L);
@@ -206,10 +252,18 @@ deRfun pttyInitSlot(long index, long uid, long pid): void {
   slots[index].masterRefs = 1L;
   slots[index].slaveRefs = 0L;
   slots[index].termios = 7L;
-  slots[index].fgPgid = 1L;
+  slots[index].fgPgid = 0L;
+  slots[index].fgGeneration = 0L;
+  slots[index].foregroundEnded = false;
+  slots[index].reservation = null;
+  slots[index].restore = null;
   slots[index].ownerUid = uid;
   slots[index].creatorPid = pid;
+  slots[index].creatorGeneration = procGeneration(pid);
+  slots[index].controller = 0L;
   slots[index].managed = false;
+  slots[index].usedForIo = false;
+  slots[index].privateJob = false;
   slots[index].rows = 24L;
   slots[index].cols = 80L;
   slots[index].hangup = 0L;
@@ -246,12 +300,13 @@ deRfun pttyOpenSlave(long id, long uid): long {
     return -5L;
   }
   array[PtySlot] slots = pttySlots(0L);
-  if (slots[id].locked == 1L || slots[id].masterRefs == 0L) {
+  if (slots[id].locked == 1L || slots[id].masterRefs == 0L || slots[id].privateJob) {
     return -5L;
   }
   if (slots[id].ownerUid != uid && uid != 0L) {
     return -13L;
   }
+  if (slots[id].slaveRefs != 0L || slots[id].hangup == 1L) { slots[id].usedForIo = true; }
   if (slots[id].hangup == 1L) {
     /* master 还开着时允许 getty 重开 slave：清 hangup、重置 sane termios。 */
     slots[id].hangup = 0L;
@@ -269,6 +324,45 @@ deRfun pttyOpenSlave(long id, long uid): long {
   return 0L;
 }
 
+deRfun pttyRevokeForeground(long id): void {
+  long group = pttyGetFg(id);
+  if (group <= 0L) { return; }
+  long member = procGroupFirst(group);
+  while (member > 0L) {
+    if (procCtty(member) == 19L + id) { authRevokePid(member); }
+    member = procGroupNext(member);
+  }
+}
+
+private deRfun pttyRecycle(PtySlot view, PtyReturn entry): void {
+  if (entry == null) { return; }
+  entry.pid = 0L;
+  entry.previous = view.unused;
+  view.unused = entry;
+}
+
+private deRfun pttyCancelPlan(PtySlot view): void {
+  pttyRecycle(view, view.reservation);
+  view.reservation = null;
+}
+
+private deRfun pttyReleaseGrants(PtySlot view): void {
+  pttyCancelPlan(view);
+  while (view.restore != null) {
+    PtyReturn saved = view.restore;
+    view.restore = saved.previous;
+    procGroupHold(view.controller, saved.group, saved.groupGeneration, -1L);
+    pttyRecycle(view, saved);
+  }
+  if (view.fgGeneration > 0L) {
+    procGroupHold(view.controller, view.fgPgid, view.fgGeneration, -1L);
+    view.fgGeneration = 0L;
+  }
+  view.fgPgid = 0L;
+  view.foregroundEnded = false;
+  view.pendingSignal = 0L;
+}
+
 deRfun pttyRelease(long id, long role): long {
   if (pttyReady(id) == 0L) {
     return -22L;
@@ -279,11 +373,22 @@ deRfun pttyRelease(long id, long role): long {
       slots[id].masterRefs = slots[id].masterRefs - 1L;
     }
     if (slots[id].masterRefs == 0L) {
+      pttyRevokeForeground(id);
+      pttyReleaseGrants(slots[id]);
+      sessionPtyClosed(id);
+      deviceChannelPtyChanged(id);
       slots[id].hangup = 1L;
     }
   } else if (role == 2L) {
     if (slots[id].slaveRefs > 0L) {
       slots[id].slaveRefs = slots[id].slaveRefs - 1L;
+      if (slots[id].slaveRefs == 0L && slots[id].controller > 0L) {
+        pttyRevokeForeground(id);
+        pttyReleaseGrants(slots[id]);
+        sessionPtyClosed(id);
+        deviceChannelPtyChanged(id);
+        slots[id].hangup = 1L;
+      }
     }
   } else {
     return -22L;
@@ -343,7 +448,12 @@ deRfun pttyHangup(long id): long {
   if (pttyReady(id) == 0L) {
     return -22L;
   }
+  pttyRevokeForeground(id);
+  pttyReleaseGrants(pttySlots(0L)[id]);
+  sessionPtyClosed(id);
   pttySlots(0L)[id].hangup = 1L;
+  deviceChannelPtyChanged(id);
+  pttyWakeBoth(id);
   return 0L;
 }
 
@@ -408,41 +518,34 @@ deRfun pttyMasterWrite(long id, long address, long count): long {
     return -22L;
   }
   array[PtySlot] slots = pttySlots(0L);
+  if (slots[id].privateJob && !pttyCreatedBy(id, procCurrentPid())) { return -13L; }
   if (slots[id].masterRefs == 0L) {
     return -5L;
   }
   long canonical = slots[id].termios % 2L;
+  if (slots[id].controller > 0L && slots[id].slaveRefs == 0L && count > 0L) { return -32L; }
+  if (slots[id].controller > 0L && pttyGetFg(id) <= 0L && count > 0L) { return -5L; }
+  if (count > 0L) { slots[id].usedForIo = true; }
   long echo = (slots[id].termios / 2L) % 2L;
   long isig = (slots[id].termios / 4L) % 2L;
   long index = 0L;
   while (index < count) {
-    long octet = memory::loadOctet(address * 8L + index * 8L);
+    long octet = memory::loadOctet(address + index);
     if (octet < 0L) {
       octet = octet + 256L;
     }
-    if (canonical == 1L && isig == 1L && (octet == 3L || octet == 26L || octet == 28L)) {
+    if (isig == 1L && (octet == 3L || octet == 26L || octet == 28L)) {
+      /* A write can contain several control characters. Commit each to
+         the still-current group before replacing the pending signal. */
+      if (slots[id].pendingSignal != 0L && pttyGetFg(id) > 0L) {
+        procSignalGroup(pttyGetFg(id), slots[id].pendingSignal);
+      }
       slots[id].lineCount = 0L;
-      if (octet == 3L) {
-        slots[id].pendingSignal = 2L;
-        if (echo == 1L) {
-          pttyPushOut(id, 94L);
-          pttyPushOut(id, 67L);
-          pttyPushOut(id, 10L);
-        }
-      } else if (octet == 26L) {
-        slots[id].pendingSignal = 20L;
-        if (echo == 1L) {
-          pttyPushOut(id, 94L);
-          pttyPushOut(id, 90L);
-          pttyPushOut(id, 10L);
-        }
-      } else {
-        slots[id].pendingSignal = 3L;
-        if (echo == 1L) {
-          pttyPushOut(id, 94L);
-          pttyPushOut(id, 92L);
-          pttyPushOut(id, 10L);
-        }
+      slots[id].pendingSignal = octet == 3L ? 2L : (octet == 26L ? 20L : 3L);
+      if (echo == 1L) {
+        pttyPushOut(id, 94L);
+        pttyPushOut(id, octet + 64L);
+        pttyPushDisplay(id, 10L, true);
       }
       index = index + 1L;
       continue;
@@ -470,7 +573,7 @@ deRfun pttyMasterWrite(long id, long address, long count): long {
         }
         slots[id].lineCount = 0L;
         if (echo == 1L && octet != 4L) {
-          pttyPushOut(id, 10L);
+          pttyPushDisplay(id, 10L, true);
         }
         index = index + 1L;
         continue;
@@ -509,12 +612,30 @@ deRfun pttyMasterWrite(long id, long address, long count): long {
 }
 
 deRfun pttyCreatedBy(long id, long pid): boolean {
-  return pttyReady(id) == 1L && pttySlots(0L)[id].creatorPid == pid;
+  if (pttyReady(id) == 0L || pid <= 0L) { return false; }
+  PtySlot view = pttySlots(0L)[id];
+  return view.creatorPid == pid && view.creatorGeneration > 0L && view.creatorGeneration == procGeneration(pid);
+}
+
+deRfun pttyManagedFresh(long id, long owner): boolean {
+  if (!pttyCreatedBy(id, owner)) { return false; }
+  PtySlot view = pttySlots(0L)[id];
+  if (view.usedForIo || view.managed || view.privateJob || view.hangup != 0L || view.locked != 1L
+      || view.masterRefs != 1L || view.slaveRefs != 1L || view.controller != procSid(owner)
+      || view.ownerUid != procUid(owner) || pttyGetFg(id) != procPgid(owner)
+      || view.restore != null || view.reservation != null || view.pendingSignal != 0L
+      || view.inCount != 0L || view.outCount != 0L || view.lineCount != 0L) { return false; }
+  return true;
 }
 
 deRfun pttyManage(long id, long pgid): void {
-  pttySlots(0L)[id].managed = true;
-  pttySetFg(id, pgid);
+  if (pttySetFg(id, pgid) == 0L) {
+    pttySlots(0L)[id].managed = true;
+    if (procSupervised(pgid)) {
+      pttySlots(0L)[id].privateJob = true;
+      fdSealPair(procFdTable(pgid), id);
+    }
+  }
 }
 
 deRfun pttyMasterRead(long id, long address, long count): long {
@@ -522,6 +643,7 @@ deRfun pttyMasterRead(long id, long address, long count): long {
     return -22L;
   }
   array[PtySlot] slots = pttySlots(0L);
+  if (slots[id].privateJob && !pttyCreatedBy(id, procCurrentPid())) { return -13L; }
   if (count == 0L) {
     return 0L;
   }
@@ -533,11 +655,43 @@ deRfun pttyMasterRead(long id, long address, long count): long {
     long octet = slots[id].output[slots[id].outHead];
     slots[id].outHead = (slots[id].outHead + 1L) % slots[id].outCap;
     slots[id].outCount = slots[id].outCount - 1L;
-    memory::storeOctet(octet, address * 8L + index * 8L);
+    memory::storeOctet(octet, address + index);
     index = index + 1L;
   }
-  if (slots[id].managed) { swqEventWake(SwqEventPtyOut, id, 1000000L); }
+  if (slots[id].managed) { swqEventWake(SwqEventPtyOut, id, 1000000L); parkDeviceChanged(); }
   return index;
+}
+
+/* An orphan group has no live member whose parent belongs to another
+   group in this session. A mere watch never queues a job-control signal. */
+private deRfun pttyReadGate(long id, boolean consume): long {
+  PtySlot view = pttySlots(0L)[id];
+  if (view.privateJob && !procSupervised(procCurrentPid())) { return -5L; }
+  if (view.controller == 0L) { return 0L; }
+  long pid = procCurrentPid();
+  if (pid <= 0L || procState(pid) != 1L || procSid(pid) != view.controller) { return -5L; }
+  long group = procPgid(pid);
+  if (group <= 0L || procGroupGeneration(view.controller, group) <= 0L) { return -5L; }
+  /* Before first delivery the creator may use its own loopback pair. */
+  if (procCtty(pid) != PtyFirstNode + id) {
+    if (!view.managed && pttyCreatedBy(id, pid) && group == pttyGetFg(id)) { return 0L; }
+    return -5L;
+  }
+  long active = pttyGetFg(id);
+  if (active <= 0L) { return -5L; }
+  if (group == active) { return pttySameSubject(id, pid, group, false) ? 0L : -5L; }
+  if (procSignalIgnored(pid, 21L) != 0L || (long)(procSignalMask(pid) & (1L << 21L)) != 0L) { return -5L; }
+  boolean linked = false;
+  for (long member = procGroupFirst(group); member > 0L; member = procGroupNext(member)) {
+    if (procState(member) != 1L) { continue; }
+    if (procSid(member) != view.controller || procPgid(member) != group) { return -5L; }
+    long parent = procPpid(member);
+    if (parent > 0L && procState(parent) == 1L && procSid(parent) == view.controller && procPgid(parent) != group) { linked = true; }
+  }
+  if (!linked) { return -5L; }
+  if (!consume) { return -11L; }
+  if (procSignalGroup(group, 21L) <= 0L) { return -5L; }
+  return procSignalHandled(pid, 21L) != 0L ? -4L : -11L;
 }
 
 deRfun pttySlaveRead(long id, long address, long count): long {
@@ -548,18 +702,19 @@ deRfun pttySlaveRead(long id, long address, long count): long {
   if (count == 0L) {
     return 0L;
   }
-  if (slots[id].inCount == 0L) {
-    return slots[id].hangup == 1L ? 0L : -11L;
-  }
+  if (slots[id].hangup == 1L && slots[id].inCount == 0L) { return 0L; }
+  long access = pttyReadGate(id, true);
+  if (access != 0L) { return access; }
+  if (slots[id].inCount == 0L) { return -11L; }
   long index = 0L;
   while (index < count && slots[id].inCount > 0L) {
     long octet = slots[id].input[slots[id].inHead];
     slots[id].inHead = (slots[id].inHead + 1L) % slots[id].inCap;
     slots[id].inCount = slots[id].inCount - 1L;
     if (octet == 256L) { break; }
-    memory::storeOctet(octet, address * 8L + index * 8L);
+    memory::storeOctet(octet, address + index);
     index = index + 1L;
-    if (octet == 10L) {
+    if (octet == 10L && slots[id].termios % 2L != 0L) {
       break;
     }
   }
@@ -571,8 +726,10 @@ deRfun pttySlaveWrite(long id, long address, long count): long {
     return -22L;
   }
   array[PtySlot] slots = pttySlots(0L);
+  if (slots[id].privateJob && (!procSupervised(procCurrentPid()) || procCtty(procCurrentPid()) != PtyFirstNode + id)) { return -13L; }
+  if (count > 0L) { slots[id].usedForIo = true; }
   if (slots[id].masterRefs == 0L) {
-    return -5L;
+    return slots[id].controller > 0L ? -32L : -5L;
   }
   long index = 0L;
   while (index < count) {
@@ -582,23 +739,18 @@ deRfun pttySlaveWrite(long id, long address, long count): long {
       if (index == 0L) { return -11L; }
       break;
     }
-    long octet = memory::loadOctet(address * 8L + index * 8L);
+    long octet = memory::loadOctet(address + index);
     if (octet < 0L) {
       octet = octet + 256L;
     }
-    if (octet == 10L) {
-      if (pttyPushOut(id, 13L) != 0L) {
-        swqEventWake(SwqEventPtyOut, id, 1000000L);
-        return index > 0L ? index : -11L;
-      }
-    }
-    if (pttyPushOut(id, octet) != 0L) {
+    if (pttyPushDisplay(id, octet, slots[id].controller == 0L || slots[id].termios != 0L) != 0L) {
       swqEventWake(SwqEventPtyOut, id, 1000000L);
       return index > 0L ? index : -11L;
     }
     index = index + 1L;
   }
   swqEventWake(SwqEventPtyOut, id, 1000000L);
+  parkDeviceChanged();
   return index;
 }
 
@@ -659,19 +811,259 @@ deRfun pttySetWinsize(long id, long rows, long cols): long {
   return 0L;
 }
 
-deRfun pttySetFg(long id, long pgid): long {
-  if (pttyReady(id) == 0L || pgid < 1L) {
-    return -22L;
+deRfun pttyController(long id): long {
+  if (pttyReady(id) == 0L) { return -9L; }
+  return pttySlots(0L)[id].controller;
+}
+
+deRfun pttyEvents(long id, long role): long {
+  if (pttyReady(id) == 0L) { return -9L; }
+  PtySlot view = pttySlots(0L)[id];
+  if (view.hangup != 0L) { return 5L; }
+  if (role == 1L) { return view.outCount > 0L ? 3L : 2L; }
+  long events = view.inCount > 0L && pttyReadGate(id, false) == 0L ? 1L : 0L;
+  if (!view.managed || view.outCount < 65535L) { events += 2L; }
+  return events;
+}
+
+/* A foreground reference owns one group hold. A successful loan moves
+   that hold into the return stack; restoration consumes exactly the top
+   entry. A dead foreground is never resolved through a reused numeric id. */
+deRfun pttyGetFg(long id): long {
+  if (pttyReady(id) == 0L) { return -22L; }
+  PtySlot view = pttySlots(0L)[id];
+  if (view.fgGeneration <= 0L || view.foregroundEnded || view.hangup != 0L
+      || procGroupGeneration(view.controller, view.fgPgid) != view.fgGeneration) { return 0L; }
+  return view.fgPgid;
+}
+
+private deRfun pttyGrantLive(PtySlot view, long id, PtyReturn saved): boolean {
+  if (saved == null) { return false; }
+  long pid = saved.pid;
+  return saved.generation > 0L && procGeneration(pid) == saved.generation
+      && procSid(pid) == view.controller && procCtty(pid) == PtyFirstNode + id
+      && procPgid(pid) == saved.group && procGroupGeneration(view.controller, saved.group) == saved.groupGeneration
+      && procUid(pid) == saved.uid && procEuid(pid) == saved.uid && procGid(pid) == saved.gid && procEgid(pid) == saved.gid;
+}
+
+private deRfun pttyDropOwner(PtySlot view, long pid): void {
+  if (view.reservation != null && view.reservation.pid == pid) { pttyCancelPlan(view); }
+  PtyReturn newer = null;
+  PtyReturn saved = view.restore;
+  while (saved != null) {
+    PtyReturn previous = saved.previous;
+    if (saved.pid == pid) {
+      procGroupHold(view.controller, saved.group, saved.groupGeneration, -1L);
+      /* Removing a grant must not let an older lender displace a live
+         successor that it did not put in the foreground. */
+      if (previous != null) { previous.waitForForegroundExit = true; }
+      if (newer == null) { view.restore = previous; }
+      else { newer.previous = previous; }
+      pttyRecycle(view, saved);
+    } else { newer = saved; }
+    saved = previous;
   }
-  pttySlots(0L)[id].fgPgid = pgid;
+  if (view.foregroundEnded && view.restore == null && view.fgGeneration > 0L) {
+    procGroupHold(view.controller, view.fgPgid, view.fgGeneration, -1L);
+    view.fgGeneration = 0L; view.fgPgid = 0L;
+  }
+}
+
+deRfun pttyJobIdentity(long id, long pid): void {
+  if (pttyReady(id) == 0L) { return; }
+  PtySlot view = pttySlots(0L)[id];
+  if (view.reservation != null && view.reservation.pid == pid) { pttyCancelPlan(view); }
+  PtyReturn saved = view.restore;
+  while (saved != null) {
+    if (saved.pid == pid && !pttyGrantLive(view, id, saved)) { pttyDropOwner(view, pid); return; }
+    saved = saved.previous;
+  }
+}
+
+deRfun pttyJobDeparture(long id, long pid): void {
+  if (pttyReady(id) == 0L) { return; }
+  PtySlot view = pttySlots(0L)[id];
+  pttyDropOwner(view, pid);
+  if (view.fgGeneration <= 0L || view.foregroundEnded) { return; }
+  long group = view.fgPgid;
+  for (long member = procGroupFirst(group); member > 0L; member = procGroupNext(member)) {
+    if (member != pid && procState(member) == 1L && procSid(member) == view.controller && procPgid(member) == group) { return; }
+  }
+  pttyRevokeForeground(id);
+  /* Even after wait reaps the last PID the retiring number is reserved
+     until its corresponding return grant is consumed or revoked. */
+  view.foregroundEnded = true;
+  if (view.restore == null) {
+    procGroupHold(view.controller, group, view.fgGeneration, -1L);
+    view.fgGeneration = 0L; view.fgPgid = 0L;
+  }
+  pttyCancelPlan(view); view.pendingSignal = 0L;
+  deviceChannelPtyChanged(id);
+  pttyWakeBoth(id);
+}
+
+private deRfun pttyApplyMode(PtySlot view, long id, long columns, long rows, long flags): void {
+  view.cols = columns; view.rows = rows;
+  if (view.termios % 2L == 1L && flags % 2L == 0L) {
+    for (long i = 0L; i < view.lineCount; i++) { pttyPushIn(id, view.line[i]); }
+    view.lineCount = 0L;
+  }
+  view.termios = flags;
+}
+
+private deRfun pttySwitch(PtySlot view, long id, long group, long generation): void {
+  pttyCancelPlan(view);
+  view.pendingSignal = 0L;
+  view.fgPgid = group; view.fgGeneration = generation;
+  view.foregroundEnded = false;
+  deviceChannelPtyChanged(id);
+  pttyWakeBoth(id);
+}
+
+/* Initial creation and first authorized slave attachment. User changes must
+   pass pttyJobControl, including requests made through an inherited master. */
+deRfun pttyConfigure(long id, long sid, long columns, long rows, long flags, long group): long {
+  if (pttyReady(id) == 0L || sid <= 0L || group <= 0L || flags < 0L || flags > 7L || columns <= 0L || rows <= 0L) { return -22L; }
+  PtySlot view = pttySlots(0L)[id];
+  if (view.hangup != 0L || (view.controller != 0L && view.controller != sid)) { return -13L; }
+  long generation = procGroupGeneration(sid, group);
+  if (generation <= 0L) { return -3L; }
+  if (!view.foregroundEnded && view.fgPgid == group && view.fgGeneration == generation) {
+    pttyApplyMode(view, id, columns, rows, flags);
+    pttyWakeBoth(id);
+    return 0L;
+  }
+  if (view.privateJob) { return -13L; }
+  long status = procGroupHold(sid, group, generation, 1L);
+  if (status != 0L) { return status; }
+  if (view.controller != 0L) { view.usedForIo = true; }
+  pttyRevokeForeground(id);
+  pttyReleaseGrants(view);
+  view.controller = sid;
+  pttyApplyMode(view, id, columns, rows, flags);
+  pttySwitch(view, id, group, generation);
   return 0L;
 }
 
-deRfun pttyGetFg(long id): long {
-  if (pttyReady(id) == 0L) {
-    return -22L;
+deRfun pttySetFg(long id, long pgid): long {
+  if (pttyReady(id) == 0L || pgid < 1L) { return -22L; }
+  PtySlot view = pttySlots(0L)[id];
+  return pttyConfigure(id, view.controller, view.cols, view.rows, view.termios, pgid);
+}
+
+/* All live members must agree on the controlling session, terminal and
+   credentials. This is evaluated afresh, including when resuming a job. */
+private deRfun pttySameSubject(long id, long pid, long group, boolean direct): boolean {
+  long sid = procSid(pid); long uid = procUid(pid); long gid = procGid(pid);
+  if (uid < 0L || gid < 0L || procEuid(pid) != uid || procEgid(pid) != gid) { return false; }
+  boolean found = false;
+  for (long member = procGroupFirst(group); member > 0L; member = procGroupNext(member)) {
+    if (procState(member) != 1L) { continue; }
+    if (procPgid(member) != group || procSid(member) != sid || procCtty(member) != PtyFirstNode + id
+        || procUid(member) != uid || procEuid(member) != uid || procGid(member) != gid || procEgid(member) != gid
+        || (direct && procPpid(member) != pid)) { return false; }
+    found = true;
   }
-  return pttySlots(0L)[id].fgPgid;
+  return found;
+}
+
+deRfun pttyJobCheck(long id, long pid): long {
+  if (pttyReady(id) == 0L) { return -25L; }
+  PtySlot view = pttySlots(0L)[id];
+  long group = pttyGetFg(id);
+  if (group <= 0L || group != procPgid(pid) || procCtty(pid) != PtyFirstNode + id || procSid(pid) != view.controller
+      || !pttyCreatedBy(id, view.creatorPid)
+      || view.slaveRefs <= 0L || view.masterRefs <= 0L || !pttySameSubject(id, pid, group, false)) { return -1L; }
+  return 0L;
+}
+
+deRfun pttyJobPrepare(long id, long pid, long handle, long mode): long {
+  if (mode < 0L || mode > 7L) { return -22L; }
+  long status = pttyJobCheck(id, pid);
+  if (status != 0L) { return status; }
+  PtySlot view = pttySlots(0L)[id];
+  pttyCancelPlan(view);
+  if (mode % 2L == 0L && view.lineCount > 0L) { pttyGrowIn(view, view.inCount + view.lineCount); }
+  PtyReturn plan = view.unused;
+  if (plan == null) { plan = new PtyReturn(); }
+  else { view.unused = plan.previous; plan.previous = null; }
+  plan.pid = pid; plan.generation = procGeneration(pid);
+  plan.group = view.fgPgid; plan.groupGeneration = view.fgGeneration;
+  plan.uid = procUid(pid); plan.gid = procGid(pid);
+  plan.handle = handle; plan.mode = mode;
+  plan.waitForForegroundExit = false;
+  view.reservation = plan;
+  return 0L;
+}
+
+private deRfun pttyLend(PtySlot view, long id, long group, long cols, long rows, boolean direct): long {
+  PtyReturn plan = view.reservation;
+  defer pttyCancelPlan(view);
+  if (!pttyGrantLive(view, id, plan) || plan.group != pttyGetFg(id) || plan.group == group
+      || view.fgGeneration != plan.groupGeneration || view.hangup != 0L || !pttyCreatedBy(id, view.creatorPid)) { return -116L; }
+  if (plan.handle >= 0L) {
+    long table = procFdTable(plan.pid);
+    long fd = fdResolveHandle(table, plan.handle);
+    if (fd < 0L || fdPty(table, fd, 2L) != id || fdNode(table, fd) != PtyFirstNode + id) { return -116L; }
+  }
+  long generation = procGroupGeneration(view.controller, group);
+  if (generation <= 0L) { return -3L; }
+  if (!pttySameSubject(id, plan.pid, plan.group, false) || !pttySameSubject(id, plan.pid, group, direct)) { return -1L; }
+  if (plan.mode % 2L == 0L && view.lineCount > view.inCap - view.inCount) { return -16L; }
+  for (PtyReturn saved = view.restore; saved != null; saved = saved.previous) {
+    if (saved.group == group) { return -1L; }
+  }
+  long status = procGroupHold(view.controller, group, generation, 1L);
+  if (status != 0L) { return status; }
+  /* The old active hold now protects the return group. All fallible work
+     and the line-buffer reservation preceded this publication point. */
+  pttyRevokeForeground(id);
+  view.reservation = null;
+  plan.previous = view.restore;
+  view.restore = plan;
+  view.managed = true;
+  pttyApplyMode(view, id, cols, rows, plan.mode);
+  pttySwitch(view, id, group, generation);
+  return 0L;
+}
+
+deRfun pttyJobCommit(long id, long pid, long group, long mode): long {
+  if (pttyReady(id) == 0L) { return -116L; }
+  PtySlot view = pttySlots(0L)[id];
+  if (view.reservation == null || view.reservation.pid != pid || view.reservation.mode != mode) { return -116L; }
+  return pttyLend(view, id, group, view.cols, view.rows, true);
+}
+
+deRfun pttyJobControl(long id, long pid, long cols, long rows, long mode, long group, boolean master): long {
+  if (pttyReady(id) == 0L || cols <= 0L || rows <= 0L || mode < 0L || mode > 7L) { return -22L; }
+  PtySlot view = pttySlots(0L)[id];
+  if (view.hangup != 0L || view.controller != procSid(pid) || !pttyCreatedBy(id, view.creatorPid)) { return -1L; }
+  long active = pttyGetFg(id);
+  if (master) {
+    if (!pttyCreatedBy(id, pid)) { return -1L; }
+    /* The display owner may resize the active job, never take it over. */
+    if ((view.managed || procPgid(pid) != active) && (group != active || mode != view.termios)) { return -1L; }
+    return pttyConfigure(id, view.controller, cols, rows, mode, group);
+  }
+  if (procCtty(pid) != PtyFirstNode + id) { return -1L; }
+  PtyReturn saved = view.restore;
+  if (saved != null && saved.pid == pid && group == saved.group) {
+    if ((saved.waitForForegroundExit && active > 0L)
+        || !pttyGrantLive(view, id, saved) || !pttySameSubject(id, pid, group, false)
+        || (active > 0L && !pttySameSubject(id, pid, active, false))) { return -1L; }
+    pttyRevokeForeground(id);
+    if (view.fgGeneration > 0L) { procGroupHold(view.controller, view.fgPgid, view.fgGeneration, -1L); }
+    view.restore = saved.previous;
+    pttyApplyMode(view, id, cols, rows, mode);
+    pttySwitch(view, id, group, saved.groupGeneration);
+    pttyRecycle(view, saved);
+    return 0L;
+  }
+  if (active <= 0L || procPgid(pid) != active || !pttySameSubject(id, pid, active, false)) { return -1L; }
+  if (group == active) { return pttyConfigure(id, view.controller, cols, rows, mode, group); }
+  long status = pttyJobPrepare(id, pid, -1L, mode);
+  if (status != 0L) { return status; }
+  return pttyLend(view, id, group, cols, rows, false);
 }
 
 deRfun pttyTakeSignal(long id): long {
@@ -681,13 +1073,14 @@ deRfun pttyTakeSignal(long id): long {
   array[PtySlot] slots = pttySlots(0L);
   long signal = slots[id].pendingSignal;
   slots[id].pendingSignal = 0L;
-  return signal;
+  return pttyGetFg(id) > 0L ? signal : 0L;
 }
 
 deRfun pttyInit(): long {
   array[PtySlot] slots = pttySlots(0L);
   long index = 0L;
   while (index < (long)length(slots)) {
+    if (slots[index].used != 0L) { pttyReleaseGrants(slots[index]); }
     slots[index].used = 0L;
     slots[index].masterRefs = 0L;
     slots[index].slaveRefs = 0L;
@@ -709,32 +1102,32 @@ deRfun pttyInit(): long {
   if (pttyTermios(master, 1L, 1L) != 7L) {
     return -4L;
   }
-  /* pty 读写接口收字节地址；自检缓冲放在内核窗口内（位地址 630010000 起）。 */
-  long ttyTest = 630010000L / 8L;
-  memory::storeOctet(97L, ttyTest * 8L);
-  memory::storeOctet(98L, (ttyTest + 1L) * 8L);
-  memory::storeOctet(10L, (ttyTest + 2L) * 8L);
+  /* pty 读写接口收字节地址；自检缓冲放在内核窗口内（字节地址 78751250 起）。 */
+  long ttyTest = 78751250L;
+  memory::storeOctet(97L, ttyTest);
+  memory::storeOctet(98L, ttyTest + 1L);
+  memory::storeOctet(10L, ttyTest + 2L);
   if (pttyMasterWrite(master, ttyTest, 3L) != 3L) {
     return -5L;
   }
   long got = pttySlaveRead(master, ttyTest + 125L, 8L);
-  if (got != 3L || memory::loadOctet((ttyTest + 125L) * 8L) != 97L || memory::loadOctet((ttyTest + 127L) * 8L) != 10L) {
+  if (got != 3L || memory::loadOctet(ttyTest + 125L) != 97L || memory::loadOctet(ttyTest + 127L) != 10L) {
     return -6L;
   }
   if (pttyMasterRead(master, ttyTest + 250L, 8L) != -11L) {
     return -7L;
   }
-  memory::storeOctet(99L, (ttyTest + 12L) * 8L);
-  memory::storeOctet(100L, (ttyTest + 13L) * 8L);
-  memory::storeOctet(10L, (ttyTest + 14L) * 8L);
+  memory::storeOctet(99L, ttyTest + 12L);
+  memory::storeOctet(100L, ttyTest + 13L);
+  memory::storeOctet(10L, ttyTest + 14L);
   if (pttySlaveWrite(master, ttyTest + 12L, 3L) != 3L) {
     return -8L;
   }
   got = pttyMasterRead(master, ttyTest + 137L, 8L);
-  if (got != 4L || memory::loadOctet((ttyTest + 137L) * 8L) != 99L
-      || memory::loadOctet((ttyTest + 138L) * 8L) != 100L
-      || memory::loadOctet((ttyTest + 139L) * 8L) != 13L
-      || memory::loadOctet((ttyTest + 140L) * 8L) != 10L) {
+  if (got != 4L || memory::loadOctet(ttyTest + 137L) != 99L
+      || memory::loadOctet(ttyTest + 138L) != 100L
+      || memory::loadOctet(ttyTest + 139L) != 13L
+      || memory::loadOctet(ttyTest + 140L) != 10L) {
     return -9L;
   }
   if (pttyRelease(master, 2L) != 0L || pttyRelease(master, 1L) != 0L) {
@@ -760,15 +1153,15 @@ deRfun pttyInit(): long {
     return -15L;
   }
   /* A 写 AB\n，B 写 XY\n，字节不同。 */
-  memory::storeOctet(65L, (ttyTest + 375L) * 8L);
-  memory::storeOctet(66L, (ttyTest + 376L) * 8L);
-  memory::storeOctet(10L, (ttyTest + 377L) * 8L);
+  memory::storeOctet(65L, ttyTest + 375L);
+  memory::storeOctet(66L, ttyTest + 376L);
+  memory::storeOctet(10L, ttyTest + 377L);
   if (pttyMasterWrite(masterA, ttyTest + 375L, 3L) != 3L) {
     return -16L;
   }
-  memory::storeOctet(88L, (ttyTest + 500L) * 8L);
-  memory::storeOctet(89L, (ttyTest + 501L) * 8L);
-  memory::storeOctet(10L, (ttyTest + 502L) * 8L);
+  memory::storeOctet(88L, ttyTest + 500L);
+  memory::storeOctet(89L, ttyTest + 501L);
+  memory::storeOctet(10L, ttyTest + 502L);
   if (pttyMasterWrite(masterB, ttyTest + 500L, 3L) != 3L) {
     return -17L;
   }
@@ -778,9 +1171,9 @@ deRfun pttyInit(): long {
     return -18L;
   }
   long gotA = pttySlaveRead(masterA, ttyTest + 625L, 8L);
-  if (gotA != 3L || memory::loadOctet((ttyTest + 625L) * 8L) != 65L
-      || memory::loadOctet((ttyTest + 626L) * 8L) != 66L
-      || memory::loadOctet((ttyTest + 627L) * 8L) != 10L) {
+  if (gotA != 3L || memory::loadOctet(ttyTest + 625L) != 65L
+      || memory::loadOctet(ttyTest + 626L) != 66L
+      || memory::loadOctet(ttyTest + 627L) != 10L) {
     return -19L;
   }
   /* 读空 A 不能动 B：A 的输入环归零，B 仍保留自己的 3 字节。 */
@@ -788,9 +1181,9 @@ deRfun pttyInit(): long {
     return -20L;
   }
   long gotB = pttySlaveRead(masterB, ttyTest + 750L, 8L);
-  if (gotB != 3L || memory::loadOctet((ttyTest + 750L) * 8L) != 88L
-      || memory::loadOctet((ttyTest + 751L) * 8L) != 89L
-      || memory::loadOctet((ttyTest + 752L) * 8L) != 10L) {
+  if (gotB != 3L || memory::loadOctet(ttyTest + 750L) != 88L
+      || memory::loadOctet(ttyTest + 751L) != 89L
+      || memory::loadOctet(ttyTest + 752L) != 10L) {
     return -21L;
   }
   if (pttyRelease(masterA, 2L) != 0L || pttyRelease(masterB, 2L) != 0L
@@ -801,7 +1194,7 @@ deRfun pttyInit(): long {
     return -23L;
   }
   /* 扩容回归：真实越过旧 256 行、1024 输入、2048 输出上限，源/目标放在尚未装入映像的专用暂存区。 */
-  long bigByte = MachineImageStageOriginBits / 8L;
+  long bigByte = MachineImageStageOriginBytes;
   long src = bigByte;
   long dst = bigByte + 8192L;
   long ptyGrow = pttyOpenMaster(0L, 0L);
@@ -811,49 +1204,50 @@ deRfun pttyInit(): long {
   long lineLen = 512L;
   long i = 0L;
   while (i < lineLen) {
-    memory::storeOctet(65L, (src + i) * 8L);
+    memory::storeOctet(65L, src + i);
     i = i + 1L;
   }
-  memory::storeOctet(10L, (src + lineLen) * 8L);
+  memory::storeOctet(10L, src + lineLen);
   if (pttyMasterWrite(ptyGrow, src, lineLen + 1L) != lineLen + 1L) {
     return -25L;
   }
   long gotBig = pttySlaveRead(ptyGrow, dst, lineLen + 1L);
-  if (gotBig != lineLen + 1L || memory::loadOctet(dst * 8L) != 65L
-      || memory::loadOctet((dst + lineLen) * 8L) != 10L) {
+  if (gotBig != lineLen + 1L || memory::loadOctet(dst) != 65L
+      || memory::loadOctet(dst + lineLen) != 10L) {
     return -26L;
   }
   if (pttyTermios(ptyGrow, 1L, 0L) != 7L) {
     return -27L;
   }
   long echoed = pttyMasterRead(ptyGrow, dst, 1024L);
-  if (echoed != lineLen + 1L || memory::loadOctet(dst * 8L) != 65L) {
+  if (echoed != lineLen + 2L || memory::loadOctet(dst) != 65L
+      || memory::loadOctet(dst + lineLen) != 13L || memory::loadOctet(dst + lineLen + 1L) != 10L) {
     return -27L;
   }
   i = 0L;
   while (i < 2048L) {
-    memory::storeOctet(66L, (src + i) * 8L);
+    memory::storeOctet(66L, src + i);
     i = i + 1L;
   }
   if (pttyMasterWrite(ptyGrow, src, 2048L) != 2048L) {
     return -28L;
   }
   gotBig = pttySlaveRead(ptyGrow, dst, 2048L);
-  if (gotBig != 2048L || memory::loadOctet(dst * 8L) != 66L
-      || memory::loadOctet((dst + 2047L) * 8L) != 66L) {
+  if (gotBig != 2048L || memory::loadOctet(dst) != 66L
+      || memory::loadOctet(dst + 2047L) != 66L) {
     return -29L;
   }
   i = 0L;
   while (i < 4096L) {
-    memory::storeOctet(67L, (src + i) * 8L);
+    memory::storeOctet(67L, src + i);
     i = i + 1L;
   }
   if (pttySlaveWrite(ptyGrow, src, 4096L) != 4096L) {
     return -30L;
   }
   gotBig = pttyMasterRead(ptyGrow, dst, 4096L);
-  if (gotBig != 4096L || memory::loadOctet(dst * 8L) != 67L
-      || memory::loadOctet((dst + 4095L) * 8L) != 67L) {
+  if (gotBig != 4096L || memory::loadOctet(dst) != 67L
+      || memory::loadOctet(dst + 4095L) != 67L) {
     return -31L;
   }
   if (pttyRelease(ptyGrow, 2L) != 0L || pttyRelease(ptyGrow, 1L) != 0L) {

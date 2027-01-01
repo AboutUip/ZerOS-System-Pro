@@ -1,19 +1,18 @@
-/* 通用输入枢纽（服务 171）：端点表、每 kind 队列、旧输入环回退切换。
-   kind 1=keyboard 2=pointer。 */
+/* Authorized InputHub publications: ZKP2 and ZPP2. */
 const long InputHubKindKeyboard = 1L;
 const long InputHubKindPointer = 2L;
-const long InputHubOpAttach = 0L;
-const long InputHubOpSubmit = 1L;
-const long InputHubOpClose = 2L;
-const long InputHubOpActiveCount = 3L;
-
-deRfun inputHubService(long home, long pid): long;
 deRfun inputHubPump(): void;
 deRfun inputHubActiveCount(long kind): long;
-deRfun inputHubModeActive(long kind): long;
 deRfun inputHubDropPid(long pid): void;
-/* 当前队头帧读取（不弹出）；长度或索引非法返回 0。 */
-deRfun inputHubFrameLength(long kind): long;
-deRfun inputHubFrameGetOctet(long kind, long index): long;
-deRfun inputHubFrameGet64(long kind, long offset): long;
-deRfun inputHubFrameDrop(long kind): void;
+/* A released mailbox invalidates all publishers attached to that exact claim. */
+deRfun inputHubRevokeClaim(long slot, long claim): void;
+deRfun inputHubAttach(long pid, long kind, long slot, long generation): long;
+deRfun inputHubPublish(long pid, long handle, long address, long length): long;
+deRfun inputHubClose(long pid, long handle): long;
+/* A single authorized reader receives a merged stream in publication order. */
+deRfun inputHubReader(): long;
+deRfun inputHubTransfer(long pid, long epoch): void;
+deRfun inputHubLost(): void;
+deRfun inputHubRead(long pid, long address, long count): long;
+deRfun inputHubReady(long pid): long;
+deRfun inputHubWritable(long kind): long;

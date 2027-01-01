@@ -1,0 +1,203 @@
+/* Namespace changes. Check permissions on the original parents, then submit
+   a single conditional operation; no create/relabel or stat/rename sequence. */
+import fsmeta;
+import kabi;
+import proc;
+import fd;
+import nasfd;
+import memory;
+import security;
+import vfs;
+import Share;
+import obr.text.text;
+
+deRfun fmParent(long pid, long path, boolean sticky): long {
+  long counted = path;
+  long caps = procCapsEffective(pid);
+  if (nasPathUnderEtc(counted) == 1L && procCap(pid, SecurityCap) != 1L) { return 3L; }
+  long parent = vfsLookup(vfsParentText(vfsCountedText(counted)));
+  if (parent > 0L && vfsSystem(parent) == 1L && vfsPermitPid(parent, pid, caps, 3L) != 0L) { return 31L; }
+  if (nasPermitParent(counted, pid, caps) != 0L) { return 31L; }
+  if (sticky && nasStickyDenied(counted, pid, caps) != 0L) { return 3L; }
+  return 0L;
+}
+
+deRfun fmMkdir(long pid, long sq, long mode, long path, long context, long bytes): long {
+  if (mode < 0L || mode > 4095L || bytes < 1L || bytes > 255L) { return 1L; }
+  if (procCap(pid, SecurityCap) != 1L) { return 3L; }
+  if (securityValidRaw(context, bytes) != 1L) { return 1L; }
+  long node = -1L; long nas = 0L;
+  long status = fmGuard(pid, path, 0L, &node, &nas);
+  if (status == 0L) { return 17L; }
+  if (status != 10L) { return status; }
+  if (kabiExpired(sq)) { return 13L; }
+  return kabiNasStatus(nasfdMkdirPath(path + 8L, mode, context, bytes));
+}
+
+deRfun fmRename(long pid, long sq, long buf, long from, long to): long {
+  long flags = kabiLoad(buf);
+  long expected = kabiLoad(buf + 8L); long modified = kabiLoad(buf + 16L);
+  if (flags < 0L || flags > 7L || (long)(flags & 3L) == 3L
+      || ((long)(flags & 2L) == 0L && (expected != 0L || modified != 0L))) { return 1L; }
+  if (kabiLoad(from) == 1L || kabiLoad(to) == 1L) { return 8L; }
+  long source = -1L; long target = -1L; long nas = 0L; long other = 0L;
+  long status = fmGuard(pid, from, 0L, &source, &nas);
+  if (status != 0L) { return status; }
+  status = fmGuard(pid, to, 0L, &target, &other);
+  if (status != 0L && status != 10L) { return status; }
+  if (nas == 0L) {
+    if (other != 0L) { return kabiStatus(-18L); }
+    if ((long)(flags & 4L) != 0L && vfsKind(source) != 2L) { return 19L; }
+    if ((long)(flags & 1L) != 0L && target >= 0L) { return 17L; }
+    if ((long)(flags & 2L) != 0L && (target < 0L || vfsObject(target) != expected || vfsModified(target) != modified)) { return 9L; }
+    if (kabiExpired(sq)) { return 13L; }
+    return kabiStatus(vfsRenameCounted(from, to, procEuid(pid), procCapsEffective(pid), pid));
+  }
+  if (source >= 0L || target >= 0L) { return 2L; }
+  status = fmParent(pid, from, true);
+  if (status != 0L) { return status; }
+  status = fmParent(pid, to, other == 1L);
+  if (status != 0L) { return status; }
+  if (kabiLoad(to - 8L) != 0L) {
+    long info = kabiAlloc(360L);
+    if (info == 0L) { return 6L; }
+    status = fmStatNas(-1L, from, info);
+    if (status == 0L && kabiLoad(info + 8L) != 2L) { status = 18L; }
+    kabiFree(info, 360L);
+    if (status != 0L) { return status; }
+  }
+  string oldName = vfsCountedText(from); string newName = vfsCountedText(to);
+  long a = 8L + kabiLoad(from); long b = 8L + kabiLoad(to);
+  long bytes = 24L + a + b;
+  long request = kabiAlloc(bytes);
+  if (request == 0L) { return 6L; }
+  defer kabiFree(request, bytes);
+  memory::move(request, buf, 24L);
+  memory::move(request + 24L, from, a);
+  memory::move(request + 24L + a, to, b);
+  if (kabiExpired(sq)) { return 13L; }
+  long got = 0L;
+  status = fmNas(25L, request, bytes, 0L, 0L, &got);
+  if (status != 0L || obr::text::same(oldName, newName) == 1L) { return status; }
+  fdNasRenamePaths(oldName, newName);
+  if (other == 1L) { fsEventString(newName, FsEventDelete); }
+  fsEventString(oldName, FsEventDelete);
+  fsEventString(newName, FsEventRename);
+  return 0L;
+}
+
+/* Check components that normalization would otherwise discard. A final dot
+   or dot-dot, including one followed by slashes, cannot name an unlink target. */
+private deRfun fmRemovePath(long pid, long buf, long n, long work): long {
+  long raw = buf + 32L;
+  long end = n;
+  while (end > 0L && memory::loadOctet(raw + end - 1L) == 47L) { end--; }
+  long start = 0L;
+  for (long i = 0L; i <= end; i++) {
+    if (i < end && memory::loadOctet(raw + i) != 47L) { continue; }
+    long size = i - start;
+    if ((size == 1L || size == 2L) && memory::loadOctet(raw + start) == 46L
+        && (size == 1L || memory::loadOctet(raw + start + 1L) == 46L)) {
+      if (i == end) { return 1L; }
+      if (size == 2L && start > 0L) {
+        memory::storeOctet(0L, raw + start);
+        long prefix = vfsNormalizePid(pid, raw, work + 8L);
+        memory::storeOctet(46L, raw + start);
+        if (prefix < 0L) { return kabiStatus(prefix); }
+        long node = -1L; long nas = 0L;
+        long status = fmGuard(pid, work + 8L, 1L, &node, &nas);
+        if (status != 0L) { return status; }
+      }
+    }
+    start = i + 1L;
+  }
+  memory::storeOctet(0L, raw + n);
+  long normalized = vfsNormalizePid(pid, raw, work + 8L);
+  if (normalized < 0L) { return kabiStatus(normalized); }
+  return normalized == 1L ? 8L : 0L;
+}
+
+private deRfun fmRemoveChecked(long pid, long sq, long input, long buf, long work): long {
+  if (input < 33L || kabiLoad(buf + 24L) != input - 32L) { return 1L; }
+  long flags = kabiLoad(buf); long expected = kabiLoad(buf + 8L); long modified = kabiLoad(buf + 16L);
+  long kind = flags & 3L;
+  if (flags < 1L || flags > 15L || (kind != 1L && kind != 2L)
+      || ((long)(flags & 4L) == 0L && ((long)(flags & 8L) != 0L || expected != 0L))
+      || ((long)(flags & 8L) == 0L && modified != 0L)) { return 1L; }
+  long n = input - 32L;
+  if (n > VfsPathMax) { return 22L; }
+  if (memory::span(buf + 32L, n, 1L, 255L) != n) { return 1L; }
+  long status = fmRemovePath(pid, buf, n, work);
+  if (status != 0L) { return status; }
+  long path = work + 8L;
+  long node = -1L; long nas = 0L;
+  status = fmGuard(pid, path, 0L, &node, &nas);
+  if (status != 0L) { return status; }
+  if (node >= 0L && vfsSystem(node) == 1L) { return 3L; }
+  if (nasPathUnderEtc(path) == 1L && procCap(pid, SecurityCap) != 1L) { return 3L; }
+  if (nas == 0L) {
+    if (kabiExpired(sq)) { return 13L; }
+    return kabiStatus(vfsRemoveChecked(pid, path, flags, expected, modified));
+  }
+  /* A local node plus a NAS name would require an atomic two-store commit. */
+  if (node >= 0L) { return 2L; }
+  string name = vfsCountedText(path);
+  long parent = vfsLookup(vfsParentText(name));
+  long caps = procCapsEffective(pid);
+  if (parent >= 0L && vfsPermitPid(parent, pid, caps, 3L) != 0L) { return 31L; }
+  if (nasPermitParent(path, pid, caps) != 0L) { return 31L; }
+
+  /* Pin the same object whose owner authorized sticky-directory deletion.
+     The NAS rechecks the condition under its namespace lock at commit. */
+  long info = work + VfsPathRawOffset;
+  status = fmStatNas(-1L, path, info);
+  if (status != 0L) { return status; }
+  long object = kabiLoad(info);
+  long owner = kabiLoad(info + 40L);
+  long actualKind = kabiLoad(info + 8L);
+  if (procFileDenied(pid, path, kabiLoad(info + 72L), object, -1L)) { return 3L; }
+  long uid = procEuid(pid);
+  if (securityPermitRaw(info + 104L, kabiLoad(info + 96L), uid, procEgid(pid), caps, 2L) != 0L) { return 3L; }
+  if (uid != 0L && owner != uid && procCap(pid, 3L) != 1L) {
+    if (parent >= 0L && (long)(vfsMode(parent) & 512L) != 0L && uid != vfsOwnerUid(parent)) { return 3L; }
+    long lengthBytes = kabiLoad(path);
+    long cut = lengthBytes;
+    while (cut > 1L && memory::loadOctet(path + 8L + cut - 1L) != 47L) { cut--; }
+    kabiStore(path, cut > 1L ? cut - 1L : 1L);
+    status = fmStatNas(-1L, path, info);
+    kabiStore(path, lengthBytes);
+    if (status != 0L) { return status; }
+    if (kabiLoad(info + 8L) != 2L) { return 18L; }
+    if ((long)(kabiLoad(info + 32L) & 512L) != 0L && uid != kabiLoad(info + 40L)) { return 3L; }
+  }
+  if (kabiLoad(work) != 0L && actualKind != 2L) { return 18L; }
+  if (kind != actualKind) { return kind == 2L ? 18L : 19L; }
+  if ((long)(flags & 4L) != 0L && object != expected) { return 9L; }
+  kabiStore(buf, flags | 4L); kabiStore(buf + 8L, object);
+  long bytes = 8L + kabiLoad(path);
+  memory::move(buf + 24L, path, bytes);
+  if (kabiExpired(sq)) { return 13L; }
+  long got = 0L;
+  status = fmNas(32L, buf, 24L + bytes, 0L, 0L, &got);
+  if (status != 0L) { return status; }
+  fdNasUnlinkPath(name);
+  fsEventString(name, FsEventDelete);
+  return 0L;
+}
+
+deRfun fmChangePath(long pid, long op, long sq, long input, long buf, long work): long {
+  if (op == 110L) { return fmRemoveChecked(pid, sq, input, buf, work); }
+  long head = op == 97L ? 16L : 32L;
+  if (input < head + 8L) { return 1L; }
+  long n = kabiLoad(buf + head - 8L);
+  if (n < 1L || n > input - head - 8L) { return 1L; }
+  long next = head + n + 8L;
+  long other = kabiLoad(buf + next - 8L);
+  if (other < 1L || other != input - next) { return 1L; }
+  long path = fmPath(pid, sq, head, n, work);
+  if (path < 0L) { return kabiStatus(path); }
+  if (op == 97L) { return fmMkdir(pid, sq, kabiLoad(buf), path, buf + next, other); }
+  long target = fmPath(pid, sq, next, other, work + VfsPathWorkBytes);
+  if (target < 0L) { return kabiStatus(target); }
+  return fmRename(pid, sq, buf, path, target);
+}

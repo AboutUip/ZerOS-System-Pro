@@ -1,0 +1,7 @@
+/* Supervisor, endpoint 9. I/O addresses are validated kernel bytes. */
+deRfun gpuChannelOpen(long pid, long rights): long;
+deRfun gpuChannelClose(long pid, long fd): long;
+deRfun gpuChannelReady(long pid, long fd, long mask): long;
+deRfun gpuChannelRead(long pid, long fd, long address, long count): long;
+deRfun gpuChannelWrite(long pid, long fd, long address, long count): long;
+deRfun gpuChannelRevoke(long pid): long;

@@ -1,0 +1,104 @@
+import kabi;
+import proc;
+import syscall;
+import machine;
+import cpu;
+import obr.sys.os;
+
+private deRfun policyLimit(long pid, long sq, long room, long buf, long* used): long {
+  long resource = kabiLoad(buf);
+  long action = kabiLoad(buf + 8L);
+  long current = kabiLoad(buf + 16L);
+  long maximum = kabiLoad(buf + 24L);
+  if (resource < 0L || action < 0L || action > 1L) { return 1L; }
+  if (action == 0L && (current != 0L || maximum != 0L)) { return 1L; }
+  if (action == 1L && (current < 0L || maximum < current)) { return 1L; }
+  /* 6 is currently a reported process capacity, not a launch admission rule.
+     7 guards new published FD slots; 9 guards page-rounded mappings. */
+  if (resource != 7L && resource != 9L) { return 2L; }
+  long soft = 0L; long hard = 0L;
+  long stored = procLimitRead(pid, resource, &soft, &hard);
+  if (stored < 0L) { return kabiStatus(stored); }
+  if (stored == 0L) {
+    if (resource == 7L) { soft = MachineFileCount; hard = MachineFileCount; }
+    else { limitRead(pid, resource, &soft, &hard); }
+  }
+  if (resource == 7L && hard > MachineFileCount) { hard = MachineFileCount; }
+  if (soft > hard) { soft = hard; }
+  if (action == 1L && maximum > hard) { return 3L; }
+  *used = 16L;
+  if (room < *used) { return 11L; }
+  if (kabiExpired(sq)) { *used = 0L; return 13L; }
+  if (action == 1L) {
+    long status = procLimitWrite(pid, resource, current, maximum);
+    if (status != 0L) { *used = 0L; return kabiStatus(status); }
+    soft = current; hard = maximum;
+  }
+  kabiStore(buf, soft); kabiStore(buf + 8L, hard);
+  return 0L;
+}
+
+private deRfun policyCallerTid(long pid, long sq): long {
+  /* procCore(pid) may name the primary's placement, not the calling TID.
+     Identify the issuing core by its protected SQ instead. */
+  long remaining = procCoreOwnerMask(0L, 0L) & MachineUserCoreMask;
+  while (remaining != 0L) {
+    long core = procCoreLow(remaining);
+    remaining = remaining & (remaining - 1L);
+    if (procByCore(core) == pid && obr::os::request(core) == sq) {
+      long tid = procRuntimeTid(pid, core);
+      if (tid > 0L && procThreadResident(tid) == 1L && threadCore(tid) == core) { return tid; }
+    }
+  }
+  return 0L;
+}
+
+private deRfun policyAffinity(long pid, long sq, long room, long buf, long* used): long {
+  long tid = kabiLoad(buf);
+  long action = kabiLoad(buf + 8L);
+  long mask = kabiLoad(buf + 16L);
+  if (tid < 0L || action < 0L || action > 1L || (action == 0L && mask != 0L)) { return 1L; }
+  long caller = policyCallerTid(pid, sq);
+  if (caller <= 0L) { return 8L; }
+  if (tid == 0L) { tid = caller; }
+  long owner = procThreadPid(tid);
+  if (owner <= 0L) { return 10L; }
+  if (owner != pid) { return 3L; }
+  long old = threadAffinity(tid);
+  long online = cpuOnlineMask() & MachineUserCoreMask;
+  long effective = old & online;
+  if (action == 1L) {
+    if (mask <= 0L || (long)(mask & ~online) != 0L) { return 1L; }
+    /* No public API grants a new CPU to this thread. Its existing mask is
+       the authorization ceiling; another thread's affinity conveys none. */
+    if ((long)(mask & ~old) != 0L) { return 3L; }
+    long core = threadCore(tid);
+    if (core < 0L || core >= MachineCoreCount || (long)(mask & (1L << core)) == 0L) {
+      /* threadMigrate moves an rq entry, not a live CPU context or SQ. */
+      if (tid == caller || procThreadResident(tid) != 0L || procThreadCtxSlot(tid) <= 0L) { return 8L; }
+      /* Resched IPIs alone do not make the timer dispatcher visit an idle
+         core. Refuse a move whose scheduler may choose such a destination. */
+      if ((long)(mask & ~procCoreOwnerMask(0L, 0L)) != 0L) { return 8L; }
+    }
+  } else if (effective == 0L) { return 8L; }
+  *used = 8L;
+  if (room < *used) { return 11L; }
+  if (kabiExpired(sq)) { *used = 0L; return 13L; }
+  if (action == 1L) {
+    long status = threadSetAffinity(tid, mask);
+    if (status != 0L) { *used = 0L; return status == -22L ? 8L : kabiStatus(status); }
+    effective = threadAffinity(tid) & online;
+  }
+  kabiStore(buf, effective);
+  return 0L;
+}
+
+deRfun kabiPolicy(long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  *used = 0L;
+  if (pid <= 0L || procState(pid) != 1L || procCurrentPid() != pid
+      || procIsRestrictedDriver(pid) != 0L || procSupervised(pid)) { return 3L; }
+  if (op != 108L && op != 109L) { return 2L; }
+  if (input != (op == 108L ? 32L : 24L)) { return 1L; }
+  kabiCopy(sq + 48L, 0L, buf, input, false);
+  return op == 108L ? policyLimit(pid, sq, room, buf, used) : policyAffinity(pid, sq, room, buf, used);
+}

@@ -1,134 +1,50 @@
 #!/bin/bash
-# Build the lite installer ISO: no ZerOS source or prebuilt payload.
-# The target installs git, clones the repository, applies a small overlay for
-# files not yet in git, then runs the normal source build.
+# Build the lite installer ISO: source comes from one pinned commit.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-WORK="$HERE/work"
-OUT="$HERE/out"
 LOGO="$HERE/assets/zeros-pro.png"
 LOGO_GRUB="$HERE/assets/zeros-pro-grub.png"
-NETINST_NAME="debian-13.7.0-amd64-netinst.iso"
-NETINST_URLS=(
-  "https://deb.debian.org/debian-cd/current/amd64/iso-cd/$NETINST_NAME"
-  "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/$NETINST_NAME"
-  "https://mirrors.tuna.tsinghua.edu.cn/debian-cd/current/amd64/iso-cd/$NETINST_NAME"
-)
-SHA_URLS=(
-  "https://deb.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS"
-  "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS"
-  "https://mirrors.tuna.tsinghua.edu.cn/debian-cd/current/amd64/iso-cd/SHA256SUMS"
-)
-NETINST="$WORK/$NETINST_NAME"
-SHA_FILE="$WORK/SHA256SUMS"
-ISO="$OUT/zeros-lite-amd64.iso"
-TARGET="$HERE/target-install.sh"
 PRESEED_SRC="$HERE/preseed-lite.cfg"
 BOOTSTRAP="$HERE/lite-bootstrap.sh"
-LITE_ROOT="$WORK/lite/zeros"
-OVERLAY="$LITE_ROOT/lite-overlay.tar.gz"
-OVERLAY_LIST="$WORK/lite/lite-overlay-list.txt"
+GIT_URL="${ZEROS_INSTALL_GIT_URL:-https://github.com/AboutUip/ZerOS-System-Pro.git}"
+GIT_COMMIT="${ZEROS_INSTALL_COMMIT:-}"
 
 die() { echo "error: $*" >&2; exit 1; }
-need() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
+source "$HERE/media-build.sh"
+case "${1:-}" in --check-tools|--check-base) preflight lite "$@" ;; esac
+[[ "$GIT_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "set ZEROS_INSTALL_COMMIT to the full, published source commit"
+[[ "$GIT_URL" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9_./-]+$ ]] || die "use an HTTPS source URL without credentials"
+bash -n "$BOOTSTRAP"
+preflight lite "$@"
 
-need xorriso
-need curl
-need openssl
-need tar
-need gzip
-need sha256sum
-need stat
-need awk
-need grep
+prepare_medium lite
+BUILD="$(mktemp -d "$WORK/lite.XXXXXX")"
+trap 'rm -rf "$BUILD"' EXIT
+LITE_ROOT="$BUILD/zeros"
+mkdir "$LITE_ROOT"
 
-mkdir -p "$LITE_ROOT" "$OUT"
-
-fetch_sha() {
-  [[ -s "$SHA_FILE" ]] && return 0
-  echo "Fetching SHA256SUMS ..."
-  local url
-  for url in "${SHA_URLS[@]}"; do
-    rm -f "$SHA_FILE"
-    if curl -L --fail --retry 2 --connect-timeout 20 --max-time 120 -o "$SHA_FILE" "$url"; then
-      return 0
-    fi
-  done
-  return 0
-}
-
-verify_netinst() {
-  local expected actual size
-  [[ -s "$NETINST" ]] || return 1
-  size="$(stat -c%s "$NETINST" 2>/dev/null || echo 0)"
-  [[ "$size" -gt 500000000 ]] || return 1
-  [[ -s "$SHA_FILE" ]] || return 0
-  expected="$(awk -v n="$NETINST_NAME" '$2 == n { print $1; exit }' "$SHA_FILE")"
-  [[ -n "$expected" ]] || return 0
-  actual="$(sha256sum "$NETINST" | awk '{ print $1 }')"
-  [[ "$expected" == "$actual" ]]
-}
-
-download_netinst() {
-  local url
-  for url in "${NETINST_URLS[@]}"; do
-    echo "Downloading $url"
-    rm -f "$NETINST"
-    if curl -L --fail --retry 3 --connect-timeout 20 --max-time 1800 -o "$NETINST" "$url"; then
-      if verify_netinst; then return 0; fi
-      echo "verification failed: $url" >&2
-    fi
-  done
-  return 1
-}
-
-fetch_sha
-if [[ -s "$NETINST" ]] && ! verify_netinst; then
-  echo "Existing netinst failed verification; removing it." >&2
-  rm -f "$NETINST"
-fi
-[[ -s "$NETINST" ]] || download_netinst || die "could not download a verified netinst"
-
-echo "Building lite overlay ..."
-rm -f "$OVERLAY"
-tar -C "$REPO" \
-  --exclude='Compiler/ObrCompiler/build' \
-  --exclude='Compiler/ObrCompiler/out' \
-  --exclude='Compiler/Installer/work' \
-  --exclude='Compiler/Installer/out' \
-  --exclude='*.exe' --exclude='*.o' --exclude='*.obj' \
-  --exclude='*.zap' --exclude='*.pdb' --exclude='*.ilk' \
-  --exclude='*.exp' --exclude='*.vsix' \
-  -czf "$OVERLAY" \
-  Compiler/ObrCompiler \
-  Compiler/Installer \
-  ZerOS-PRO/Resource/Bin \
-  ZerOS-PRO/Hardware/Nas/Server \
-  ZerOS-PRO/Hardware/Display/index.html
-
-tar -tzf "$OVERLAY" > "$OVERLAY_LIST" || die "overlay is unreadable"
-for path in \
-  Compiler/Installer/target-install.sh \
-  Compiler/ObrCompiler/build.sh \
-  ZerOS-PRO/Resource/Bin/pwd.obr \
-  ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs \
-  ZerOS-PRO/Hardware/Nas/Server/serve.mjs \
-  ZerOS-PRO/Hardware/Nas/Server/provision.mjs \
-  ZerOS-PRO/Hardware/Display/index.html; do
-  grep -Fqx -- "$path" "$OVERLAY_LIST" || die "overlay is missing $path"
+echo "Preparing pinned source and language tools ..."
+# Materialize precisely the tree selected by the media. Never overlay the current worktree.
+git -C "$REPO" archive "$GIT_COMMIT" > "$BUILD/source.tar"
+mkdir "$BUILD/checkout"
+tar -xf "$BUILD/source.tar" -C "$BUILD/checkout"
+for file in build-lite-iso.sh lite-bootstrap.sh preseed-lite.cfg target-install.sh media.mjs media-build.sh \
+    assets/zeros-pro.png assets/zeros-pro-grub.png; do
+  cmp -s "$HERE/$file" "$BUILD/checkout/Compiler/Installer/$file" || die "pinned commit does not have the current $file"
 done
-
-bash -n "$TARGET" || die "target-install.sh has a syntax error"
-bash -n "$BOOTSTRAP" || die "lite-bootstrap.sh has a syntax error"
+node "$HERE/media.mjs" snapshot "$BUILD/checkout" "$BUILD/source"
+pack_language_tools "$BUILD/source" "$BUILD"
+cp "$VSIX" "$LITE_ROOT/obr-tools.vsix"
+printf '%s\n%s\n' "$GIT_URL" "$GIT_COMMIT" > "$LITE_ROOT/source.conf"
 
 echo "Preparing preseed ..."
 HASH="$(openssl passwd -6 -salt zeros zeros)"
 sed "s|__ZEROS_PASSWORD_HASH__|$HASH|g" "$PRESEED_SRC" > "$WORK/preseed.cfg"
 grep -q '__ZEROS_PASSWORD_HASH__' "$WORK/preseed.cfg" && die "preseed password placeholder was not replaced"
 grep -q 'lite-bootstrap.sh' "$WORK/preseed.cfg" || die "preseed does not call the lite bootstrap"
-grep -q 'lite-overlay.tar.gz' "$WORK/preseed.cfg" || die "preseed does not reference the overlay"
+grep -q 'source.conf' "$WORK/preseed.cfg" || die "preseed does not reference the pinned source"
 
 cp -f "$BOOTSTRAP" "$LITE_ROOT/lite-bootstrap.sh"
 
@@ -225,19 +141,20 @@ if ! remaster replay || ! boot_ok; then
 fi
 
 echo "Checking injected files ..."
-rm -f "$WORK/verify-preseed.cfg" "$WORK/verify-bootstrap.sh" "$WORK/verify-overlay.tar.gz"
 xorriso -osirrox on -indev "$ISO" \
-  -extract /preseed.cfg "$WORK/verify-preseed.cfg" \
-  -extract /zeros/lite-bootstrap.sh "$WORK/verify-bootstrap.sh" \
-  -extract /zeros/lite-overlay.tar.gz "$WORK/verify-overlay.tar.gz" >/dev/null
-grep -q 'lite-bootstrap.sh' "$WORK/verify-preseed.cfg" || die "ISO preseed lost the lite bootstrap"
-grep -q 'lite-overlay.tar.gz' "$WORK/verify-preseed.cfg" || die "ISO preseed lost the overlay"
-cmp -s "$WORK/verify-bootstrap.sh" "$BOOTSTRAP" || die "ISO bootstrap differs from source"
-cmp -s "$WORK/verify-overlay.tar.gz" "$OVERLAY" || die "ISO overlay differs from host overlay"
+  -extract /preseed.cfg "$BUILD/verify-preseed.cfg" \
+  -extract /zeros/lite-bootstrap.sh "$BUILD/verify-bootstrap.sh" \
+  -extract /zeros/source.conf "$BUILD/verify-source.conf" \
+  -extract /zeros/obr-tools.vsix "$BUILD/verify-obr-tools.vsix" >/dev/null
+grep -q 'lite-bootstrap.sh' "$BUILD/verify-preseed.cfg" || die "ISO preseed lost the lite bootstrap"
+grep -q 'source.conf' "$BUILD/verify-preseed.cfg" || die "ISO preseed lost the pinned source"
+cmp -s "$BUILD/verify-bootstrap.sh" "$BOOTSTRAP" || die "ISO bootstrap differs from source"
+cmp -s "$BUILD/verify-source.conf" "$LITE_ROOT/source.conf" || die "ISO source pin differs"
+cmp -s "$BUILD/verify-obr-tools.vsix" "$VSIX" || die "ISO VSIX differs from the source-built extension"
 
 sha256sum "$ISO" > "$ISO.sha256"
 echo
-echo "ISO: out/$(basename "$ISO")"
+echo "ISO: $ISO"
 echo "SHA256: $(awk '{ print $1 }' "$ISO.sha256")"
-echo "Overlay: work/lite/zeros/lite-overlay.tar.gz"
-ls -lh "$ISO" "$ISO.sha256" "$OVERLAY"
+echo "Source commit: $GIT_COMMIT"
+ls -lh "$ISO" "$ISO.sha256"

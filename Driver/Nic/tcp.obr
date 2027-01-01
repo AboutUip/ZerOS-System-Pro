@@ -1,4 +1,4 @@
-/* IPv4 TCP client/server stack. Addresses are ZMP2 bit addresses.
+/* IPv4 TCP client/server stack. Addresses are guest byte addresses.
    The live path negotiates an MSS option, advertises a configurable receive
    window, sends multiple segments under min(peer window, cwnd), accepts
    cumulative/duplicate ACKs, performs RTO and fast retransmit, delayed ACK,
@@ -9,16 +9,14 @@ import tcp;
 import net;
 import nic;
 import memory;
-import obr.sys.os;
-import obr.proc.signal;
+import obr.abi.core;
 
 const long TcpMss = 1460L;
 const long TcpMaxMss = 65000L;
 const long TcpDefaultWindow = 16384L;
 /* 512 KiB receive capacity covers twice the 100 Mbit/s x 20 ms BDP
    (250000 B) so ACK feedback delay does not stall the pipe. Windows above
-   65535 use RFC 7323 window scaling; the ring/map area below stays inside
-   the 8 MiB task window and past the legacy image/args/static/heap layout. */
+   65535 use RFC 7323 window scaling. */
 const long TcpMaxWindow = 524288L;
 const long TcpWindowMaxShift = 14L;
 const long TcpDefaultPeerMss = 536L;
@@ -96,78 +94,85 @@ const long TcpWPeerScale = 48L;
 const long TcpWReceiveBatch = 49L;
 const long TcpWMaxWords = 64L;
 
-/* Fixed home layout: slot table, config words, NIC rx/tx frames, and the
-   per-connection receive rings/scans.  The jumbo frame buffers avoid the
-   live TLS/HTTPS/SSE buffers (96..304 KiB), UDP payload (304..368 KiB),
-   SSE copy/HTTPS gather (384..400 KiB) and the user argv/env block
-   (512..608 KiB). */
-const long TcpSlotsBase = 3801088L;
-const long TcpSlotStride = 4096L;
-const long TcpConfigBase = 3817472L;
-const long TcpConfigWords = 8L;
+/* Private, process-local byte buffers. Connections share only packet scratch. */
+const long TcpSlotBytes = TcpWMaxWords * 8L;
 const long TcpConfigMagic = 1234567L;
-const long TcpProbeByte = 3817984L;
-const long TcpTxFrame = 3276800L;
-/* Keep even a full IPv4 frame (plus ZNC2 length) beyond the relocated
-   compiler workspace. home+640 KiB is scratch and home+648 KiB holds the
-   live PIE frame pointer. The receive rings start at 1 MiB. */
-const long TcpRxFrame = 7340032L; /* shared with net::BatchAt */
+const long TcpConfigWords = 8L;
 const long TcpRxMax = 65549L;
-const long TcpDelivery = 262144L;
 const long TcpDeliveryMax = 65536L;
-/* Home layout (bit offsets relative to home): delivery buffer 32 KiB..96 KiB,
-   TX frame 400 KiB..464 KiB, slots 464 KiB..466 KiB, config/probe ~466 KiB,
-   RX frame 896 KiB..961 KiB; rings/maps start at 1 MiB and end at ~3.25 MiB
-   inside the 8 MiB task window. */
-const long TcpRingBase = 8388608L;
-const long TcpRingStrideBits = TcpMaxWindow * 8L;
-const long TcpMapBase = TcpRingBase + TcpRingStrideBits * TcpSlots;
-const long TcpMapStrideBits = TcpMaxWindow;
 const long TcpMapBytes = TcpMaxWindow / 8L;
+const long TcpConnectionBytes = TcpMaxWindow + TcpMapBytes + TcpDeliveryMax;
+const long TcpWDelivered = 50L;
+
+private deRfun tcpSlots(): long {
+  static array[long] storage = new array[long](256L);
+  return (long)&storage[0];
+}
+
+private deRfun tcpConfig(): long {
+  static array[long] storage = new array[long](8L);
+  return (long)&storage[0];
+}
+
+private deRfun tcpRxFrame(): long {
+  static array[long] storage = new array[long](8195L);
+  return (long)&storage[0];
+}
+
+private deRfun tcpTxFrame(): long {
+  static array[long] storage = new array[long](8194L);
+  return (long)&storage[0];
+}
+
+private deRfun tcpStorage(boolean acquire): long {
+  static long storage = 0L;
+  if (acquire && storage == 0L) storage = obr::abi::alloc(TcpSlots * TcpConnectionBytes);
+  return storage;
+}
 
 deRfun tcpU8(long address): long {
   return memory::loadOctet(address) & 255L;
 }
 
 deRfun tcpPut8(long base, long offset, long value): void {
-  memory::storeOctet(value & 255L, base + offset * 8L);
+  memory::storeOctet(value & 255L, base + offset);
 }
 
 deRfun tcpPut16(long base, long offset, long value): void {
-  memory::storeOctet((value / 256L) & 255L, base + offset * 8L);
-  memory::storeOctet(value & 255L, base + (offset + 1L) * 8L);
+  memory::storeOctet((value / 256L) & 255L, base + offset);
+  memory::storeOctet(value & 255L, base + (offset + 1L));
 }
 
 deRfun tcpPut32(long base, long offset, long value): void {
-  memory::storeOctet((value / 16777216L) & 255L, base + offset * 8L);
-  memory::storeOctet((value / 65536L) & 255L, base + (offset + 1L) * 8L);
-  memory::storeOctet((value / 256L) & 255L, base + (offset + 2L) * 8L);
-  memory::storeOctet(value & 255L, base + (offset + 3L) * 8L);
+  memory::storeOctet((value / 16777216L) & 255L, base + offset);
+  memory::storeOctet((value / 65536L) & 255L, base + (offset + 1L));
+  memory::storeOctet((value / 256L) & 255L, base + (offset + 2L));
+  memory::storeOctet(value & 255L, base + (offset + 3L));
 }
 
 deRfun tcpGet8(long base, long offset): long {
-  return memory::loadOctet(base + offset * 8L) & 255L;
+  return memory::loadOctet(base + offset) & 255L;
 }
 
 deRfun tcpGet16(long base, long offset): long {
-  return (memory::loadOctet(base + offset * 8L) & 255L) * 256L
-    + (memory::loadOctet(base + (offset + 1L) * 8L) & 255L);
+  return (memory::loadOctet(base + offset) & 255L) * 256L
+    + (memory::loadOctet(base + (offset + 1L)) & 255L);
 }
 
 deRfun tcpGet32(long base, long offset): long {
-  return (memory::loadOctet(base + offset * 8L) & 255L) * 16777216L
-    + (memory::loadOctet(base + (offset + 1L) * 8L) & 255L) * 65536L
-    + (memory::loadOctet(base + (offset + 2L) * 8L) & 255L) * 256L
-    + (memory::loadOctet(base + (offset + 3L) * 8L) & 255L);
+  return (memory::loadOctet(base + offset) & 255L) * 16777216L
+    + (memory::loadOctet(base + (offset + 1L)) & 255L) * 65536L
+    + (memory::loadOctet(base + (offset + 2L)) & 255L) * 256L
+    + (memory::loadOctet(base + (offset + 3L)) & 255L);
 }
 
 deRfun tcpPutMac(long base, long offset, long mac): void {
-  memory::storeOctet((mac / 1099511627776L) & 255L, base + offset * 8L);
-  memory::storeOctet((mac / 4294967296L) & 255L, base + (offset + 1L) * 8L);
-  memory::storeOctet((mac / 16777216L) & 255L, base + (offset + 2L) * 8L);
-  memory::storeOctet((mac / 65536L) & 255L, base + (offset + 3L) * 8L);
-  memory::storeOctet((mac / 256L) & 255L, base + (offset + 4L) * 8L);
-  memory::storeOctet(mac & 255L, base + (offset + 5L) * 8L);
+  memory::storeOctet((mac / 1099511627776L) & 255L, base + offset);
+  memory::storeOctet((mac / 4294967296L) & 255L, base + (offset + 1L));
+  memory::storeOctet((mac / 16777216L) & 255L, base + (offset + 2L));
+  memory::storeOctet((mac / 65536L) & 255L, base + (offset + 3L));
+  memory::storeOctet((mac / 256L) & 255L, base + (offset + 4L));
+  memory::storeOctet(mac & 255L, base + (offset + 5L));
 }
 
 deRfun tcpGetMac(long base, long offset): long {
@@ -184,7 +189,7 @@ deRfun tcpCopy(long from, long to, long count): void {
   if (count < 1L) {
     return;
   }
-  memory::move(to, from, count);
+  memory::moveBytes(to, from, count);
 }
 
 deRfun tcpMod32(long value): long {
@@ -212,10 +217,9 @@ deRfun tcpFinish(long sum): long {
 }
 
 deRfun tcpSumBytes(long base, long offset, long count, long acc): long {
-  /* Generic RFC1071 16-bit one's-complement accumulator instruction. The
-     legacy bit-address backend reads big-endian words internally; the result
-     is already folded to 0..65535, so tcpFinish only takes the complement. */
-  return memory::sum16(base + offset * 8L, count, acc);
+  /* ZCP3 sum16 reads network-order words from a byte span and folds carries
+     to 0..65535. tcpFinish takes the one's complement. */
+  return memory::sum16(base + offset, count, acc);
 }
 
 deRfun tcpPseudo(long srcIp, long dstIp, long tcpLen): long {
@@ -241,24 +245,24 @@ deRfun tcpAckMoves(long una, long nxt, long ack): long {
   return 0L;
 }
 
-deRfun tcpSlot(long home, long conn): long {
-  return home + TcpSlotsBase + conn * TcpSlotStride;
+deRfun tcpSlot(long conn): long {
+  return tcpSlots() + conn * TcpSlotBytes;
 }
 
-deRfun tcpGet(long home, long conn, long index): long {
-  return memory::load64(home + TcpSlotsBase + conn * TcpSlotStride + index * 64L);
+deRfun tcpGet(long conn, long index): long {
+  return memory::load64(tcpSlots() + conn * TcpSlotBytes + index * 8L);
 }
 
-deRfun tcpPut(long home, long conn, long index, long value): void {
-  memory::store64(value, home + TcpSlotsBase + conn * TcpSlotStride + index * 64L);
+deRfun tcpPut(long conn, long index, long value): void {
+  memory::store64(value, tcpSlots() + conn * TcpSlotBytes + index * 8L);
 }
 
-deRfun tcpRing(long home, long conn): long {
-  return home + TcpRingBase + conn * TcpRingStrideBits;
+deRfun tcpRing(long conn): long {
+  return tcpStorage(false) + conn * TcpConnectionBytes;
 }
 
-deRfun tcpMap(long home, long conn): long {
-  return home + TcpMapBase + conn * TcpMapStrideBits;
+deRfun tcpMap(long conn): long {
+  return tcpRing(conn) + TcpMaxWindow;
 }
 
 deRfun tcpRingIndex(long seq, long rcvBase): long {
@@ -266,11 +270,11 @@ deRfun tcpRingIndex(long seq, long rcvBase): long {
   return offset % TcpMaxWindow;
 }
 
-deRfun tcpBitGet(long home, long conn, long index): long {
-  long base = tcpMap(home, conn);
+deRfun tcpBitGet(long conn, long index): long {
+  long base = tcpMap(conn);
   long byteIndex = index / 8L;
   long bitIndex = index % 8L;
-  long value = memory::loadOctet(base + byteIndex * 8L) & 255L;
+  long value = memory::loadOctet(base + byteIndex) & 255L;
   long mask = 1L;
   long i = 0L;
   while (i < bitIndex) {
@@ -283,11 +287,11 @@ deRfun tcpBitGet(long home, long conn, long index): long {
   return 0L;
 }
 
-deRfun tcpBitSet(long home, long conn, long index): void {
-  long base = tcpMap(home, conn);
+deRfun tcpBitSet(long conn, long index): void {
+  long base = tcpMap(conn);
   long byteIndex = index / 8L;
   long bitIndex = index % 8L;
-  long value = memory::loadOctet(base + byteIndex * 8L) & 255L;
+  long value = memory::loadOctet(base + byteIndex) & 255L;
   long mask = 1L;
   long i = 0L;
   while (i < bitIndex) {
@@ -295,15 +299,15 @@ deRfun tcpBitSet(long home, long conn, long index): void {
     i = i + 1L;
   }
   if ((long)(value & mask) == 0L) {
-    memory::storeOctet(value + mask, base + byteIndex * 8L);
+    memory::storeOctet(value + mask, base + byteIndex);
   }
 }
 
-deRfun tcpBitClear(long home, long conn, long index): void {
-  long base = tcpMap(home, conn);
+deRfun tcpBitClear(long conn, long index): void {
+  long base = tcpMap(conn);
   long byteIndex = index / 8L;
   long bitIndex = index % 8L;
-  long value = memory::loadOctet(base + byteIndex * 8L) & 255L;
+  long value = memory::loadOctet(base + byteIndex) & 255L;
   long mask = 1L;
   long i = 0L;
   while (i < bitIndex) {
@@ -311,55 +315,55 @@ deRfun tcpBitClear(long home, long conn, long index): void {
     i = i + 1L;
   }
   if ((long)(value & mask) != 0L) {
-    memory::storeOctet(value - mask, base + byteIndex * 8L);
+    memory::storeOctet(value - mask, base + byteIndex);
   }
 }
 
-deRfun tcpMapClear(long home, long conn): void {
-  long base = tcpMap(home, conn);
+deRfun tcpMapClear(long conn): void {
+  long base = tcpMap(conn);
   memory::repeat(base, 0L, TcpMapBytes);
 }
 
-deRfun tcpRingRead(long home, long conn, long index, long dest, long count): void {
-  long base = tcpRing(home, conn);
+deRfun tcpRingRead(long conn, long index, long dest, long count): void {
+  long base = tcpRing(conn);
   long first = TcpMaxWindow - index;
   if (first > count) {
     first = count;
   }
   if (first > 0L) {
-    memory::move(dest, base + index * 8L, first);
+    memory::moveBytes(dest, base + index, first);
   }
   if (count > first) {
-    memory::move(dest + first * 8L, base, count - first);
+    memory::moveBytes(dest + first, base, count - first);
   }
 }
 
-deRfun tcpRingWriteByte(long home, long conn, long index, long value): void {
-  long base = tcpRing(home, conn);
-  memory::storeOctet(value & 255L, base + index * 8L);
+deRfun tcpRingWriteByte(long conn, long index, long value): void {
+  long base = tcpRing(conn);
+  memory::storeOctet(value & 255L, base + index);
 }
 
-deRfun tcpWipeHold(long home, long conn): void {
-  tcpMapClear(home, conn);
+deRfun tcpWipeHold(long conn): void {
+  tcpMapClear(conn);
 }
 
-deRfun tcpClear(long home, long conn): void {
-  tcpWipeHold(home, conn);
+deRfun tcpClear(long conn): void {
+  tcpWipeHold(conn);
   long index = 0L;
   while (index < TcpWMaxWords) {
-    tcpPut(home, conn, index, 0L);
+    tcpPut(conn, index, 0L);
     index = index + 1L;
   }
-  tcpPut(home, conn, TcpWCapacity, TcpDefaultWindow);
-  tcpPut(home, conn, TcpWLocalMss, TcpMss);
-  tcpPut(home, conn, TcpWMss, TcpMss);
-  tcpPut(home, conn, TcpWCwnd, 4L * TcpMss);
-  tcpPut(home, conn, TcpWSsthresh, 1073741824L);
-  tcpPut(home, conn, TcpWRto, 1000L);
-  tcpPut(home, conn, TcpWBaseRto, 1000L);
-  tcpPut(home, conn, TcpWSndUnaSentAt, -1L);
-  tcpPut(home, conn, TcpWLocalScale, 0L);
-  tcpPut(home, conn, TcpWPeerScale, 0L);
+  tcpPut(conn, TcpWCapacity, TcpDefaultWindow);
+  tcpPut(conn, TcpWLocalMss, TcpMss);
+  tcpPut(conn, TcpWMss, TcpMss);
+  tcpPut(conn, TcpWCwnd, 4L * TcpMss);
+  tcpPut(conn, TcpWSsthresh, 1073741824L);
+  tcpPut(conn, TcpWRto, 1000L);
+  tcpPut(conn, TcpWBaseRto, 1000L);
+  tcpPut(conn, TcpWSndUnaSentAt, -1L);
+  tcpPut(conn, TcpWLocalScale, 0L);
+  tcpPut(conn, TcpWPeerScale, 0L);
 }
 
 /* RFC 7323 shift count: smallest 0..14 such that 65535 << shift covers
@@ -395,11 +399,11 @@ deRfun tcpScaleWindow(long field, long scale): long {
   return value;
 }
 
-deRfun tcpLive(long home, long conn): long {
-  if (home <= 0L || conn < 0L || conn >= TcpSlots) {
+deRfun tcpLive(long conn): long {
+  if (conn < 0L || conn >= TcpSlots) {
     return 0L;
   }
-  if (tcpGet(home, conn, TcpWLive) != 1L) {
+  if (tcpGet(conn, TcpWLive) != 1L) {
     return 0L;
   }
   return 1L;
@@ -423,56 +427,52 @@ deRfun tcpIdent(): long {
   return cur;
 }
 
-deRfun tcpEnsureConfig(long home): void {
-  long at = home + TcpConfigBase + 7L * 64L;
+deRfun tcpEnsureConfig(): void {
+  long at = tcpConfig() + 7L * 8L;
   if (memory::load64(at) == TcpConfigMagic) {
     return;
   }
-  memory::store64(TcpDefaultWindow, home + TcpConfigBase + 0L * 64L);
-  memory::store64(TcpMss, home + TcpConfigBase + 1L * 64L);
-  memory::store64(1000L, home + TcpConfigBase + 2L * 64L);
-  memory::store64(200L, home + TcpConfigBase + 3L * 64L);
-  memory::store64(60000L, home + TcpConfigBase + 4L * 64L);
-  memory::store64(40L, home + TcpConfigBase + 5L * 64L);
-  memory::store64(8L, home + TcpConfigBase + 6L * 64L);
+  memory::store64(TcpDefaultWindow, tcpConfig() + 0L * 8L);
+  memory::store64(TcpMss, tcpConfig() + 1L * 8L);
+  memory::store64(1000L, tcpConfig() + 2L * 8L);
+  memory::store64(200L, tcpConfig() + 3L * 8L);
+  memory::store64(60000L, tcpConfig() + 4L * 8L);
+  memory::store64(40L, tcpConfig() + 5L * 8L);
+  memory::store64(8L, tcpConfig() + 6L * 8L);
   memory::store64(TcpConfigMagic, at);
 }
 
-deRfun tcpOpt(long home, long index): long {
-  tcpEnsureConfig(home);
-  return memory::load64(home + TcpConfigBase + index * 64L);
+deRfun tcpOpt(long index): long {
+  tcpEnsureConfig();
+  return memory::load64(tcpConfig() + index * 8L);
 }
 
-deRfun tcpSetOpt(long home, long index, long value): void {
-  tcpEnsureConfig(home);
-  memory::store64(value, home + TcpConfigBase + index * 64L);
+deRfun tcpSetOpt(long index, long value): void {
+  tcpEnsureConfig();
+  memory::store64(value, tcpConfig() + index * 8L);
 }
 
-deRfun tcpRawNow(long home): long {
-  long status = obr::os::svc(30L);
-  if (status != 0L) {
-    return 0L;
-  }
-  return memory::load64(home + 128L);
+deRfun tcpRawNow(): long {
+  return net::monotonicMs();
 }
 
-deRfun tcpClock(long home, long conn): long {
-  long now = tcpRawNow(home);
-  long last = tcpGet(home, conn, TcpWLastNow);
+deRfun tcpClock(long conn): long {
+  long now = tcpRawNow();
+  long last = tcpGet(conn, TcpWLastNow);
   if (now < last) {
     now = last;
   }
-  tcpPut(home, conn, TcpWLastNow, now);
+  tcpPut(conn, TcpWLastNow, now);
   return now;
 }
 
 /* 浜嬩欢绛夊緟涓婇檺锛氬彇鏁翠綋缁濆鎴涓庢渶鏃╂湰鍦板畾鏃跺櫒锛圧TO/persist/寤惰繜 ACK锛夌殑杈冨皬鍊笺€?   鏈変簨浠跺埌杈炬椂 nic::recvWait 绔嬪嵆杩斿洖锛涘畾鏃跺櫒鍒扮偣涔熶細鍞ら啋锛屼笉鍐嶅浐瀹?10 ms 杞銆?*/
-deRfun tcpWaitMs(long home, long conn, long deadline, long now): long {
+deRfun tcpWaitMs(long conn, long deadline, long now): long {
   long wait = deadline - now;
   if (wait < 0L) {
     wait = 0L;
   }
-  long rto = tcpGet(home, conn, TcpWRtoDeadline);
+  long rto = tcpGet(conn, TcpWRtoDeadline);
   if (rto > 0L) {
     long left = rto - now;
     if (left < 0L) {
@@ -482,7 +482,7 @@ deRfun tcpWaitMs(long home, long conn, long deadline, long now): long {
       wait = left;
     }
   }
-  long persist = tcpGet(home, conn, TcpWPersistDeadline);
+  long persist = tcpGet(conn, TcpWPersistDeadline);
   if (persist > 0L) {
     long left = persist - now;
     if (left < 0L) {
@@ -492,8 +492,8 @@ deRfun tcpWaitMs(long home, long conn, long deadline, long now): long {
       wait = left;
     }
   }
-  if (tcpGet(home, conn, TcpWAckPending) == 1L) {
-    long due = tcpGet(home, conn, TcpWAckDue);
+  if (tcpGet(conn, TcpWAckPending) == 1L) {
+    long due = tcpGet(conn, TcpWAckDue);
     long left = due - now;
     if (left < 0L) {
       left = 0L;
@@ -505,29 +505,29 @@ deRfun tcpWaitMs(long home, long conn, long deadline, long now): long {
   return wait;
 }
 
-deRfun tcpDataEnd(long home, long conn): long {
-  long nxt = tcpGet(home, conn, TcpWRcvNxt);
-  if (tcpGet(home, conn, TcpWRxFin) == 1L) {
+deRfun tcpDataEnd(long conn): long {
+  long nxt = tcpGet(conn, TcpWRcvNxt);
+  if (tcpGet(conn, TcpWRxFin) == 1L) {
     nxt = tcpMod32(nxt - 1L);
   }
   return nxt;
 }
 
-deRfun tcpInOrder(long home, long conn): long {
-  long d = tcpDelta(tcpDataEnd(home, conn), tcpGet(home, conn, TcpWRxRead));
+deRfun tcpInOrder(long conn): long {
+  long d = tcpDelta(tcpDataEnd(conn), tcpGet(conn, TcpWRxRead));
   if (d < 0L) {
     return 0L;
   }
   return d;
 }
 
-deRfun tcpReadable(long home, long conn): long {
-  return tcpInOrder(home, conn);
+deRfun tcpReadable(long conn): long {
+  return tcpInOrder(conn);
 }
 
-deRfun tcpFreeWin(long home, long conn): long {
-  long cap = tcpGet(home, conn, TcpWCapacity);
-  long used = tcpInOrder(home, conn) + tcpGet(home, conn, TcpWRxOoo);
+deRfun tcpFreeWin(long conn): long {
+  long cap = tcpGet(conn, TcpWCapacity);
+  long used = tcpInOrder(conn) + tcpGet(conn, TcpWRxOoo);
   long free = cap - used;
   if (free < 0L) {
     free = 0L;
@@ -536,8 +536,8 @@ deRfun tcpFreeWin(long home, long conn): long {
 }
 
 /* Window field for SYN / SYN+ACK / pre-negotiation replies: never scaled. */
-deRfun tcpRawWin(long home, long conn): long {
-  long free = tcpFreeWin(home, conn);
+deRfun tcpRawWin(long conn): long {
+  long free = tcpFreeWin(conn);
   if (free > 65535L) {
     free = 65535L;
   }
@@ -546,9 +546,9 @@ deRfun tcpRawWin(long home, long conn): long {
 
 /* Window field for non-SYN segments: floor-divided by the negotiated local
    scale so the peer's effective window never exceeds real free capacity. */
-deRfun tcpAdvWin(long home, long conn): long {
-  long field = tcpFreeWin(home, conn);
-  long shift = tcpClampScale(tcpGet(home, conn, TcpWLocalScale));
+deRfun tcpAdvWin(long conn): long {
+  long field = tcpFreeWin(conn);
+  long shift = tcpClampScale(tcpGet(conn, TcpWLocalScale));
   while (shift > 0L) {
     field = field / 2L;
     shift = shift - 1L;
@@ -559,11 +559,11 @@ deRfun tcpAdvWin(long home, long conn): long {
   return field;
 }
 
-deRfun tcpDataFlight(long home, long conn): long {
-  if (tcpGet(home, conn, TcpWTxLength) <= 0L) {
+deRfun tcpDataFlight(long conn): long {
+  if (tcpGet(conn, TcpWTxLength) <= 0L) {
     return 0L;
   }
-  long flight = tcpDelta(tcpGet(home, conn, TcpWSndNxt), tcpGet(home, conn, TcpWSndUna));
+  long flight = tcpDelta(tcpGet(conn, TcpWSndNxt), tcpGet(conn, TcpWSndUna));
   if (flight < 0L) {
     flight = 0L;
   }
@@ -756,7 +756,7 @@ deRfun tcpPaintFull(long frame, long dstMac, long srcMac, long srcIp, long dstIp
   }
   long payAt = 54L + option;
   if (length > 0L) {
-    tcpCopy(payload, frame + payAt * 8L, length);
+    tcpCopy(payload, frame + payAt, length);
   }
   long csum = tcpFinish(tcpSumBytes(frame, 34L, tcpLen, tcpPseudo(srcIp, dstIp, tcpLen)));
   if (csum == 0L) {
@@ -770,9 +770,9 @@ deRfun tcpPaintSegment(long frame, long dstMac, long srcMac, long srcIp, long ds
   return tcpPaintFull(frame, dstMac, srcMac, srcIp, dstIp, srcPort, dstPort, seq, ack, flags, ident, payload, length, TcpDefaultWindow, 0L, -1L);
 }
 
-deRfun tcpEmitFullEx(long home, long conn, long seq, long ack, long flags, long payload, long length, long window, long mssOpt, long wscaleOpt): long {
-  long frame = home + TcpTxFrame;
-  long n = tcpPaintFull(frame, tcpGet(home, conn, TcpWPeerMac), tcpGet(home, conn, TcpWLocalMac), tcpGet(home, conn, TcpWLocalIp), tcpGet(home, conn, TcpWPeerIp), tcpGet(home, conn, TcpWLocalPort), tcpGet(home, conn, TcpWPeerPort), seq, ack, flags, tcpIdent(), payload, length, window, mssOpt, wscaleOpt);
+deRfun tcpEmitFullEx(long conn, long seq, long ack, long flags, long payload, long length, long window, long mssOpt, long wscaleOpt): long {
+  long frame = tcpTxFrame();
+  long n = tcpPaintFull(frame, tcpGet(conn, TcpWPeerMac), tcpGet(conn, TcpWLocalMac), tcpGet(conn, TcpWLocalIp), tcpGet(conn, TcpWPeerIp), tcpGet(conn, TcpWLocalPort), tcpGet(conn, TcpWPeerPort), seq, ack, flags, tcpIdent(), payload, length, window, mssOpt, wscaleOpt);
   if (n < 0L) {
     return n;
   }
@@ -794,29 +794,29 @@ deRfun tcpEmitFullEx(long home, long conn, long seq, long ack, long flags, long 
   return -5L;
 }
 
-deRfun tcpEmitFull(long home, long conn, long seq, long ack, long flags, long payload, long length, long window, long mssOpt): long {
-  return tcpEmitFullEx(home, conn, seq, ack, flags, payload, length, window, mssOpt, -1L);
+deRfun tcpEmitFull(long conn, long seq, long ack, long flags, long payload, long length, long window, long mssOpt): long {
+  return tcpEmitFullEx(conn, seq, ack, flags, payload, length, window, mssOpt, -1L);
 }
 
-deRfun tcpSendAck(long home, long conn, long now): long {
-  tcpPut(home, conn, TcpWAckPending, 0L);
-  tcpPut(home, conn, TcpWAckDue, 0L);
-  tcpPut(home, conn, TcpWDelAckCount, 0L);
-  return tcpEmitFull(home, conn, tcpGet(home, conn, TcpWSndNxt), tcpGet(home, conn, TcpWRcvNxt), TcpAck, 0L, 0L, tcpAdvWin(home, conn), 0L);
+deRfun tcpSendAck(long conn, long now): long {
+  tcpPut(conn, TcpWAckPending, 0L);
+  tcpPut(conn, TcpWAckDue, 0L);
+  tcpPut(conn, TcpWDelAckCount, 0L);
+  return tcpEmitFull(conn, tcpGet(conn, TcpWSndNxt), tcpGet(conn, TcpWRcvNxt), TcpAck, 0L, 0L, tcpAdvWin(conn), 0L);
 }
 
-deRfun tcpRttUpdate(long home, long conn, long sample): void {
+deRfun tcpRttUpdate(long conn, long sample): void {
   if (sample < 0L) {
     sample = 0L;
   }
-  long srtt = tcpGet(home, conn, TcpWSrtt);
-  long rttvar = tcpGet(home, conn, TcpWRttVar);
-  if (tcpGet(home, conn, TcpWHasRtt) == 0L) {
-    tcpPut(home, conn, TcpWHasRtt, 1L);
+  long srtt = tcpGet(conn, TcpWSrtt);
+  long rttvar = tcpGet(conn, TcpWRttVar);
+  if (tcpGet(conn, TcpWHasRtt) == 0L) {
+    tcpPut(conn, TcpWHasRtt, 1L);
     srtt = sample;
-    tcpPut(home, conn, TcpWSrtt, srtt);
+    tcpPut(conn, TcpWSrtt, srtt);
     rttvar = sample / 2L;
-    tcpPut(home, conn, TcpWRttVar, rttvar);
+    tcpPut(conn, TcpWRttVar, rttvar);
   } else {
     long diff = srtt - sample;
     if (diff < 0L) {
@@ -824,128 +824,129 @@ deRfun tcpRttUpdate(long home, long conn, long sample): void {
     }
     rttvar = (3L * rttvar + diff) / 4L;
     srtt = (7L * srtt + sample) / 8L;
-    tcpPut(home, conn, TcpWSrtt, srtt);
-    tcpPut(home, conn, TcpWRttVar, rttvar);
+    tcpPut(conn, TcpWSrtt, srtt);
+    tcpPut(conn, TcpWRttVar, rttvar);
   }
   long four = 4L * rttvar;
   if (four < 1L) {
     four = 1L;
   }
   long computed = srtt + four;
-  long minRto = tcpOpt(home, 3L);
-  long maxRto = tcpOpt(home, 4L);
+  long minRto = tcpOpt(3L);
+  long maxRto = tcpOpt(4L);
   if (computed < minRto) {
     computed = minRto;
   }
   if (computed > maxRto) {
     computed = maxRto;
   }
-  tcpPut(home, conn, TcpWBaseRto, computed);
+  tcpPut(conn, TcpWBaseRto, computed);
 }
 
-deRfun tcpRetransmitData(long home, long conn, long now): long {
-  if (tcpGet(home, conn, TcpWTxLength) <= 0L) {
+deRfun tcpRetransmitData(long conn, long now): long {
+  if (tcpGet(conn, TcpWTxLength) <= 0L) {
     return 0L;
   }
-  if (tcpGet(home, conn, TcpWPeerWnd) <= 0L) {
+  if (tcpGet(conn, TcpWPeerWnd) <= 0L) {
     return 0L;
   }
-  long sndUna = tcpGet(home, conn, TcpWSndUna);
-  long sndNxt = tcpGet(home, conn, TcpWSndNxt);
+  long sndUna = tcpGet(conn, TcpWSndUna);
+  long sndNxt = tcpGet(conn, TcpWSndNxt);
   long flight = tcpDelta(sndNxt, sndUna);
   if (flight <= 0L) {
     return 0L;
   }
-  long mss = tcpGet(home, conn, TcpWMss);
+  long mss = tcpGet(conn, TcpWMss);
   long length = mss;
   if (length > flight) {
     length = flight;
   }
-  long off = tcpDelta(sndUna, tcpGet(home, conn, TcpWTxStart));
+  long off = tcpDelta(sndUna, tcpGet(conn, TcpWTxStart));
   if (off < 0L) {
     return 0L;
   }
-  long remain = tcpGet(home, conn, TcpWTxLength) - off;
+  long remain = tcpGet(conn, TcpWTxLength) - off;
   if (remain < length) {
     length = remain;
   }
   if (length <= 0L) {
     return 0L;
   }
-  tcpPut(home, conn, TcpWAckPending, 0L);
-  tcpPut(home, conn, TcpWAckDue, 0L);
-  tcpPut(home, conn, TcpWDelAckCount, 0L);
-  long rc = tcpEmitFull(home, conn, sndUna, tcpGet(home, conn, TcpWRcvNxt), TcpAck + TcpPsh, tcpGet(home, conn, TcpWTxPayload) + off * 8L, length, tcpAdvWin(home, conn), 0L);
+  tcpPut(conn, TcpWAckPending, 0L);
+  tcpPut(conn, TcpWAckDue, 0L);
+  tcpPut(conn, TcpWDelAckCount, 0L);
+  long rc = tcpEmitFull(conn, sndUna, tcpGet(conn, TcpWRcvNxt), TcpAck + TcpPsh, tcpGet(conn, TcpWTxPayload) + off, length, tcpAdvWin(conn), 0L);
   if (rc != 0L) {
     return rc;
   }
-  tcpPut(home, conn, TcpWSndUnaRetrans, 1L);
-  tcpPut(home, conn, TcpWRetransmits, tcpGet(home, conn, TcpWRetransmits) + 1L);
+  tcpPut(conn, TcpWSndUnaRetrans, 1L);
+  tcpPut(conn, TcpWRetransmits, tcpGet(conn, TcpWRetransmits) + 1L);
   return 0L;
 }
 
-deRfun tcpRetransmitFin(long home, long conn, long now): long {
-  long sndUna = tcpGet(home, conn, TcpWSndUna);
-  long sndNxt = tcpGet(home, conn, TcpWSndNxt);
+deRfun tcpRetransmitFin(long conn, long now): long {
+  long sndUna = tcpGet(conn, TcpWSndUna);
+  long sndNxt = tcpGet(conn, TcpWSndNxt);
   if (sndUna == sndNxt) {
     return 0L;
   }
-  long rc = tcpEmitFull(home, conn, sndUna, tcpGet(home, conn, TcpWRcvNxt), TcpFin + TcpAck, 0L, 0L, tcpAdvWin(home, conn), 0L);
+  long rc = tcpEmitFull(conn, sndUna, tcpGet(conn, TcpWRcvNxt), TcpFin + TcpAck, 0L, 0L, tcpAdvWin(conn), 0L);
   if (rc != 0L) {
     return rc;
   }
-  tcpPut(home, conn, TcpWSndUnaRetrans, 1L);
-  tcpPut(home, conn, TcpWRetransmits, tcpGet(home, conn, TcpWRetransmits) + 1L);
+  tcpPut(conn, TcpWSndUnaRetrans, 1L);
+  tcpPut(conn, TcpWRetransmits, tcpGet(conn, TcpWRetransmits) + 1L);
   return 0L;
 }
 
-deRfun tcpSendProbe(long home, long conn, long now): long {
-  long sndUna = tcpGet(home, conn, TcpWSndUna);
-  long txStart = tcpGet(home, conn, TcpWTxStart);
+deRfun tcpSendProbe(long conn, long now): long {
+  long sndUna = tcpGet(conn, TcpWSndUna);
+  long txStart = tcpGet(conn, TcpWTxStart);
   long off = tcpDelta(sndUna, txStart);
-  long payload = home + TcpProbeByte;
+  long probe = 0L;
+  long payload = (long)&probe;
   memory::storeOctet(0L, payload);
-  if (tcpGet(home, conn, TcpWTxLength) > 0L && off > 0L) {
-    payload = tcpGet(home, conn, TcpWTxPayload) + (off - 1L) * 8L;
+  if (tcpGet(conn, TcpWTxLength) > 0L && off > 0L) {
+    payload = tcpGet(conn, TcpWTxPayload) + (off - 1L);
   }
-  tcpPut(home, conn, TcpWAckPending, 0L);
-  tcpPut(home, conn, TcpWAckDue, 0L);
-  tcpPut(home, conn, TcpWDelAckCount, 0L);
-  long rc = tcpEmitFull(home, conn, tcpMod32(sndUna - 1L), tcpGet(home, conn, TcpWRcvNxt), TcpAck, payload, 1L, tcpAdvWin(home, conn), 0L);
+  tcpPut(conn, TcpWAckPending, 0L);
+  tcpPut(conn, TcpWAckDue, 0L);
+  tcpPut(conn, TcpWDelAckCount, 0L);
+  long rc = tcpEmitFull(conn, tcpMod32(sndUna - 1L), tcpGet(conn, TcpWRcvNxt), TcpAck, payload, 1L, tcpAdvWin(conn), 0L);
   if (rc != 0L) {
     return rc;
   }
-  tcpPut(home, conn, TcpWProbes, tcpGet(home, conn, TcpWProbes) + 1L);
+  tcpPut(conn, TcpWProbes, tcpGet(conn, TcpWProbes) + 1L);
   return 0L;
 }
 
-deRfun tcpSendSome(long home, long conn, long now): long {
-  long txLen = tcpGet(home, conn, TcpWTxLength);
+deRfun tcpSendSome(long conn, long now): long {
+  long txLen = tcpGet(conn, TcpWTxLength);
   if (txLen <= 0L) {
     return 0L;
   }
-  long txStart = tcpGet(home, conn, TcpWTxStart);
-  long txEnd = tcpGet(home, conn, TcpWTxEnd);
-  long txPayload = tcpGet(home, conn, TcpWTxPayload);
+  long txStart = tcpGet(conn, TcpWTxStart);
+  long txEnd = tcpGet(conn, TcpWTxEnd);
+  long txPayload = tcpGet(conn, TcpWTxPayload);
   while (true) {
-    long unsent = tcpDelta(txEnd, tcpGet(home, conn, TcpWSndNxt));
+    long unsent = tcpDelta(txEnd, tcpGet(conn, TcpWSndNxt));
     if (unsent <= 0L) {
       return 0L;
     }
-    long peerWnd = tcpGet(home, conn, TcpWPeerWnd);
+    long peerWnd = tcpGet(conn, TcpWPeerWnd);
     if (peerWnd <= 0L) {
-      if (tcpGet(home, conn, TcpWPersistDeadline) == 0L) {
-        long prto = tcpGet(home, conn, TcpWRto);
+      if (tcpGet(conn, TcpWPersistDeadline) == 0L) {
+        long prto = tcpGet(conn, TcpWRto);
         if (prto < 1L) {
           prto = 1L;
         }
-        tcpPut(home, conn, TcpWPersistRto, prto);
-        tcpPut(home, conn, TcpWPersistDeadline, now + prto);
+        tcpPut(conn, TcpWPersistRto, prto);
+        tcpPut(conn, TcpWPersistDeadline, now + prto);
       }
       return 0L;
     }
-    long flight = tcpDataFlight(home, conn);
-    long cwnd = tcpGet(home, conn, TcpWCwnd);
+    long flight = tcpDataFlight(conn);
+    long cwnd = tcpGet(conn, TcpWCwnd);
     long limit = peerWnd;
     if (cwnd < limit) {
       limit = cwnd;
@@ -954,7 +955,7 @@ deRfun tcpSendSome(long home, long conn, long now): long {
     if (usable <= 0L) {
       return 0L;
     }
-    long mss = tcpGet(home, conn, TcpWMss);
+    long mss = tcpGet(conn, TcpWMss);
     long length = mss;
     if (length > unsent) {
       length = unsent;
@@ -965,7 +966,7 @@ deRfun tcpSendSome(long home, long conn, long now): long {
     if (length <= 0L) {
       return 0L;
     }
-    long off = tcpDelta(tcpGet(home, conn, TcpWSndNxt), txStart);
+    long off = tcpDelta(tcpGet(conn, TcpWSndNxt), txStart);
     if (off < 0L || off >= txLen) {
       return 0L;
     }
@@ -976,134 +977,134 @@ deRfun tcpSendSome(long home, long conn, long now): long {
     if (length <= 0L) {
       return 0L;
     }
-    long seq = tcpGet(home, conn, TcpWSndNxt);
-    long rc = tcpEmitFull(home, conn, seq, tcpGet(home, conn, TcpWRcvNxt), TcpAck + TcpPsh, txPayload + off * 8L, length, tcpAdvWin(home, conn), 0L);
+    long seq = tcpGet(conn, TcpWSndNxt);
+    long rc = tcpEmitFull(conn, seq, tcpGet(conn, TcpWRcvNxt), TcpAck + TcpPsh, txPayload + off, length, tcpAdvWin(conn), 0L);
     if (rc != 0L) {
       return rc;
     }
     if (flight == 0L) {
-      tcpPut(home, conn, TcpWSndUnaSentAt, now);
-      tcpPut(home, conn, TcpWSndUnaRetrans, 0L);
+      tcpPut(conn, TcpWSndUnaSentAt, now);
+      tcpPut(conn, TcpWSndUnaRetrans, 0L);
     }
-    tcpPut(home, conn, TcpWSndNxt, tcpMod32(seq + length));
-    if (tcpGet(home, conn, TcpWRtoDeadline) == 0L) {
-      tcpPut(home, conn, TcpWRtoDeadline, now + tcpGet(home, conn, TcpWRto));
+    tcpPut(conn, TcpWSndNxt, tcpMod32(seq + length));
+    if (tcpGet(conn, TcpWRtoDeadline) == 0L) {
+      tcpPut(conn, TcpWRtoDeadline, now + tcpGet(conn, TcpWRto));
     }
-    tcpPut(home, conn, TcpWAckPending, 0L);
-    tcpPut(home, conn, TcpWAckDue, 0L);
-    tcpPut(home, conn, TcpWDelAckCount, 0L);
+    tcpPut(conn, TcpWAckPending, 0L);
+    tcpPut(conn, TcpWAckDue, 0L);
+    tcpPut(conn, TcpWDelAckCount, 0L);
   }
   return 0L;
 }
 
-deRfun tcpTick(long home, long conn, long now): long {
-  if (tcpGet(home, conn, TcpWAckPending) == 1L && tcpGet(home, conn, TcpWAckDue) <= now) {
-    return tcpSendAck(home, conn, now);
+deRfun tcpTick(long conn, long now): long {
+  if (tcpGet(conn, TcpWAckPending) == 1L && tcpGet(conn, TcpWAckDue) <= now) {
+    return tcpSendAck(conn, now);
   }
-  long state = tcpGet(home, conn, TcpWState);
+  long state = tcpGet(conn, TcpWState);
   if (state == TcpClosed) {
     return 0L;
   }
-  long sndUna = tcpGet(home, conn, TcpWSndUna);
-  long sndNxt = tcpGet(home, conn, TcpWSndNxt);
+  long sndUna = tcpGet(conn, TcpWSndUna);
+  long sndNxt = tcpGet(conn, TcpWSndNxt);
   long flight = tcpDelta(sndNxt, sndUna);
-  long txLen = tcpGet(home, conn, TcpWTxLength);
-  long peerWnd = tcpGet(home, conn, TcpWPeerWnd);
+  long txLen = tcpGet(conn, TcpWTxLength);
+  long peerWnd = tcpGet(conn, TcpWPeerWnd);
   if (txLen > 0L && peerWnd <= 0L) {
-    long unsent = tcpDelta(tcpGet(home, conn, TcpWTxEnd), sndNxt);
+    long unsent = tcpDelta(tcpGet(conn, TcpWTxEnd), sndNxt);
     if (unsent > 0L || flight > 0L) {
-      long pdead = tcpGet(home, conn, TcpWPersistDeadline);
+      long pdead = tcpGet(conn, TcpWPersistDeadline);
       if (pdead == 0L) {
-        long prto = tcpGet(home, conn, TcpWRto);
+        long prto = tcpGet(conn, TcpWRto);
         if (prto < 1L) {
           prto = 1L;
         }
-        tcpPut(home, conn, TcpWPersistRto, prto);
-        tcpPut(home, conn, TcpWPersistDeadline, now + prto);
+        tcpPut(conn, TcpWPersistRto, prto);
+        tcpPut(conn, TcpWPersistDeadline, now + prto);
       } else if (pdead <= now) {
-        long rc = tcpSendProbe(home, conn, now);
+        long rc = tcpSendProbe(conn, now);
         if (rc != 0L) {
           return rc;
         }
-        long prto = tcpGet(home, conn, TcpWPersistRto);
+        long prto = tcpGet(conn, TcpWPersistRto);
         if (prto < 1L) {
           prto = 1L;
         }
-        long maxRto = tcpOpt(home, 4L);
+        long maxRto = tcpOpt(4L);
         prto = prto * 2L;
         if (prto > maxRto) {
           prto = maxRto;
         }
-        tcpPut(home, conn, TcpWPersistRto, prto);
-        tcpPut(home, conn, TcpWPersistDeadline, now + prto);
+        tcpPut(conn, TcpWPersistRto, prto);
+        tcpPut(conn, TcpWPersistDeadline, now + prto);
       }
       return 0L;
     }
   }
   if (flight > 0L) {
-    long deadline = tcpGet(home, conn, TcpWRtoDeadline);
+    long deadline = tcpGet(conn, TcpWRtoDeadline);
     if (deadline > 0L && deadline <= now) {
-      long retries = tcpGet(home, conn, TcpWRtoRetries) + 1L;
-      long maxRetries = tcpOpt(home, 6L);
+      long retries = tcpGet(conn, TcpWRtoRetries) + 1L;
+      long maxRetries = tcpOpt(6L);
       if (retries > maxRetries) {
         return -4L;
       }
-      tcpPut(home, conn, TcpWRtoRetries, retries);
+      tcpPut(conn, TcpWRtoRetries, retries);
       long rc = 0L;
       if (txLen > 0L) {
-        long mss = tcpGet(home, conn, TcpWMss);
+        long mss = tcpGet(conn, TcpWMss);
         long half = flight / 2L;
         if (half < 2L * mss) {
           half = 2L * mss;
         }
-        tcpPut(home, conn, TcpWSsthresh, half);
-        tcpPut(home, conn, TcpWCwnd, mss);
-        tcpPut(home, conn, TcpWRecovery, 0L);
-        tcpPut(home, conn, TcpWDupAck, 0L);
-        rc = tcpRetransmitData(home, conn, now);
+        tcpPut(conn, TcpWSsthresh, half);
+        tcpPut(conn, TcpWCwnd, mss);
+        tcpPut(conn, TcpWRecovery, 0L);
+        tcpPut(conn, TcpWDupAck, 0L);
+        rc = tcpRetransmitData(conn, now);
       } else {
-        rc = tcpRetransmitFin(home, conn, now);
+        rc = tcpRetransmitFin(conn, now);
       }
       if (rc != 0L) {
         return rc;
       }
-      long rto = tcpGet(home, conn, TcpWRto) * 2L;
-      long maxRto = tcpOpt(home, 4L);
+      long rto = tcpGet(conn, TcpWRto) * 2L;
+      long maxRto = tcpOpt(4L);
       if (rto > maxRto) {
         rto = maxRto;
       }
-      tcpPut(home, conn, TcpWRto, rto);
-      tcpPut(home, conn, TcpWRtoDeadline, now + rto);
+      tcpPut(conn, TcpWRto, rto);
+      tcpPut(conn, TcpWRtoDeadline, now + rto);
       return 0L;
     }
   }
   return 0L;
 }
 
-deRfun tcpAdvanceRx(long home, long conn): void {
-  long rcvBase = tcpGet(home, conn, TcpWRcvBase);
+deRfun tcpAdvanceRx(long conn): void {
+  long rcvBase = tcpGet(conn, TcpWRcvBase);
   while (true) {
-    long nxt = tcpGet(home, conn, TcpWRcvNxt);
+    long nxt = tcpGet(conn, TcpWRcvNxt);
     long ring = tcpRingIndex(nxt, rcvBase);
-    if (tcpBitGet(home, conn, ring) == 0L) {
+    if (tcpBitGet(conn, ring) == 0L) {
       break;
     }
-    tcpBitClear(home, conn, ring);
-    long ooo = tcpGet(home, conn, TcpWRxOoo);
+    tcpBitClear(conn, ring);
+    long ooo = tcpGet(conn, TcpWRxOoo);
     if (ooo > 0L) {
-      tcpPut(home, conn, TcpWRxOoo, ooo - 1L);
+      tcpPut(conn, TcpWRxOoo, ooo - 1L);
     }
-    tcpPut(home, conn, TcpWRcvNxt, tcpMod32(nxt + 1L));
+    tcpPut(conn, TcpWRcvNxt, tcpMod32(nxt + 1L));
   }
 }
 
-deRfun tcpIngest(long home, long conn, long segSeq, long payloadAddr, long payLen, long now): long {
-  if (payLen <= 0L || tcpGet(home, conn, TcpWRxFin) == 1L) {
+deRfun tcpIngest(long conn, long segSeq, long payloadAddr, long payLen, long now): long {
+  if (payLen <= 0L || tcpGet(conn, TcpWRxFin) == 1L) {
     return 1L;
   }
-  long rcvNxt = tcpGet(home, conn, TcpWRcvNxt);
-  long cap = tcpGet(home, conn, TcpWCapacity);
-  long used = tcpInOrder(home, conn) + tcpGet(home, conn, TcpWRxOoo);
+  long rcvNxt = tcpGet(conn, TcpWRcvNxt);
+  long cap = tcpGet(conn, TcpWCapacity);
+  long used = tcpInOrder(conn) + tcpGet(conn, TcpWRxOoo);
   long free = cap - used;
   if (free < 0L) {
     free = 0L;
@@ -1122,41 +1123,41 @@ deRfun tcpIngest(long home, long conn, long segSeq, long payloadAddr, long payLe
   }
   long copyLen = end - start;
   long srcSkip = start - off;
-  long rcvBase = tcpGet(home, conn, TcpWRcvBase);
+  long rcvBase = tcpGet(conn, TcpWRcvBase);
   /* Fast path for the common in-order stream with no out-of-order bytes:
      copy the whole run with memory::move instead of byte-at-a-time bitmap
      ops, and advance rcvNxt directly. Out-of-order/overlap keeps the map. */
-  if (off == 0L && tcpGet(home, conn, TcpWRxOoo) == 0L) {
-    long ringBase = tcpRing(home, conn);
+  if (off == 0L && tcpGet(conn, TcpWRxOoo) == 0L) {
+    long ringBase = tcpRing(conn);
     long ring = tcpRingIndex(rcvNxt, rcvBase);
     long first = TcpMaxWindow - ring;
     if (first > copyLen) {
       first = copyLen;
     }
     if (first > 0L) {
-      tcpCopy(payloadAddr + srcSkip * 8L, ringBase + ring * 8L, first);
+      tcpCopy(payloadAddr + srcSkip, ringBase + ring, first);
     }
     if (copyLen > first) {
-      tcpCopy(payloadAddr + (srcSkip + first) * 8L, ringBase, copyLen - first);
+      tcpCopy(payloadAddr + (srcSkip + first), ringBase, copyLen - first);
     }
-    tcpPut(home, conn, TcpWRcvNxt, tcpMod32(rcvNxt + copyLen));
+    tcpPut(conn, TcpWRcvNxt, tcpMod32(rcvNxt + copyLen));
   } else {
     long targetSeq = tcpMod32(rcvNxt + start);
     long index = 0L;
     while (index < copyLen) {
       long seq = tcpMod32(targetSeq + index);
       long ring = tcpRingIndex(seq, rcvBase);
-      long value = memory::loadOctet(payloadAddr + (srcSkip + index) * 8L) & 255L;
-      tcpRingWriteByte(home, conn, ring, value);
-      if (tcpBitGet(home, conn, ring) == 0L) {
-        tcpBitSet(home, conn, ring);
-        tcpPut(home, conn, TcpWRxOoo, tcpGet(home, conn, TcpWRxOoo) + 1L);
+      long value = memory::loadOctet(payloadAddr + (srcSkip + index)) & 255L;
+      tcpRingWriteByte(conn, ring, value);
+      if (tcpBitGet(conn, ring) == 0L) {
+        tcpBitSet(conn, ring);
+        tcpPut(conn, TcpWRxOoo, tcpGet(conn, TcpWRxOoo) + 1L);
       }
       index = index + 1L;
     }
-    tcpAdvanceRx(home, conn);
+    tcpAdvanceRx(conn);
     long advanced = 1L;
-    if (tcpGet(home, conn, TcpWRcvNxt) == rcvNxt) {
+    if (tcpGet(conn, TcpWRcvNxt) == rcvNxt) {
       advanced = 0L;
     }
     if (off > 0L) {
@@ -1166,37 +1167,38 @@ deRfun tcpIngest(long home, long conn, long segSeq, long payloadAddr, long payLe
       return 1L;
     }
   }
-  long count = tcpGet(home, conn, TcpWDelAckCount) + 1L;
-  tcpPut(home, conn, TcpWDelAckCount, count);
-  long delay = tcpOpt(home, 5L);
+  long count = tcpGet(conn, TcpWDelAckCount) + 1L;
+  tcpPut(conn, TcpWDelAckCount, count);
+  long delay = tcpOpt(5L);
   if (delay <= 0L || count >= 2L) {
-    tcpPut(home, conn, TcpWAckPending, 0L);
-    tcpPut(home, conn, TcpWAckDue, 0L);
-    tcpPut(home, conn, TcpWDelAckCount, 0L);
+    tcpPut(conn, TcpWAckPending, 0L);
+    tcpPut(conn, TcpWAckDue, 0L);
+    tcpPut(conn, TcpWDelAckCount, 0L);
     return 1L;
   }
-  if (tcpGet(home, conn, TcpWAckPending) == 0L) {
-    tcpPut(home, conn, TcpWAckPending, 1L);
-    tcpPut(home, conn, TcpWAckDue, now + delay);
+  if (tcpGet(conn, TcpWAckPending) == 0L) {
+    tcpPut(conn, TcpWAckPending, 1L);
+    tcpPut(conn, TcpWAckDue, now + delay);
     return 0L;
   }
-  if (tcpGet(home, conn, TcpWAckDue) <= now) {
+  if (tcpGet(conn, TcpWAckDue) <= now) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun tcpRst(long home, long conn): void {
-  if (tcpGet(home, conn, TcpWLive) != 1L) {
+deRfun tcpRst(long conn): void {
+  if (tcpGet(conn, TcpWLive) != 1L) {
     return;
   }
-  tcpEmitFull(home, conn, tcpGet(home, conn, TcpWSndNxt), tcpGet(home, conn, TcpWRcvNxt), TcpRst + TcpAck, 0L, 0L, tcpAdvWin(home, conn), 0L);
+  tcpEmitFull(conn, tcpGet(conn, TcpWSndNxt), tcpGet(conn, TcpWRcvNxt), TcpRst + TcpAck, 0L, 0L, tcpAdvWin(conn), 0L);
 }
 
-deRfun tcpAlloc(long home): long {
+deRfun tcpAlloc(): long {
+  if (tcpStorage(true) == 0L) return -1L;
   long conn = 0L;
   while (conn < TcpSlots) {
-    if (tcpGet(home, conn, TcpWLive) == 0L) {
+    if (tcpGet(conn, TcpWLive) == 0L) {
       return conn;
     }
     conn = conn + 1L;
@@ -1221,31 +1223,31 @@ deRfun tcpSameNet(long left, long right, long prefix): long {
   return 0L;
 }
 
-deRfun tcpAimed(long home, long conn, long rx, long dstIp, long srcIp, long dstPort, long srcPort): long {
-  if (tcpGetMac(rx, 0L) != tcpGet(home, conn, TcpWLocalMac) || tcpGetMac(rx, 6L) != tcpGet(home, conn, TcpWPeerMac)) {
+deRfun tcpAimed(long conn, long rx, long dstIp, long srcIp, long dstPort, long srcPort): long {
+  if (tcpGetMac(rx, 0L) != tcpGet(conn, TcpWLocalMac) || tcpGetMac(rx, 6L) != tcpGet(conn, TcpWPeerMac)) {
     return 0L;
   }
-  if (dstIp != tcpGet(home, conn, TcpWLocalIp) || srcIp != tcpGet(home, conn, TcpWPeerIp)) {
+  if (dstIp != tcpGet(conn, TcpWLocalIp) || srcIp != tcpGet(conn, TcpWPeerIp)) {
     return 0L;
   }
-  if (dstPort != tcpGet(home, conn, TcpWLocalPort) || srcPort != tcpGet(home, conn, TcpWPeerPort)) {
+  if (dstPort != tcpGet(conn, TcpWLocalPort) || srcPort != tcpGet(conn, TcpWPeerPort)) {
     return 0L;
   }
   return 1L;
 }
 
-deRfun tcpSetupCommon(long home, long conn, NetConfig cfg, long localPort, long peerIp, long peerPort, long peerMac, long peerSeq, long wnd, long mssOpt, long peerScale): void {
-  tcpClear(home, conn);
-  long localMss = tcpOpt(home, 1L);
-  long cap = tcpOpt(home, 0L);
-  tcpPut(home, conn, TcpWLive, 1L);
-  tcpPut(home, conn, TcpWState, TcpSynSent);
-  tcpPut(home, conn, TcpWLocalPort, localPort);
-  tcpPut(home, conn, TcpWPeerIp, peerIp);
-  tcpPut(home, conn, TcpWPeerPort, peerPort);
-  tcpPut(home, conn, TcpWPeerMac, peerMac);
-  tcpPut(home, conn, TcpWLocalIp, cfg.ip);
-  tcpPut(home, conn, TcpWLocalMac, cfg.mac);
+deRfun tcpSetupCommon(long conn, NetConfig cfg, long localPort, long peerIp, long peerPort, long peerMac, long peerSeq, long wnd, long mssOpt, long peerScale): void {
+  tcpClear(conn);
+  long localMss = tcpOpt(1L);
+  long cap = tcpOpt(0L);
+  tcpPut(conn, TcpWLive, 1L);
+  tcpPut(conn, TcpWState, TcpSynSent);
+  tcpPut(conn, TcpWLocalPort, localPort);
+  tcpPut(conn, TcpWPeerIp, peerIp);
+  tcpPut(conn, TcpWPeerPort, peerPort);
+  tcpPut(conn, TcpWPeerMac, peerMac);
+  tcpPut(conn, TcpWLocalIp, cfg.ip);
+  tcpPut(conn, TcpWLocalMac, cfg.mac);
   long peerMss = mssOpt;
   if (peerMss <= 0L) {
     peerMss = TcpDefaultPeerMss;
@@ -1253,26 +1255,26 @@ deRfun tcpSetupCommon(long home, long conn, NetConfig cfg, long localPort, long 
   if (peerMss > localMss) {
     peerMss = localMss;
   }
-  tcpPut(home, conn, TcpWLocalMss, localMss);
-  tcpPut(home, conn, TcpWMss, peerMss);
-  tcpPut(home, conn, TcpWCapacity, cap);
+  tcpPut(conn, TcpWLocalMss, localMss);
+  tcpPut(conn, TcpWMss, peerMss);
+  tcpPut(conn, TcpWCapacity, cap);
   if (peerScale < 0L) {
-    tcpPut(home, conn, TcpWLocalScale, 0L);
-    tcpPut(home, conn, TcpWPeerScale, 0L);
+    tcpPut(conn, TcpWLocalScale, 0L);
+    tcpPut(conn, TcpWPeerScale, 0L);
   } else {
-    tcpPut(home, conn, TcpWLocalScale, tcpScaleFor(cap));
-    tcpPut(home, conn, TcpWPeerScale, tcpClampScale(peerScale));
+    tcpPut(conn, TcpWLocalScale, tcpScaleFor(cap));
+    tcpPut(conn, TcpWPeerScale, tcpClampScale(peerScale));
   }
-  tcpPut(home, conn, TcpWPeerWnd, wnd);
-  tcpPut(home, conn, TcpWCwnd, 4L * peerMss);
-  tcpPut(home, conn, TcpWSsthresh, 1073741824L);
-  long rto = tcpOpt(home, 2L);
-  tcpPut(home, conn, TcpWRto, rto);
-  tcpPut(home, conn, TcpWBaseRto, rto);
+  tcpPut(conn, TcpWPeerWnd, wnd);
+  tcpPut(conn, TcpWCwnd, 4L * peerMss);
+  tcpPut(conn, TcpWSsthresh, 1073741824L);
+  long rto = tcpOpt(2L);
+  tcpPut(conn, TcpWRto, rto);
+  tcpPut(conn, TcpWBaseRto, rto);
   long baseSeq = tcpMod32(peerSeq + 1L);
-  tcpPut(home, conn, TcpWRcvBase, baseSeq);
-  tcpPut(home, conn, TcpWRcvNxt, baseSeq);
-  tcpPut(home, conn, TcpWRxRead, baseSeq);
+  tcpPut(conn, TcpWRcvBase, baseSeq);
+  tcpPut(conn, TcpWRcvNxt, baseSeq);
+  tcpPut(conn, TcpWRxRead, baseSeq);
 }
 
 deRfun tcp::interruptMask(long mask): long {
@@ -1283,19 +1285,19 @@ deRfun tcp::interruptMask(long mask): long {
 
 deRfun tcp::interrupted(): boolean {
   long mask = tcp::interruptMask(-1L);
-  return mask != 0L && (long)(obr::signal::pending() & mask) != 0L;
+  return mask != 0L && (long)(obr::abi::signalPending() & mask) != 0L;
 }
 
-deRfun tcp::receiveBatch(long home, long conn, long enabled): long {
-  if (tcpLive(home, conn) == 0L || (enabled != 0L && enabled != 1L)) { return -7L; }
-  tcpPut(home, conn, TcpWReceiveBatch, enabled);
+deRfun tcp::receiveBatch(long conn, long enabled): long {
+  if (tcpLive(conn) == 0L || (enabled != 0L && enabled != 1L)) { return -7L; }
+  tcpPut(conn, TcpWReceiveBatch, enabled);
   return 0L;
 }
 
-deRfun tcpReceiveFrame(long home, long conn, long now, long rx, long got): long {
+deRfun tcpReceiveFrame(long conn, long now, long rx, long got): long {
   /* Reject unrelated traffic before checksumming payloads. tcpReadSegment
      and tcpAimed still validate the entire candidate before any state change. */
-  if (got < 54L || tcpGet8(rx, 23L) != 6L || tcpGet16(rx, 36L) != tcpGet(home, conn, TcpWLocalPort)) return 2L;
+  if (got < 54L || tcpGet8(rx, 23L) != 6L || tcpGet16(rx, 36L) != tcpGet(conn, TcpWLocalPort)) return 2L;
   long srcIp = 0L;
   long dstIp = 0L;
   long srcPort = 0L;
@@ -1311,18 +1313,18 @@ deRfun tcpReceiveFrame(long home, long conn, long now, long rx, long got): long 
   if (tcpReadSegment(rx, got, &srcIp, &dstIp, &srcPort, &dstPort, &seq, &ack, &flags, &wnd, &payOff, &payLen, &mssOpt, &wscaleOpt) != 0L) {
     return 2L;
   }
-  if (tcpAimed(home, conn, rx, dstIp, srcIp, dstPort, srcPort) == 0L) {
+  if (tcpAimed(conn, rx, dstIp, srcIp, dstPort, srcPort) == 0L) {
     return 2L;
   }
-  long state = tcpGet(home, conn, TcpWState);
+  long state = tcpGet(conn, TcpWState);
   if ((long)(flags & TcpRst) != 0L) {
-    tcpPut(home, conn, TcpWState, TcpClosed);
-    tcpPut(home, conn, TcpWLive, 0L);
+    tcpPut(conn, TcpWState, TcpClosed);
+    tcpPut(conn, TcpWLive, 0L);
     return -5L;
   }
   if (state == TcpSynSent) {
-    if ((long)(flags & TcpSyn) != 0L && (long)(flags & TcpAck) != 0L && ack == tcpGet(home, conn, TcpWSndNxt)) {
-      long localMss = tcpGet(home, conn, TcpWLocalMss);
+    if ((long)(flags & TcpSyn) != 0L && (long)(flags & TcpAck) != 0L && ack == tcpGet(conn, TcpWSndNxt)) {
+      long localMss = tcpGet(conn, TcpWLocalMss);
       long peerMss = mssOpt;
       if (peerMss <= 0L) {
         peerMss = TcpDefaultPeerMss;
@@ -1331,7 +1333,7 @@ deRfun tcpReceiveFrame(long home, long conn, long now, long rx, long got): long 
         peerMss = localMss;
       }
       long baseSeq = tcpMod32(seq + 1L);
-      long localScale = tcpGet(home, conn, TcpWLocalScale);
+      long localScale = tcpGet(conn, TcpWLocalScale);
       long peerScale = 0L;
       if (localScale > 0L && wscaleOpt >= 0L) {
         peerScale = tcpClampScale(wscaleOpt);
@@ -1339,30 +1341,30 @@ deRfun tcpReceiveFrame(long home, long conn, long now, long rx, long got): long 
         localScale = 0L;
         peerScale = 0L;
       }
-      tcpPut(home, conn, TcpWMss, peerMss);
-      tcpPut(home, conn, TcpWPeerWnd, wnd);
-      tcpPut(home, conn, TcpWLocalScale, localScale);
-      tcpPut(home, conn, TcpWPeerScale, peerScale);
-      tcpPut(home, conn, TcpWRcvBase, baseSeq);
-      tcpPut(home, conn, TcpWRcvNxt, baseSeq);
-      tcpPut(home, conn, TcpWRxRead, baseSeq);
-      tcpPut(home, conn, TcpWSndUna, tcpGet(home, conn, TcpWSndNxt));
-      tcpPut(home, conn, TcpWState, TcpEstablished);
-      tcpPut(home, conn, TcpWCwnd, 4L * peerMss);
-      tcpPut(home, conn, TcpWSsthresh, 1073741824L);
-      tcpPut(home, conn, TcpWDupAck, 0L);
-      tcpPut(home, conn, TcpWRecovery, 0L);
-      tcpPut(home, conn, TcpWRtoDeadline, 0L);
-      tcpPut(home, conn, TcpWRto, tcpGet(home, conn, TcpWBaseRto));
-      tcpPut(home, conn, TcpWSndUnaSentAt, -1L);
-      tcpPut(home, conn, TcpWPersistDeadline, 0L);
-      tcpPut(home, conn, TcpWAckPending, 0L);
-      tcpPut(home, conn, TcpWAckDue, 0L);
-      tcpPut(home, conn, TcpWDelAckCount, 0L);
+      tcpPut(conn, TcpWMss, peerMss);
+      tcpPut(conn, TcpWPeerWnd, wnd);
+      tcpPut(conn, TcpWLocalScale, localScale);
+      tcpPut(conn, TcpWPeerScale, peerScale);
+      tcpPut(conn, TcpWRcvBase, baseSeq);
+      tcpPut(conn, TcpWRcvNxt, baseSeq);
+      tcpPut(conn, TcpWRxRead, baseSeq);
+      tcpPut(conn, TcpWSndUna, tcpGet(conn, TcpWSndNxt));
+      tcpPut(conn, TcpWState, TcpEstablished);
+      tcpPut(conn, TcpWCwnd, 4L * peerMss);
+      tcpPut(conn, TcpWSsthresh, 1073741824L);
+      tcpPut(conn, TcpWDupAck, 0L);
+      tcpPut(conn, TcpWRecovery, 0L);
+      tcpPut(conn, TcpWRtoDeadline, 0L);
+      tcpPut(conn, TcpWRto, tcpGet(conn, TcpWBaseRto));
+      tcpPut(conn, TcpWSndUnaSentAt, -1L);
+      tcpPut(conn, TcpWPersistDeadline, 0L);
+      tcpPut(conn, TcpWAckPending, 0L);
+      tcpPut(conn, TcpWAckDue, 0L);
+      tcpPut(conn, TcpWDelAckCount, 0L);
       if (payLen > 0L) {
-        tcpIngest(home, conn, baseSeq, rx + payOff * 8L, payLen, now);
+        tcpIngest(conn, baseSeq, rx + payOff, payLen, now);
       }
-      return tcpSendAck(home, conn, now);
+      return tcpSendAck(conn, now);
     }
     return 2L;
   }
@@ -1371,159 +1373,159 @@ deRfun tcpReceiveFrame(long home, long conn, long now, long rx, long got): long 
   }
   if ((long)(flags & TcpSyn) != 0L) {
     if ((long)(flags & TcpAck) != 0L && payLen == 0L) {
-      tcpPut(home, conn, TcpWAckPending, 0L);
-      tcpPut(home, conn, TcpWAckDue, 0L);
-      tcpPut(home, conn, TcpWDelAckCount, 0L);
-      return tcpSendAck(home, conn, now);
+      tcpPut(conn, TcpWAckPending, 0L);
+      tcpPut(conn, TcpWAckDue, 0L);
+      tcpPut(conn, TcpWDelAckCount, 0L);
+      return tcpSendAck(conn, now);
     }
     return 2L;
   }
   long needAck = 0L;
-  long flightBefore = tcpDataFlight(home, conn);
+  long flightBefore = tcpDataFlight(conn);
   if ((long)(flags & TcpAck) != 0L) {
-    long sndUna = tcpGet(home, conn, TcpWSndUna);
-    long sndNxt = tcpGet(home, conn, TcpWSndNxt);
+    long sndUna = tcpGet(conn, TcpWSndUna);
+    long sndNxt = tcpGet(conn, TcpWSndNxt);
     long total = tcpDelta(sndNxt, sndUna);
     long adv = tcpDelta(ack, sndUna);
     if (adv >= 0L && adv <= total) {
-      long scaledWnd = tcpScaleWindow(wnd, tcpGet(home, conn, TcpWPeerScale));
-      long oldWnd = tcpGet(home, conn, TcpWPeerWnd);
-      tcpPut(home, conn, TcpWPeerWnd, scaledWnd);
+      long scaledWnd = tcpScaleWindow(wnd, tcpGet(conn, TcpWPeerScale));
+      long oldWnd = tcpGet(conn, TcpWPeerWnd);
+      tcpPut(conn, TcpWPeerWnd, scaledWnd);
       if (oldWnd == 0L && scaledWnd > 0L) {
-        tcpPut(home, conn, TcpWPersistDeadline, 0L);
-        tcpPut(home, conn, TcpWPersistRto, 0L);
-        if (tcpGet(home, conn, TcpWTxLength) > 0L && total > 0L) {
-          tcpPut(home, conn, TcpWRtoDeadline, now + tcpGet(home, conn, TcpWRto));
+        tcpPut(conn, TcpWPersistDeadline, 0L);
+        tcpPut(conn, TcpWPersistRto, 0L);
+        if (tcpGet(conn, TcpWTxLength) > 0L && total > 0L) {
+          tcpPut(conn, TcpWRtoDeadline, now + tcpGet(conn, TcpWRto));
         }
       }
       if (adv > 0L) {
         long acked = adv;
         if (flightBefore > 0L) {
-          long sampleAt = tcpGet(home, conn, TcpWSndUnaSentAt);
-          if (tcpGet(home, conn, TcpWSndUnaRetrans) == 0L && sampleAt >= 0L) {
+          long sampleAt = tcpGet(conn, TcpWSndUnaSentAt);
+          if (tcpGet(conn, TcpWSndUnaRetrans) == 0L && sampleAt >= 0L) {
             long sample = now - sampleAt;
             if (sample < 0L) {
               sample = 0L;
             }
-            tcpRttUpdate(home, conn, sample);
+            tcpRttUpdate(conn, sample);
           }
-          long mss = tcpGet(home, conn, TcpWMss);
-          long cwnd = tcpGet(home, conn, TcpWCwnd);
-          long ssthresh = tcpGet(home, conn, TcpWSsthresh);
-          if (tcpGet(home, conn, TcpWRecovery) == 1L) {
-            if (tcpDelta(ack, tcpGet(home, conn, TcpWRecoverSeq)) >= 0L) {
-              tcpPut(home, conn, TcpWRecovery, 0L);
-              tcpPut(home, conn, TcpWCwnd, ssthresh);
+          long mss = tcpGet(conn, TcpWMss);
+          long cwnd = tcpGet(conn, TcpWCwnd);
+          long ssthresh = tcpGet(conn, TcpWSsthresh);
+          if (tcpGet(conn, TcpWRecovery) == 1L) {
+            if (tcpDelta(ack, tcpGet(conn, TcpWRecoverSeq)) >= 0L) {
+              tcpPut(conn, TcpWRecovery, 0L);
+              tcpPut(conn, TcpWCwnd, ssthresh);
             } else {
               long reduced = cwnd - acked;
               if (reduced < ssthresh) {
                 reduced = ssthresh;
               }
-              tcpPut(home, conn, TcpWCwnd, reduced);
+              tcpPut(conn, TcpWCwnd, reduced);
             }
           } else if (cwnd < ssthresh) {
             long add = acked;
             if (add > mss) {
               add = mss;
             }
-            tcpPut(home, conn, TcpWCwnd, cwnd + add);
+            tcpPut(conn, TcpWCwnd, cwnd + add);
           } else {
             long add = (mss * acked) / cwnd;
             if (add < 1L) {
               add = 1L;
             }
-            tcpPut(home, conn, TcpWCwnd, cwnd + add);
+            tcpPut(conn, TcpWCwnd, cwnd + add);
           }
-          tcpPut(home, conn, TcpWDupAck, 0L);
+          tcpPut(conn, TcpWDupAck, 0L);
         }
         sndUna = tcpMod32(sndUna + acked);
-        tcpPut(home, conn, TcpWSndUna, sndUna);
-        tcpPut(home, conn, TcpWRtoRetries, 0L);
-        tcpPut(home, conn, TcpWRto, tcpGet(home, conn, TcpWBaseRto));
+        tcpPut(conn, TcpWSndUna, sndUna);
+        tcpPut(conn, TcpWRtoRetries, 0L);
+        tcpPut(conn, TcpWRto, tcpGet(conn, TcpWBaseRto));
         if (sndUna == sndNxt) {
-          tcpPut(home, conn, TcpWRtoDeadline, 0L);
-          tcpPut(home, conn, TcpWSndUnaRetrans, 0L);
-          tcpPut(home, conn, TcpWSndUnaSentAt, -1L);
+          tcpPut(conn, TcpWRtoDeadline, 0L);
+          tcpPut(conn, TcpWSndUnaRetrans, 0L);
+          tcpPut(conn, TcpWSndUnaSentAt, -1L);
         } else {
-          tcpPut(home, conn, TcpWRtoDeadline, now + tcpGet(home, conn, TcpWRto));
-          tcpPut(home, conn, TcpWSndUnaSentAt, now);
-          tcpPut(home, conn, TcpWSndUnaRetrans, 0L);
+          tcpPut(conn, TcpWRtoDeadline, now + tcpGet(conn, TcpWRto));
+          tcpPut(conn, TcpWSndUnaSentAt, now);
+          tcpPut(conn, TcpWSndUnaRetrans, 0L);
         }
-        long st = tcpGet(home, conn, TcpWState);
+        long st = tcpGet(conn, TcpWState);
         if (st == TcpLastAck && sndUna == sndNxt) {
-          tcpPut(home, conn, TcpWState, TcpClosed);
+          tcpPut(conn, TcpWState, TcpClosed);
         }
         if (st == TcpFinWait1 && sndUna == sndNxt) {
-          if (tcpGet(home, conn, TcpWRxFin) == 1L) {
-            tcpPut(home, conn, TcpWState, TcpClosed);
+          if (tcpGet(conn, TcpWRxFin) == 1L) {
+            tcpPut(conn, TcpWState, TcpClosed);
           } else {
-            tcpPut(home, conn, TcpWState, TcpFinWait2);
+            tcpPut(conn, TcpWState, TcpFinWait2);
           }
         }
         if (st == TcpClosing && sndUna == sndNxt) {
-          tcpPut(home, conn, TcpWState, TcpClosed);
+          tcpPut(conn, TcpWState, TcpClosed);
         }
-        if (tcpGet(home, conn, TcpWRecovery) == 1L && tcpGet(home, conn, TcpWTxLength) > 0L && tcpDelta(tcpGet(home, conn, TcpWSndNxt), sndUna) > 0L) {
-          long retry = tcpRetransmitData(home, conn, now);
+        if (tcpGet(conn, TcpWRecovery) == 1L && tcpGet(conn, TcpWTxLength) > 0L && tcpDelta(tcpGet(conn, TcpWSndNxt), sndUna) > 0L) {
+          long retry = tcpRetransmitData(conn, now);
           if (retry != 0L) {
             return retry;
           }
         }
       } else if (adv == 0L) {
         if (flightBefore > 0L && payLen == 0L && (long)(flags & TcpFin) == 0L && scaledWnd > 0L) {
-          long dup = tcpGet(home, conn, TcpWDupAck) + 1L;
-          tcpPut(home, conn, TcpWDupAck, dup);
-          tcpPut(home, conn, TcpWTotalDupAcks, tcpGet(home, conn, TcpWTotalDupAcks) + 1L);
-          long mss = tcpGet(home, conn, TcpWMss);
-          if (tcpGet(home, conn, TcpWRecovery) == 0L && dup == 3L) {
+          long dup = tcpGet(conn, TcpWDupAck) + 1L;
+          tcpPut(conn, TcpWDupAck, dup);
+          tcpPut(conn, TcpWTotalDupAcks, tcpGet(conn, TcpWTotalDupAcks) + 1L);
+          long mss = tcpGet(conn, TcpWMss);
+          if (tcpGet(conn, TcpWRecovery) == 0L && dup == 3L) {
             long half = flightBefore / 2L;
             if (half < 2L * mss) {
               half = 2L * mss;
             }
-            tcpPut(home, conn, TcpWSsthresh, half);
-            tcpPut(home, conn, TcpWCwnd, half + 3L * mss);
-            tcpPut(home, conn, TcpWRecovery, 1L);
-            tcpPut(home, conn, TcpWRecoverSeq, tcpGet(home, conn, TcpWSndNxt));
-            long fast = tcpRetransmitData(home, conn, now);
+            tcpPut(conn, TcpWSsthresh, half);
+            tcpPut(conn, TcpWCwnd, half + 3L * mss);
+            tcpPut(conn, TcpWRecovery, 1L);
+            tcpPut(conn, TcpWRecoverSeq, tcpGet(conn, TcpWSndNxt));
+            long fast = tcpRetransmitData(conn, now);
             if (fast != 0L) {
               return fast;
             }
-          } else if (tcpGet(home, conn, TcpWRecovery) == 1L && dup > 3L) {
-            tcpPut(home, conn, TcpWCwnd, tcpGet(home, conn, TcpWCwnd) + mss);
+          } else if (tcpGet(conn, TcpWRecovery) == 1L && dup > 3L) {
+            tcpPut(conn, TcpWCwnd, tcpGet(conn, TcpWCwnd) + mss);
           }
         }
       }
     }
   }
-  if (tcpGet(home, conn, TcpWState) != TcpClosed && tcpGet(home, conn, TcpWRxFin) == 0L && payLen > 0L) {
-    long ingested = tcpIngest(home, conn, seq, rx + payOff * 8L, payLen, now);
+  if (tcpGet(conn, TcpWState) != TcpClosed && tcpGet(conn, TcpWRxFin) == 0L && payLen > 0L) {
+    long ingested = tcpIngest(conn, seq, rx + payOff, payLen, now);
     if (ingested == 1L) {
       needAck = 1L;
     }
   }
   if ((long)(flags & TcpFin) != 0L) {
-    if (tcpGet(home, conn, TcpWRxFin) == 1L) {
+    if (tcpGet(conn, TcpWRxFin) == 1L) {
       needAck = 1L;
-    } else if (tcpGet(home, conn, TcpWState) != TcpClosed) {
+    } else if (tcpGet(conn, TcpWState) != TcpClosed) {
       long finSeq = tcpMod32(seq + payLen);
-      if (tcpGet(home, conn, TcpWRxFin) == 0L && finSeq == tcpGet(home, conn, TcpWRcvNxt)) {
-        tcpPut(home, conn, TcpWRcvNxt, tcpMod32(finSeq + 1L));
-        tcpPut(home, conn, TcpWRxFin, 1L);
+      if (tcpGet(conn, TcpWRxFin) == 0L && finSeq == tcpGet(conn, TcpWRcvNxt)) {
+        tcpPut(conn, TcpWRcvNxt, tcpMod32(finSeq + 1L));
+        tcpPut(conn, TcpWRxFin, 1L);
         needAck = 1L;
-        long st = tcpGet(home, conn, TcpWState);
+        long st = tcpGet(conn, TcpWState);
         if (st == TcpEstablished) {
-          tcpPut(home, conn, TcpWState, TcpCloseWait);
+          tcpPut(conn, TcpWState, TcpCloseWait);
         } else if (st == TcpFinWait1) {
-          if (tcpGet(home, conn, TcpWSndUna) == tcpGet(home, conn, TcpWSndNxt)) {
-            tcpPut(home, conn, TcpWState, TcpClosed);
+          if (tcpGet(conn, TcpWSndUna) == tcpGet(conn, TcpWSndNxt)) {
+            tcpPut(conn, TcpWState, TcpClosed);
           } else {
-            tcpPut(home, conn, TcpWState, TcpClosing);
+            tcpPut(conn, TcpWState, TcpClosing);
           }
         } else if (st == TcpFinWait2) {
-          tcpPut(home, conn, TcpWState, TcpClosed);
+          tcpPut(conn, TcpWState, TcpClosed);
         } else if (st == TcpClosing) {
-          if (tcpGet(home, conn, TcpWSndUna) == tcpGet(home, conn, TcpWSndNxt)) {
-            tcpPut(home, conn, TcpWState, TcpClosed);
+          if (tcpGet(conn, TcpWSndUna) == tcpGet(conn, TcpWSndNxt)) {
+            tcpPut(conn, TcpWState, TcpClosed);
           }
         }
       } else {
@@ -1532,7 +1534,7 @@ deRfun tcpReceiveFrame(long home, long conn, long now, long rx, long got): long 
     }
   }
   if (needAck == 1L) {
-    long rc = tcpSendAck(home, conn, now);
+    long rc = tcpSendAck(conn, now);
     if (rc != 0L) {
       return rc;
     }
@@ -1540,21 +1542,21 @@ deRfun tcpReceiveFrame(long home, long conn, long now, long rx, long got): long 
   return 0L;
 }
 
-deRfun tcpPull(long home, long conn, long now, long waitMs): long {
-  if (tcpGet(home, conn, TcpWReceiveBatch) == 1L) return tcpPullBatch(home, conn, now, waitMs);
-  long rx = home + TcpRxFrame;
+deRfun tcpPull(long conn, long now, long waitMs): long {
+  if (tcpGet(conn, TcpWReceiveBatch) == 1L) return tcpPullBatch(conn, now, waitMs);
+  long rx = tcpRxFrame();
   long got = nic::recvWait(rx, TcpRxMax, waitMs);
   if (got <= 0L && tcp::interrupted()) { return tcp::Interrupted; }
   if (got == -1L || got == 0L) { return 1L; }
   if (got == -4L) { return 2L; }
   if (got < 0L) { return got; }
-  return tcpReceiveFrame(home, conn, now, rx, got);
+  return tcpReceiveFrame(conn, now, rx, got);
 }
 
 /* ZNC2 帧批次：小端 u64 长度和对应帧逐个相接。一次取出当前已有的
    帧，不为凑满一批延迟交付。额外 8 字节容纳单个最大 IPv4 帧的长度。 */
-deRfun tcpPullBatch(long home, long conn, long now, long waitMs): long {
-  long rx = home + TcpRxFrame;
+deRfun tcpPullBatch(long conn, long now, long waitMs): long {
+  long rx = tcpRxFrame();
   long bytes = nic::recvBatch(1L, rx, TcpRxMax + 8L, waitMs);
   if (tcp::interrupted()) { return tcp::Interrupted; }
   if (bytes == -1L || bytes == 0L) { return 1L; }
@@ -1562,17 +1564,17 @@ deRfun tcpPullBatch(long home, long conn, long now, long waitMs): long {
   if (bytes < 0L) { return bytes; }
   if (bytes > TcpRxMax + 8L) { return -5L; }
   long pos = 0L;
-  long port = tcpGet(home, conn, TcpWLocalPort);
+  long port = tcpGet(conn, TcpWLocalPort);
   long lo = (long)(port & 255L);
   long hi = port / 256L;
   while (pos < bytes) {
     if (bytes - pos < 8L) { return -5L; }
-    long size = memory::load64(rx + pos * 8L);
+    long size = memory::load64(rx + pos);
     pos += 8L;
     if (size < 1L || size > bytes - pos) { return -5L; }
-    long frame = rx + pos * 8L;
-    if (size >= 54L && (long)(memory::loadOctet(frame + 37L * 8L) & 255L) == lo && (long)(memory::loadOctet(frame + 36L * 8L) & 255L) == hi) {
-      long result = tcpReceiveFrame(home, conn, now, frame, size);
+    long frame = rx + pos;
+    if (size >= 54L && (long)(memory::loadOctet(frame + 37L) & 255L) == lo && (long)(memory::loadOctet(frame + 36L) & 255L) == hi) {
+      long result = tcpReceiveFrame(conn, now, frame, size);
       if (result < 0L) { return result; }
     }
     pos += size;
@@ -1580,38 +1582,45 @@ deRfun tcpPullBatch(long home, long conn, long now, long waitMs): long {
   return 0L;
 }
 
-deRfun tcpDeliver(long home, long conn, long now): long {
-  long avail = tcpReadable(home, conn);
+deRfun tcpDeliver(long conn, long now): long {
+  long avail = tcpReadable(conn);
   if (avail > 0L) {
     long take = avail;
     if (take > TcpDeliveryMax) {
       take = TcpDeliveryMax;
     }
-    long oldWin = tcpFreeWin(home, conn);
-    long readSeq = tcpGet(home, conn, TcpWRxRead);
-    long ring = tcpRingIndex(readSeq, tcpGet(home, conn, TcpWRcvBase));
-    tcpRingRead(home, conn, ring, home + TcpDelivery, take);
-    tcpPut(home, conn, TcpWRxRead, tcpMod32(readSeq + take));
-    long newWin = tcpFreeWin(home, conn);
+    long oldWin = tcpFreeWin(conn);
+    long readSeq = tcpGet(conn, TcpWRxRead);
+    long ring = tcpRingIndex(readSeq, tcpGet(conn, TcpWRcvBase));
+    tcpRingRead(conn, ring, tcp::received(conn), take);
+    tcpPut(conn, TcpWDelivered, take);
+    tcpPut(conn, TcpWRxRead, tcpMod32(readSeq + take));
+    long newWin = tcpFreeWin(conn);
     if (oldWin == 0L && newWin > 0L) {
-      long rc = tcpSendAck(home, conn, now);
+      long rc = tcpSendAck(conn, now);
       if (rc != 0L) {
         return rc;
       }
     }
     return take;
   }
-  if (tcpGet(home, conn, TcpWRxFin) == 1L) {
+  if (tcpGet(conn, TcpWRxFin) == 1L) {
     return 0L;
   }
   return -1L;
 }
 
-deRfun tcp::setOptions(long home, long receiveWindow, long mss): long {
-  if (home <= 0L) {
-    return -7L;
-  }
-  tcpEnsureConfig(home);
+deRfun tcp::received(long conn): long {
+  if (tcpLive(conn) == 0L) return 0L;
+  return tcpMap(conn) + TcpMapBytes;
+}
+
+deRfun tcp::receivedBytes(long conn): long {
+  return tcpLive(conn) != 0L ? tcpGet(conn, TcpWDelivered) : 0L;
+}
+
+deRfun tcp::setOptions(long receiveWindow, long mss): long {
+  tcpEnsureConfig();
   if (receiveWindow <= 0L) {
     receiveWindow = TcpDefaultWindow;
   }
@@ -1624,52 +1633,52 @@ deRfun tcp::setOptions(long home, long receiveWindow, long mss): long {
   if (mss > TcpMaxMss) {
     return -7L;
   }
-  tcpSetOpt(home, 0L, receiveWindow);
-  tcpSetOpt(home, 1L, mss);
+  tcpSetOpt(0L, receiveWindow);
+  tcpSetOpt(1L, mss);
   return 0L;
 }
 
-deRfun tcp::setTiming(long home, long initialRto, long minRto, long maxRto, long delayedAckMs, long maxRetransmits): long {
-  if (home <= 0L || initialRto < 1L || minRto < 1L || maxRto < minRto || initialRto > maxRto || delayedAckMs < 0L || maxRetransmits < 0L) {
+deRfun tcp::setTiming(long initialRto, long minRto, long maxRto, long delayedAckMs, long maxRetransmits): long {
+  if (initialRto < 1L || minRto < 1L || maxRto < minRto || initialRto > maxRto || delayedAckMs < 0L || maxRetransmits < 0L) {
     return -7L;
   }
-  tcpEnsureConfig(home);
-  tcpSetOpt(home, 2L, initialRto);
-  tcpSetOpt(home, 3L, minRto);
-  tcpSetOpt(home, 4L, maxRto);
-  tcpSetOpt(home, 5L, delayedAckMs);
-  tcpSetOpt(home, 6L, maxRetransmits);
+  tcpEnsureConfig();
+  tcpSetOpt(2L, initialRto);
+  tcpSetOpt(3L, minRto);
+  tcpSetOpt(4L, maxRto);
+  tcpSetOpt(5L, delayedAckMs);
+  tcpSetOpt(6L, maxRetransmits);
   return 0L;
 }
 
-deRfun tcp::stats(long home, long conn, long address): long {
-  if (tcpLive(home, conn) == 0L || address <= 0L) {
+deRfun tcp::stats(long conn, long address): long {
+  if (tcpLive(conn) == 0L || address <= 0L) {
     return -7L;
   }
-  memory::store64(tcpGet(home, conn, TcpWState), address + 0L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWSndUna), address + 1L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWSndNxt), address + 2L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWRcvNxt), address + 3L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWRxRead), address + 4L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWPeerWnd), address + 5L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWCwnd), address + 6L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWSsthresh), address + 7L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWRto), address + 8L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWSrtt), address + 9L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWRetransmits), address + 10L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWProbes), address + 11L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWTotalDupAcks), address + 12L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWMss), address + 13L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWRxFin), address + 14L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWCapacity), address + 15L * 64L);
-  memory::store64(tcpInOrder(home, conn), address + 16L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWRxOoo), address + 17L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWRtoRetries), address + 18L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWSndUnaRetrans), address + 19L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWAckPending), address + 20L * 64L);
-  memory::store64(tcpAdvWin(home, conn), address + 21L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWTxLength), address + 22L * 64L);
-  memory::store64(tcpGet(home, conn, TcpWLocalMss), address + 23L * 64L);
+  memory::store64(tcpGet(conn, TcpWState), address + 0L * 8L);
+  memory::store64(tcpGet(conn, TcpWSndUna), address + 1L * 8L);
+  memory::store64(tcpGet(conn, TcpWSndNxt), address + 2L * 8L);
+  memory::store64(tcpGet(conn, TcpWRcvNxt), address + 3L * 8L);
+  memory::store64(tcpGet(conn, TcpWRxRead), address + 4L * 8L);
+  memory::store64(tcpGet(conn, TcpWPeerWnd), address + 5L * 8L);
+  memory::store64(tcpGet(conn, TcpWCwnd), address + 6L * 8L);
+  memory::store64(tcpGet(conn, TcpWSsthresh), address + 7L * 8L);
+  memory::store64(tcpGet(conn, TcpWRto), address + 8L * 8L);
+  memory::store64(tcpGet(conn, TcpWSrtt), address + 9L * 8L);
+  memory::store64(tcpGet(conn, TcpWRetransmits), address + 10L * 8L);
+  memory::store64(tcpGet(conn, TcpWProbes), address + 11L * 8L);
+  memory::store64(tcpGet(conn, TcpWTotalDupAcks), address + 12L * 8L);
+  memory::store64(tcpGet(conn, TcpWMss), address + 13L * 8L);
+  memory::store64(tcpGet(conn, TcpWRxFin), address + 14L * 8L);
+  memory::store64(tcpGet(conn, TcpWCapacity), address + 15L * 8L);
+  memory::store64(tcpInOrder(conn), address + 16L * 8L);
+  memory::store64(tcpGet(conn, TcpWRxOoo), address + 17L * 8L);
+  memory::store64(tcpGet(conn, TcpWRtoRetries), address + 18L * 8L);
+  memory::store64(tcpGet(conn, TcpWSndUnaRetrans), address + 19L * 8L);
+  memory::store64(tcpGet(conn, TcpWAckPending), address + 20L * 8L);
+  memory::store64(tcpAdvWin(conn), address + 21L * 8L);
+  memory::store64(tcpGet(conn, TcpWTxLength), address + 22L * 8L);
+  memory::store64(tcpGet(conn, TcpWLocalMss), address + 23L * 8L);
   return 0L;
 }
 
@@ -1682,15 +1691,15 @@ deRfun tcpEphemeralSerial(): long {
   return serial;
 }
 
-deRfun tcp::connect(long home, NetConfig cfg, long dstIp, long dstPort, long timeoutMs): long {
-  if (home <= 0L || cfg.ok == 0L || timeoutMs < 0L || dstPort < 1L || dstPort > 65535L) {
+deRfun tcp::connect(NetConfig cfg, long dstIp, long dstPort, long timeoutMs): long {
+  if (cfg.ok == 0L || timeoutMs < 0L || dstPort < 1L || dstPort > 65535L) {
     return -7L;
   }
   if (dstIp < 1L || dstIp > 4294967294L) {
     return -7L;
   }
-  long deadline = tcpRawNow(home) + timeoutMs;
-  long ready = net::ready(home, cfg);
+  long deadline = tcpRawNow() + timeoutMs;
+  long ready = net::ready(cfg);
   if (ready != net::StatusOk) {
     return 0L - ready;
   }
@@ -1702,240 +1711,240 @@ deRfun tcp::connect(long home, NetConfig cfg, long dstIp, long dstPort, long tim
     hop = cfg.gateway;
   }
   long mac = 0L;
-  long arpBudget = deadline - tcpRawNow(home);
+  long arpBudget = deadline - tcpRawNow();
   if (arpBudget <= 0L) return -4L;
-  long resolved = net::arpResolve(home, cfg, hop, arpBudget, &mac);
+  long resolved = net::arpResolve(cfg, hop, arpBudget, &mac);
   if (resolved != net::StatusOk) {
     return 0L - resolved;
   }
-  long conn = tcpAlloc(home);
+  long conn = tcpAlloc();
   if (conn < 0L) {
     return -7L;
   }
-  tcpEnsureConfig(home);
+  tcpEnsureConfig();
   /* Radio mode shares the host station IP/MAC, and every command runs in a
      fresh process.  Fixed local port 49152 + fixed ISS made consecutive
      connections reuse the same 4-tuple/sequence and hit server TIME_WAIT
      challenge ACKs.  Vary both; keep ports below common host ephemeral ranges
      (Windows/macOS 49152+, Linux 32768+) to avoid colliding with host sockets. */
   long serial = tcpEphemeralSerial();
-  long stamp = tcpRawNow(home) % 1000003L;
+  long stamp = tcpRawNow() % 1000003L;
   long mix = (stamp * 48271L + serial * 104729L + dstPort * 7919L) % 1000000007L;
   long localPort = 20000L + (mix % 12000L);
   long iss = tcpMod32(mix * 2654435L + (dstIp % 65521L) * 1009L + conn * 69069L);
-  tcpClear(home, conn);
-  long localMss = tcpOpt(home, 1L);
-  long cap = tcpOpt(home, 0L);
-  long rto = tcpOpt(home, 2L);
-  tcpPut(home, conn, TcpWLive, 1L);
-  tcpPut(home, conn, TcpWState, TcpSynSent);
-  tcpPut(home, conn, TcpWReceiveBatch, net::receiveBatch(-1L));
-  tcpPut(home, conn, TcpWLocalPort, localPort);
-  tcpPut(home, conn, TcpWPeerIp, dstIp);
-  tcpPut(home, conn, TcpWPeerPort, dstPort);
-  tcpPut(home, conn, TcpWPeerMac, mac);
-  tcpPut(home, conn, TcpWLocalIp, cfg.ip);
-  tcpPut(home, conn, TcpWLocalMac, cfg.mac);
-  tcpPut(home, conn, TcpWIss, iss);
-  tcpPut(home, conn, TcpWSndUna, iss);
-  tcpPut(home, conn, TcpWSndNxt, tcpMod32(iss + 1L));
-  tcpPut(home, conn, TcpWLocalMss, localMss);
-  tcpPut(home, conn, TcpWMss, localMss);
-  tcpPut(home, conn, TcpWCapacity, cap);
+  tcpClear(conn);
+  long localMss = tcpOpt(1L);
+  long cap = tcpOpt(0L);
+  long rto = tcpOpt(2L);
+  tcpPut(conn, TcpWLive, 1L);
+  tcpPut(conn, TcpWState, TcpSynSent);
+  tcpPut(conn, TcpWReceiveBatch, net::receiveBatch(-1L));
+  tcpPut(conn, TcpWLocalPort, localPort);
+  tcpPut(conn, TcpWPeerIp, dstIp);
+  tcpPut(conn, TcpWPeerPort, dstPort);
+  tcpPut(conn, TcpWPeerMac, mac);
+  tcpPut(conn, TcpWLocalIp, cfg.ip);
+  tcpPut(conn, TcpWLocalMac, cfg.mac);
+  tcpPut(conn, TcpWIss, iss);
+  tcpPut(conn, TcpWSndUna, iss);
+  tcpPut(conn, TcpWSndNxt, tcpMod32(iss + 1L));
+  tcpPut(conn, TcpWLocalMss, localMss);
+  tcpPut(conn, TcpWMss, localMss);
+  tcpPut(conn, TcpWCapacity, cap);
   long localScale = tcpScaleFor(cap);
   long synScale = -1L;
   if (localScale > 0L) {
     synScale = localScale;
   }
-  tcpPut(home, conn, TcpWLocalScale, localScale);
-  tcpPut(home, conn, TcpWPeerScale, 0L);
-  tcpPut(home, conn, TcpWCwnd, 4L * localMss);
-  tcpPut(home, conn, TcpWSsthresh, 1073741824L);
-  tcpPut(home, conn, TcpWRto, rto);
-  tcpPut(home, conn, TcpWBaseRto, rto);
-  long now = tcpClock(home, conn);
+  tcpPut(conn, TcpWLocalScale, localScale);
+  tcpPut(conn, TcpWPeerScale, 0L);
+  tcpPut(conn, TcpWCwnd, 4L * localMss);
+  tcpPut(conn, TcpWSsthresh, 1073741824L);
+  tcpPut(conn, TcpWRto, rto);
+  tcpPut(conn, TcpWBaseRto, rto);
+  long now = tcpClock(conn);
   if (now >= deadline) {
-    tcpClear(home, conn);
+    tcpClear(conn);
     return -4L;
   }
-  tcpPut(home, conn, TcpWRtoDeadline, now + rto);
-  long sent = tcpEmitFullEx(home, conn, iss, 0L, TcpSyn, 0L, 0L, tcpRawWin(home, conn), localMss, synScale);
+  tcpPut(conn, TcpWRtoDeadline, now + rto);
+  long sent = tcpEmitFullEx(conn, iss, 0L, TcpSyn, 0L, 0L, tcpRawWin(conn), localMss, synScale);
   if (sent != 0L) {
-    tcpClear(home, conn);
+    tcpClear(conn);
     return sent;
   }
   while (true) {
-    now = tcpClock(home, conn);
+    now = tcpClock(conn);
     if (now >= deadline) {
-      tcpRst(home, conn);
-      tcpClear(home, conn);
+      tcpRst(conn);
+      tcpClear(conn);
       return -4L;
     }
-    long rtoDeadline = tcpGet(home, conn, TcpWRtoDeadline);
+    long rtoDeadline = tcpGet(conn, TcpWRtoDeadline);
     if (rtoDeadline > 0L && rtoDeadline <= now) {
-      long retries = tcpGet(home, conn, TcpWRtoRetries) + 1L;
-      if (retries > tcpOpt(home, 6L)) {
-        tcpRst(home, conn);
-        tcpClear(home, conn);
+      long retries = tcpGet(conn, TcpWRtoRetries) + 1L;
+      if (retries > tcpOpt(6L)) {
+        tcpRst(conn);
+        tcpClear(conn);
         return -4L;
       }
-      tcpPut(home, conn, TcpWRtoRetries, retries);
-      sent = tcpEmitFullEx(home, conn, iss, 0L, TcpSyn, 0L, 0L, tcpRawWin(home, conn), localMss, synScale);
+      tcpPut(conn, TcpWRtoRetries, retries);
+      sent = tcpEmitFullEx(conn, iss, 0L, TcpSyn, 0L, 0L, tcpRawWin(conn), localMss, synScale);
       if (sent != 0L) {
-        tcpClear(home, conn);
+        tcpClear(conn);
         return sent;
       }
-      long nextRto = tcpGet(home, conn, TcpWRto) * 2L;
-      long maxRto = tcpOpt(home, 4L);
+      long nextRto = tcpGet(conn, TcpWRto) * 2L;
+      long maxRto = tcpOpt(4L);
       if (nextRto > maxRto) {
         nextRto = maxRto;
       }
-      tcpPut(home, conn, TcpWRto, nextRto);
-      tcpPut(home, conn, TcpWRtoDeadline, now + nextRto);
+      tcpPut(conn, TcpWRto, nextRto);
+      tcpPut(conn, TcpWRtoDeadline, now + nextRto);
     }
-    long pull = tcpPull(home, conn, now, tcpWaitMs(home, conn, deadline, now));
+    long pull = tcpPull(conn, now, tcpWaitMs(conn, deadline, now));
     if (pull == -5L) {
-      tcpClear(home, conn);
+      tcpClear(conn);
       return -5L;
     }
     if (pull < 0L) {
-      tcpClear(home, conn);
+      tcpClear(conn);
       return pull;
     }
-    if (tcpGet(home, conn, TcpWState) == TcpEstablished) {
+    if (tcpGet(conn, TcpWState) == TcpEstablished) {
       return conn;
     }
   }
   return -4L;
 }
 
-deRfun tcp::send(long home, long conn, long payload, long length): long {
-  return tcp::sendTimeout(home, conn, payload, length, TcpIoWait);
+deRfun tcp::send(long conn, long payload, long length): long {
+  return tcp::sendTimeout(conn, payload, length, TcpIoWait);
 }
 
-deRfun tcp::sendTimeout(long home, long conn, long payload, long length, long timeoutMs): long {
-  if (tcpLive(home, conn) == 0L || payload < 0L || length < 1L || length > 1048576L || timeoutMs < 0L) {
+deRfun tcp::sendTimeout(long conn, long payload, long length, long timeoutMs): long {
+  if (tcpLive(conn) == 0L || payload < 0L || length < 1L || length > 1048576L || timeoutMs < 0L) {
     return -7L;
   }
-  long state = tcpGet(home, conn, TcpWState);
+  long state = tcpGet(conn, TcpWState);
   if (state != TcpEstablished && state != TcpCloseWait) {
     return -7L;
   }
   if (payload <= 0L && length > 0L) {
     return -7L;
   }
-  if (tcpDelta(tcpGet(home, conn, TcpWSndNxt), tcpGet(home, conn, TcpWSndUna)) != 0L) {
+  if (tcpDelta(tcpGet(conn, TcpWSndNxt), tcpGet(conn, TcpWSndUna)) != 0L) {
     return -7L;
   }
-  long start = tcpGet(home, conn, TcpWSndUna);
-  tcpPut(home, conn, TcpWTxPayload, payload);
-  tcpPut(home, conn, TcpWTxLength, length);
-  tcpPut(home, conn, TcpWTxStart, start);
-  tcpPut(home, conn, TcpWTxEnd, tcpMod32(start + length));
-  tcpPut(home, conn, TcpWSndNxt, start);
-  tcpPut(home, conn, TcpWSndUnaSentAt, -1L);
-  tcpPut(home, conn, TcpWSndUnaRetrans, 0L);
-  tcpPut(home, conn, TcpWRtoDeadline, 0L);
-  tcpPut(home, conn, TcpWRtoRetries, 0L);
-  tcpPut(home, conn, TcpWRto, tcpGet(home, conn, TcpWBaseRto));
-  tcpPut(home, conn, TcpWPersistDeadline, 0L);
-  tcpPut(home, conn, TcpWPersistRto, 0L);
-  long now = tcpClock(home, conn);
+  long start = tcpGet(conn, TcpWSndUna);
+  tcpPut(conn, TcpWTxPayload, payload);
+  tcpPut(conn, TcpWTxLength, length);
+  tcpPut(conn, TcpWTxStart, start);
+  tcpPut(conn, TcpWTxEnd, tcpMod32(start + length));
+  tcpPut(conn, TcpWSndNxt, start);
+  tcpPut(conn, TcpWSndUnaSentAt, -1L);
+  tcpPut(conn, TcpWSndUnaRetrans, 0L);
+  tcpPut(conn, TcpWRtoDeadline, 0L);
+  tcpPut(conn, TcpWRtoRetries, 0L);
+  tcpPut(conn, TcpWRto, tcpGet(conn, TcpWBaseRto));
+  tcpPut(conn, TcpWPersistDeadline, 0L);
+  tcpPut(conn, TcpWPersistRto, 0L);
+  long now = tcpClock(conn);
   long deadline = now + timeoutMs;
   while (true) {
-    now = tcpClock(home, conn);
-    long rc = tcpSendSome(home, conn, now);
+    now = tcpClock(conn);
+    long rc = tcpSendSome(conn, now);
     if (rc != 0L) {
-      tcpPut(home, conn, TcpWTxLength, 0L);
-      tcpPut(home, conn, TcpWSndNxt, tcpGet(home, conn, TcpWSndUna));
-      tcpPut(home, conn, TcpWRtoDeadline, 0L);
-      tcpPut(home, conn, TcpWPersistDeadline, 0L);
+      tcpPut(conn, TcpWTxLength, 0L);
+      tcpPut(conn, TcpWSndNxt, tcpGet(conn, TcpWSndUna));
+      tcpPut(conn, TcpWRtoDeadline, 0L);
+      tcpPut(conn, TcpWPersistDeadline, 0L);
       return rc;
     }
-    if (tcpGet(home, conn, TcpWSndUna) == tcpGet(home, conn, TcpWTxEnd)) {
-      tcpPut(home, conn, TcpWTxLength, 0L);
-      tcpPut(home, conn, TcpWRtoDeadline, 0L);
-      tcpPut(home, conn, TcpWPersistDeadline, 0L);
+    if (tcpGet(conn, TcpWSndUna) == tcpGet(conn, TcpWTxEnd)) {
+      tcpPut(conn, TcpWTxLength, 0L);
+      tcpPut(conn, TcpWRtoDeadline, 0L);
+      tcpPut(conn, TcpWPersistDeadline, 0L);
       return 0L;
     }
-    long tick = tcpTick(home, conn, now);
+    long tick = tcpTick(conn, now);
     if (tick == -4L) {
-      tcpPut(home, conn, TcpWTxLength, 0L);
-      tcpPut(home, conn, TcpWSndNxt, tcpGet(home, conn, TcpWSndUna));
-      tcpPut(home, conn, TcpWRtoDeadline, 0L);
-      tcpPut(home, conn, TcpWPersistDeadline, 0L);
+      tcpPut(conn, TcpWTxLength, 0L);
+      tcpPut(conn, TcpWSndNxt, tcpGet(conn, TcpWSndUna));
+      tcpPut(conn, TcpWRtoDeadline, 0L);
+      tcpPut(conn, TcpWPersistDeadline, 0L);
       return -4L;
     }
     if (tick < 0L) {
-      tcpPut(home, conn, TcpWTxLength, 0L);
-      tcpPut(home, conn, TcpWSndNxt, tcpGet(home, conn, TcpWSndUna));
-      tcpPut(home, conn, TcpWRtoDeadline, 0L);
-      tcpPut(home, conn, TcpWPersistDeadline, 0L);
+      tcpPut(conn, TcpWTxLength, 0L);
+      tcpPut(conn, TcpWSndNxt, tcpGet(conn, TcpWSndUna));
+      tcpPut(conn, TcpWRtoDeadline, 0L);
+      tcpPut(conn, TcpWPersistDeadline, 0L);
       return tick;
     }
-    long pull = tcpPull(home, conn, now, tcpWaitMs(home, conn, deadline, now));
+    long pull = tcpPull(conn, now, tcpWaitMs(conn, deadline, now));
     if (pull == -5L) {
-      tcpPut(home, conn, TcpWTxLength, 0L);
-      tcpPut(home, conn, TcpWRtoDeadline, 0L);
-      tcpPut(home, conn, TcpWPersistDeadline, 0L);
+      tcpPut(conn, TcpWTxLength, 0L);
+      tcpPut(conn, TcpWRtoDeadline, 0L);
+      tcpPut(conn, TcpWPersistDeadline, 0L);
       return -5L;
     }
     if (pull < 0L) {
-      tcpPut(home, conn, TcpWTxLength, 0L);
-      tcpPut(home, conn, TcpWSndNxt, tcpGet(home, conn, TcpWSndUna));
-      tcpPut(home, conn, TcpWRtoDeadline, 0L);
-      tcpPut(home, conn, TcpWPersistDeadline, 0L);
+      tcpPut(conn, TcpWTxLength, 0L);
+      tcpPut(conn, TcpWSndNxt, tcpGet(conn, TcpWSndUna));
+      tcpPut(conn, TcpWRtoDeadline, 0L);
+      tcpPut(conn, TcpWPersistDeadline, 0L);
       return pull;
     }
-    now = tcpClock(home, conn);
-    if (tcpGet(home, conn, TcpWSndUna) == tcpGet(home, conn, TcpWTxEnd)) {
-      tcpPut(home, conn, TcpWTxLength, 0L);
-      tcpPut(home, conn, TcpWRtoDeadline, 0L);
-      tcpPut(home, conn, TcpWPersistDeadline, 0L);
+    now = tcpClock(conn);
+    if (tcpGet(conn, TcpWSndUna) == tcpGet(conn, TcpWTxEnd)) {
+      tcpPut(conn, TcpWTxLength, 0L);
+      tcpPut(conn, TcpWRtoDeadline, 0L);
+      tcpPut(conn, TcpWPersistDeadline, 0L);
       return 0L;
     }
     if (now >= deadline) {
-      tcpPut(home, conn, TcpWTxLength, 0L);
-      tcpPut(home, conn, TcpWSndNxt, tcpGet(home, conn, TcpWSndUna));
-      tcpPut(home, conn, TcpWRtoDeadline, 0L);
-      tcpPut(home, conn, TcpWPersistDeadline, 0L);
+      tcpPut(conn, TcpWTxLength, 0L);
+      tcpPut(conn, TcpWSndNxt, tcpGet(conn, TcpWSndUna));
+      tcpPut(conn, TcpWRtoDeadline, 0L);
+      tcpPut(conn, TcpWPersistDeadline, 0L);
       return -4L;
     }
   }
   return -4L;
 }
 
-deRfun tcp::recv(long home, long conn, long timeoutMs): long {
-  if (tcpLive(home, conn) == 0L || timeoutMs < 0L) {
+deRfun tcp::recv(long conn, long timeoutMs): long {
+  if (tcpLive(conn) == 0L || timeoutMs < 0L) {
     return -7L;
   }
-  long state = tcpGet(home, conn, TcpWState);
+  long state = tcpGet(conn, TcpWState);
   if (state != TcpEstablished && state != TcpFinWait1 && state != TcpFinWait2 && state != TcpCloseWait) {
     return -7L;
   }
-  long now = tcpClock(home, conn);
+  long now = tcpClock(conn);
   long deadline = now + timeoutMs;
   while (true) {
-    long ready = tcpDeliver(home, conn, now);
+    long ready = tcpDeliver(conn, now);
     if (ready >= 0L) {
       return ready;
     }
-    long tick = tcpTick(home, conn, now);
+    long tick = tcpTick(conn, now);
     if (tick < 0L) {
       return tick;
     }
     if (now >= deadline) {
       return -4L;
     }
-    long wait = tcpWaitMs(home, conn, deadline, now);
-    long pull = tcpPull(home, conn, now, wait);
+    long wait = tcpWaitMs(conn, deadline, now);
+    long pull = tcpPull(conn, now, wait);
     if (pull == -5L) {
       return -5L;
     }
     if (pull < 0L) {
       return pull;
     }
-    now = tcpClock(home, conn);
+    now = tcpClock(conn);
     if (now >= deadline) {
       return -4L;
     }
@@ -1943,22 +1952,22 @@ deRfun tcp::recv(long home, long conn, long timeoutMs): long {
   return -4L;
 }
 
-deRfun tcp::idle(long home, long conn, long poll): long {
-  if (tcpLive(home, conn) == 0L) return 0L;
-  long rx = home + TcpRxFrame;
+deRfun tcp::idle(long conn, long poll): long {
+  if (tcpLive(conn) == 0L) return 0L;
+  long rx = tcpRxFrame();
   long budget = 16L;
   /* A busy station can deliver unrelated traffic on every non-blocking poll.
      Sample a bounded snapshot of the queue, not 'until the radio goes quiet'.
      The final iteration still checks socket state and pending data/ACKs. */
-  long batch = tcpGet(home, conn, TcpWReceiveBatch);
+  long batch = tcpGet(conn, TcpWReceiveBatch);
   if (batch == 1L) budget = 3L;
   while (budget > 0L) {
-    if (tcpGet(home, conn, TcpWState) != TcpEstablished || tcpReadable(home, conn) != 0L || tcpGet(home, conn, TcpWRxOoo) != 0L) return 0L;
+    if (tcpGet(conn, TcpWState) != TcpEstablished || tcpReadable(conn) != 0L || tcpGet(conn, TcpWRxOoo) != 0L) return 0L;
     /* There is no background timer while the caller is idle. */
-    if (tcpGet(home, conn, TcpWAckPending) == 1L && tcpSendAck(home, conn, tcpClock(home, conn)) != 0L) return 0L;
+    if (tcpGet(conn, TcpWAckPending) == 1L && tcpSendAck(conn, tcpClock(conn)) != 0L) return 0L;
     if (poll == 0L || (batch == 1L && budget == 1L)) return 1L;
     if (batch == 1L) {
-      long pulled = tcpPullBatch(home, conn, tcpClock(home, conn), 0L);
+      long pulled = tcpPullBatch(conn, tcpClock(conn), 0L);
       if (pulled == 1L) return 1L;
       if (pulled < 0L) return 0L;
       budget = budget - 1L;
@@ -1967,87 +1976,87 @@ deRfun tcp::idle(long home, long conn, long poll): long {
     long got = nic::recvWait(rx, TcpRxMax, 0L);
     if (got == -1L || got == -4L || got == 0L) return 1L;
     if (got < 0L) return 0L;
-    if (tcpReceiveFrame(home, conn, tcpClock(home, conn), rx, got) < 0L) return 0L;
+    if (tcpReceiveFrame(conn, tcpClock(conn), rx, got) < 0L) return 0L;
     budget = budget - 1L;
   }
   return 0L;
 }
 
-deRfun tcp::abort(long home, long conn): void {
-  if (tcpLive(home, conn) == 0L) { return; }
-  tcpRst(home, conn);
-  tcpClear(home, conn);
+deRfun tcp::abort(long conn): void {
+  if (tcpLive(conn) == 0L) { return; }
+  tcpRst(conn);
+  tcpClear(conn);
 }
 
-deRfun tcp::close(long home, long conn): long {
-  return tcp::closeTimeout(home, conn, TcpCloseTimeout);
+deRfun tcp::close(long conn): long {
+  return tcp::closeTimeout(conn, TcpCloseTimeout);
 }
 
-deRfun tcp::closeTimeout(long home, long conn, long timeoutMs): long {
-  if (tcpLive(home, conn) == 0L || timeoutMs < 0L) {
+deRfun tcp::closeTimeout(long conn, long timeoutMs): long {
+  if (tcpLive(conn) == 0L || timeoutMs < 0L) {
     return -7L;
   }
-  long state = tcpGet(home, conn, TcpWState);
+  long state = tcpGet(conn, TcpWState);
   if (state == TcpClosed) {
-    tcpClear(home, conn);
+    tcpClear(conn);
     return 0L;
   }
   if (state != TcpEstablished && state != TcpCloseWait) {
     return -7L;
   }
-  long now = tcpClock(home, conn);
-  long seq = tcpGet(home, conn, TcpWSndUna);
-  tcpPut(home, conn, TcpWTxLength, 0L);
-  tcpPut(home, conn, TcpWSndNxt, tcpMod32(seq + 1L));
+  long now = tcpClock(conn);
+  long seq = tcpGet(conn, TcpWSndUna);
+  tcpPut(conn, TcpWTxLength, 0L);
+  tcpPut(conn, TcpWSndNxt, tcpMod32(seq + 1L));
   if (state == TcpCloseWait) {
-    tcpPut(home, conn, TcpWState, TcpLastAck);
+    tcpPut(conn, TcpWState, TcpLastAck);
   } else {
-    tcpPut(home, conn, TcpWState, TcpFinWait1);
+    tcpPut(conn, TcpWState, TcpFinWait1);
   }
-  long rto = tcpOpt(home, 2L);
-  tcpPut(home, conn, TcpWRto, rto);
-  tcpPut(home, conn, TcpWRtoRetries, 0L);
-  tcpPut(home, conn, TcpWSndUnaRetrans, 0L);
-  tcpPut(home, conn, TcpWRtoDeadline, now + rto);
-  long sent = tcpEmitFull(home, conn, seq, tcpGet(home, conn, TcpWRcvNxt), TcpFin + TcpAck, 0L, 0L, tcpAdvWin(home, conn), 0L);
+  long rto = tcpOpt(2L);
+  tcpPut(conn, TcpWRto, rto);
+  tcpPut(conn, TcpWRtoRetries, 0L);
+  tcpPut(conn, TcpWSndUnaRetrans, 0L);
+  tcpPut(conn, TcpWRtoDeadline, now + rto);
+  long sent = tcpEmitFull(conn, seq, tcpGet(conn, TcpWRcvNxt), TcpFin + TcpAck, 0L, 0L, tcpAdvWin(conn), 0L);
   if (sent != 0L) {
     return sent;
   }
   long deadline = now + timeoutMs;
   while (true) {
-    now = tcpClock(home, conn);
-    if (tcpGet(home, conn, TcpWState) == TcpClosed) {
-      tcpClear(home, conn);
+    now = tcpClock(conn);
+    if (tcpGet(conn, TcpWState) == TcpClosed) {
+      tcpClear(conn);
       return 0L;
     }
-    long tick = tcpTick(home, conn, now);
+    long tick = tcpTick(conn, now);
     if (tick < 0L) {
-      tcpRst(home, conn);
-      tcpClear(home, conn);
+      tcpRst(conn);
+      tcpClear(conn);
       return tick;
     }
     if (now >= deadline) {
-      tcpRst(home, conn);
-      tcpClear(home, conn);
+      tcpRst(conn);
+      tcpClear(conn);
       return -4L;
     }
-    long pull = tcpPull(home, conn, now, tcpWaitMs(home, conn, deadline, now));
+    long pull = tcpPull(conn, now, tcpWaitMs(conn, deadline, now));
     if (pull == -5L) {
-      tcpClear(home, conn);
+      tcpClear(conn);
       return -5L;
     }
     if (pull < 0L) {
-      tcpClear(home, conn);
+      tcpClear(conn);
       return pull;
     }
-    if (tcpGet(home, conn, TcpWState) == TcpClosed) {
-      tcpClear(home, conn);
+    if (tcpGet(conn, TcpWState) == TcpClosed) {
+      tcpClear(conn);
       return 0L;
     }
-    now = tcpClock(home, conn);
+    now = tcpClock(conn);
     if (now >= deadline) {
-      tcpRst(home, conn);
-      tcpClear(home, conn);
+      tcpRst(conn);
+      tcpClear(conn);
       return -4L;
     }
   }
@@ -2058,20 +2067,20 @@ deRfun passiveIss(): long {
   return 8192L;
 }
 
-deRfun tcp::accept(long home, NetConfig cfg, long port, long timeoutMs): long {
-  if (home <= 0L || cfg.ok == 0L || timeoutMs < 0L || port < 1L || port > 65535L) {
+deRfun tcp::accept(NetConfig cfg, long port, long timeoutMs): long {
+  if (cfg.ok == 0L || timeoutMs < 0L || port < 1L || port > 65535L) {
     return -7L;
   }
-  long ready = net::ready(home, cfg);
+  long ready = net::ready(cfg);
   if (ready != net::StatusOk) {
     return 0L - ready;
   }
-  tcpEnsureConfig(home);
-  long rx = home + TcpRxFrame;
-  long now = tcpRawNow(home);
+  tcpEnsureConfig();
+  long rx = tcpRxFrame();
+  long now = tcpRawNow();
   long deadline = now + timeoutMs;
   while (true) {
-    long wait = deadline - tcpRawNow(home);
+    long wait = deadline - tcpRawNow();
     if (wait < 0L) {
       wait = 0L;
     }
@@ -2095,65 +2104,65 @@ deRfun tcp::accept(long home, NetConfig cfg, long port, long timeoutMs): long {
       if (got > 0L && tcpReadSegment(rx, got, &srcIp, &dstIp, &srcPort, &dstPort, &seq, &ack, &flags, &wnd, &payOff, &payLen, &mssOpt, &wscaleOpt) == 0L) {
         if (tcpGetMac(rx, 0L) == cfg.mac && dstIp == cfg.ip && dstPort == port
             && (long)(flags & TcpSyn) != 0L && (long)(flags & TcpAck) == 0L && (long)(flags & TcpRst) == 0L) {
-          long conn = tcpAlloc(home);
+          long conn = tcpAlloc();
           if (conn < 0L) {
             return -7L;
           }
           long peerMac = tcpGetMac(rx, 6L);
           long peerSeq = seq;
           long iss = passiveIss();
-          tcpSetupCommon(home, conn, cfg, port, srcIp, srcPort, peerMac, peerSeq, wnd, mssOpt, wscaleOpt);
+          tcpSetupCommon(conn, cfg, port, srcIp, srcPort, peerMac, peerSeq, wnd, mssOpt, wscaleOpt);
           long synAckScale = -1L;
           if (wscaleOpt >= 0L) {
-            synAckScale = tcpGet(home, conn, TcpWLocalScale);
+            synAckScale = tcpGet(conn, TcpWLocalScale);
           }
-          tcpPut(home, conn, TcpWIss, iss);
-          tcpPut(home, conn, TcpWSndUna, iss);
-          tcpPut(home, conn, TcpWSndNxt, tcpMod32(iss + 1L));
-          long rto = tcpOpt(home, 2L);
-          long now2 = tcpClock(home, conn);
+          tcpPut(conn, TcpWIss, iss);
+          tcpPut(conn, TcpWSndUna, iss);
+          tcpPut(conn, TcpWSndNxt, tcpMod32(iss + 1L));
+          long rto = tcpOpt(2L);
+          long now2 = tcpClock(conn);
           long rtoDeadline = now2 + rto;
-          tcpPut(home, conn, TcpWRtoDeadline, rtoDeadline);
-          long sent = tcpEmitFullEx(home, conn, iss, tcpMod32(peerSeq + 1L), TcpSyn + TcpAck, 0L, 0L, tcpRawWin(home, conn), tcpGet(home, conn, TcpWLocalMss), synAckScale);
+          tcpPut(conn, TcpWRtoDeadline, rtoDeadline);
+          long sent = tcpEmitFullEx(conn, iss, tcpMod32(peerSeq + 1L), TcpSyn + TcpAck, 0L, 0L, tcpRawWin(conn), tcpGet(conn, TcpWLocalMss), synAckScale);
           if (sent != 0L) {
-            tcpClear(home, conn);
+            tcpClear(conn);
             return sent;
           }
           /* Wait for the final ACK while serving SYN retransmissions. */
           while (true) {
-            long innerNow = tcpClock(home, conn);
+            long innerNow = tcpClock(conn);
             if (innerNow >= deadline) {
-              tcpClear(home, conn);
+              tcpClear(conn);
               return -4L;
             }
-            long rd = tcpGet(home, conn, TcpWRtoDeadline);
+            long rd = tcpGet(conn, TcpWRtoDeadline);
             if (rd > 0L && rd <= innerNow) {
-              long retries = tcpGet(home, conn, TcpWRtoRetries) + 1L;
-              if (retries > tcpOpt(home, 6L)) {
-                tcpClear(home, conn);
+              long retries = tcpGet(conn, TcpWRtoRetries) + 1L;
+              if (retries > tcpOpt(6L)) {
+                tcpClear(conn);
                 return -4L;
               }
-              tcpPut(home, conn, TcpWRtoRetries, retries);
-              sent = tcpEmitFullEx(home, conn, iss, tcpMod32(peerSeq + 1L), TcpSyn + TcpAck, 0L, 0L, tcpRawWin(home, conn), tcpGet(home, conn, TcpWLocalMss), synAckScale);
+              tcpPut(conn, TcpWRtoRetries, retries);
+              sent = tcpEmitFullEx(conn, iss, tcpMod32(peerSeq + 1L), TcpSyn + TcpAck, 0L, 0L, tcpRawWin(conn), tcpGet(conn, TcpWLocalMss), synAckScale);
               if (sent != 0L) {
-                tcpClear(home, conn);
+                tcpClear(conn);
                 return sent;
               }
-              long nextRto = tcpGet(home, conn, TcpWRto) * 2L;
-              long maxRto = tcpOpt(home, 4L);
+              long nextRto = tcpGet(conn, TcpWRto) * 2L;
+              long maxRto = tcpOpt(4L);
               if (nextRto > maxRto) {
                 nextRto = maxRto;
               }
-              tcpPut(home, conn, TcpWRto, nextRto);
-              tcpPut(home, conn, TcpWRtoDeadline, innerNow + nextRto);
+              tcpPut(conn, TcpWRto, nextRto);
+              tcpPut(conn, TcpWRtoDeadline, innerNow + nextRto);
             }
-            long innerWait = tcpWaitMs(home, conn, deadline, innerNow);
+            long innerWait = tcpWaitMs(conn, deadline, innerNow);
             long again = nic::recvWait(rx, TcpRxMax, innerWait);
             if (again == -1L || again == 0L || again == -4L) {
               continue;
             }
             if (again < 0L) {
-              tcpClear(home, conn);
+              tcpClear(conn);
               return again;
             }
             long s2 = 0L;
@@ -2171,33 +2180,33 @@ deRfun tcp::accept(long home, NetConfig cfg, long port, long timeoutMs): long {
             if (tcpReadSegment(rx, again, &s2, &d2, &sp2, &dp2, &sq2, &ak2, &fl2, &wd2, &po2, &pl2, &ms2, &ws2) != 0L) {
               continue;
             }
-            if (tcpAimed(home, conn, rx, d2, s2, dp2, sp2) == 0L) {
+            if (tcpAimed(conn, rx, d2, s2, dp2, sp2) == 0L) {
               continue;
             }
             if ((long)(fl2 & TcpRst) != 0L) {
-              tcpClear(home, conn);
+              tcpClear(conn);
               return -5L;
             }
             if ((long)(fl2 & TcpSyn) != 0L && (long)(fl2 & TcpAck) == 0L && sq2 == peerSeq) {
-              sent = tcpEmitFullEx(home, conn, iss, tcpMod32(peerSeq + 1L), TcpSyn + TcpAck, 0L, 0L, tcpRawWin(home, conn), tcpGet(home, conn, TcpWLocalMss), synAckScale);
+              sent = tcpEmitFullEx(conn, iss, tcpMod32(peerSeq + 1L), TcpSyn + TcpAck, 0L, 0L, tcpRawWin(conn), tcpGet(conn, TcpWLocalMss), synAckScale);
               if (sent != 0L) {
-                tcpClear(home, conn);
+                tcpClear(conn);
                 return sent;
               }
               continue;
             }
             if ((long)(fl2 & TcpAck) != 0L && (long)(fl2 & TcpSyn) == 0L && ak2 == tcpMod32(iss + 1L) && sq2 == tcpMod32(peerSeq + 1L)) {
-              tcpPut(home, conn, TcpWState, TcpEstablished);
-              tcpPut(home, conn, TcpWSndUna, tcpMod32(iss + 1L));
-              tcpPut(home, conn, TcpWSndNxt, tcpMod32(iss + 1L));
-              tcpPut(home, conn, TcpWPeerWnd, tcpScaleWindow(wd2, tcpGet(home, conn, TcpWPeerScale)));
-              tcpPut(home, conn, TcpWRtoDeadline, 0L);
-              tcpPut(home, conn, TcpWCwnd, 4L * tcpGet(home, conn, TcpWMss));
-              tcpPut(home, conn, TcpWSsthresh, 1073741824L);
+              tcpPut(conn, TcpWState, TcpEstablished);
+              tcpPut(conn, TcpWSndUna, tcpMod32(iss + 1L));
+              tcpPut(conn, TcpWSndNxt, tcpMod32(iss + 1L));
+              tcpPut(conn, TcpWPeerWnd, tcpScaleWindow(wd2, tcpGet(conn, TcpWPeerScale)));
+              tcpPut(conn, TcpWRtoDeadline, 0L);
+              tcpPut(conn, TcpWCwnd, 4L * tcpGet(conn, TcpWMss));
+              tcpPut(conn, TcpWSsthresh, 1073741824L);
               if (pl2 > 0L) {
-                long ingested = tcpIngest(home, conn, tcpMod32(sq2), rx + po2 * 8L, pl2, innerNow);
+                long ingested = tcpIngest(conn, tcpMod32(sq2), rx + po2, pl2, innerNow);
                 if (ingested == 1L) {
-                  sent = tcpSendAck(home, conn, innerNow);
+                  sent = tcpSendAck(conn, innerNow);
                   if (sent != 0L) {
                     return sent;
                   }
@@ -2211,7 +2220,7 @@ deRfun tcp::accept(long home, NetConfig cfg, long port, long timeoutMs): long {
     } else if (got != -1L && got != 0L) {
       return got;
     }
-    now = tcpRawNow(home);
+    now = tcpRawNow();
     if (now >= deadline) {
       return -4L;
     }
@@ -2219,19 +2228,19 @@ deRfun tcp::accept(long home, NetConfig cfg, long port, long timeoutMs): long {
   return -4L;
 }
 
-deRfun tcp::reject(long home, NetConfig cfg, long port, long timeoutMs): long {
-  if (home <= 0L || cfg.ok == 0L || timeoutMs < 0L || port < 1L || port > 65535L) {
+deRfun tcp::reject(NetConfig cfg, long port, long timeoutMs): long {
+  if (cfg.ok == 0L || timeoutMs < 0L || port < 1L || port > 65535L) {
     return -7L;
   }
-  long ready = net::ready(home, cfg);
+  long ready = net::ready(cfg);
   if (ready != net::StatusOk) {
     return 0L - ready;
   }
-  long rx = home + TcpRxFrame;
-  long now = tcpRawNow(home);
+  long rx = tcpRxFrame();
+  long now = tcpRawNow();
   long deadline = now + timeoutMs;
   while (true) {
-    long wait = deadline - tcpRawNow(home);
+    long wait = deadline - tcpRawNow();
     if (wait < 0L) {
       wait = 0L;
     }
@@ -2258,14 +2267,14 @@ deRfun tcp::reject(long home, NetConfig cfg, long port, long timeoutMs): long {
       if (got > 0L && tcpReadSegment(rx, got, &srcIp, &dstIp, &srcPort, &dstPort, &seq, &ack, &flags, &wnd, &payOff, &payLen, &mssOpt, &wscaleOpt) == 0L) {
         if (tcpGetMac(rx, 0L) == cfg.mac && dstIp == cfg.ip && dstPort == port
             && (long)(flags & TcpSyn) != 0L && (long)(flags & TcpAck) == 0L) {
-          long conn = tcpAlloc(home);
+          long conn = tcpAlloc();
           if (conn < 0L) {
             return -7L;
           }
-          tcpSetupCommon(home, conn, cfg, port, srcIp, srcPort, tcpGetMac(rx, 6L), seq, wnd, mssOpt, -1L);
-          tcpPut(home, conn, TcpWState, TcpClosed);
-          long sent = tcpEmitFull(home, conn, 0L, tcpMod32(seq + 1L), TcpRst + TcpAck, 0L, 0L, tcpRawWin(home, conn), 0L);
-          tcpClear(home, conn);
+          tcpSetupCommon(conn, cfg, port, srcIp, srcPort, tcpGetMac(rx, 6L), seq, wnd, mssOpt, -1L);
+          tcpPut(conn, TcpWState, TcpClosed);
+          long sent = tcpEmitFull(conn, 0L, tcpMod32(seq + 1L), TcpRst + TcpAck, 0L, 0L, tcpRawWin(conn), 0L);
+          tcpClear(conn);
           if (sent != 0L) {
             return sent;
           }
@@ -2273,7 +2282,7 @@ deRfun tcp::reject(long home, NetConfig cfg, long port, long timeoutMs): long {
         }
       }
     }
-    now = tcpRawNow(home);
+    now = tcpRawNow();
     if (now >= deadline) {
       return -4L;
     }

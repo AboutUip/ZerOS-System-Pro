@@ -24,7 +24,7 @@ import type { ZerOS as ExpansionProviderRoot } from "../../Motherboard/Slot/Expa
 import { ZerOS as ConfigRoot } from "../Config/NicConfig";
 import { ZerOS as StatusRoot } from "../Enum/NicStatus";
 import { ZerOS as RuntimeRoot } from "../Bootstrap/NicRuntime";
-import { ZerOS as SelfCheckRoot } from "../Test/NicSelfCheck";
+import { ChannelCancel, ChannelPoll, ChannelReady, ChannelSubmit, NicChannelPort } from "./NicChannelPort";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -36,6 +36,7 @@ export namespace ZerOS {
       const CarryBatchFlag = ConfigRoot.Hardware.Nic.NicConfig.CarryBatchFlag;
       const NicStatusOk = StatusRoot.Hardware.Nic.NicStatusOk;
       const NicStatusBadArgument = StatusRoot.Hardware.Nic.NicStatusBadArgument;
+      const channel = new NicChannelPort();
       const control = RuntimeRoot.Hardware.Nic.control;
       const offeredRadioText = RuntimeRoot.Hardware.Nic.offeredRadioText;
       const offeredVirtualText = RuntimeRoot.Hardware.Nic.offeredVirtualText;
@@ -46,31 +47,41 @@ export namespace ZerOS {
       const sendBatchBytes = RuntimeRoot.Hardware.Nic.sendBatchBytes;
       const receiveFrameQueue = RuntimeRoot.Hardware.Nic.receiveFrameQueue;
       const receiveBatch = RuntimeRoot.Hardware.Nic.receiveBatch;
-      const runNicSelfCheck = SelfCheckRoot.Hardware.Nic.runNicSelfCheck;
 
       function emptyBytes(): Uint8Array {
         return new Uint8Array(0);
       }
 
-      /** 官方参考网卡。Boot 只跑不访问网络的本地自检。 */
+      /** 官方参考网卡。启动时不访问网络。 */
       export const ReferenceNicProvider: ExpansionProviderRoot.Hardware.Motherboard.Slot.ExpansionProvider = {
         ProviderId: "ZerOS-Reference-Nic",
         ProviderVendor: "ZerOS-Team",
         ActiveProtocol: ExchangeProtocol,
         DeviceProtocol: Protocol,
         Load(): void {
-          return;
+          channel.reset();
         },
         Boot(): void {
-          runNicSelfCheck();
+          return;
         },
         Exchange(direction: number, payload: Uint8Array): Uint8Array | Promise<Uint8Array> {
           if (direction !== 0 || payload.length !== WordOctets) {
             throw new Error("[ZerOS.Hardware.Nic.ReferenceNicProvider] 控制字方向或长度不合法");
           }
+          if (payload[0] === ChannelCancel || payload[0] === ChannelReady) {
+            const generation = Number(new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getBigUint64(0, true) >> 8n);
+            const reply = new Uint8Array(WordOctets);
+            if (payload[0] === ChannelCancel) channel.cancel(generation);
+            else new DataView(reply.buffer).setBigUint64(0, BigInt(channel.ready(generation)), true);
+            return reply;
+          }
           return control(direction, payload);
         },
         Offer(request: Uint8Array, replyMax: number): Promise<{ readonly status: number; readonly bytes: Uint8Array }> {
+          if (replyMax === ChannelSubmit) {
+            const status = channel.submit(request) ? NicStatusOk : NicStatusBadArgument;
+            return Promise.resolve({ status, bytes: emptyBytes() });
+          }
           if (!Number.isInteger(replyMax) || replyMax < 0 || replyMax > FrameMax) {
             return Promise.resolve({ status: NicStatusBadArgument, bytes: emptyBytes() });
           }
@@ -105,6 +116,9 @@ export namespace ZerOS {
           }));
         },
         Carry(handle: number, offset: number, count: number): Promise<{ readonly status: number; readonly bytes: Uint8Array }> {
+          if (handle === ChannelPoll) {
+            return Promise.resolve({ status: NicStatusOk, bytes: channel.take(offset, count) });
+          }
           /* niccore passes waitMs (optionally OR CarryBatchFlag) in handle,
              and the RX queue number in offset; 0/1 both mean queue 1. */
           if (!Number.isInteger(handle) || handle < 0 || !Number.isInteger(offset) || offset < 0

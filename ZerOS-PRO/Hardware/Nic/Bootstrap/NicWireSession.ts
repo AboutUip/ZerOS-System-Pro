@@ -154,6 +154,7 @@ export namespace ZerOS {
             };
             const socket = new WebSocket(this.url);
             socket.binaryType = "arraybuffer";
+            this.socket = socket;
             this.attach(socket);
             const timer = setTimeout((): void => {
               socket.close();
@@ -161,6 +162,12 @@ export namespace ZerOS {
             }, this.timeoutMs);
             socket.addEventListener("open", (): void => {
               if (settled) {
+                return;
+              }
+              if (this.closed) {
+                clearTimeout(timer);
+                fail(new Error("ZNC2 session closed"));
+                socket.close();
                 return;
               }
               try {
@@ -226,6 +233,11 @@ export namespace ZerOS {
             batchBytes: this.config.batchBytes,
             packets: this.config.packets,
           };
+        }
+
+        /** Exchange a validated ZNC2 request from the supervisor port. */
+        request(request: Uint8Array<ArrayBuffer>, waitMs?: bigint): Promise<Uint8Array<ArrayBuffer>> {
+          return this.exchange(request, this.receiveTimeout(waitMs));
         }
 
         async link(): Promise<NicLinkReply> {

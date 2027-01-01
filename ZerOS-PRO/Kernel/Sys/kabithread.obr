@@ -1,0 +1,211 @@
+import kabithread;
+import kabi;
+import kabimem;
+import proc;
+import user;
+import sched;
+import dispatch;
+import park;
+import swaitq;
+import terminals;
+import obr.sys.os;
+
+/* Indexed by scheduler tid. A completed child keeps its number until its
+   creator reaps it. No user address is kept for a sleeping join. */
+class BranchResult {
+  long pid;
+  long generation;
+  long creator;
+  long stack;
+  long result;
+  boolean complete;
+}
+
+deRfun branchRecords(long need): array[BranchResult] {
+  static array[BranchResult] records = new array[BranchResult](64);
+  long cap = (long)length(records);
+  if (need < cap) { return records; }
+  long size = cap;
+  while (size <= need) { size *= 2L; }
+  array[BranchResult] grown = new array[BranchResult](size);
+  for (long i = 0L; i < cap; i++) { grown[i] = records[i]; }
+  records = grown;
+  return records;
+}
+
+deRfun branchClear(BranchResult item): void {
+  item.pid = 0L; item.generation = 0L; item.creator = 0L;
+  item.stack = 0L; item.result = 0L; item.complete = false;
+}
+
+deRfun kabiThreadReserved(long tid): boolean {
+  array[BranchResult] records = branchRecords(0L);
+  if (tid <= 0L || tid >= (long)length(records)) { return false; }
+  BranchResult item = records[tid];
+  if (item == null || item.pid == 0L) { return false; }
+  return item.generation == procGeneration(item.pid);
+}
+
+deRfun kabiThreadForget(long pid): void {
+  if (pid <= 0L) { return; }
+  array[BranchResult] records = branchRecords(0L);
+  for (long i = 1L; i < (long)length(records); i++) {
+    BranchResult item = records[i];
+    if (item != null && item.pid == pid) { branchClear(item); }
+  }
+}
+
+/* Only discard snapshots which have NOT been restored. On a host refusal
+   keep the number reserved; handing it to another tid could alias a live CPU
+   context. The ordinary restore path consumes the slot itself. */
+deRfun kabiThreadDropSlot(long tid, long slot): long {
+  if (tid <= 0L || procCtxSlotOwner(slot) != tid) { return -116L; }
+  long status = obr::os::dropContext(slot);
+  if (status != 0L) { return status < 0L ? status : -5L; }
+  procCtxSlotRelease(slot);
+  return 0L;
+}
+
+deRfun branchJoin(long pid, long caller, long buf): long {
+  long target = kabiLoad(buf);
+  if (target <= 0L || target == caller) { return 1L; }
+  if (!kabiThreadReserved(target)) { return 10L; }
+  BranchResult item = branchRecords(0L)[target];
+  if (item.pid != pid || item.creator != caller) { return 3L; }
+  if (!item.complete) {
+    if (procThreadPid(target) != pid) { return 9L; }
+    return UserBlocked;
+  }
+  kabiStore(buf, item.result);
+  branchClear(item);
+  return 0L;
+}
+
+deRfun branchFinish(long core, long pid, long tid, long sq, long buf): long {
+  long value = kabiLoad(buf);
+  long count = threadCount(pid);
+  if (count < 1L) { return 9L; }
+  if (count == 1L) {
+    kabiStore(buf, value & 255L);
+    return UserExited;
+  }
+  /* No fallible operation after the CQ. pass consumes this SQ exactly once;
+     unbind rather than scheduling the issuing context again. */
+  kabiComplete(sq, 0L, 0L, 0L);
+  obr::os::pass(core, 0L);
+  array[BranchResult] records = branchRecords(0L);
+  long generation = procGeneration(pid);
+  for (long i = 1L; i < (long)length(records); i++) {
+    BranchResult item = records[i];
+    if (item == null || item.pid != pid || item.generation != generation) { continue; }
+    if (item.creator == tid) {
+      /* A creator cannot be replaced by another thread reusing its id. */
+      if (item.complete) { branchClear(item); }
+      else { item.creator = 0L; }
+    } else if (i == tid) {
+      if (item.creator == 0L) { branchClear(item); }
+      else { item.stack = 0L; item.result = value; item.complete = true; }
+    }
+  }
+  parkForget(core);
+  procBranchFinish(pid, tid, core);
+  procUnbound(core);
+  swqEventWake(SwqEventProcWait, pid, 1000000L);
+  dispatchScheduleCore(core);
+  return UserRescheduled;
+}
+
+deRfun branchForkPrepare(long parent, long child): long {
+  /* OS 52 owns the virtual address space. This reference only keeps the
+     original supervisor reservation alive until the final owner detaches. */
+  long base = procWindowBase(parent); long span = procWindowSpan(parent);
+  if (base <= 0L || span <= 0L) { return -14L; }
+  long mask = ~((1L << CapDevNic) | (1L << CapDevGpu) | (1L << CapAuth));
+  long status = procSetCaps(child, procCapsPermitted(parent) & mask, procCapsEffective(parent) & mask);
+  if (status != 0L) { return status; }
+  long group = procWindowAddRef(base, span, 0L);
+  if (group < 0L) { return group; }
+  return procSetWindow(child, base, span, 0L, 1L);
+}
+
+deRfun branchCreate(long core, long pid, long caller, long sq, long buf, boolean fork): long {
+  long entry = 0L; long stack = 0L; long argument = 0L;
+  if (!fork) {
+    entry = kabiLoad(buf); stack = kabiLoad(buf + 8L); argument = kabiLoad(buf + 16L);
+    /* Never let a malformed thread request select the all-zero fork ABI.
+       Executability, actual writable extent and leases are checked by OS 52. */
+    if (entry <= 0L || entry % 16L != 0L || stack < 32L || stack % 16L != 0L) { return 1L; }
+    array[BranchResult] records = branchRecords(0L);
+    for (long i = 1L; i < (long)length(records); i++) {
+      BranchResult item = records[i];
+      if (item != null && item.pid == pid && item.stack == stack && item.generation == procGeneration(pid)) { return 8L; }
+    }
+  }
+  long owner = pid;
+  if (fork) {
+    owner = procFork(pid);
+    if (owner <= 0L) { return owner == 0L ? 14L : kabiStatus(owner); }
+  }
+  long tid = fork ? threadPrimary(owner) : threadCreate(owner);
+  if (tid <= 0L) {
+    if (fork) { procForkAbortNew(owner); }
+    return tid == 0L ? 14L : kabiStatus(tid);
+  }
+  long status = procDequeueThread(tid);
+  if (status == 0L && fork) { status = branchForkPrepare(pid, owner); }
+  if (status == 0L && kabiThreadReserved(tid)) { status = -16L; }
+  if (status == 0L && !fork) {
+    array[BranchResult] records = branchRecords(tid);
+    if (records[tid] == null) { records[tid] = new BranchResult(); }
+  }
+  long slot = -1L;
+  if (status == 0L) {
+    slot = procCtxSlotAlloc(tid);
+    if (slot < 0L) { status = slot; }
+  }
+  if (status == 0L && procCtxSlotOwner(slot) != tid) { status = -116L; }
+  if (status == 0L && kabiExpired(sq)) { status = -110L; }
+  boolean installed = false;
+  boolean mapped = false;
+  if (status == 0L) {
+    status = obr::os::taskBranch(core, slot, entry, stack, argument);
+    installed = status == 0L;
+    if (installed && fork) {
+      status = kabiForkMemory(pid, owner);
+      mapped = status == 0L;
+    }
+    if (status == 0L && kabiExpired(sq)) { status = -110L; }
+    if (status == 0L) { status = procBranchPublish(owner, tid, slot); }
+  }
+  if (status != 0L) {
+    if (mapped) { kabiForgetMemory(owner); }
+    if (installed) {
+      if (kabiThreadDropSlot(tid, slot) != 0L) { status = -5L; }
+    } else if (slot >= 0L && procCtxSlotOwner(slot) == tid) { procCtxSlotRelease(slot); }
+    if (fork) { procForkAbortNew(owner); } else { threadExit(tid); }
+    return status > 0L ? 14L : kabiStatus(status);
+  }
+  if (fork) {
+    terminalInherit(owner, pid);
+    kabiStore(buf, owner);
+  } else {
+    BranchResult item = branchRecords(0L)[tid];
+    item.pid = pid; item.generation = procGeneration(pid); item.creator = caller;
+    item.stack = stack; item.result = 0L; item.complete = false;
+    kabiStore(buf, tid);
+  }
+  return 0L;
+}
+
+deRfun kabiThread(long core, long pid, long op, long sq, long buf): long {
+  if (op != 25L && op != 26L && op != 27L && op != 38L) { return 2L; }
+  if (procCoreSchedulable(core) != 1L || pid <= 0L || procState(pid) != 1L || procByCore(core) != pid || procCurrentPid() != pid
+      || procIsRestrictedDriver(pid) != 0L) { return 3L; }
+  long tid = schedRunning(core);
+  if (tid <= 0L || procThreadPid(tid) != pid || procThreadResident(tid) != 1L || threadCore(tid) != core
+      || procGeneration(pid) <= 0L || sq <= 0L || obr::os::request(core) != sq) { return 9L; }
+  if (kabiExpired(sq)) { return 13L; }
+  if (op == 26L) { return branchJoin(pid, tid, buf); }
+  if (op == 27L) { return branchFinish(core, pid, tid, sq, buf); }
+  return branchCreate(core, pid, tid, sq, buf, op == 38L);
+}

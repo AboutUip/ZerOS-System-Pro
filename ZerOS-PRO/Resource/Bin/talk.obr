@@ -9,10 +9,9 @@
    操作数检查过后仍写 talk: talk is not supported on this platform，退出 1。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
 deRfun stop(long code): int {
   obr::exit::once(code);
@@ -20,20 +19,12 @@ deRfun stop(long code): int {
 }
 
 deRfun sayErr(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-    long unused = ignored.code;
-    if (unused == unused) {
-      return;
-    }
-  }
+  obr::stderr::write(text);
 }
 
 deRfun help(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: talk [-h] [--help] [--] person [terminal]\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: talk [-h] [--help] [--] person [terminal]\n");
+  obr::stdout::flush();
   return stop(0L);
 }
 

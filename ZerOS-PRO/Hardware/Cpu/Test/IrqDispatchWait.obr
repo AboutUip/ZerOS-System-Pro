@@ -8,8 +8,8 @@ import obr.sys.os;
 
 deRfun main(): int {
   long guard = 0L;
-  long clockAt = (long)ClkIrqMark::Base + (long)ClkIrqMark::Mark * 64L;
-  long seedAt = (long)RngWitness::Base + (long)RngWitness::Mark * 64L;
+  long clockAt = (long)ClkIrqMark::Base + (long)ClkIrqMark::Mark * 8L;
+  long seedAt = (long)RngWitness::Base + (long)RngWitness::Mark * 8L;
   while (memory::load64(clockAt) == 0L || memory::load64(seedAt) == 0L) {
     guard = guard + 1L;
     if (guard > 4096L) {

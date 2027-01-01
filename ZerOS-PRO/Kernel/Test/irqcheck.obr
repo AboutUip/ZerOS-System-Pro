@@ -1,0 +1,19 @@
+import zirq;
+import clk;
+
+deRfun main(): int {
+  long now = 0L;
+  if (clkMonotonic(&now) != 0L || now != 1000000L) { return 1; }
+  if (zirqInit() != 0L || zirqRegister(32L, 32L, 0L, 1L, 0L) != -22L
+      || zirqRegister(1L, 64L, 0L, 1L, 0L) != -22L || zirqRegister(1L, 32L, 0L, 0L, 0L) != -22L) { return 2; }
+  for (long q = 0L; q < 9L; q++) {
+    if (zirqRegister(22L + q, 48L + q, 8L - q, 1L << q, q % 2L) != 0L || zirqRaise(22L + q) != 0L) { return 3; }
+  }
+  if (zirqMask(30L) != 0L || zirqPick() != 29L || zirqUnmask(30L) != 0L) { return 4; }
+  for (long line = 30L; line >= 22L; line--) {
+    if (zirqPick() != line || zirqActive(line) != 1L || zirqAck(line) != 0L
+        || zirqActive(line) != 0L || zirqAck(line) != -14L || zirqCount(line) != 1L) { return 5; }
+  }
+  if (zirqPick() != -1L || zirqPendingCount() != 0L) { return 6; }
+  return 0;
+}

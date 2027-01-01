@@ -1,0 +1,444 @@
+#VERSION 2
+#DYN
+import imeio;
+import imecatalog;
+import imefiles;
+import imeindex;
+import imecompose;
+import imeserve;
+import imesession;
+import obr.ime;
+import obr.abi.core;
+import obr.text.text;
+import memory;
+
+deRfun showHelp(): void {
+    imeSay(1L, "ime [--state-dir DIR] init FILE [--name ALIAS] [--table TABLE] [--index-dir DIR] [--rows N] [--payload-mib N]\n" +
+        "ime dict add FILE [init options] | list | info [ALIAS] | check [ALIAS] | use ALIAS | remove ALIAS [--purge]\n" +
+        "ime index verify [ALIAS] [--sources] | rebuild [ALIAS] | recover\n" +
+        "ime scheme list | use pinyin|ascii\n" +
+        "ime config list | get KEY | set KEY VALUE\n" +
+        "ime query PINYIN [--dict ALIAS] [--page N]\n" +
+        "ime start [--quiet] | status | stop | reload | restart | help\n" +
+        "ime serve --inherited (private application-owned pipes)\n" +
+        "Session commands use the authenticated foreground PTY. Offline query reads the published index.\n" +
+        "Default state: $IME_STATE_DIR, otherwise $HOME/.ime or ./.ime. Dependency tables are beside FILE.");
+}
+
+deRfun usage(string message): long {
+    imeSay(2L, "ime: " + message + "; see ime help");
+    return -22L;
+}
+
+deRfun stateDirectory(): string {
+    string env = imeEnv("IME_STATE_DIR");
+    if (env != "") return imeAbsolute(env);
+    string home = imeEnv("HOME");
+    if (home != "") return imeAbsolute(imeJoin(home, ".ime"));
+    return imeAbsolute(".ime");
+}
+
+deRfun needWrite(string command, string action): boolean {
+    return command == "init" || (command == "dict" && (action == "add" || action == "use" || action == "remove")) ||
+        (command == "index" && (action == "rebuild" || action == "recover")) || (command == "scheme" && action == "use") ||
+        (command == "config" && action == "set");
+}
+
+deRfun publish(ImeCatalog* cat, ImeRun* run, ImeRecord record, long pos, long rows, long payload): long {
+    if (pos < 0L && cat.count == (long)length(cat.items)) return imeError("catalog is full", -28L);
+    long status = imeMkdir(record.directory);
+    if (status != 0L && status != -17L) return imeError("create index directory " + record.directory, status);
+    status = imeImport(run, &record, rows, payload, false);
+    if (status != 0L) return status;
+    if (pos < 0L) {
+        pos = cat.count;
+        cat.count = cat.count + 1L;
+    }
+    cat.items[pos] = record;
+    if (cat.active == "") cat.active = record.alias;
+    status = imeCatalogSave(cat);
+    if (status != 0L) {
+        if (status != -67L) imePurge(record);
+        return status;
+    }
+    imeSay(1L, "published " + record.alias + " " + imeIndexFile(record));
+    return 0L;
+}
+
+deRfun initCommand(ImeCatalog* cat, ImeRun* run, long arg, long end, boolean onlyAdd): long {
+    if (arg >= end) return usage("expected dictionary path");
+    ImeRecord record;
+    record.source = imeAbsolute(imeArg(arg, false));
+    record.table = imeLeaf(record.source);
+    if (imeSuffix(record.table, ".dict.yaml")) record.table = record.table.sub(0, length(record.table) - 10);
+    record.alias = "";
+    record.directory = imeJoin(cat.directory, "indexes");
+    arg = arg + 1L;
+    long rows = cat.rows;
+    long payload = cat.payloadMiB;
+    while (arg < end) {
+        if (arg + 1L >= end) return usage("missing option value");
+        string key = imeArg(arg, false);
+        string value = imeArg(arg + 1L, false);
+        switch (key) {
+            case "--name": if (value == "") return usage("alias cannot be empty"); record.alias = value; break;
+            case "--table": record.table = value; break;
+            case "--index-dir": record.directory = imeAbsolute(value); break;
+            case "--rows": rows = imeNumber(value, 4000000L); break;
+            case "--payload-mib": payload = imeNumber(value, 128L); break;
+            default: return usage("unknown init option " + key);
+        }
+        arg = arg + 2L;
+    }
+    if (record.alias == "") record.alias = record.table;
+    if (!imePathOk(record.source) || !imePathOk(record.directory) || !imeNameOk(record.alias) || record.alias == "-" ||
+        !imeNameOk(record.table) || rows < 1L || payload < 1L) return usage("invalid source, table, alias, index directory or arena budget");
+    long pos = imeCatalogFind(cat, record.alias);
+    if (onlyAdd && pos >= 0L) return imeError("alias already registered; use index rebuild or init " + record.alias, -17L);
+    /* Per-invocation arena flags do not mutate the persisted config. */
+    return publish(cat, run, record, pos, rows, payload);
+}
+
+deRfun requested(ImeCatalog* cat, string name): long {
+    if (name == "") name = cat.active;
+    if (name == "") return imeError("no active dictionary; import with ime init", -2L);
+    long pos = imeCatalogFind(cat, name);
+    if (pos < 0L) return imeError("unknown dictionary " + name, -2L);
+    return pos;
+}
+
+deRfun dictionaryCommand(ImeCatalog* cat, ImeRun* run, string action, long arg, long end): long {
+    if (action == "add") return initCommand(cat, run, arg, end, true);
+    if (action == "list" && arg == end) {
+        long i = 0L;
+        while (i < cat.count) {
+            ImeRecord item = cat.items[i];
+            if (item.alias == cat.active) imeSay(1L, "* " + item.alias);
+            else imeSay(1L, "  " + item.alias);
+            i = i + 1L;
+        }
+        return 0L;
+    }
+    if (action != "info" && action != "check" && action != "use" && action != "remove") return usage("unknown dict command");
+    if ((action == "use" || action == "remove") && arg == end) return usage("explicit alias required");
+    boolean purge = action == "remove" && end == arg + 2L && imeArg(arg + 1L, false) == "--purge";
+    if (end > arg + 1L && !purge) return usage("unexpected dict arguments");
+    long pos = requested(cat, imeArg(arg, false));
+    if (pos < 0L) return pos;
+    ImeRecord record = cat.items[pos];
+    if (action == "info") {
+        imeSay(1L, "alias=" + record.alias + "\ntable=" + record.table + "\nsource=" + record.source + "\nindex=" + imeIndexFile(record));
+        return 0L;
+    }
+    if (action == "check") return imeImport(run, &record, cat.rows, cat.payloadMiB, true);
+    if (action == "use") {
+        long status = imeVerifyRecord(run, record, false);
+        if (status != 0L) return status;
+        cat.active = record.alias;
+        return imeCatalogSave(cat);
+    }
+    if (cat.active == record.alias) cat.active = "";
+    cat.count = cat.count - 1L;
+    while (pos < cat.count) {
+        cat.items[pos] = cat.items[pos + 1L];
+        pos = pos + 1L;
+    }
+    long status = imeCatalogSave(cat);
+    if (status == 0L && purge) return imePurge(record);
+    return status;
+}
+
+deRfun indexCommand(ImeCatalog* cat, ImeRun* run, string action, long arg, long end): long {
+    if (action == "recover") {
+        if (arg != end) return usage("index recover takes no arguments");
+        if (cat.previousExists < 0L) return imeError("cannot determine committed catalog identity", -38L);
+        for (long i = 0L; i < cat.count; i += 1L) {
+            long status = imeVerifyRecord(run, cat.items[i], false);
+            if (status != 0L) return status;
+        }
+        long removed = imeRemove(imeJoin(cat.directory, ".catalog.tmp"));
+        if (removed != 0L && removed != -2L) return imeError("clear leftover catalog staging file", removed);
+        long synced = imeSyncDir(cat.directory);
+        if (synced != 0L) return imeError("recover catalog durability (ZKABI2 op 37)", synced);
+        if (cat.previousExists == 1L) {
+            cat.published = 1L;
+            imeSay(1L, "recovered committed catalog and validated indexes");
+        } else imeSay(1L, "no committed catalog; staging cleared, rerun ime init");
+        return 0L;
+    }
+    if (action != "verify" && action != "rebuild") return usage("expected index verify/rebuild [ALIAS]");
+    boolean checkSources = action == "verify" && end > arg && imeArg(end - 1L, false) == "--sources";
+    if (checkSources) end = end - 1L;
+    if (end > arg + 1L) return usage("expected at most one dictionary alias");
+    string alias = "";
+    if (end > arg) alias = imeArg(arg, false);
+    long pos = requested(cat, alias);
+    if (pos < 0L) return pos;
+    if (action == "verify") {
+        long status = imeVerifyRecord(run, cat.items[pos], !checkSources, true);
+        if (status == 0L && checkSources) status = imeVerifySources(run, cat.items[pos]);
+        return status;
+    }
+    return publish(cat, run, cat.items[pos], pos, cat.rows, cat.payloadMiB);
+}
+
+deRfun schemeCommand(ImeCatalog* cat, ImeRun* run, string action, long arg, long end): long {
+    if (action == "list" && arg == end) {
+        imeSay(1L, "pinyin\nascii\nactive=" + cat.scheme);
+        return 0L;
+    }
+    if (action != "use" || end != arg + 1L) return usage("expected scheme use pinyin|ascii");
+    string scheme = imeArg(arg, false);
+    if (scheme != "pinyin" && scheme != "ascii") return usage("unsupported scheme " + scheme);
+    if (scheme == "pinyin" && cat.active != "") {
+        long status = imeVerifyRecord(run, cat.items[imeCatalogFind(cat, cat.active)], false);
+        if (status != 0L) return status;
+    }
+    cat.scheme = scheme;
+    return imeCatalogSave(cat);
+}
+
+deRfun printConfig(ImeCatalog* cat, string key): void { imeSay(1L, key + "=" + imeConfigGet(cat, key)); }
+
+deRfun configCommand(ImeCatalog* cat, string action, long arg, long end): long {
+    if (action == "list" && arg == end) {
+        printConfig(cat, "page-size"); printConfig(cat, "row-limit"); printConfig(cat, "payload-mib");
+        printConfig(cat, "toggle-key"); printConfig(cat, "dict-key"); printConfig(cat, "scheme-key");
+        return 0L;
+    }
+    string key = imeArg(arg, false);
+    if (action == "get" && end == arg + 1L) {
+        string value = imeConfigGet(cat, key);
+        if (value == "") return usage("unknown config key " + key);
+        imeSay(1L, value);
+        return 0L;
+    }
+    if (action != "set" || end != arg + 2L) return usage("expected config get KEY or set KEY VALUE");
+    if (imeConfigSet(cat, key, imeArg(arg + 1L, false)) != 0L) return usage("unknown setting, invalid value or shortcut conflict: " + key);
+    return imeCatalogSave(cat);
+}
+
+deRfun queryCommand(ImeCatalog* cat, ImeRun* run, long arg, long end): long {
+    if (arg >= end) return usage("expected a pinyin query");
+    string input = imeArg(arg, false);
+    if (length(input) == 0 || length(input) > 64) return usage("pinyin query must contain 1–64 bytes");
+    arg = arg + 1L;
+    long page = 1L;
+    string name = "";
+    while (arg < end) {
+        if (arg + 1L == end) return usage("missing query option value");
+        string key = imeArg(arg, false);
+        if (key == "--page") page = imeNumber(imeArg(arg + 1L, false), 256L);
+        else if (key == "--dict") {
+            name = imeArg(arg + 1L, false);
+            if (!imeNameOk(name) || name == "-") return usage("invalid query alias");
+        }
+        else return usage("unknown query option " + key);
+        arg = arg + 2L;
+    }
+    if (page < 1L) return usage("page must be in 1..256");
+    if (cat.scheme != "pinyin") return usage("pinyin query requires ime scheme use pinyin");
+    long pos = requested(cat, name);
+    if (pos < 0L) return pos;
+    ImeIndex idx;
+    long status = imeOpenIndex(run, &idx, imeIndexFile(cat.items[pos]), 0L, 0L);
+    if (status != 0L) return status;
+    long heapCap = page * cat.pageSize + 2L;
+    long scratch = (long)memory::alloc(imeComposeBytes(cat.pageSize, heapCap));
+    if (scratch == 0L) return imeError("allocate candidate state", -12L);
+    ImeCompose c;
+    imeComposeStart(&c, scratch, cat.pageSize, heapCap);
+    imeComposeAttach(&c, &idx);
+    long bytes = obr::text::encode(run.scratch, 64L, input);
+    status = imeComposeSet(&c, run.scratch, bytes);
+    if (status == -2L) return usage("use ASCII pinyin letters and optional syllable separators");
+    while (status > 0L && c.page + 1L < page) status = imeComposeNext(&c);
+    if (status <= 0L) {
+        if (status < 0L) return imeError("page exceeds candidate workspace", status);
+        return 0L;
+    }
+    long slot = 0L;
+    while (slot < c.count) {
+        long size = 0L;
+        long at = imeComposeCandidate(&c, slot, &size);
+        long wrote = obr::abi::writeAll(1L, at, size);
+        if (wrote < 0L) return imeError("write candidate", wrote);
+        wrote = obr::abi::writeText(1L, "\n");
+        if (wrote < 0L) return imeError("write candidate", wrote);
+        slot = slot + 1L;
+    }
+    return 0L;
+}
+
+deRfun dispatch(ImeCatalog* cat, ImeRun* run, string command, long arg, long end): long {
+    string action = imeArg(arg, false);
+    switch (command) {
+        case "init": return initCommand(cat, run, arg, end, false);
+        case "dict": return dictionaryCommand(cat, run, action, arg + 1L, end);
+        case "index": return indexCommand(cat, run, action, arg + 1L, end);
+        case "scheme": return schemeCommand(cat, run, action, arg + 1L, end);
+        case "config": return configCommand(cat, action, arg + 1L, end);
+        case "query": return queryCommand(cat, run, arg, end);
+        case "status":
+            if (arg != end) return usage("status takes no arguments");
+            imeSay(1L, "service=not attached (no delegated pipe)\nconfigured-scheme=" + cat.scheme + "\nconfigured-dictionary=" + cat.active);
+            return 0L;
+    }
+    return usage("unknown command " + command);
+}
+
+deRfun controlRequest(long op, long request, long reply, long* flags, string* alias): long {
+    if (request < 0L) return imeSessionControl(op, flags, alias, false);
+    return imeManage(op, request, reply, flags, alias, false);
+}
+
+deRfun controlCommand(string command, long request, long reply): int {
+    long op = 16L;
+    if (command == "reload") op = 17L;
+    if (command == "stop") op = 18L;
+    long flags = 0L;
+    string alias = "";
+    long status = controlRequest(op, request, reply, &flags, &alias);
+    if (request < 0L && status == -115L) {
+        if (op == 16L) {
+            imeSay(1L, "service=loading\nThe terminal is preparing the input index. Run ime status again to check readiness.");
+            return 0;
+        }
+        imeSay(2L, "ime: " + command + " deferred: startup is still loading; check ime status before retrying");
+        return 3;
+    }
+    if (request < 0L && status == -2L) {
+        if (command == "status") { imeSay(1L, "service=not running (terminal replied)"); return 0; }
+        imeSay(2L, "ime: no active service for this PTY/account");
+        return 3;
+    }
+    if (status != 0L) {
+        imeError("service " + command + "; cannot confirm current terminal/IME state", status);
+        return 3;
+    }
+    if (op == 18L) imeSay(1L, "service=stopping (acknowledged)");
+    else {
+        string scheme = "ascii";
+        string index = "unavailable";
+        string health = "ok";
+        if (flags % 2L == 1L) index = "ready";
+        if (flags / 2L % 2L == 1L) scheme = "pinyin";
+        if (flags / 4L == 1L) health = "catalog or index error";
+        imeSay(1L, "service=running\nscheme=" + scheme + "\ndictionary=" + alias + "\nindex=" + index + "\nhealth=" + health);
+    }
+    return 0;
+}
+
+deRfun main(): int {
+    long count = obr::abi::entryCount(false);
+    long arg = 1L;
+    string command = imeArg(arg, false);
+    string directory = "";
+    string argumentError = "";
+    long request = -1L;
+    long reply = -1L;
+    while (command == "--state-dir" || command == "--control") {
+        if (command == "--state-dir") {
+            directory = imeAbsolute(imeArg(arg + 1L, false));
+            if (!imePathOk(directory) && argumentError == "") argumentError = "invalid --state-dir";
+            arg = arg + 2L;
+        } else {
+            request = imeNumber(imeArg(arg + 1L, false), 9223372036854775807L);
+            reply = imeNumber(imeArg(arg + 2L, false), 9223372036854775807L);
+            if ((request < 3L || reply < 3L || request == reply) && argumentError == "") argumentError = "invalid or standard --control handle";
+            arg = arg + 3L;
+        }
+        command = imeArg(arg, false);
+    }
+    boolean starting = command == "start" || command == "restart";
+    boolean quiet = starting && imeArg(arg + 1L, false) == "--quiet";
+    if (argumentError != "") { if (!quiet) usage(argumentError); return 2; }
+    if (command == "" || command == "--help" || command == "help") { showHelp(); return 0; }
+    if (starting && (request >= 0L || count != arg + (quiet ? 2L : 1L))) {
+        if (!quiet) usage("expected start/restart [--quiet]");
+        return 2;
+    }
+    if (request >= 0L) {
+        long status = obr::ime::authorize();
+        if (status != 0L) { imeError("delegated service control requires a logged-in user", status); return 3; }
+    }
+    long ttyColumns = 0L; long ttyRows = 0L; long ttyFlags = 0L; long ttyGroup = 0L;
+    long terminal = -25L;
+    if (request < 0L && (command == "status" || command == "restart" || needWrite(command, imeArg(arg + 1L, false)))) {
+        terminal = obr::abi::terminal(0L, &ttyColumns, &ttyRows, &ttyFlags, &ttyGroup);
+    }
+    if (command == "stop" || command == "reload" || (command == "status" && (request >= 0L || terminal == 0L))) {
+        if (arg + 1L != count) { usage("service control takes no arguments"); return 2; }
+        return controlCommand(command, request, reply);
+    }
+    if (directory == "") directory = stateDirectory();
+    if (!imePathOk(directory) || !imePathOk(imeJoin(directory, ".catalog.tmp"))) { if (!quiet) usage("invalid state directory"); return 2; }
+    if (starting) {
+        if (command == "restart") {
+            long flags = 0L; string alias = "";
+            long stopped = imeSessionControl(18L, &flags, &alias, quiet);
+            if (stopped == -115L) {
+                if (!quiet) imeSay(2L, "ime: restart deferred: startup is still loading; check ime status before retrying");
+                return 3;
+            }
+            if (stopped != 0L && stopped != -2L) {
+                if (!quiet) imeError("restart cannot confirm that the old service stopped", stopped);
+                return 3;
+            }
+            if (stopped == 0L && !quiet) imeSay(1L, "previous service stopped; offering replacement");
+        }
+        return imeLaunchSession(directory, quiet) == 0L ? 0 : 3;
+    }
+    if (command == "serve") {
+        if (request >= 0L) return 2;
+        string option = imeArg(arg + 1L, false);
+        long uid = -1L; long gid = -1L;
+        if (option == "--offered" && arg + 4L == count) {
+            uid = imeNumber(imeArg(arg + 2L, false), 9223372036854775807L);
+            gid = imeNumber(imeArg(arg + 3L, false), 9223372036854775807L);
+            if (uid < 0L || gid < 0L) return 1;
+        } else if (option != "--inherited" || arg + 2L != count) { usage("serve requires inherited pipes"); return 2; }
+        long served = imeServe(directory, uid, gid);
+        if (served == 0L) return 0;
+        // Offered children have no stderr handle; the endpoint reports loss to its owner.
+        if (option != "--offered") imeError("serve stopped", served);
+        return 1;
+    }
+    ImeRun run;
+    run.scratch = (long)memory::alloc(65536L);
+    if (run.scratch == 0L) { imeError("allocate CLI scratch", -12L); return 1; }
+    imeProgressMode(&run);
+    boolean write = needWrite(command, imeArg(arg + 1L, false));
+    if (write && imeCatalogLock(directory) != 0L) return 1;
+    ImeCatalog cat;
+    long status = imeCatalogRead(&cat, directory, run.scratch);
+    if (status != 0L) imeError("read catalog " + directory, status);
+    else status = dispatch(&cat, &run, command, arg + 1L, count);
+    if (write) {
+        // Keep the writer lock until the resident has taken this generation;
+        // a concurrent same-alias replacement must not satisfy our command.
+        boolean failedActivation = false;
+        if (cat.published == 1L && (request >= 0L || terminal == 0L)) {
+            long flags = 0L;
+            string alias = "";
+            long reloaded = controlRequest(17L, request, reply, &flags, &alias);
+            if (reloaded == 0L && (alias != cat.active || flags / 4L != 0L)) reloaded = -116L;
+            if (request < 0L && reloaded == -2L) imeSay(2L, "ime: catalog saved; no active service on this PTY");
+            else if (request < 0L && reloaded == -115L) {
+                imeSay(2L, "ime: catalog saved; startup is still loading. Check ime status and retry ime reload afterward.");
+                failedActivation = true;
+            }
+            else if (reloaded != 0L) {
+                imeError("catalog saved but live service reload failed", reloaded);
+                failedActivation = true;
+            } else if (alias == "") imeSay(1L, "ime: live service activated dictionary=(none)");
+            else imeSay(1L, "ime: live service activated dictionary=" + alias);
+        }
+        long unlocked = imeCatalogUnlock(directory);
+        if (failedActivation) return 3;
+        if (status == 0L) status = unlocked;
+    }
+    if (status == 0L) return 0;
+    if (status == -22L) return 2;
+    return 1;
+}

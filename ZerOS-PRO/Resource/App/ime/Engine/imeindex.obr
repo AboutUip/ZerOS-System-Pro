@@ -1,0 +1,743 @@
+#VERSION 2
+import imeindex;
+import memory;
+
+deRfun alignWord(long n): long { return (n + 3L) & -4L; }
+
+deRfun leafCount(long rows): long {
+    long leaf = 1L;
+    while (leaf < rows) leaf = leaf * 2L;
+    return leaf;
+}
+
+deRfun imeIndexBytes(long rows, long textBytes): long {
+    if (rows < 0L || rows > 4000000L || textBytes < 0L || textBytes > 134217728L) return -1L;
+    return 32L + rows * 20L + alignWord(textBytes) + leafCount(rows) * 16L;
+}
+
+deRfun imeIndexStart(ImeIndex* idx, long arena, long capacity, long rowCapacity): long {
+    idx.ready = 0L;
+    idx.size = -1L;
+    long minimum = imeIndexBytes(rowCapacity, 0L);
+    if (arena <= 0L || arena % 4L != 0L || minimum < 0L || capacity < minimum) return -1L;
+    idx.base = arena;
+    idx.capacity = capacity;
+    idx.rows = 0L;
+    idx.textBytes = 0L;
+    idx.size = 0L;
+    idx.rowLimit = rowCapacity;
+    idx.text = arena + 32L + rowCapacity * 20L;
+    /* Reserve worst-case tree space while the row table is still at its capacity. */
+    idx.leaf = leafCount(rowCapacity);
+    idx.uniform = 1L;
+    idx.boundaries = 0L;
+    return 0L;
+}
+
+deRfun readByte(long addr): long { return memory::loadOctet(addr) & 255L; }
+
+/* Return the first invalid byte offset, or -1. Tab is allowed for YAML/TSV. */
+deRfun imeUtf8(long src, long len): long {
+    long pos = 0L;
+    while (pos < len) {
+        long ch = readByte(src + pos);
+        if (ch < 128L) {
+            if ((ch < 32L && ch != 9L) || ch == 127L) return pos;
+            if (ch == 9L) pos = pos + 1L;
+            else pos = pos + memory::span(src + pos, len - pos, 32L, 126L);
+            continue;
+        }
+        long tails = 1L;
+        if (ch < 194L || ch > 244L) return pos;
+        if (ch >= 224L) tails = 2L;
+        if (ch >= 240L) tails = 3L;
+        if (pos + tails >= len) return pos;
+        long next = readByte(src + pos + 1L);
+        if ((ch == 194L && next < 160L) || (ch == 224L && next < 160L) || (ch == 237L && next > 159L) ||
+            (ch == 240L && next < 144L) || (ch == 244L && next > 143L)) return pos;
+        long i = 1L;
+        while (i <= tails) {
+            next = readByte(src + pos + i);
+            if (next < 128L || next > 191L) return pos + i;
+            i = i + 1L;
+        }
+        pos = pos + tails + 1L;
+    }
+    return -1L;
+}
+
+deRfun rowAddr(ImeIndex* idx, long row): long { return idx.base + 32L + row * 20L; }
+
+deRfun imeIndexAdd(ImeIndex* idx, long text, long textLen, long code, long codeLen, long weight): long {
+    if (idx.size != 0L || textLen < 1L || textLen > 16384L || weight < 0L || weight > 2147483647L) return -1L;
+    if (codeLen < 1L || codeLen > 64L) return -2L;
+    long flatLen = 0L;
+    long boundaries = 0L;
+    boolean afterLetter = false;
+    long i = 0L;
+    while (i < codeLen) {
+        long run = memory::span(code + i, codeLen - i, 97L, 122L);
+        if (run == 0L) return -2L;
+        i = i + run;
+        flatLen = flatLen + run;
+        if (i == codeLen) {
+            afterLetter = true;
+            break;
+        }
+        long ch = readByte(code + i);
+        if (ch != 32L && ch != 39L) return -2L;
+        boundaries = boundaries | (1L << i);
+        i = i + 1L;
+    }
+    if (!afterLetter) return -2L;
+    long end = idx.textBytes + textLen + flatLen + codeLen;
+    if (idx.rows >= idx.rowLimit || end > 134217728L ||
+        idx.text - idx.base + alignWord(end) + idx.leaf * 16L > idx.capacity) return -3L;
+
+    long data = idx.text + idx.textBytes;
+    memory::moveBytes(data, text, textLen);
+    long flat = data + textLen;
+    long spaced = flat + flatLen;
+    memory::moveBytes(spaced, code, codeLen);
+    if (flatLen == codeLen) memory::moveBytes(flat, code, codeLen);
+    else {
+        long k = 0L;
+        i = 0L;
+        while (i < codeLen) {
+            long run = memory::span(code + i, codeLen - i, 97L, 122L);
+            memory::moveBytes(flat + k, code + i, run);
+            i = i + run;
+            if (i == codeLen) break;
+            memory::storeOctet(39L, spaced + i);
+            i = i + 1L;
+            k = k + run;
+        }
+    }
+    long record = rowAddr(idx, idx.rows);
+    memory::store32(idx.textBytes, record);
+    memory::store32(textLen, record + 4L);
+    memory::store32(flatLen, record + 8L);
+    memory::store32(codeLen, record + 12L);
+    memory::store32(weight, record + 16L);
+    if (idx.rows == 0L) idx.boundaries = boundaries;
+    else if (idx.boundaries != boundaries) idx.uniform = 0L;
+    idx.rows = idx.rows + 1L;
+    idx.textBytes = end;
+    return 0L;
+}
+
+deRfun layout(ImeIndex* idx, long rows, long textBytes): void {
+    idx.leaf = leafCount(rows);
+    idx.rows = rows;
+    idx.textBytes = textBytes;
+    idx.text = idx.base + 32L + rows * 20L;
+    idx.flat = idx.text + alignWord(textBytes);
+    idx.spaced = idx.flat + idx.leaf * 8L;
+    idx.size = idx.spaced + idx.leaf * 8L - idx.base;
+}
+
+deRfun tree(ImeIndex* idx, long side): long {
+    if (side == 0L) return idx.flat;
+    return idx.spaced;
+}
+
+deRfun imeTreeRow(ImeIndex* idx, long side, long pos): long {
+    if (pos < 0L || pos >= idx.rows || side < 0L || side > 1L) return -1L;
+    long row = memory::load32(tree(idx, side) + (idx.leaf + pos) * 4L);
+    if (row < 0L || row >= idx.rows) return -1L;
+    return row;
+}
+
+deRfun keyLength(long record, long side): long { return memory::load32(record + 8L + side * 4L); }
+
+/* Query metadata is checked before following any on-disk offset. */
+deRfun queryRecord(ImeIndex* idx, long row): long {
+    if (row < 0L || row >= idx.rows) return 0L;
+    long record = rowAddr(idx, row);
+    long offset = memory::load32(record);
+    long bytes = memory::load32(record + 4L);
+    long flat = keyLength(record, 0L);
+    long spaced = keyLength(record, 1L);
+    if (offset < 0L || bytes < 1L || bytes > 16384L || flat < 1L || spaced < flat || spaced > 64L ||
+        offset + bytes + flat + spaced > idx.textBytes) return 0L;
+    return record;
+}
+
+deRfun imeKeyLength(ImeIndex* idx, long row, long side): long {
+    long record = queryRecord(idx, row);
+    if (record == 0L || side < 0L || side > 1L) return -1L;
+    return keyLength(record, side);
+}
+
+deRfun keyAddress(ImeIndex* idx, long record, long side): long {
+    return idx.text + memory::load32(record) + memory::load32(record + 4L) + side * memory::load32(record + 8L);
+}
+
+deRfun imeKeyCompare(ImeIndex* idx, long row, long side, long key, long len, long prefix): long {
+    long record = queryRecord(idx, row);
+    if (record == 0L || side < 0L || side > 1L || len < 0L || len > 64L) return -1L;
+    long own = keyLength(record, side);
+    long common = own;
+    if (len < common) common = len;
+    long order = memory::compare(keyAddress(idx, record, side), key, common);
+    if (order != 0L) return order;
+    if (prefix != 0L && own >= len) return 0L;
+    return own - len;
+}
+
+deRfun later(ImeIndex* idx, long a, long b, long side): boolean {
+    long ra = rowAddr(idx, a);
+    long rb = rowAddr(idx, b);
+    long lenA = keyLength(ra, side);
+    long lenB = keyLength(rb, side);
+    long common = lenA < lenB ? lenA : lenB;
+    long order = memory::compare(keyAddress(idx, ra, side), keyAddress(idx, rb, side), common);
+    return order > 0L || (order == 0L && (lenA > lenB || (lenA == lenB && a > b)));
+}
+
+deRfun imeRankBetter(ImeIndex* idx, long a, long b): boolean {
+    if (a < 0L || a >= idx.rows) return false;
+    if (b < 0L || b >= idx.rows) return true;
+    long wa = memory::load32(rowAddr(idx, a) + 16L);
+    long wb = memory::load32(rowAddr(idx, b) + 16L);
+    return wa > wb || (wa == wb && a < b);
+}
+
+deRfun imeRangeBest(ImeIndex* idx, long side, long lo, long hi): long {
+    if (lo < 0L || hi > idx.rows || lo >= hi || side < 0L || side > 1L) return -1L;
+    long first = lo; long stop = hi;
+    long best = -1L;
+    long bestRow = -1L;
+    long bestWeight = -1L;
+    long base = tree(idx, side);
+    long leaves = base + idx.leaf * 4L;
+    lo = lo + idx.leaf;
+    hi = hi + idx.leaf;
+    while (lo < hi) {
+        long node = -1L;
+        if (lo % 2L != 0L) {
+            node = lo;
+            lo = lo + 1L;
+        } else if (hi % 2L != 0L) {
+            hi = hi - 1L;
+            node = hi;
+        } else {
+            lo = lo / 2L;
+            hi = hi / 2L;
+            continue;
+        }
+        /* A queried interval contains no padding leaves, so every selected node has a winner. */
+        long pos = node - idx.leaf;
+        if (pos < 0L) pos = memory::load32(base + node * 4L);
+        if (pos < first || pos >= stop) return -1L;
+        long row = memory::load32(leaves + pos * 4L);
+        if (row < 0L || row >= idx.rows) return -1L;
+        long weight = memory::load32(idx.base + 48L + row * 20L);
+        if (weight > bestWeight || (weight == bestWeight && row < bestRow)) {
+            best = pos;
+            bestRow = row;
+            bestWeight = weight;
+        }
+    }
+    return best;
+}
+
+deRfun imeRowText(ImeIndex* idx, long row, long* length): long {
+    *length = 0L;
+    long rec = queryRecord(idx, row);
+    if (rec == 0L) return 0L;
+    long text = idx.text + memory::load32(rec);
+    if (imeUtf8(text, memory::load32(rec + 4L)) != -1L) return 0L;
+    *length = memory::load32(rec + 4L);
+    return text;
+}
+
+deRfun minIndex(long a, long b): long {
+    if (a < b) return a;
+    return b;
+}
+
+/* Non-security checksum over LE words. Word 7 holds the checksum itself. */
+deRfun hashWords(ImeIndex* idx, ImeIndexWork* work, long count): void {
+    long at = work.cursor;
+    long end = at + count * 4L;
+    long hash = work.hash;
+    long base = idx.base;
+    while (at < end) {
+        long value = 0L;
+        if (at != 28L) value = memory::load32(base + at);
+        hash = ((hash ^ value) * 16777619L) & 4294967295L;
+        at = at + 4L;
+    }
+    work.hash = hash;
+    work.cursor = end;
+}
+
+deRfun mergeBatch(ImeIndex* idx, ImeIndexWork* work, long dest, long count): void {
+    long lo = work.lower;
+    long hi = work.upper;
+    long mid = work.mid;
+    long end = work.end;
+    long from = work.source;
+    long side = work.side;
+    long out = dest + work.dest * 4L;
+    long stop = out + count * 4L;
+    if (lo < mid && hi < end) {
+        long a = memory::load32(from + lo * 4L);
+        long b = memory::load32(from + hi * 4L);
+        long ra = rowAddr(idx, a);
+        long rb = rowAddr(idx, b);
+        long lenA = keyLength(ra, side);
+        long lenB = keyLength(rb, side);
+        long keyA = keyAddress(idx, ra, side);
+        long keyB = keyAddress(idx, rb, side);
+        // Only the consumed run advances. Keep the other key decoded.
+        while (true) {
+            long common = lenA < lenB ? lenA : lenB;
+            long order = memory::compare(keyA, keyB, common);
+            if (order > 0L || (order == 0L && (lenA > lenB || (lenA == lenB && a > b)))) {
+                memory::store32(b, out);
+                out = out + 4L;
+                hi = hi + 1L;
+                if (out == stop || hi == end) break;
+                b = memory::load32(from + hi * 4L);
+                rb = rowAddr(idx, b);
+                lenB = keyLength(rb, side);
+                keyB = keyAddress(idx, rb, side);
+            } else {
+                memory::store32(a, out);
+                out = out + 4L;
+                lo = lo + 1L;
+                if (out == stop || lo == mid) break;
+                a = memory::load32(from + lo * 4L);
+                ra = rowAddr(idx, a);
+                lenA = keyLength(ra, side);
+                keyA = keyAddress(idx, ra, side);
+            }
+        }
+    }
+    long tail = (stop - out) / 4L;
+    if (tail != 0L) {
+        if (lo < mid) {
+            memory::moveBytes(out, from + lo * 4L, tail * 4L);
+            lo = lo + tail;
+        } else {
+            memory::moveBytes(out, from + hi * 4L, tail * 4L);
+            hi = hi + tail;
+        }
+    }
+    work.lower = lo;
+    work.upper = hi;
+}
+
+deRfun orderedUntil(ImeIndex* idx, long side, long row, long stop): long {
+    if (row >= stop) return row;
+    long previous = rowAddr(idx, row - 1L);
+    long oldLen = keyLength(previous, side);
+    long oldKey = keyAddress(idx, previous, side);
+    while (row < stop) {
+        long record = rowAddr(idx, row);
+        long len = keyLength(record, side);
+        long key = keyAddress(idx, record, side);
+        long order = memory::compare(oldKey, key, minIndex(oldLen, len));
+        if (order > 0L || (order == 0L && oldLen > len)) break;
+        oldLen = len;
+        oldKey = key;
+        row = row + 1L;
+    }
+    return row;
+}
+
+/* Work backwards: both child winners have already been written or checked. */
+deRfun rankSlots(ImeIndex* idx, long side, long cursor, long count, boolean verify): boolean {
+    long base = tree(idx, side);
+    long leaf = idx.leaf;
+    long leaves = base + leaf * 4L;
+    long end = cursor - count;
+    while (cursor > end) {
+        cursor = cursor - 1L;
+        long best = -1L;
+        if (cursor > 0L) {
+            long child = cursor * 2L;
+            long left = child - leaf;
+            long right = left + 1L;
+            if (left < 0L) {
+                left = (long)(int)memory::load32(base + child * 4L);
+                right = (long)(int)memory::load32(base + child * 4L + 4L);
+            } else {
+                if (right >= idx.rows) right = -1L;
+                if (left >= idx.rows) left = -1L;
+            }
+            best = left;
+            if (left < 0L) best = right;
+            else if (right >= 0L) {
+                long a = memory::load32(leaves + left * 4L);
+                long b = memory::load32(leaves + right * 4L);
+                long weightA = memory::load32(idx.base + 48L + a * 20L);
+                long weightB = memory::load32(idx.base + 48L + b * 20L);
+                if (weightB > weightA || (weightA == weightB && b < a)) best = right;
+            }
+        }
+        long slot = base + cursor * 4L;
+        if (verify) {
+            if ((long)(int)memory::load32(slot) != best) return false;
+        } else memory::store32(best, slot);
+    }
+    return true;
+}
+
+deRfun imeBuildStart(ImeIndex* idx, ImeIndexWork* work): long {
+    if (idx.size != 0L) return -1L;
+    work.oldText = idx.text;
+    layout(idx, idx.rows, idx.textBytes);
+    work.stage = 1L;
+    work.done = 0L;
+    long passes = 0L;
+    long width = 1L;
+    while (width < idx.rows) {
+        passes = passes + 1L;
+        width = width * 2L;
+    }
+    long sortUnits = idx.leaf * 2L + idx.rows;
+    work.total = ((idx.textBytes + 4095L) / 4096L) + sortUnits * 2L + idx.size / 4L;
+    if (idx.uniform == 1L) work.total = work.total - sortUnits + idx.leaf * 2L;
+    work.mergePasses = passes;
+    work.orderChecks = 0L;
+    work.cursor = 0L;
+    work.side = 0L;
+    work.hash = 2166136261L;
+    return 0L;
+}
+
+deRfun writeHeader(ImeIndex* idx): void {
+    long pad = idx.text + idx.textBytes;
+    while (pad < idx.flat) {
+        memory::storeOctet(0L, pad);
+        pad = pad + 1L;
+    }
+    memory::store32(0x31454D49L, idx.base);
+    memory::store32(1L, idx.base + 4L);
+    memory::store32(idx.size, idx.base + 8L);
+    memory::store32(idx.rows, idx.base + 12L);
+    memory::store32(idx.textBytes, idx.base + 16L);
+    memory::store32(0L, idx.base + 20L);
+    memory::store32(0L, idx.base + 24L);
+}
+
+deRfun imeBuildStep(ImeIndex* idx, ImeIndexWork* work, long budget): long {
+    if (work.stage == 7L) return 1L;
+    if (budget <= 0L || work.stage < 1L || work.stage > 6L) return -1L;
+    while (budget > 0L) {
+        long units = 1L;
+        long base = tree(idx, work.side);
+        long leaves = base + idx.leaf * 4L;
+        if (work.stage == 1L) {
+            if (work.cursor == idx.textBytes) {
+                writeHeader(idx);
+                work.stage = 2L;
+                work.cursor = 0L;
+                continue;
+            }
+            long count = idx.textBytes - work.cursor;
+            if (count > 4096L) count = 4096L;
+            memory::moveBytes(idx.text + work.cursor, work.oldText + work.cursor, count);
+            work.cursor = work.cursor + count;
+        } else if (work.stage == 2L) {
+            if (work.side == 1L && idx.uniform == 1L) {
+                units = minIndex(minIndex(idx.leaf * 2L - work.cursor, budget), 1024L);
+                memory::moveBytes(idx.spaced + work.cursor * 4L, idx.flat + work.cursor * 4L, units * 4L);
+                work.cursor = work.cursor + units;
+                if (work.cursor == idx.leaf * 2L) {
+                    work.stage = 6L;
+                    work.cursor = 0L;
+                }
+                work.done = work.done + units;
+                budget = budget - units;
+                continue;
+            }
+            if (work.cursor == idx.leaf) {
+                work.stage = 3L;
+                work.cursor = 1L;
+                work.source = leaves;
+                continue;
+            }
+            if (work.cursor >= idx.rows) {
+                units = minIndex(minIndex(idx.leaf - work.cursor, budget), 1024L);
+                memory::repeat(leaves + work.cursor * 4L, 255L, units * 4L);
+                work.cursor = work.cursor + units;
+            } else {
+                units = minIndex(minIndex(idx.rows - work.cursor, budget), 1024L);
+                long limit = work.cursor + units;
+                long row = work.cursor;
+                while (row < limit) {
+                    memory::store32(row, leaves + row * 4L);
+                    row = row + 1L;
+                }
+                work.cursor = limit;
+            }
+        } else if (work.stage == 3L) {
+            /* Ordered input is already stable-sorted. Defer the determinate
+               total until all order decisions are known. */
+            long stop = minIndex(idx.rows, work.cursor + minIndex(budget, 256L));
+            long row = orderedUntil(idx, work.side, work.cursor, stop);
+            units = row - work.cursor;
+            if (row < stop) {
+                units = units + 1L;
+                work.total = work.total + idx.rows * (work.mergePasses + work.mergePasses % 2L) - (idx.rows - row);
+                work.stage = 4L;
+                work.width = 1L;
+                work.dest = 0L;
+                work.end = 0L;
+            } else if (row >= idx.rows) {
+                if (idx.rows > 0L) units = units + 1L;
+                work.stage = 5L;
+                work.cursor = idx.leaf;
+            } else {
+                work.cursor = row;
+            }
+            if (work.stage != 3L) work.orderChecks = work.orderChecks + 1L;
+        } else if (work.stage == 4L) {
+            long to = base;
+            if (work.source == base) to = leaves;
+            if (work.dest == idx.rows) {
+                work.source = to;
+                work.width = work.width * 2L;
+                work.dest = 0L;
+                work.end = 0L;
+                continue;
+            }
+            if (work.width >= idx.rows) {
+                if (work.source != leaves) {
+                    units = minIndex(minIndex(idx.rows - work.dest, budget), 1024L);
+                    memory::moveBytes(leaves + work.dest * 4L, base + work.dest * 4L, units * 4L);
+                    work.dest = work.dest + units;
+                    if (work.dest == idx.rows) {
+                        work.stage = 5L;
+                        work.cursor = idx.leaf;
+                    }
+                    work.done = work.done + units;
+                    budget = budget - units;
+                    continue;
+                }
+                work.stage = 5L;
+                work.cursor = idx.leaf;
+                continue;
+            }
+            if (work.dest == work.end) {
+                work.mid = minIndex(work.dest + work.width, idx.rows);
+                work.end = minIndex(work.mid + work.width, idx.rows);
+                work.lower = work.dest;
+                work.upper = work.mid;
+                if (work.mid == work.end || (work.width > 1L &&
+                    !later(idx, memory::load32(work.source + (work.mid - 1L) * 4L),
+                    memory::load32(work.source + work.mid * 4L), work.side))) {
+                    /* One contiguous run: consume both halves as a single bulk tail. */
+                    work.mid = work.end;
+                    work.upper = work.end;
+                }
+            }
+            units = minIndex(minIndex(work.end - work.dest, budget), 256L);
+            mergeBatch(idx, work, to, units);
+            work.dest = work.dest + units;
+        } else if (work.stage == 5L) {
+            units = minIndex(minIndex(work.cursor, budget), 1024L);
+            rankSlots(idx, work.side, work.cursor, units, false);
+            work.cursor = work.cursor - units;
+            if (work.cursor == 0L) {
+                if (work.side == 0L) {
+                    work.side = 1L;
+                    work.stage = 2L;
+                } else work.stage = 6L;
+            }
+        } else {
+            units = minIndex(minIndex((idx.size - work.cursor) / 4L, budget), 1024L);
+            hashWords(idx, work, units);
+            if (work.cursor == idx.size) {
+                memory::store32(work.hash, idx.base + 28L);
+                work.done = work.done + units;
+                work.stage = 7L;
+                idx.ready = 1L;
+                return 1L;
+            }
+        }
+        work.done = work.done + units;
+        budget = budget - units;
+    }
+    return 0L;
+}
+
+deRfun imeIndexPull(ImeIndex* idx, long offset, long dest, long cap): long {
+    if (idx.ready != 1L || offset < 0L || offset > idx.size || cap < 0L) return -1L;
+    long count = idx.size - offset;
+    if (cap < count) count = cap;
+    if (count > 268435456L) count = 268435456L;
+    if (count == 0L) return 0L;
+    return memory::moveBytes(dest, idx.base + offset, count);
+}
+
+deRfun imeLoadStart(ImeIndex* idx, ImeIndexWork* work, long arena, long capacity): long {
+    idx.ready = 0L;
+    idx.size = -1L;
+    work.stage = 0L;
+    if (arena <= 0L || arena % 4L != 0L || capacity < 48L) return -1L;
+    idx.base = arena;
+    idx.capacity = capacity;
+    work.stage = 10L;
+    work.received = 0L;
+    work.done = 0L;
+    work.total = 0L;
+    return 0L;
+}
+
+deRfun loadError(ImeIndexWork* work, long error): long {
+    work.stage = error;
+    return error;
+}
+
+deRfun imeLoadFeed(ImeIndex* idx, ImeIndexWork* work, long src, long len): long {
+    if (work.stage != 10L) return -1L;
+    if (len < 0L || len > idx.capacity - work.received || len > 268435456L) return loadError(work, -2L);
+    if (len > 0L) memory::moveBytes(idx.base + work.received, src, len);
+    work.received = work.received + len;
+    return len;
+}
+
+deRfun imeLoadFinish(ImeIndex* idx, ImeIndexWork* work): long {
+    if (work.stage != 10L) return -1L;
+    if (work.received < 32L || memory::load32(idx.base) != 0x31454D49L ||
+        memory::load32(idx.base + 4L) != 1L || memory::load32(idx.base + 20L) != 0L ||
+        memory::load32(idx.base + 24L) != 0L) return loadError(work, -3L);
+    long rows = memory::load32(idx.base + 12L);
+    long textBytes = memory::load32(idx.base + 16L);
+    long size = imeIndexBytes(rows, textBytes);
+    if (size != work.received || size != memory::load32(idx.base + 8L)) return loadError(work, -3L);
+    layout(idx, rows, textBytes);
+    work.stage = 11L;
+    work.total = idx.size / 4L + idx.rows + idx.leaf * 4L;
+    work.cursor = 0L;
+    work.hash = 2166136261L;
+    work.textEnd = 0L;
+    work.side = 0L;
+    return 0L;
+}
+
+deRfun verifyRow(ImeIndex* idx, ImeIndexWork* work): boolean {
+    long record = rowAddr(idx, work.cursor);
+    long offset = memory::load32(record);
+    long textLen = memory::load32(record + 4L);
+    long flat = keyLength(record, 0L);
+    long code = keyLength(record, 1L);
+    if (offset != work.textEnd || textLen < 1L || textLen > 16384L ||
+        flat < 1L || code < flat || code > 64L || memory::load32(record + 16L) > 2147483647L ||
+        offset + textLen + flat + code > idx.textBytes) return false;
+    long text = idx.text + offset;
+    if (imeUtf8(text, textLen) != -1L) return false;
+    long flatAddr = text + textLen;
+    long spacedAddr = flatAddr + flat;
+    long i = 0L;
+    long k = 0L;
+    while (i < code) {
+        long run = memory::span(spacedAddr + i, code - i, 97L, 122L);
+        if (run == 0L || run > flat - k || memory::compare(flatAddr + k, spacedAddr + i, run) != 0L) return false;
+        i = i + run;
+        k = k + run;
+        if (i < code) {
+            if (i + 1L == code || readByte(spacedAddr + i) != 39L) return false;
+            i = i + 1L;
+        }
+    }
+    if (k != flat) return false;
+    work.textEnd = offset + textLen + flat + code;
+    return true;
+}
+
+deRfun verifyLeaves(ImeIndex* idx, long side, long end, long count): boolean {
+    long base = tree(idx, side) + idx.leaf * 4L;
+    long start = end - count;
+    while (end > start && end > idx.rows) {
+        end = end - 1L;
+        if ((long)(int)memory::load32(base + end * 4L) != -1L) return false;
+    }
+    long next = -1L;
+    long nextLen = 0L;
+    long nextKey = 0L;
+    if (end > start && end < idx.rows) {
+        // The following slot was checked by the preceding batch.
+        next = memory::load32(base + end * 4L);
+        long record = rowAddr(idx, next);
+        nextLen = keyLength(record, side);
+        nextKey = keyAddress(idx, record, side);
+    }
+    while (end > start) {
+        end = end - 1L;
+        long row = memory::load32(base + end * 4L);
+        if (row < 0L || row >= idx.rows) return false;
+        long record = rowAddr(idx, row);
+        long len = keyLength(record, side);
+        long key = keyAddress(idx, record, side);
+        if (next >= 0L) {
+            long common = len < nextLen ? len : nextLen;
+            long order = memory::compare(key, nextKey, common);
+            if (order > 0L || (order == 0L && (len > nextLen || (len == nextLen && row >= next)))) return false;
+        }
+        next = row;
+        nextLen = len;
+        nextKey = key;
+    }
+    return true;
+}
+
+deRfun imeLoadStep(ImeIndex* idx, ImeIndexWork* work, long budget): long {
+    if (work.stage == 14L) return 1L;
+    if (budget <= 0L || work.stage < 11L || work.stage > 13L) return -1L;
+    while (budget > 0L) {
+        long units = 1L;
+        if (work.stage == 11L) {
+            units = minIndex(minIndex((idx.size - work.cursor) / 4L, budget), 1024L);
+            hashWords(idx, work, units);
+            if (work.cursor == idx.size) {
+                long expected = memory::load32(idx.base + 28L) & 4294967295L;
+                if (expected != work.hash) return loadError(work, -4L);
+                work.stage = 12L;
+                work.cursor = 0L;
+            }
+        } else if (work.stage == 12L) {
+            if (work.cursor == idx.rows) {
+                if (work.textEnd != idx.textBytes) return loadError(work, -5L);
+                long pad = idx.text + idx.textBytes;
+                while (pad < idx.flat) {
+                    if (readByte(pad) != 0L) return loadError(work, -5L);
+                    pad = pad + 1L;
+                }
+                work.stage = 13L;
+                work.cursor = idx.leaf * 2L;
+                continue;
+            }
+            if (!verifyRow(idx, work)) return loadError(work, -5L);
+            work.cursor = work.cursor + 1L;
+        } else {
+            long end = work.cursor;
+            if (end > idx.leaf) {
+                units = minIndex(minIndex(end - idx.leaf, budget), 1024L);
+                if (!verifyLeaves(idx, work.side, end - idx.leaf, units)) return loadError(work, -5L);
+            } else {
+                units = minIndex(minIndex(end, budget), 1024L);
+                if (!rankSlots(idx, work.side, end, units, true)) return loadError(work, -5L);
+            }
+            work.cursor = end - units;
+            if (work.cursor == 0L) {
+                if (work.side == 1L) {
+                    work.done = work.done + units;
+                    work.stage = 14L;
+                    idx.ready = 1L;
+                    return 1L;
+                }
+                work.side = 1L;
+                work.cursor = idx.leaf * 2L;
+            }
+        }
+        work.done = work.done + units;
+        budget = budget - units;
+    }
+    return 0L;
+}

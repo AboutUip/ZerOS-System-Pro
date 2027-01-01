@@ -20,6 +20,7 @@
    测试：Toolchain/boolean-gnu.test.mjs（真实 GNU 8.32 逐字节对照）。 */
 #VERSION 2
 #DYN
+import obr.abi.core;
 import obr.proc.exit;
 import obr.sys.stdout;
 import obr.sys.stderr;
@@ -89,12 +90,11 @@ deRfun programNameOf(string raw): string {
 /* 3. 输出与结束。写错误只报一次：GNU 的 close_stdout 也只在收尾报一次。 */
 deRfun writeError(string prog): int {
   obr::stderr::write(prog + ": write error\n");
-  return (int)obr::exit::once(1L);
+  return (int)obr::abi::exit(1L);
 }
 
 deRfun stop(string prog, long code): int {
-  /* 没有缓冲字节时真实库不碰描述符；这里统一 flush 以覆盖已排队但未写出的正文。 */
-  if (obr::stdout::flush() < 0L) {
+  if (obr::stdout::flush() != 0L) {
     return writeError(prog);
   }
   return (int)obr::exit::once(code);
@@ -124,5 +124,5 @@ deRfun main(array[string] args): int {
     }
   }
   /* 其余所有参数组合（含未知选项、操作数、--、-h、多参数）一律忽略。 */
-  return stop(prog, 0L);
+  return (int)obr::exit::once(0L);
 }

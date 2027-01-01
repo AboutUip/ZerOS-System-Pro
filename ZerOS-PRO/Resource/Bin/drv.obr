@@ -1,632 +1,218 @@
-/* .zo 驱动管理器 CLI。管理器本体在内核服务 56；这里解析子命令并打印结果。
-   旗标只在子命令前面。-- 之后的第一项仍是子命令。短旗标不粘成一串，不认 --name=value。
-   -C DIR 用 obr.env.chdir 先改本进程的当前目录，值是下一项。路径长于 256 个八位组时
-   这一库拒绝，收成换目录失败。
-   还不能做：
-   -n 干跑。obr.proc 没有服务 56，不能预览装入。
-   -t 超时。重试和 dwell 是服务 56 的交回协议。
-   -q。成功行里的 pid 和 core 就是交回结果。
-   -H、-L。这条命令的路径没有符号链接种类。
-   -x。obr.stat.stdev 记下的字是 0，分不出文件系统。
-   服务 56 和 57 仍走 obr.sys.os 的 svc。obr.proc 没有这两条。 */
-#VERSION 2
+/* Manages admitted ZBIN drivers. Lifecycle commands use instance IDs from list. */
 #DYN
-import obr.env.chdir;
-import obr.sys.print;
-import obr.sys.oct;
-import obr.sys.os;
-import obr.proc.proc;
-import obr.proc.exit;
+import obr.abi.core;
+import obr.fs.path;
 import obr.text.text;
+import obr.text.num;
+import memory;
 
-deRfun take(array[string] args, int index): string {
-  return args[index];
+const long Drivers = 80L;
+const long DriverControl = 81L;
+const long PageBytes = 65536L;
+const long PathBytes = 8192L;
+const ulong ControlTimeout = (ulong)6000000000L;
+
+deRfun fail(string word): int {
+  obr::abi::writeText(2L, "drv: " + word + "\n");
+  return 1;
 }
 
-deRfun isOption(string word): boolean {
-  int n = length(word);
-  if (n < 2) {
-    return false;
-  }
-  if (word[0] != '-') {
-    return false;
-  }
-  return true;
+deRfun usage(long fd, int code): int {
+  long wrote = obr::abi::writeText(fd, "usage: drv [-C DIR] [--] list | count | info PATH | load PATH | stop INSTANCE\n"
+    + "       drv [-C DIR] [--] term INSTANCE | restart INSTANCE PATH | rollback INSTANCE [LEVEL]\n"
+    + "       drv -h | --help\n");
+  return wrote < 0L && code == 0 ? 1 : code;
 }
 
-deRfun poke(long addr, long value): void {
-  *(long*)addr = value;
+deRfun parseId(string text): long {
+  ulong value = (ulong)0L;
+  for (int i = 0; i < length(text); i++) {
+    long c = (long)text[i] - 48L;
+    if (c < 0L || c > 9L) return 0L;
+    ulong digit = (ulong)c;
+    if (value > ((ulong)-1L - digit) / (ulong)10L) return 0L;
+    value = value * (ulong)10L + digit;
+  }
+  return (long)value;
 }
 
-deRfun peek(long addr): long {
-  return *(long*)addr;
+deRfun idText(long word): string {
+  ulong value = (ulong)word;
+  string text = "";
+  while (true) {
+    text = "" + (char)(48L + (long)(value % (ulong)10L)) + text;
+    value = value / (ulong)10L;
+    if (value == (ulong)0L) break;
+  }
+  return text;
 }
 
-deRfun writeErr(string text): void {
-  long home = obr::proc::home();
-  long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+deRfun pathLength(long dst, string path): long {
+  if (length(path) == 0) return 0L;
+  for (int i = 0; i < length(path); i++) {
+    long c = (long)path[i];
+    if (c <= 32L || c == 127L) return -1L;
   }
+  array[long] storage = new array[long](PathBytes * 3L / 8L);
+  long rel = (long)&storage[0];
+  long cwd = rel + PathBytes;
+  long scratch = cwd + PathBytes;
+  long relBytes = obr::text::encode(rel, PathBytes, path);
+  if (relBytes < 1L) return -1L;
+  long cwdBytes = 0L;
+  if (path[0] != '/') {
+    string directory = "";
+    if (obr::abi::cwd(&directory) != 0L) return -1L;
+    cwdBytes = obr::text::encode(cwd, PathBytes, directory);
+    if (cwdBytes < 1L) return -1L;
+  }
+  long bytes = 0L;
+  if (obr::path::norm(cwd, cwdBytes, rel, relBytes, dst, scratch, &bytes) != 0L) return -1L;
+  return bytes;
 }
 
-deRfun stop(long code): int {
-  obr::print::flush(obr::proc::home());
-  obr::exit::once(code);
-  return (int)code;
+deRfun submit(long op, long input, long inputBytes, long output, long outputBytes, long deadline, long* used): long {
+  array[long, 2] iv;
+  iv[0] = input; iv[1] = inputBytes;
+  array[long, 2] ov;
+  ov[0] = output; ov[1] = outputBytes;
+  long detail = 0L;
+  long status = obr::abi::request(op, (long)&iv[0], 1L, (long)&ov[0], 1L, deadline, used, &detail);
+  return obr::abi::requestStatus(status);
 }
 
-deRfun usage(long code): int {
-  obr::print::text(obr::proc::home(), "usage: drv [-C DIR] [-h] [--help] [--] load PATH | stop PID | restart PID PATH | rollback PID [LEVEL] | list | state [EXPECT] | current [EXPECT] | info PATH | home | pid | count | term [PID]\n");
-  return stop(code);
+deRfun report(string command, long status): int {
+  if (status == -1L) return fail("permission denied");
+  if (status == -2L) return fail("driver not found");
+  if (status == -116L) return fail("driver list changed; retry the command");
+  if (status == -110L) return fail(command + " timed out");
+  return fail(command + " failed (" + obr::num::text(status) + ")");
 }
 
-deRfun changeDir(string dir): long {
-  try {
-    obr::chdir::to(dir);
-    return 0L;
-  } catch (fail err) {
-    long code = err.code;
-    if (code == (long)obr::chdir::Status::Missing) {
-      return 1L;
-    }
-    return 1L;
-  }
-}
-
-/* 只收 1 到 9 位十进制。正负号和更长的数都不是 pid。 */
-deRfun number(string text): long {
-  int n = length(text);
-  if (n < 1 || n > 9) {
-    return -1L;
-  }
-  long value = 0L;
-  int index = 0;
-  while (index < n) {
-    long digit = (long)text[index];
-    if (digit < (long)'0' || digit > (long)'9') {
-      return -1L;
-    }
-    value = value * 10L + digit - (long)'0';
-    index = index + 1;
-  }
-  return value;
-}
-
-deRfun putNum(long home, long value): void {
-  if (value < 0L) {
-    obr::print::byte(home, 45L);
-    value = 0L - value;
-  }
-  long div = 1L;
-  long temp = value;
-  while (temp >= 10L) {
-    temp = temp / 10L;
-    div = div * 10L;
-  }
-  long rest = value;
-  while (div > 0L) {
-    obr::print::byte(home, 48L + rest / div % 10L);
-    rest = rest % div;
-    div = div / 10L;
-  }
-}
-
-deRfun pathCopy(long home, string text): long {
-  if (obr::text::put(obr::proc::path(home), text) != 0L) {
-    return 0L;
-  }
-  return obr::text::len(obr::proc::path(home));
-}
-
-/* 11 = 等核；12 = 等旧实例导出。超时切 op 6（SIGKILL + 新实例）。 */
-deRfun call(long op): long {
-  long at = obr::proc::home();
-  poke(at + 64L, op);
-  long status = obr::os::svc(56L);
-  long rounds = 0L;
-  long waits = 0L;
-  while ((status == 11L || status == 12L || status == 1L || status == 7L) && rounds < 40L) {
-    if (status == 12L) {
-      waits = waits + 1L;
-      if (waits > 4L) {
-        poke(at + 2048L, 1L);
-        poke(at + 64L, 6L);
-      }
-    }
-    obr::os::dwell(100L);
-    at = obr::proc::home();
-    poke(at + 64L, op);
-    if (waits > 4L) {
-      poke(at + 2048L, 1L);
-      poke(at + 64L, 6L);
-    }
-    status = obr::os::svc(56L);
-    rounds = rounds + 1L;
-  }
-  return status;
-}
-
-deRfun done(long status): int {
-  long home = obr::proc::home();
-  if (status != 0L) {
-    obr::print::text(home, "drv: failed ");
-    putNum(home, status);
-    obr::print::text(home, "\n");
-    return stop(status);
-  }
-  obr::os::dwell(200L);
-  home = obr::proc::home();
-  obr::print::text(home, "pid ");
-  putNum(home, peek(home + 192L));
-  obr::print::text(home, " core ");
-  putNum(home, peek(home + 256L));
-  obr::print::text(home, "\n");
-  return stop(0L);
-}
-
-/* /drivers/x.zo -> /drivers/x.manifest（把末尾两个八位组换成 manifest）。 */
-deRfun manifestPath(long home, string text): long {
-  long count = pathCopy(home, text);
-  if (count < 3L) {
-    return 0L;
-  }
-  long at = home + 16448L + (count - 2L) * 8L;
-  string suffix = "manifest";
-  long index = 0L;
-  while (index < 8L) {
-    obr::oct::put(at, index, suffix[(int)index]);
-    index = index + 1L;
-  }
-  long next = count + 6L;
-  poke(home + 16384L, next);
-  return next;
-}
-
-deRfun keyAt(long base, long at, long len, string key): long {
-  long keyLen = (long)length(key);
-  if (at + keyLen > len) {
-    return 0L;
-  }
-  return obr::oct::eq(base + at * 8L, keyLen, key);
-}
-
-deRfun lineEnd(long base, long at, long len): long {
-  long end = at;
-  while (end < len) {
-    long value = obr::oct::get(base + end * 8L);
-    if (value == 10L || value == 13L) {
-      break;
-    }
-    end = end + 1L;
-  }
-  return end;
-}
-
-deRfun lineNumber(long base, long at, long end): long {
-  long value = 0L;
-  long index = at;
-  while (index < end) {
-    long digit = obr::oct::get(base + index * 8L);
-    if (digit < 48L || digit > 57L) {
-      break;
-    }
-    value = value * 10L + digit - 48L;
-    index = index + 1L;
-  }
-  return value;
-}
-
-deRfun spanWord(long base, long at, long end, string text): long {
-  long want = (long)length(text);
-  if (at + want != end) {
-    return 0L;
-  }
-  return obr::oct::eq(base + at * 8L, want, text);
-}
-
-deRfun capOk(long base, long at, long end): long {
-  if (spanWord(base, at, end, "net") == 1L) {
-    return 1L;
-  }
-  if (spanWord(base, at, end, "test") == 1L) {
-    return 1L;
-  }
-  if (spanWord(base, at, end, "input") == 1L) {
-    return 1L;
-  }
-  if (spanWord(base, at, end, "gpu") == 1L) {
-    return 1L;
-  }
-  if (spanWord(base, at, end, "storage") == 1L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-/* /drivers/<dep>.zo 必须存在。 */
-deRfun depExists(long home, long base, long at, long end): long {
-  long nameLen = end - at;
-  if (nameLen < 1L || nameLen > 128L) {
-    return 0L;
-  }
-  long count = 9L + nameLen + 3L;
-  poke(home + 16384L, count);
-  string prefix = "/drivers/";
-  long index = 0L;
-  while (index < 9L) {
-    obr::oct::put(home + 16448L, index, prefix[(int)index]);
-    index = index + 1L;
-  }
-  index = 0L;
-  while (index < nameLen) {
-    obr::oct::put(home + 16448L, 9L + index, obr::oct::get(base + (at + index) * 8L));
-    index = index + 1L;
-  }
-  obr::oct::put(home + 16448L, 9L + nameLen, 46L);
-  obr::oct::put(home + 16448L, 10L + nameLen, 122L);
-  obr::oct::put(home + 16448L, 11L + nameLen, 111L);
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 0L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  obr::proc::close(home, fd);
-  return 1L;
-}
-
-/* 有清单就校验：version>=1、cap 在白名单、dep 文件存在。
-   没有清单按测试驱动处理，放行。返回 0 通过。 */
-deRfun validateManifest(long home, string path): long {
-  if (manifestPath(home, path) == 0L) {
-    return 1L;
-  }
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 0L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  obr::proc::read(home, fd, 0L, obr::proc::ioOctets());
-  long got = obr::proc::slot(home, 320L);
-  obr::proc::close(home, fd);
-  if (got < 1L) {
-    return 2L;
-  }
-  long base = home + 131072L;
-  long at = 0L;
-  while (at < got) {
-    long lineStart = 0L;
-    if (at == 0L || obr::oct::get(base + (at - 1L) * 8L) == 10L) {
-      lineStart = 1L;
-    }
-    if (lineStart == 1L) {
-      if (keyAt(base, at, got, "version=") == 1L) {
-        long end = lineEnd(base, at + 8L, got);
-        if (lineNumber(base, at + 8L, end) < 1L) {
-          return 3L;
-        }
-      }
-      if (keyAt(base, at, got, "cap=") == 1L) {
-        long end = lineEnd(base, at + 4L, got);
-        if (end > at + 4L && capOk(base, at + 4L, end) == 0L) {
-          return 4L;
-        }
-      }
-      if (keyAt(base, at, got, "dep=") == 1L) {
-        long end = lineEnd(base, at + 4L, got);
-        if (end > at + 4L && depExists(home, base, at + 4L, end) == 0L) {
-          return 5L;
-        }
-      }
-    }
-    at = at + 1L;
-  }
-  return 0L;
-}
-
-deRfun info(long home, string path): int {
-  if (length(path) < 1 || manifestPath(home, path) == 0L) {
-    obr::print::text(home, "drv: no manifest\n");
-    return stop(1L);
-  }
-  if (obr::proc::open(home, 0L) != 0L) {
-    obr::print::text(home, "drv: manifest not found\n");
-    return stop(1L);
-  }
-  long fd = obr::proc::slot(home, 192L);
-  obr::proc::read(home, fd, 0L, obr::proc::ioOctets());
-  long got = obr::proc::slot(home, 320L);
-  obr::proc::close(home, fd);
-  if (got < 1L) {
-    obr::print::text(home, "drv: empty manifest\n");
-    return stop(1L);
-  }
-  long base = home + 131072L;
-  long version = 0L;
-  long at = 0L;
-  while (at < got) {
-    long lineStart = 0L;
-    if (at == 0L || obr::oct::get(base + (at - 1L) * 8L) == 10L) {
-      lineStart = 1L;
-    }
-    if (lineStart == 1L) {
-      if (keyAt(base, at, got, "version=") == 1L) {
-        long end = lineEnd(base, at + 8L, got);
-        version = lineNumber(base, at + 8L, end);
-        obr::print::text(home, "version=");
-        putNum(home, version);
-        obr::print::text(home, "\n");
-      }
-      if (keyAt(base, at, got, "cap=") == 1L) {
-        long end = lineEnd(base, at + 4L, got);
-        obr::print::text(home, "cap=");
-        obr::print::out(home, base + (at + 4L) * 8L, end - (at + 4L));
-        obr::print::text(home, "\n");
-      }
-      if (keyAt(base, at, got, "dep=") == 1L) {
-        long end = lineEnd(base, at + 4L, got);
-        obr::print::text(home, "dep=");
-        obr::print::out(home, base + (at + 4L) * 8L, end - (at + 4L));
-        obr::print::text(home, "\n");
-      }
-    }
-    at = at + 1L;
-  }
-  if (version < 1L) {
-    return stop(1L);
-  }
-  return stop(version);
-}
-
-deRfun showOctets(long home, long addr, long count): void {
+deRfun decodeText(long page, long used, long* at, string* text): boolean {
+  if (used - *at < 8L) return false;
+  long bytes = memory::load64(page + *at);
+  *at += 8L;
+  if (bytes < 1L || bytes > used - *at) return false;
   long ok = 0L;
-  string text = obr::text::decode(addr, count, &ok);
-  if (ok == 1L) {
-    obr::print::text(home, text);
-  } else {
-    obr::print::out(home, addr, count);
+  *text = obr::text::decode(page + *at, bytes, &ok);
+  *at += bytes;
+  return ok == 1L;
+}
+
+deRfun query(string path, boolean countOnly): int {
+  array[long, 1026] input;
+  long inputAddr = (long)&input[0];
+  long bytes = pathLength(inputAddr + 16L, path);
+  if (bytes < 0L) return fail("invalid path");
+  input[1] = bytes;
+  array[long] storage = new array[long](PageBytes / 8L);
+  long page = (long)&storage[0];
+  long cursor = 0L;
+  long running = 0L;
+  boolean found = false;
+  while (true) {
+    input[0] = cursor;
+    long used = 0L;
+    long status = submit(Drivers, inputAddr, 16L + bytes, page, PageBytes, 0L, &used);
+    if (status != 0L) return report(path == "" ? "list" : "info", status);
+    if (used == 0L) break;
+    if (used < 16L || used > PageBytes) return fail("invalid driver reply");
+    long next = memory::load64(page);
+    long end = memory::load64(page + 8L);
+    if ((end != 0L && end != 1L) || (end == 0L && (next == 0L || next == cursor || used == 16L))
+      || (path != "" && end != 1L)) return fail("invalid driver reply");
+    long at = 16L;
+    while (at < used) {
+      if (used - at < 32L) return fail("invalid driver record");
+      long instance = memory::load64(page + at);
+      long generation = memory::load64(page + at + 8L);
+      long pid = memory::load64(page + at + 16L);
+      long state = memory::load64(page + at + 24L);
+      at += 32L;
+      string moduleName = "";
+      string image = "";
+      if (state < 0L || state > 3L || !decodeText(page, used, &at, &moduleName)
+        || !decodeText(page, used, &at, &image)) return fail("invalid driver record");
+      found = true;
+      if (state == 1L || state == 2L) running += 1L;
+      if (countOnly) continue;
+      string stateName = "inactive";
+      if (state == 1L) stateName = "running";
+      else if (state == 2L) stateName = "draining";
+      else if (state == 3L) stateName = "failed";
+      if (obr::abi::writeText(1L, "instance " + idText(instance) + " generation " + idText(generation)
+        + " pid " + idText(pid) + " " + stateName + " " + moduleName + " " + image + "\n") < 0L) return 1;
+    }
+    if (end == 1L) break;
+    cursor = next;
   }
+  if (path != "" && !found) return fail("driver not found");
+  if (countOnly) return obr::abi::writeText(1L, "count " + obr::num::text(running) + "\n") < 0L ? 1 : 0;
+  if (!found) return obr::abi::writeText(1L, "drv: no drivers\n") < 0L ? 1 : 0;
+  return 0;
+}
+
+deRfun control(string command, long action, long instance, long level, string path): int {
+  array[long, 1028] input;
+  long address = (long)&input[0];
+  long bytes = pathLength(address + 32L, path);
+  if (bytes < 0L || ((action == 1L || action == 3L) && bytes == 0L)) return fail("invalid path");
+  input[0] = action;
+  input[1] = instance;
+  input[2] = level;
+  input[3] = bytes;
+  long mono = 0L;
+  long wall = 0L;
+  long status = obr::abi::clock(&mono, &wall);
+  if (status != 0L) return report("clock", status);
+  if ((ulong)mono > (ulong)-1L - ControlTimeout) return fail("clock deadline overflow");
+  long deadline = (long)((ulong)mono + ControlTimeout);
+  long result = 0L;
+  long used = 0L;
+  status = submit(DriverControl, address, 32L + bytes, (long)&result, 8L, deadline, &used);
+  if (status != 0L) return report(command, status);
+  if (used != 8L || (action == 2L ? result != 0L : result == 0L)) return fail("invalid driver reply");
+  string message = action == 2L ? "stopped instance " + idText(instance) : "instance " + idText(result);
+  return obr::abi::writeText(1L, message + "\n") < 0L ? 1 : 0;
 }
 
 deRfun main(array[string] args): int {
   int count = length(args);
   int index = 1;
-  boolean options = true;
-  while (index < count && options) {
-    string word = take(args, index);
-    if (word == "--") {
-      index = index + 1;
-      options = false;
-    } else if (word == "-h" || word == "--help") {
-      return usage(0L);
-    } else if (word == "-C") {
-      if (index + 1 >= count) {
-        writeErr("drv: invalid option\n");
-        return stop(1L);
-      }
-      string dir = take(args, index + 1);
-      if (changeDir(dir) != 0L) {
-        writeErr("drv: cannot change directory\n");
-        return stop(1L);
-      }
-      index = index + 2;
-    } else if (isOption(word)) {
-      writeErr("drv: invalid option\n");
-      return stop(1L);
-    } else {
-      options = false;
-    }
+  while (index < count) {
+    string option = args[index];
+    if (option == "-h" || option == "--help") return usage(1L, 0);
+    if (option == "--") { index++; break; }
+    if (option != "-C") break;
+    if (index + 1 >= count) return usage(2L, 2);
+    if (obr::abi::chdir(args[index + 1]) != 0L) return fail("cannot change directory");
+    index += 2;
   }
-  if (index >= count) {
-    return usage(2L);
+  if (index >= count) return usage(2L, 2);
+  string command = args[index];
+  index++;
+  int operands = count - index;
+  if (command == "list" || command == "count") {
+    return operands == 0 ? query("", command == "count") : usage(2L, 2);
   }
-  string sub = take(args, index);
-  index = index + 1;
-  long home = obr::proc::home();
-  if (sub == "state") {
-    poke(home + 64L, 2L);
-    long got = obr::os::svc(57L);
-    if (got != 8L) {
-      obr::print::text(home, "drv: no state\n");
-      return stop(1L);
-    }
-    long value = peek(home + 131072L);
-    obr::print::text(home, "state ");
-    putNum(home, value);
-    obr::print::text(home, "\n");
-    if (index < count) {
-      long want = number(take(args, index));
-      if (want >= 0L && value == want) {
-        return stop(0L);
-      }
-      return stop(1L);
-    }
-    return stop(value);
+  if (command == "info") {
+    if (operands != 1 || length(args[index]) == 0) return usage(2L, 2);
+    return query(args[index], false);
   }
-  if (sub == "list") {
-    poke(home + 64L, 5L);
-    long listed = obr::os::svc(56L);
-    if (listed > 0L) {
-      showOctets(home, home + 131072L, listed);
-    } else {
-      obr::print::text(home, "drv: no .zo tasks\n");
-    }
-    obr::print::text(home, "\n");
-    return stop(0L);
+  if (command == "load") {
+    return operands == 1 ? control(command, 1L, 0L, 0L, args[index]) : usage(2L, 2);
   }
-  if (sub == "current") {
-    poke(home + 64L, 7L);
-    long len = obr::os::svc(56L);
-    if (len > 0L) {
-      showOctets(home, home + 16448L, len);
-      obr::print::text(home, "\n");
-    }
-    if (index < count) {
-      string want = take(args, index);
-      long asNumber = number(want);
-      if (asNumber >= 0L) {
-        if (len == asNumber) {
-          return stop(0L);
-        }
-        return stop(1L);
-      }
-      long ok = 0L;
-      string got = obr::text::decode(home + 16448L, len, &ok);
-      if (ok == 1L && got == want) {
-        return stop(0L);
-      }
-      return stop(1L);
-    }
-    return stop(len);
+  if (command != "stop" && command != "term" && command != "restart" && command != "rollback") return usage(2L, 2);
+  if (operands < 1 || operands > 2) return usage(2L, 2);
+  long instance = parseId(args[index]);
+  if (instance == 0L) return fail("invalid instance");
+  if (command == "restart") {
+    return operands == 2 ? control(command, 3L, instance, 0L, args[index + 1]) : usage(2L, 2);
   }
-  if (sub == "info") {
-    if (index >= count) {
-      return usage(2L);
-    }
-    return info(home, take(args, index));
+  if (command == "rollback") {
+    long level = operands == 2 ? parseId(args[index + 1]) : 1L;
+    return level == 0L ? fail("invalid rollback level") : control(command, 4L, instance, level, "");
   }
-  if (sub == "home") {
-    long code = 0L;
-    if (home == 0L) {
-      code = 9L;
-    }
-    return stop(code);
-  }
-  if (sub == "pid") {
-    poke(home + 128L, 0L);
-    poke(home + 64L, 9L);
-    long value = obr::os::svc(56L);
-    obr::print::text(home, "pid ");
-    putNum(home, value);
-    obr::print::text(home, "\n");
-    return stop(value);
-  }
-  if (sub == "count") {
-    poke(home + 64L, 10L);
-    long value = obr::os::svc(56L);
-    obr::print::text(home, "count ");
-    putNum(home, value);
-    obr::print::text(home, "\n");
-    return stop(value);
-  }
-  if (sub == "term") {
-    long pid = 0L;
-    if (index < count) {
-      pid = number(take(args, index));
-      if (pid < 0L) {
-        obr::print::text(home, "drv: invalid pid\n");
-        return stop(2L);
-      }
-    }
-    poke(home + 128L, pid);
-    poke(home + 64L, 8L);
-    long status = obr::os::svc(56L);
-    if (status != 0L) {
-      obr::print::text(home, "drv: term failed ");
-      putNum(home, status);
-      obr::print::text(home, "\n");
-      return stop(1L);
-    }
-    obr::os::dwell(500L);
-    obr::print::text(obr::proc::home(), "terminated\n");
-    return stop(0L);
-  }
-  if (sub == "load") {
-    if (index >= count) {
-      return usage(2L);
-    }
-    string path = take(args, index);
-    int pathLen = length(path);
-    if (pathLen < 1 || pathLen > 2048) {
-      obr::print::text(home, "drv: path too long\n");
-      return stop(2L);
-    }
-    long bad = validateManifest(home, path);
-    if (bad != 0L) {
-      obr::print::text(home, "drv: invalid manifest ");
-      putNum(home, bad);
-      obr::print::text(home, "\n");
-      return stop(bad);
-    }
-    pathCopy(home, path);
-    return done(call(1L));
-  }
-  if (sub == "stop" || sub == "rollback") {
-    if (index >= count) {
-      return usage(2L);
-    }
-    long pid = number(take(args, index));
-    if (pid < 0L) {
-      obr::print::text(home, "drv: invalid pid\n");
-      return stop(2L);
-    }
-    poke(home + 128L, pid);
-    if (sub == "stop") {
-      poke(home + 64L, 2L);
-      long stopped = obr::os::svc(56L);
-      if (stopped != 0L) {
-        obr::print::text(home, "drv: stop failed\n");
-        return stop(1L);
-      }
-      obr::print::text(home, "stopped pid ");
-      putNum(home, pid);
-      obr::print::text(home, "\n");
-      return stop(0L);
-    }
-    long level = 1L;
-    if (index + 1 < count) {
-      level = number(take(args, index + 1));
-      if (level < 1L) {
-        obr::print::text(home, "drv: invalid level\n");
-        return stop(2L);
-      }
-    }
-    poke(home + 2112L, level);
-    return done(call(4L));
-  }
-  if (sub == "restart") {
-    if (index + 1 >= count) {
-      return usage(2L);
-    }
-    long pid = number(take(args, index));
-    if (pid < 0L) {
-      obr::print::text(home, "drv: invalid pid\n");
-      return stop(2L);
-    }
-    string path = take(args, index + 1);
-    int pathLen = length(path);
-    if (pathLen < 1 || pathLen > 2048) {
-      obr::print::text(home, "drv: path too long\n");
-      return stop(2L);
-    }
-    long bad = validateManifest(home, path);
-    if (bad != 0L) {
-      obr::print::text(home, "drv: invalid manifest ");
-      putNum(home, bad);
-      obr::print::text(home, "\n");
-      return stop(bad);
-    }
-    /* 先 SIGTERM，再等任务表里没有 .zo，最后 op 12。
-       路径槽留在校验写下的位置，和原来一样。 */
-    long at = obr::proc::home();
-    poke(at + 128L, pid);
-    poke(at + 64L, 8L);
-    obr::os::svc(56L);
-    long live = 1L;
-    long rounds = 0L;
-    while (live > 0L && rounds < 60L) {
-      obr::os::dwell(100L);
-      at = obr::proc::home();
-      poke(at + 64L, 10L);
-      live = obr::os::svc(56L);
-      rounds = rounds + 1L;
-    }
-    if (live > 0L) {
-      at = obr::proc::home();
-      poke(at + 128L, pid);
-      poke(at + 64L, 2L);
-      obr::os::svc(56L);
-      obr::os::dwell(300L);
-    }
-    return done(call(12L));
-  }
-  return usage(2L);
+  return operands == 1 ? control(command, 2L, instance, 0L, "") : usage(2L, 2);
 }

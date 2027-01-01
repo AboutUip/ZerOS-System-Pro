@@ -48,13 +48,14 @@ export namespace ZerOS {
        * logo 会写内存，所以必须在内存坐稳之后执行。
        * 画面留在面板上，访存核对和扩展口启动都不清它。
        */
-      export async function powerBoard(logo: readonly string[] | Uint8Array): Promise<void> {
+      export async function powerBoard(logo: Uint8Array): Promise<void> {
         if (seated) {
           return;
         }
         const markBoot = BootTraceRoot.Hardware.Debug.markBoot;
         /* 每一段结束再打点。差值就是这一段自己的耗时，不含下一段。 */
         markBoot("board");
+        ClockSeatRoot.Hardware.Motherboard.powerOffClock();
         ClockRoot.Hardware.Clock.startClock();
         /* 页在这条线程上建好。同一块交给页面，显示器才能把拍号写进监督核正在读的格子。 */
         const metrics = QueryRoot.Hardware.Motherboard.openQueryPage();
@@ -84,11 +85,7 @@ export namespace ZerOS {
         IommuSeatRoot.Hardware.Motherboard.seatIommu();
         /* ZXD2 的 SQ/CQ 和门铃都在 BAR 内，完成线 23 交给 CPU 线程上的 ZIRQ2。 */
         Zxd2SeatRoot.Hardware.Motherboard.seatZxd2();
-        if (logo instanceof Uint8Array) {
-          await CpuSeatRoot.Hardware.Motherboard.runInstructionBinary(logo);
-        } else {
-          await CpuSeatRoot.Hardware.Motherboard.runInstructionLines(logo);
-        }
+        await CpuSeatRoot.Hardware.Motherboard.runInstructionBinary(logo, true);
         markBoot("logo");
         try {
           ExpansionSeatRoot.Hardware.Motherboard.bootExpansionPorts();

@@ -1,0 +1,56 @@
+/* Install a replacement image on the calling core while keeping its old
+   context and pending request recoverable until the process table commits. */
+import user;
+import proc;
+import memory;
+import sched;
+import loader;
+import terminals;
+import vfs;
+import Share;
+import obr.sys.os;
+
+deRfun execLaunchPrepared(long pid, long callerCore, long plan, long node, long image, long launchPath): long {
+  long oldBase = procWindowBase(pid);
+  long oldSpan = procWindowSpan(pid);
+  if (oldBase <= 0L || oldSpan <= 0L) { return -14L; }
+  long newProgramToken = spawnProgramToken(launchPath, memory::load64(launchPath));
+  if (newProgramToken <= 0L) { return newProgramToken; }
+  long tid = schedRunning(callerCore);
+  if (tid <= 0L) { tid = threadPrimary(pid); }
+  long slot = procCtxSlotAlloc(tid);
+  if (slot < 0L) { return slot; }
+  obr::os::capture(callerCore, slot);
+  procUnbound(callerCore);
+  /* Use the same transactional loader as spawn. Staging its libraries after
+     capture/release is essential: either CPU operation clears staged libraries. */
+  long imageSize = 0L;
+  long status = node >= 0L ? loaderInstallTrusted(callerCore, launchPath, &imageSize)
+                           : loaderInstall(callerCore, launchPath, &imageSize);
+  long newBase = 0L;
+  long newSpan = 0L;
+  if (status == 0L) {
+    newBase = procCoreHome(callerCore);
+    newSpan = procCoreSpan(callerCore);
+    status = procExecSwitch(pid, callerCore, callerCore, newBase, newSpan, image, newProgramToken, plan, slot);
+  }
+  if (status != 0L) {
+    procUnbound(callerCore);
+    procBound(callerCore, oldBase, oldSpan);
+    obr::os::restore(callerCore, slot);
+    procCtxSlotRelease(slot);
+    if (newBase > 0L) { loaderWindowFree(newBase, newSpan); }
+    return status > 0L ? 0L - status : status;
+  }
+  terminalExec(pid);
+  if (node >= 0L) {
+    long execMode = vfsMode(node);
+    if ((long)(execMode & 3072L) != 0L) {
+      procExecSetIds(pid, execMode, vfsOwnerUid(node), vfsOwnerGid(node));
+    }
+  }
+  procInstallFileCaps(pid, node >= 0L ? vfsFileCaps(node) : 0L);
+  procCtxSlotRelease(slot);
+  obr::os::schedule(callerCore);
+  return UserRescheduled;
+}

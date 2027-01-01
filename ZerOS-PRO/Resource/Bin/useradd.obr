@@ -2,19 +2,14 @@
    支持 -u uid、-g group、-d home、-s shell、-G group[,group...]、-m/-M。 */
 #VERSION 2
 #DYN
-import obr.fs.file;
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.abi.core;
 import obr.text.cut;
 import userlib;
 
-deRfun stop(long code): int {
-  long got = obr::exit::once(code);
-  return (int)got;
-}
+deRfun stop(long code): int { return (int)code; }
 
-deRfun usage(long home): int {
-  ubSay(home, "usage: useradd [-u uid] [-g group] [-d home] [-s shell] [-G groups] [-m|-M] [-h] username\n");
+deRfun usage(): int {
+  ubSay("usage: useradd [-u uid] [-g group] [-d home] [-s shell] [-G groups] [-m|-M] [-h] username\n");
   return stop(0L);
 }
 
@@ -33,12 +28,10 @@ deRfun parseDec(string text, long* value): long {
   return 1L;
 }
 
-deRfun loadText(string path): string {
-  try {
-    return obr::file::read(path);
-  } catch (fail e) {
-    return "";
-  }
+deRfun loadGroups(): string {
+  string text = "";
+  if (ubRecord(3L, "", &text) != 0L) { return ""; }
+  return text;
 }
 
 deRfun findGroupByName(string groupText, string name, long* gid): long {
@@ -87,7 +80,6 @@ deRfun findGroupByGid(string groupText, long gid): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -106,7 +98,7 @@ deRfun main(array[string] args): int {
     if (ended == 0 && item == "--") {
       ended = 1;
     } else if (ended == 0 && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0 && item == "-m") {
       /* 总是创建家目录 */
     } else if (ended == 0 && item == "-M") {
@@ -114,23 +106,23 @@ deRfun main(array[string] args): int {
     } else if (ended == 0 && (item == "-u" || item == "-g" || item == "-d" || item == "-s" || item == "-G")) {
       index = index + 1;
       if (index >= count) {
-        ubErr(home, "useradd: option requires an argument\n");
+        ubErr("useradd: option requires an argument\n");
         return stop(1L);
       }
       string val = args[index];
       if (item == "-u") {
         if (parseDec(val, &reqUid) != 1L) {
-          ubErr(home, "useradd: invalid uid\n");
+          ubErr("useradd: invalid uid\n");
           return stop(1L);
         }
         haveUid = 1;
       } else if (item == "-g") {
-        string groupText = loadText("/etc/group");
+        string groupText = loadGroups();
         long numeric = 0L;
         if (parseDec(val, &numeric) == 1L && findGroupByGid(groupText, numeric) == 1L) {
           reqGid = numeric;
         } else if (findGroupByName(groupText, val, &reqGid) == 0L) {
-          ubErr(home, "useradd: unknown group '" + val + "'\n");
+          ubErr("useradd: unknown group '" + val + "'\n");
           return stop(1L);
         }
         haveGid = 1;
@@ -143,11 +135,11 @@ deRfun main(array[string] args): int {
         haveGroups = 1;
       }
     } else if (ended == 0 && length(item) >= 2 && item[0] == '-') {
-      ubErr(home, "useradd: invalid option\n");
+      ubErr("useradd: invalid option\n");
       return stop(1L);
     } else {
       if (haveUser == 1) {
-        ubErr(home, "useradd: too many arguments\n");
+        ubErr("useradd: too many arguments\n");
         return stop(1L);
       }
       haveUser = 1;
@@ -156,7 +148,7 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (haveUser == 0 || length(user) < 1) {
-    ubErr(home, "useradd: username required\n");
+    ubErr("useradd: username required\n");
     return stop(1L);
   }
   if (length(homeDir) < 1) {
@@ -165,7 +157,7 @@ deRfun main(array[string] args): int {
   array[long] gids = new array[long](32);
   long gidCount = 0L;
   if (haveGroups == 1) {
-    string groupText = loadText("/etc/group");
+    string groupText = loadGroups();
     try {
       array[string] names = obr::cut::parts(extraGroups, ",");
       int gn = length(names);
@@ -173,12 +165,12 @@ deRfun main(array[string] args): int {
       while (gi < gn) {
         string gname = names[gi];
         if (length(gname) < 1) {
-          ubErr(home, "useradd: invalid group list\n");
+          ubErr("useradd: invalid group list\n");
           return stop(1L);
         }
         long gid = 0L;
         if (findGroupByName(groupText, gname, &gid) == 0L) {
-          ubErr(home, "useradd: unknown group '" + gname + "'\n");
+          ubErr("useradd: unknown group '" + gname + "'\n");
           return stop(1L);
         }
         if (gidCount < 32L) {
@@ -188,34 +180,33 @@ deRfun main(array[string] args): int {
         gi = gi + 1;
       }
     } catch (fail e) {
-      ubErr(home, "useradd: invalid group list\n");
+      ubErr("useradd: invalid group list\n");
       return stop(1L);
     }
   }
-  long rc = ubCreateUser(home, user, reqUid, reqGid, homeDir, shell, "!");
+  long madeUid = 0L; long madeGid = 0L;
+  long rc = ubCreateUser(user, reqUid, reqGid, homeDir, shell, "!", &madeUid, &madeGid);
   if (rc != 0L) {
     if (rc == -17L) {
-      ubErr(home, "useradd: user already exists\n");
+      ubErr("useradd: user already exists\n");
     } else if (rc == -1L) {
-      ubErr(home, "useradd: permission denied\n");
+      ubErr("useradd: permission denied\n");
     } else if (rc == -22L) {
-      ubErr(home, "useradd: invalid user or group\n");
+      ubErr("useradd: invalid user or group\n");
     } else if (rc == -2L) {
-      ubErr(home, "useradd: group does not exist\n");
+      ubErr("useradd: group does not exist\n");
     } else {
-      ubErr(home, "useradd: failed (" + ubDec(rc) + ")\n");
+      ubErr("useradd: failed (" + ubDec(rc) + ")\n");
     }
     return stop(1L);
   }
-  long madeUid = ubResult(home, 0L);
-  long madeGid = ubResult(home, 1L);
   if (haveGroups == 1 && gidCount > 0L) {
-    long grc = ubSetGroups(home, user, gids, gidCount);
+    long grc = ubSetGroups(user, gids, gidCount);
     if (grc != 0L) {
-      ubErr(home, "useradd: user created but group membership failed\n");
+      ubErr("useradd: user created but group membership failed\n");
       return stop(1L);
     }
   }
-  ubSay(home, "useradd: user '" + user + "' created (uid=" + ubDec(madeUid) + ", gid=" + ubDec(madeGid) + ")\n");
+  ubSay("useradd: user '" + user + "' created (uid=" + ubDec(madeUid) + ", gid=" + ubDec(madeGid) + ")\n");
   return stop(0L);
 }

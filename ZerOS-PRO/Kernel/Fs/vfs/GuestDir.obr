@@ -9,57 +9,51 @@ import memory;
 import machine;
 import obr.sys.nas;
 import console;
+import obr.text.text;
 
 deRfun guestByte(long at): long {
   long value = memory::loadOctet(at) & 255L;
   return value;
 }
 
-deRfun guestChar(long value): long {
-  if (value < 0L) {
-    return value + 256L;
-  }
-  return value & 255L;
-}
-
 deRfun guestPath(long home): long {
-  long len = memory::load64(home + 16384L);
+  long len = memory::load64(home + 2048L);
   if (len < 1L || len > VfsPathMax) { return -22L; }
-  long base = home + 16448L;
+  long base = home + 2056L;
   /* 路径里不能夹着 0。一次数完，不再逐字节离开核心。 */
   if (memory::span(base, len, 1L, 255L) != len) { return -22L; }
+  for (long offset = 0L; offset < len;) {
+    long scalar = 0L;
+    offset = obr::text::next(base, len, offset, &scalar);
+    if (offset < 0L) { return -22L; }
+  }
   /* 末尾斜杠不是名字的一部分。留下一个斜杠，根目录 / 仍然成立。 */
-  while (len > 1L && guestByte(base + (len - 1L) * 8L) == 47L) {
+  while (len > 1L && guestByte(base + len - 1L) == 47L) {
     len = len - 1L;
   }
   /* 客机路径统一转成从根起的绝对路径。相对路径以进程 cwd 为起点，
      随后按词法折叠空分量、. 和 ..；NAS 与静态 VFS 都只看同一份绝对路径，
      这样在 /etc 里 cat environment、../etc/issue 与 /etc/environment 走同一路。 */
-  long src = home + 131072L;
-  long dst = src + VfsPathMax * 8L;
+  long src = home + 16384L;
+  long dst = src + VfsPathMax;
   long total = 0L;
   long first = guestByte(base);
   if (first != 47L) {
-    string cwd = vfsPathOf(procCwd(procCurrentPid()));
-    long cwdLen = (long)length(cwd);
+    string cwd = procCwdPath(procCurrentPid(), src - 8L);
+    long cwdLen = obr::text::span(cwd);
     if (cwdLen < 1L || cwdLen > VfsPathMax) { return -22L; }
-    long ci = 0L;
-    while (ci < cwdLen) {
+    if (obr::text::encode(src, cwdLen, cwd) != cwdLen) { return -22L; }
+    total = cwdLen;
+    if (total < 1L || guestByte(src + total - 1L) != 47L) {
       if (total >= VfsPathMax) { return -22L; }
-      memory::storeOctet(guestChar((long)cwd[ci]), src + total * 8L);
-      total = total + 1L;
-      ci = ci + 1L;
-    }
-    if (total < 1L || guestByte(src + (total - 1L) * 8L) != 47L) {
-      if (total >= VfsPathMax) { return -22L; }
-      memory::storeOctet(47L, src + total * 8L);
+      memory::storeOctet(47L, src + total);
       total = total + 1L;
     }
   }
   long pi = 0L;
   while (pi < len) {
     if (total >= VfsPathMax) { return -22L; }
-    memory::storeOctet(guestByte(base + pi * 8L), src + total * 8L);
+    memory::storeOctet(guestByte(base + pi), src + total);
     total = total + 1L;
     pi = pi + 1L;
   }
@@ -67,21 +61,21 @@ deRfun guestPath(long home): long {
   memory::storeOctet(47L, dst);
   long at = 0L;
   while (at < total) {
-    while (at < total && guestByte(src + at * 8L) == 47L) {
+    while (at < total && guestByte(src + at) == 47L) {
       at = at + 1L;
     }
     if (at >= total) { break; }
     long start = at;
-    while (at < total && guestByte(src + at * 8L) != 47L) {
+    while (at < total && guestByte(src + at) != 47L) {
       at = at + 1L;
     }
     long segLen = at - start;
-    if (segLen == 1L && guestByte(src + start * 8L) == 46L) {
+    if (segLen == 1L && guestByte(src + start) == 46L) {
       continue;
     }
-    if (segLen == 2L && guestByte(src + start * 8L) == 46L
-        && guestByte(src + (start + 1L) * 8L) == 46L) {
-      while (out > 1L && guestByte(dst + (out - 1L) * 8L) != 47L) {
+    if (segLen == 2L && guestByte(src + start) == 46L
+        && guestByte(src + start + 1L) == 46L) {
+      while (out > 1L && guestByte(dst + out - 1L) != 47L) {
         out = out - 1L;
       }
       if (out > 1L) {
@@ -89,16 +83,16 @@ deRfun guestPath(long home): long {
       }
       continue;
     }
-    if (segLen > 512L) { return -22L; }
+    if (segLen > VfsNameMax) { return -22L; }
     if (out > 1L) {
       if (out >= VfsPathMax) { return -22L; }
-      memory::storeOctet(47L, dst + out * 8L);
+      memory::storeOctet(47L, dst + out);
       out = out + 1L;
     }
     if (out + segLen > VfsPathMax) { return -22L; }
     long j = 0L;
     while (j < segLen) {
-      memory::storeOctet(guestByte(src + (start + j) * 8L), dst + (out + j) * 8L);
+      memory::storeOctet(guestByte(src + start + j), dst + out + j);
       j = j + 1L;
     }
     out = out + segLen;
@@ -106,12 +100,12 @@ deRfun guestPath(long home): long {
   if (out < 1L || out > VfsPathMax) { return -22L; }
   long copy = 0L;
   while (copy < out) {
-    memory::storeOctet(guestByte(dst + copy * 8L), base + copy * 8L);
+    memory::storeOctet(guestByte(dst + copy), base + copy);
     copy = copy + 1L;
   }
-  memory::store64(out, home + 16384L);
-  memory::storeOctet(0L, base + out * 8L);
-  return base / 8L;
+  memory::store64(out, home + 2048L);
+  memory::storeOctet(0L, base + out);
+  return base;
 }
 
 deRfun guestKind(long node): long {
@@ -123,16 +117,16 @@ deRfun guestKind(long node): long {
 
 deRfun guestPut(long dest, long len, long kind, long size, long mode, long uid, long gid, long stamp, long nameAt): void {
   memory::store64(len, dest);
-  memory::store64(kind, dest + 64L);
-  memory::store64(size, dest + 128L);
-  memory::store64(mode, dest + 192L);
-  memory::store64(uid, dest + 256L);
-  memory::store64(gid, dest + 320L);
-  memory::store64(stamp, dest + 384L);
-  memory::store64(stamp, dest + 448L);
-  memory::store64(stamp, dest + 512L);
+  memory::store64(kind, dest + 8L);
+  memory::store64(size, dest + 16L);
+  memory::store64(mode, dest + 24L);
+  memory::store64(uid, dest + 32L);
+  memory::store64(gid, dest + 40L);
+  memory::store64(stamp, dest + 48L);
+  memory::store64(stamp, dest + 56L);
+  memory::store64(stamp, dest + 64L);
   if (len > 0L) {
-    memory::move(dest + 576L, nameAt, len);
+    memory::move(dest + 72L, nameAt, len);
   }
 }
 
@@ -143,14 +137,14 @@ deRfun guestNas(long home, long node, long fallback): long {
   string text = vfsPathOf(node);
   long n = (long)length(text);
   if (n < 1L || n > VfsPathMax) { return fallback; }
-  long abs = home + 40960L;
+  long abs = home + 5120L;
   long i = 0L;
   while (i < n) {
-    memory::storeOctet(((long)text[i]) & 255L, abs + 64L + i * 8L);
+    memory::storeOctet(((long)text[i]) & 255L, abs + 8L + i);
     i = i + 1L;
   }
   memory::store64(n, abs);
-  memory::storeOctet(0L, abs + 64L + n * 8L);
+  memory::storeOctet(0L, abs + 8L + n);
   return abs;
 }
 
@@ -181,29 +175,29 @@ deRfun guestListState(long needPids): array[long] {
   return state;
 }
 
-/* 目录输出窗口从 home+131072 位起，最多 131072 字节；
+/* 目录输出窗口从 home+16384 字节起，最多 131072 字节；
    其后到参数区之前留作原始 list64 页面与子路径暂存，不再占用固定 67 KiB 目录窗。 */
 deRfun guestDirRawAt(long home): long {
-  return home + 147456L * 8L;
+  return home + 147456L;
 }
 
 /* 服务 9 的单名字读取在连续下标上复用同一 list64 页面（32 KiB，位于用户窗口
    的临时区域），不再每个名字都发两次 OFFER。进程切换或路径变化即失效。 */
 deRfun guestDirCacheAt(long home): long {
-  return home + 200000L * 8L;
+  return home + 200000L;
 }
 deRfun guestCacheGet(long home, long slot): long {
-  return memory::load64(guestDirCacheAt(home) + slot * 64L);
+  return memory::load64(guestDirCacheAt(home) + slot * 8L);
 }
 deRfun guestCacheSet(long home, long slot, long value): void {
-  memory::store64(value, guestDirCacheAt(home) + slot * 64L);
+  memory::store64(value, guestDirCacheAt(home) + slot * 8L);
 }
 
 deRfun guestDirPathHash(long path, long len): long {
   long hash = 0L;
   long index = 0L;
   while (index < len) {
-    long unit = memory::loadOctet(path + 64L + index * 8L);
+    long unit = memory::loadOctet(path + 8L + index);
     if (unit < 0L) { unit = unit + 256L; }
     hash = (hash * 33L + unit) % 1000000007L;
     index = index + 1L;
@@ -214,15 +208,16 @@ deRfun guestDirPathHash(long path, long len): long {
 /* 向 NAS 核对某个静态名字是否也存在于客根目录（用于静态节点去重）。 */
 deRfun guestListExists(long home, long path, long nameAt, long len): long {
   long pathLen = memory::load64(path);
-  if (pathLen < 1L || pathLen > VfsPathMax || len < 1L || len > VfsNameMax || pathLen + 2L + len > VfsPathMax) {
+  long separator = pathLen > 1L ? 1L : 0L;
+  if (pathLen < 1L || pathLen > VfsPathMax || len < 1L || len > VfsNameMax || pathLen + separator + len > VfsPathMax) {
     return 0L;
   }
   guestCacheSet(home, 0L, 0L);
   long at = guestDirRawAt(home);
-  memory::store64(pathLen + 1L + len, at);
-  memory::move(at + 64L, path + 64L, pathLen);
-  memory::storeOctet(47L, at + 64L + pathLen * 8L);
-  memory::move(at + 64L + (pathLen + 1L) * 8L, nameAt, len);
+  memory::store64(pathLen + separator + len, at);
+  memory::move(at + 8L, path + 8L, pathLen);
+  if (separator != 0L) { memory::storeOctet(47L, at + 8L + pathLen); }
+  memory::move(at + 8L + pathLen + separator, nameAt, len);
   long kind = 0L;
   long size = 0L;
   long mode = 0L;
@@ -300,7 +295,7 @@ deRfun guestListFetch(long home, long path, long pid, long index, long pageLimit
 deRfun guestList(long home): long {
   long pathByte = guestPath(home);
   if (pathByte < 0L) { return 13L; }
-  long path = home + 16384L;
+  long path = home + 2048L;
   long pid = procCurrentPid();
   long nast = nasPermitPath(path, pid, procCapsEffective(pid), 4L);
   if (nast == -1L) { return -1L; }
@@ -310,10 +305,10 @@ deRfun guestList(long home): long {
     if (vfsPermitPid(node, pid, procCapsEffective(pid), 4L) != 0L) { return -1L; }
   }
   path = guestNas(home, node, path);
-  long index = memory::load64(home + 128L);
-  long room = memory::load64(home + 192L);
+  long index = memory::load64(home + 16L);
+  long room = memory::load64(home + 24L);
   if (index < 0L || room < 1L || room > 131072L) { return 13L; }
-  long dest = home + 131072L;
+  long dest = home + 16384L;
   long rawAddr = guestDirRawAt(home);
   long rawCap = room + 25L;
   long snapshot = 0L;
@@ -325,12 +320,12 @@ deRfun guestList(long home): long {
   long outBytes = 0L;
   if (index < total) {
     if (body <= 0L) { return 8L; }
-    long src = rawAddr + 200L;
+    long src = rawAddr + 25L;
     long scan = src;
     long remain = body;
     long k = 0L;
     while (remain >= 31L) {
-      long nameLen = memory::load16(scan + 232L) & 65535L;
+      long nameLen = memory::load16(scan + 29L) & 65535L;
       if (nameLen < 1L || nameLen > 512L) { return 8L; }
       long rec = 31L + nameLen;
       if (rec > remain) { return 8L; }
@@ -339,25 +334,25 @@ deRfun guestList(long home): long {
       outBytes = outBytes + gsize;
       k = k + 1L;
       remain = remain - rec;
-      scan = scan + rec * 8L;
+      scan = scan + rec;
     }
     if (k == 0L) { return 7L; }
     long rd = src;
     long wr = dest;
     long i = 0L;
     while (i < k) {
-      long nameLen = memory::load16(rd + 232L) & 65535L;
+      long nameLen = memory::load16(rd + 29L) & 65535L;
       long kind = memory::loadOctet(rd);
       if (kind < 0L) { kind = kind + 256L; }
-      long size = memory::load64(rd + 8L);
-      long mtimeNs = memory::load64(rd + 72L);
+      long size = memory::load64(rd + 1L);
+      long mtimeNs = memory::load64(rd + 9L);
       long stamp = mtimeNs / 1000000L;
-      long mode = memory::load32(rd + 136L) & 4294967295L;
-      long uid = memory::load32(rd + 168L) & 4294967295L;
-      long gid = memory::load32(rd + 200L) & 4294967295L;
-      guestPut(wr, nameLen, kind, size, mode, uid, gid, stamp, rd + 248L);
-      rd = rd + (31L + nameLen) * 8L;
-      wr = wr + (72L + nameLen) * 8L;
+      long mode = memory::load32(rd + 17L) & 4294967295L;
+      long uid = memory::load32(rd + 21L) & 4294967295L;
+      long gid = memory::load32(rd + 25L) & 4294967295L;
+      guestPut(wr, nameLen, kind, size, mode, uid, gid, stamp, rd + 31L);
+      rd = rd + 31L + nameLen;
+      wr = wr + 72L + nameLen;
       i = i + 1L;
     }
     count = k;
@@ -368,7 +363,7 @@ deRfun guestList(long home): long {
   if (nextOrdinal >= total) {
     long wantStatic = 0L;
     if (index >= total) { wantStatic = index - total; }
-    long scratch = home + 24576L;
+    long scratch = home + 3072L;
     long childAt = 0L;
     long seen = 0L;
     while (node >= 0L && room > 72L) {
@@ -384,7 +379,7 @@ deRfun guestList(long home): long {
               break;
             }
             guestPut(dest, len, guestKind(child), vfsSize(child), vfsMode(child), vfsOwnerUid(child), vfsOwnerGid(child), 0L, scratch);
-            dest = dest + (72L + len) * 8L;
+            dest = dest + 72L + len;
             room = room - 72L - len;
             count = count + 1L;
           }
@@ -394,7 +389,7 @@ deRfun guestList(long home): long {
       childAt = childAt + 1L;
     }
   }
-  memory::store64(count, home + 256L);
+  memory::store64(count, home + 32L);
   return count == 0L ? 2L : 0L;
 }
 
@@ -404,7 +399,7 @@ deRfun guestList(long home): long {
 deRfun guestReaddir(long home): long {
   long pathByte = guestPath(home);
   if (pathByte < 0L) { return 13L; }
-  long path = home + 16384L;
+  long path = home + 2048L;
   long pid = procCurrentPid();
   long nast = nasPermitPath(path, pid, procCapsEffective(pid), 4L);
   if (nast == -1L) { return -1L; }
@@ -414,8 +409,8 @@ deRfun guestReaddir(long home): long {
     if (vfsPermitPid(node, pid, procCapsEffective(pid), 4L) != 0L) { return -1L; }
   }
   path = guestNas(home, node, path);
-  long index = memory::load64(home + 128L);
-  long room = memory::load64(home + 192L);
+  long index = memory::load64(home + 16L);
+  long room = memory::load64(home + 24L);
   if (index < 0L || room < 1L || room > 131072L) { return 13L; }
   long rawAddr = guestDirRawAt(home);
   long rawCap = 32793L;
@@ -437,16 +432,16 @@ deRfun guestReaddir(long home): long {
     long status = guestListFetch(home, path, pid, index, 32768L, rawAddr, rawCap, &snapshot, &total, &body);
     if (status != 0L) { return status; }
     if (index < total) {
-      long scan = rawAddr + 200L;
+      long scan = rawAddr + 25L;
       long remain = body;
       long records = 0L;
       while (remain >= 31L) {
-        long len = memory::load16(scan + 232L) & 65535L;
+        long len = memory::load16(scan + 29L) & 65535L;
         if (len < 1L || len > 512L) { return 8L; }
         long rec = 31L + len;
         if (rec > remain) { return 8L; }
         remain = remain - rec;
-        scan = scan + rec * 8L;
+        scan = scan + rec;
         records = records + 1L;
       }
       if (remain != 0L || records < 1L) { return 8L; }
@@ -468,16 +463,16 @@ deRfun guestReaddir(long home): long {
       offset = guestCacheGet(home, 9);
     } else {
       long skip = index - guestCacheGet(home, 3);
-      long scan = rawAddr + 200L;
+      long scan = rawAddr + 25L;
       long scanRemain = guestCacheGet(home, 7);
       long at = 0L;
       while (at < skip && scanRemain >= 31L) {
-        long len = memory::load16(scan + 232L) & 65535L;
+        long len = memory::load16(scan + 29L) & 65535L;
         if (len < 1L || len > 512L) { return 8L; }
         long size = 31L + len;
         if (size > scanRemain) { return 8L; }
         scanRemain = scanRemain - size;
-        scan = scan + size * 8L;
+        scan = scan + size;
         at = at + 1L;
       }
       if (at != skip) { return 8L; }
@@ -485,19 +480,19 @@ deRfun guestReaddir(long home): long {
     }
     long remain = guestCacheGet(home, 7) - offset;
     if (remain < 31L) { return 8L; }
-    long rec = rawAddr + 200L + offset * 8L;
-    long nameLen = memory::load16(rec + 232L) & 65535L;
+    long rec = rawAddr + 25L + offset;
+    long nameLen = memory::load16(rec + 29L) & 65535L;
     if (nameLen < 1L || nameLen > 512L || remain < 31L + nameLen) { return 8L; }
     if (nameLen > room) { return 5L; }
-    memory::move(home + 131072L, rec + 248L, nameLen);
-    memory::store64(nameLen, home + 256L);
+    memory::move(home + 16384L, rec + 31L, nameLen);
+    memory::store64(nameLen, home + 32L);
     guestCacheSet(home, 8, index + 1L);
     guestCacheSet(home, 9, offset + 31L + nameLen);
     return 0L;
   }
   guestCacheSet(home, 0, 0L);
   long want = index - total;
-  long scratch = home + 24576L;
+  long scratch = home + 3072L;
   long seen = 0L;
   long childAt = 0L;
   while (node >= 0L) {
@@ -509,8 +504,8 @@ deRfun guestReaddir(long home): long {
       if (guestListExists(home, path, scratch, len) == 0L) {
         if (seen == want) {
           if (len > room) { return 5L; }
-          memory::move(home + 131072L, scratch, len);
-          memory::store64(len, home + 256L);
+          memory::move(home + 16384L, scratch, len);
+          memory::store64(len, home + 32L);
           return 0L;
         }
         seen = seen + 1L;

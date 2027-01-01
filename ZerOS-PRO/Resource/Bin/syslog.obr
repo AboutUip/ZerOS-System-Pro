@@ -1,59 +1,99 @@
-/* syslog。一次取出审计环最后 32 条，再一次写到标准输出。
-   缺省文本由内核填好：KIND 仍是数字，后面多一列 NAME。
-   --raw 请求旧的纯数字，没有 NAME。种类不在这里再译一遍。
-   -h 和 --help 把用法写到标准输出，退出 0。 */
+/* Read the authorized numeric audit ring, never the logger text file. */
 #VERSION 2
 #DYN
+import obr.abi.core;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.status;
+import obr.text.num;
 import obr.text.text;
-import memory;
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+const long AuditWindow = 256L;
+
+private deRfun stop(long code): int {
   obr::exit::once(code);
-  return 0;
+  return (int)code;
+}
+
+private deRfun error(string message): int {
+  obr::abi::writeText(2L, "syslog: " + message + "\n");
+  return stop(1L);
+}
+
+private deRfun auditError(long status): int {
+  if (status == (long)obr::status::Status::Denied) { return error("audit access denied"); }
+  if (status == (long)obr::status::Status::NotImplemented) { return error("audit enumeration is unavailable"); }
+  return error("cannot read audit records");
+}
+
+private deRfun kindName(long kind): string {
+  switch (kind) {
+    case 1L: return "setuid";
+    case 2L: return "setgid";
+    case 3L: return "kill";
+    case 4L: return "open";
+    case 5L: return "umask";
+    case 10L: return "auth";
+    case 11L: return "commit";
+    case 12L: return "deny";
+    case 13L: return "chmod";
+    case 14L: return "chown";
+    case 15L: return "mkdir";
+    case 16L: return "unlink";
+    case 17L: return "rename";
+    case 18L: return "service";
+  }
+  return "unknown";
+}
+
+private deRfun writeLine(string line): boolean {
+  // Rows are bounded ASCII: six signed decimal words and an optional name.
+  array[long, 32] buffer;
+  long address = (long)&buffer[0];
+  long bytes = obr::text::encode(address, 256L, line);
+  if (bytes <= 0L) { return false; }
+  for (long at = 0L; at < bytes;) {
+    long wrote = obr::abi::write(1L, address + at, bytes - at);
+    if (wrote <= 0L || wrote > bytes - at) { return false; }
+    at += wrote;
+  }
+  return true;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  int count = length(args);
-  long raw = 0L;
-  if (count > 1) {
-    string item = args[1];
-    if (item == "-h" || item == "--help") {
-      obr::print::text(home, "usage: syslog [--raw] [-h|--help]\n");
-      return stop(home, 0L);
-    }
-    if (item == "--raw" && count == 2) {
-      raw = 1L;
-    } else {
-      long n = obr::text::encode(obr::proc::bytes(home), 64L, "syslog: invalid option\n");
-      if (n > 0L) {
-        obr::proc::write(home, 2L, 0L, n);
-      }
-      return stop(home, 1L);
-    }
+  int argc = length(args);
+  if (argc == 2 && (args[1] == "-h" || args[1] == "--help")) {
+    if (!writeLine("usage: syslog [--raw] [-h|--help]\n")) { return error("cannot write output"); }
+    return stop(0L);
   }
-  /* 服务 168 进入前读这个字：1 是纯数字，其它值带 NAME。返回后这里改成字节个数。 */
-  memory::store64(raw, home + 128L);
-  if (obr::proc::syslog(home) != 0L) {
-    long n = obr::text::encode(obr::proc::bytes(home), 64L, "syslog: cannot read\n");
-    if (n > 0L) {
-      obr::proc::write(home, 2L, 0L, n);
-    }
-    return stop(home, 1L);
+  boolean raw = argc == 2 && args[1] == "--raw";
+  if (argc > 1 && !raw) { return error("invalid option"); }
+
+  long end = 0L;
+  array[long, 7] fields;
+  long status = obr::abi::accountingRecord(1L, -1L, &end, &fields[0]);
+  if (status != 0L) { return auditError(status); }
+
+  long first = end > AuditWindow ? end - AuditWindow : 0L;
+  long count = end;
+  array[string] lines = new array[string](end - first);
+  int used = 0;
+  // Bound the scan by the initial count even when concurrent writers wrap the ring.
+  for (long index = first; index < end; index++) {
+    long observed = 0L;
+    status = obr::abi::accountingRecord(1L, index, &observed, &fields[0]);
+    if (status == (long)obr::status::Status::Stale) { continue; }
+    if (status != 0L) { return auditError(status); }
+    if (fields[0] != index || observed < count) { return error("invalid audit reply"); }
+    count = observed;
+    string row = obr::num::text(fields[0]) + " " + obr::num::text(fields[1]) + " " + obr::num::text(fields[2]);
+    if (!raw) { row = row + " " + kindName(fields[2]); }
+    lines[used++] = row + " " + obr::num::text(fields[3]) + " " + obr::num::text(fields[4]) + " " + obr::num::text(fields[5]) + "\n";
   }
-  long bytes = obr::proc::slot(home, 128L);
-  if (bytes < 0L) {
-    bytes = 0L;
+
+  string header = raw ? "SEQ PID KIND ARG0 ARG1 RESULT\n" : "SEQ PID KIND NAME ARG0 ARG1 RESULT\n";
+  if (!writeLine(header)) { return error("cannot write output"); }
+  for (int i = 0; i < used; i++) {
+    if (!writeLine(lines[i])) { return error("cannot write output"); }
   }
-  if (bytes > 4096L) {
-    bytes = 4096L;
-  }
-  if (bytes > 0L && obr::proc::write(home, 1L, 0L, bytes) != 0L) {
-    return stop(home, 1L);
-  }
-  return stop(home, 0L);
+  return stop(0L);
 }

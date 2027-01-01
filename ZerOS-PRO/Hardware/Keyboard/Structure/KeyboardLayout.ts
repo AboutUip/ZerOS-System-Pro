@@ -20,7 +20,7 @@ export namespace ZerOS {
         Digit1: 0x1e, Digit2: 0x1f, Digit3: 0x20, Digit4: 0x21, Digit5: 0x22,
         Digit6: 0x23, Digit7: 0x24, Digit8: 0x25, Digit9: 0x26, Digit0: 0x27,
         Enter: 0x28, NumpadEnter: 0x58, Escape: 0x29, Backspace: 0x2a, Tab: 0x2b,
-        Space: 0x2c, Minus: 0x2d, Equal: 0x2e, BracketLeft: 0x2f,
+        Space: 0x2c, Minus: 0x2d, Equal: 0x2e, BracketLeft: 0x2f, IntlHash: 0x32,
         BracketRight: 0x30, Backslash: 0x31, Semicolon: 0x33, Quote: 0x34,
         Backquote: 0x35, Comma: 0x36, Period: 0x37, Slash: 0x38,
         CapsLock: 0x39, F1: 0x3a, F2: 0x3b, F3: 0x3c, F4: 0x3d, F5: 0x3e,
@@ -32,14 +32,19 @@ export namespace ZerOS {
         NumpadAdd: 0x57, Numpad1: 0x59, Numpad2: 0x5a, Numpad3: 0x5b,
         Numpad4: 0x5c, Numpad5: 0x5d, Numpad6: 0x5e, Numpad7: 0x5f,
         Numpad8: 0x60, Numpad9: 0x61, Numpad0: 0x62, NumpadDecimal: 0x63,
-        NumpadEqual: 0x67, NumpadComma: 0x85, NumpadParenLeft: 0xb6, NumpadParenRight: 0xb7,
+        IntlBackslash: 0x64, ContextMenu: 0x65, NumpadEqual: 0x67,
+        F13: 0x68, F14: 0x69, F15: 0x6a, F16: 0x6b, F17: 0x6c, F18: 0x6d,
+        F19: 0x6e, F20: 0x6f, F21: 0x70, F22: 0x71, F23: 0x72, F24: 0x73,
+        NumpadComma: 0x85, IntlRo: 0x87, KanaMode: 0x88, IntlYen: 0x89,
+        Convert: 0x8a, NonConvert: 0x8b, Lang1: 0x90, Lang2: 0x91, Lang3: 0x92, Lang4: 0x93, Lang5: 0x94,
+        NumpadParenLeft: 0xb6, NumpadParenRight: 0xb7,
         NumpadBackspace: 0xbb, NumpadClear: 0xd8,
         ControlLeft: 0xe0, ShiftLeft: 0xe1, AltLeft: 0xe2, MetaLeft: 0xe3,
         ControlRight: 0xe4, ShiftRight: 0xe5, AltRight: 0xe6, MetaRight: 0xe7,
       };
 
       export function hidUsageOfCode(code: string): number | null {
-        return HidUsageByCode[code] ?? null;
+        return Object.hasOwn(HidUsageByCode, code) ? HidUsageByCode[code] ?? null : null;
       }
 
       // ZKP2 has no lock-state bits. The browser already resolves NumLock and

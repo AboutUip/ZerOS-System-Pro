@@ -6,24 +6,23 @@ import iommuid;
 
 /* DOMAIN_COUNT 是 MMIO。同一地址要逐次读，不能被合并成一次。
    int 是 32 位。long 会读成 64 位，设备直接拒绝，身份就变成总线错误。 */
-deRfun iommuidLoad(long bit): long {
-  volatile int* cell = (volatile int*)bit;
+deRfun iommuidLoad(long address): long {
+  volatile int* cell = (volatile int*)address;
   long raw = (long)(*cell);
   return raw & (long)IommuidWord::Mask;
 }
 
-/* 字节偏移换成位距后再加到公布的窗口位址上。偏移仍相对这一窗，不另选一个基址。 */
+/* 字节偏移直接加到公布的窗口字节地址上。偏移仍相对这一窗，不另选一个基址。 */
 deRfun iommuidAt(long byteOffset): long {
   long base = (long)IommuidMmio::BarBase;
-  long step = (long)IommuidMmio::Octet;
-  return iommuidLoad(base + byteOffset * step);
+  return iommuidLoad(base + byteOffset);
 }
 
 /* 窗口对不上就关闭，并且不发这次读。对上了只读一次 DOMAIN_COUNT。
    读到的数不是 16 也关闭。调用方要看见读到的字，所以对上之后对不上也原样留下。 */
-deRfun iommuidIdentify(long baseBit, long* seen): long {
+deRfun iommuidIdentify(long baseAddress, long* seen): long {
   long wantBase = (long)IommuidMmio::BarBase;
-  if (baseBit != wantBase) {
+  if (baseAddress != wantBase) {
     *seen = 0L;
     return (long)IommuidResult::Closed;
   }

@@ -1,17 +1,8 @@
-/* 用户态门的声明。用户帧在 bound 起点：
-   +0 号、+64..+384 六个参数、+448 返回。ZCP3 向量 0x10 是自愿 U→K 入口。 */
+/* Internal scheduler outcomes. Wire completions use the registered statuses. */
 const long UserBlocked = -1001L;
 const long UserExited = -1000L;
 const long UserRescheduled = -1002L;
-const long UserThreadExited = -1004L;
-deRfun userHome(long caller): long;
-deRfun userBlocked(): long;
-deRfun userExited(): long;
-deRfun userRescheduled(): long;
-deRfun userThreadExited(): long;
-deRfun userSyscall(long caller): long;
-deRfun userSyscallWithNr(long caller, long nr): long;
-/* 向量 0x03：不可解析的 fault；投递 SIGSEGV 状态并回收核心。 */
-deRfun userFault(long caller): long;
-deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, long hold): long;
 deRfun spawnProgramToken(long pathAt, long length): long;
+/* Internal launch paths share normalization, authorization and the exec transaction. */
+deRfun spawnAuthorizePath(long pid, long address, long bytes, long dest, long* node): long;
+deRfun execLaunchPrepared(long pid, long core, long plan, long node, long image, long launchPath): long;

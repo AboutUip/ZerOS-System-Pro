@@ -13,15 +13,17 @@
    库做不到、这里不假装的：没有 for、数组、read、quit、limits 和函数定义。
    obr.sys.math 只有 abs、min、max、clamp，没有 sqrt、正弦、余弦、反正切、对数和指数。
    小数是定点 long 加 scale，不是 IEEE 浮点。ibase 和 obase 不能超出 2 到 16。
-   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+   标准输出用 obr.sys.stdout 的 text。退出只用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
 import obr.fs.file;
+import obr.fs.stream;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.text.num;
+import obr.text.text;
+import memory;
 
 struct Bc {
   long scale;
@@ -34,22 +36,18 @@ struct Bc {
 }
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  obr::print::flush(obr::proc::home());
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
 deRfun usage(): void {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: bc [-l] [-q] [-e expression] [-h] [--help] [--] [file...]\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: bc [-l] [-q] [-e expression] [-h] [--help] [--] [file...]\n");
+  obr::stdout::flush();
 }
 
 deRfun isFlag(string item): long {
@@ -67,11 +65,11 @@ deRfun bcFail(Bc* bc, string msg): void {
   bc.fail = 1L;
 }
 
-deRfun putByte(long home, long unit): void {
-  obr::print::byte(home, unit);
+deRfun putByte(long unit): void {
+  obr::stdout::byte(unit);
 }
 
-deRfun putDigit(long home, long digit): void {
+deRfun putDigit(long digit): void {
   long d = digit;
   if (d < 0L) {
     d = 0L;
@@ -80,17 +78,17 @@ deRfun putDigit(long home, long digit): void {
     d = 15L;
   }
   if (d < 10L) {
-    putByte(home, 48L + d);
+    putByte(48L + d);
   } else {
-    putByte(home, 55L + d);
+    putByte(55L + d);
   }
 }
 
-deRfun putMag(long home, long mag, long obase): void {
+deRfun putMag(long mag, long obase): void {
   if (mag >= obase) {
-    putMag(home, mag / obase, obase);
+    putMag(mag / obase, obase);
   }
-  putDigit(home, mag % obase);
+  putDigit(mag % obase);
 }
 
 deRfun writeNum(long value, long obase): void {
@@ -98,18 +96,17 @@ deRfun writeNum(long value, long obase): void {
   if (base < 2L) {
     base = 10L;
   }
-  long home = obr::proc::home();
   if (value == 0L) {
-    obr::print::text(home, "0\n");
+    obr::stdout::text("0\n");
     return;
   }
   long mag = value;
   if (mag < 0L) {
-    putByte(home, 45L);
+    putByte(45L);
     mag = 0L - mag;
   }
-  putMag(home, mag, base);
-  putByte(home, 10L);
+  putMag(mag, base);
+  putByte(10L);
 }
 
 deRfun pow10(long n): long {
@@ -719,41 +716,51 @@ deRfun runFile(Bc* bc, string path): long {
   return 1L;
 }
 
-deRfun join(string left, string right): string {
-  return left + right;
-}
-
-deRfun readOne(): string {
+deRfun readOne(ref long status): string {
   string line = "";
-  while (1L == 1L) {
-    string chunk = "";
-    long got = 0L;
-    try {
-      chunk = obr::fd::read(0L, 1L);
-      got = 1L;
-    } catch (fail ended) {
+  long scratch = 0L;
+  long address = (long)&scratch;
+  while (true) {
+    status = obr::stream::read(obr::stream::StandardIn, address, 1L);
+    if (status <= 0L) { return line; }
+    long lead = memory::loadOctet(address) & 255L;
+    if (lead == 10L) { return line; }
+    long bytes = 1L;
+    if (lead >= 194L && lead <= 223L) { bytes = 2L; }
+    else if (lead >= 224L && lead <= 239L) { bytes = 3L; }
+    else if (lead >= 240L && lead <= 244L) { bytes = 4L; }
+    long used = 1L;
+    while (used < bytes) {
+      long got = obr::stream::read(obr::stream::StandardIn, address + used, bytes - used);
+      if (got <= 0L) {
+        status = -1L;
+        return line;
+      }
+      used = used + got;
+    }
+    long valid = 0L;
+    string scalar = obr::text::decode(address, bytes, &valid);
+    if (valid == 0L) {
+      status = -1L;
       return line;
     }
-    if (got == 0L || length(chunk) == 0) {
-      return line;
-    }
-    if (chunk == "\n") {
-      return line;
-    }
-    line = join(line, chunk);
+    line = line + scalar;
   }
   return line;
 }
 
 deRfun runStdin(Bc* bc): long {
   while (1L == 1L) {
-    string line = readOne();
-    if (length(line) < 1) {
-      return 1L;
-    }
-    if (runLine(bc, line) != 1L) {
+    long status = 0L;
+    string line = readOne(status);
+    if (status < 0L) {
+      bcFail(bc, "bc: cannot read standard input\n");
       return 0L;
     }
+    if (length(line) > 0 && runLine(bc, line) != 1L) {
+      return 0L;
+    }
+    if (status == 0L) { return 1L; }
   }
   return 1L;
 }

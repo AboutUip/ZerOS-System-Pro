@@ -27,6 +27,7 @@
 import { ZerOS as MailboxRoot } from "./Mailbox";
 import { ZerOS as WorkerTraceRoot } from "../../Diagnostics/Host/WorkerTrace";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
+import { boardNasPort, receiveNasPort } from "../../Nas/Bootstrap/NasLaunch";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -46,7 +47,9 @@ export namespace ZerOS {
        * acceptLookup 是调度模块上的函数路径，只由下面两个函数传入。
        */
       function openQueued(moduleUrl: string, acceptLookup: string, name: string, kind: number, detail = 0): Worker {
+        const launch = kind === TraceWorkerKind.Board ? boardNasPort() : undefined;
         const source = [
+          launch === undefined ? "" : receiveNasPort,
           "const pending = [];",
           "let accept = null;",
           "globalThis.onmessage = (event) => {",
@@ -74,6 +77,7 @@ export namespace ZerOS {
         const url = URL.createObjectURL(blob);
         blobUrls.add(url);
         const worker = new Worker(url, { name });
+        if (launch !== undefined) worker.postMessage(null, [launch]);
         worker.addEventListener("error", (): void => {
           /* 线程已经失败。地址留着也没有脚本可取，放开这一条，避免刷新多次之后堆住。 */
           if (blobUrls.delete(url)) {

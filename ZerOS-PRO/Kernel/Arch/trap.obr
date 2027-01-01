@@ -1,22 +1,5 @@
-/* trap 入口：在 Thread 内核栈上构造 256 B 软件 trap frame
-   （64 B 硬件帧 + 192 B pt_regs，字段按 Sync-Contract §1 排列），
-   填 syscall 号/参数后交给分发器。真实 TVBR 向量 0x10 的硬件入口在 替换本函数；冻结的是寄存器/返回约定与帧布局。
-   没有硬件 fixup。用户拷贝的不可解析 fault 查软件异常表，
-   命中返回 -EFAULT。每一层嵌套先把 24 字寄存器映像推进自己的槽，返回前写回。 */
+/* Software exception table and nested copy-fault diagnostics. */
 import trap;
-import syscall;
-
-deRfun trapVectors(): array[long] {
-  static array[long] table = new array[long](64);
-  return table;
-}
-
-deRfun trapVectorAllowed(long vector): long {
-  if (vector < 0L || vector >= 64L) {
-    return 0L;
-  }
-  return trapVectors()[vector];
-}
 
 deRfun trapDepthSlot(long mode, long value): long {
   static var[long] depth = 0L;
@@ -88,34 +71,6 @@ deRfun trapNestLeave(): long {
     live[index] = stack[base + index];
     index = index + 1L;
   }
-  return 0L;
-}
-
-deRfun trapPublish(TrapFrame* frame): long {
-  trapLiveSet(0L, frame.regs.rax);
-  trapLiveSet(1L, frame.regs.rcx);
-  trapLiveSet(2L, frame.regs.rdx);
-  trapLiveSet(3L, frame.regs.rbx);
-  trapLiveSet(4L, frame.regs.rsp);
-  trapLiveSet(5L, frame.regs.rbp);
-  trapLiveSet(6L, frame.regs.rsi);
-  trapLiveSet(7L, frame.regs.rdi);
-  trapLiveSet(8L, frame.regs.r8);
-  trapLiveSet(9L, frame.regs.r9);
-  trapLiveSet(10L, frame.regs.r10);
-  trapLiveSet(11L, frame.regs.r11);
-  trapLiveSet(12L, frame.regs.r12);
-  trapLiveSet(13L, frame.regs.r13);
-  trapLiveSet(14L, frame.regs.r14);
-  trapLiveSet(15L, frame.regs.r15);
-  trapLiveSet(16L, frame.regs.syscallNo);
-  trapLiveSet(17L, frame.regs.origRax);
-  trapLiveSet(18L, frame.regs.errno);
-  trapLiveSet(19L, frame.regs.tls);
-  trapLiveSet(20L, frame.regs.trapDepth);
-  trapLiveSet(21L, frame.regs.reserved0);
-  trapLiveSet(22L, frame.regs.reserved1);
-  trapLiveSet(23L, frame.regs.reserved2);
   return 0L;
 }
 
@@ -203,92 +158,13 @@ deRfun trapCopyFault(long which, long address): long {
 }
 
 deRfun trapInit(): long {
-  if (sizeof(PtRegs) != 24L * 64L) {
-    return -1L;
-  }
-  if (sizeof(HwFrame) != 8L * 64L) {
-    return -2L;
-  }
-  if (sizeof(TrapFrame) != 32L * 64L) {
-    return -3L;
-  }
-  if (offsetof(TrapFrame, regs) != 0L) {
-    return -4L;
-  }
-  if (offsetof(TrapFrame, hw) != 24L * 64L) {
-    return -5L;
-  }
-  if (offsetof(PtRegs, rax) != 0L) {
-    return -6L;
-  }
-  if (offsetof(PtRegs, r15) != 15L * 64L) {
-    return -7L;
-  }
-  if (offsetof(PtRegs, syscallNo) != 16L * 64L) {
-    return -8L;
-  }
-  if (offsetof(HwFrame, pc) != 0L) {
-    return -9L;
-  }
-  if (offsetof(HwFrame, sp) != 64L) {
-    return -10L;
-  }
-  array[long] vectors = trapVectors();
-  long index = 0L;
-  while (index < 64L) {
-    vectors[index] = 0L;
-    index = index + 1L;
-  }
-  vectors[0x03L] = 1L;
-  vectors[0x10L] = 1L;
-  vectors[0x11L] = 1L;
-  if (trapExReady() != 0L) {
-    return -11L;
-  }
+  if (trapNestDepth() != 0L) { return -1L; }
+  if (trapExReady() != 0L) { return -2L; }
+  if (trapExLookup(trapCopyFromId()) != -14L || trapExLookup(trapCopyToId()) != -14L) { return -3L; }
+  if (trapExLookup(0L) != 0L || trapNestEnter() != 0L) { return -4L; }
+  trapLiveSet(16L, 42L);
+  long result = trapCopyFault(trapCopyFromId(), 99L);
+  long saved = trapLiveReg(16L);
+  if (trapNestLeave() != 0L || saved != 42L || result != -14L || trapNestDepth() != 0L) { return -5L; }
   return 0L;
-}
-
-deRfun trapEntry(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
-  TrapFrame frame;
-  frame.regs.rax = nr;
-  frame.regs.rcx = 0L;
-  frame.regs.rdx = a2;
-  frame.regs.rbx = 0L;
-  frame.regs.rsp = 0L;
-  frame.regs.rbp = 0L;
-  frame.regs.rsi = a1;
-  frame.regs.rdi = a0;
-  frame.regs.r8 = a4;
-  frame.regs.r9 = a5;
-  frame.regs.r10 = a3;
-  frame.regs.r11 = 0L;
-  frame.regs.r12 = 0L;
-  frame.regs.r13 = 0L;
-  frame.regs.r14 = 0L;
-  frame.regs.r15 = 0L;
-  frame.regs.syscallNo = nr;
-  frame.regs.origRax = nr;
-  frame.regs.errno = 0L;
-  frame.regs.tls = 0L;
-  frame.regs.trapDepth = 0L;
-  frame.regs.reserved0 = 0L;
-  frame.regs.reserved1 = 0L;
-  frame.regs.reserved2 = 0L;
-
-  frame.hw.pc = 0L;
-  frame.hw.sp = 0L;
-  frame.hw.flags = 0L;
-  frame.hw.cause = TrapVector::Syscall;
-  frame.hw.error = 0L;
-  frame.hw.cap = 0L;
-  frame.hw.aux = 0L;
-  frame.hw.reserved = 0L;
-
-  if (trapNestEnter() != 0L) {
-    return -1L;
-  }
-  trapPublish(&frame);
-  long result = syscallFrame(&frame);
-  trapNestLeave();
-  return result;
 }

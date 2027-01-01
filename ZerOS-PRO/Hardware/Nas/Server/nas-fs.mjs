@@ -5,9 +5,16 @@
  * 客路径 `/` 就是调用者给出的根目录，不是宿主操作系统的根。
  */
 
-import { promises as fs } from "node:fs";
+import { execFile } from "node:child_process";
+import { constants as flags, promises as fs } from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
+import { promisify } from "node:util";
+import { MetadataAttributeMax, NasHandleMax as HandleIdMax, NasStatusLost as StatusLost,
+  NasStatusDenied as StatusDenied, NasStatusTimeout as StatusTimeout, validRemoveChecks,
+  NasStatusNoData as StatusNoData, NasStatusUnsupported as StatusUnsupported } from "./nas-frame.mjs";
+import { renameWindowsFile, syncHostDirectories } from "./nas-host-persistence.mjs";
+import { ImageCacheMetadataName, PrivateMetadataName, privateRecord } from "./nas-private.mjs";
 
 const PathMax = 8192;
 /* Protocol transfer ceiling: one read reply or write request payload may reach 512 MiB.
@@ -18,6 +25,8 @@ const TransferCeil = 536870912;
 const HandleMax = 4096;
 const SnapshotMax = 4096;
 const FileBytesMax = 1099511627776;
+const SignedWordMax = (1n << 63n) - 1n;
+const run = promisify(execFile);
 
 
 const StatusOk = 0;
@@ -41,16 +50,35 @@ const KindFile = 1;
 const KindDirectory = 2;
 const DeviceId = 2;
 const StateKey = "__zeros_state__";
-const XattrMax = 4096;
 const MetaFileName = ".zeros-meta.json";
 const SnapshotFileName = ".zeros-snapshots.json";
 const RenameJournalFileName = ".zeros-rename-journal.json";
 
 function isInternalName(name) {
+  name = name.toLowerCase();
+  if (process.platform === "win32") name = name.replace(/[. ]+$/, "");
   return name === MetaFileName || name === SnapshotFileName || name === RenameJournalFileName
+    || name === PrivateMetadataName || name.startsWith(`${PrivateMetadataName}.tmp-`)
+    || name === ImageCacheMetadataName || name.startsWith(`${ImageCacheMetadataName}.tmp-`)
     || name.startsWith(`${MetaFileName}.tmp-`)
     || name.startsWith(`${SnapshotFileName}.tmp-`)
     || name.startsWith(`${RenameJournalFileName}.tmp-`);
+}
+
+/* A short name, case-folded name or hard link must not expose protected
+   metadata. A hard-linked backing file also blocks further private commits. */
+async function protectedAlias(root, target, info, listed = false) {
+  if (!info.isFile()) return false;
+  /* DOS short names need not contain '~'; compare the actual host identities
+     for every alternate spelling of a top-level file. */
+  if (info.nlink < 2n && (listed || process.platform !== "win32" || path.dirname(target) !== root)) return false;
+  const names = await fs.readdir(root);
+  for (const name of names) {
+    if (!isInternalName(name)) continue;
+    const internal = await fs.lstat(path.join(root, name), { bigint: true });
+    if (info.dev === internal.dev && info.ino === internal.ino) return true;
+  }
+  return false;
 }
 
 function emptyReply(status) {
@@ -59,6 +87,32 @@ function emptyReply(status) {
     mode: 0, uid: 0, gid: 0, dev: 0, ino: 0, nlink: 0, generation: 0, context: "",
     snapshot: 0, next: 0, end: 0,
   };
+}
+
+async function volumeAllocationUnits(base) {
+  const stat = typeof fs.statfs === "function" ? await fs.statfs(base, { bigint: true }) : null;
+  if (typeof stat?.frsize === "bigint" && stat.frsize > 0n) {
+    return { unit: stat.frsize, available: stat.bavail };
+  }
+  /* Windows libuv exposes the allocation unit as bsize even on Node versions
+     without frsize. On Linux bsize may be a different (preferred I/O) size. */
+  if (process.platform === "win32") return { unit: stat?.bsize, available: stat?.bavail };
+  if (process.platform !== "linux") return {};
+
+  /* GNU stat reports the fragment size and caller-available count from one
+     filesystem sample, under the NAS service identity. No guest command or PATH lookup. */
+  let stdout;
+  try {
+    ({ stdout } = await run("/usr/bin/stat", ["--file-system", "--format=%S:%a", "--", base], {
+      env: { LC_ALL: "C" }, timeout: 1500, killSignal: "SIGKILL", maxBuffer: 4096,
+    }));
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return {};
+    throw error;
+  }
+  const fields = /^([0-9]+):([0-9]+)\n$/.exec(stdout);
+  if (fields === null || fields[0] !== stdout) throw new Error("invalid filesystem statistics");
+  return { unit: BigInt(fields[1]), available: BigInt(fields[2]) };
 }
 
 /** 目录名清单的稳定摘要。快照跨服务重启只存摘要，不存十万个名字。 */
@@ -84,6 +138,11 @@ function namesDigest(names) {
 function hostStats(raw) {
   return {
     mtimeNs: raw.mtimeNs,
+    atimeNs: raw.atimeNs,
+    ctimeNs: raw.ctimeNs,
+    nlink: raw.nlink,
+    hostDevice: raw.dev,
+    hostInode: raw.ino,
     mtimeMs: Number(raw.mtimeNs / 1000000n),
     size: Number(raw.size),
     mode: Number(raw.mode),
@@ -254,6 +313,7 @@ function resolveGuest(root, guestPath) {
       parts.pop();
       continue;
     }
+    if (isInternalName(segment)) return { status: StatusBadName };
     parts.push(segment);
   }
   const target = path.resolve(root, ...parts);
@@ -304,6 +364,11 @@ async function checkPathChain(root, target) {
     if (item.info.isSymbolicLink()) {
       return { status: StatusBadName, info: null };
     }
+  }
+  try {
+    if (await protectedAlias(root, target, finalInfo)) return { status: StatusBadName, info: null };
+  } catch {
+    return { status: StatusIo, info: null };
   }
   return { status: StatusOk, info: finalInfo };
 }
@@ -427,6 +492,18 @@ export function batchRecords64(entries, index, limit) {
 /* 同一客根可能被多条连接各自 createStore；路径队列跨 store 共享，
    让同一对象的读写/追加/改名按到达顺序串行，不阻塞无关对象。 */
 const sharedPathQueues = new Map();
+const sharedNamespaces = new Map();
+
+function metadataStamp(meta, hostStamp, root = false) {
+  if (typeof meta?.modifiedNs === "string" && (root || meta.hostModifiedNs === String(hostStamp))) {
+    return BigInt(meta.modifiedNs);
+  }
+  return hostStamp;
+}
+
+function checkedNs(value) {
+  return typeof value === "bigint" && value >= -(1n << 63n) && value < (1n << 63n) ? value : -1n;
+}
 
 async function acquirePathQueue(key) {
   const previous = sharedPathQueues.get(key) ?? Promise.resolve();
@@ -462,6 +539,13 @@ async function withSharedLocks(keys, run) {
 export function createStore(root, options = {}) {
   const base = path.resolve(root);
   const handles = new Map();
+  let nextHandle = 1;
+  let namespace = sharedNamespaces.get(base);
+  if (namespace === undefined) {
+    namespace = { stores: 0, opens: new Set(), metadata: {}, loaded: false, recovery: false, storedBytes: null };
+    sharedNamespaces.set(base, namespace);
+  }
+  namespace.stores += 1;
   let renameSerial = 0;
   const injectFault = async (name) => {
     const fault = options.faults?.[name];
@@ -477,7 +561,6 @@ export function createStore(root, options = {}) {
   const metaPath = path.join(base, MetaFileName);
   const snapshotPath = path.join(base, SnapshotFileName);
   const renameJournalPath = path.join(base, RenameJournalFileName);
-  let metadata = {};
   let sidecarSerial = 0;
   function metaKey(target) {
     const rel = path.relative(base, target).split(path.sep).join("/");
@@ -486,7 +569,7 @@ export function createStore(root, options = {}) {
   function isMetaEntry(found) {
     return typeof found === "object" && found !== null && !Array.isArray(found);
   }
-  function metaState() {
+  function metaState(metadata = namespace.metadata) {
     let state = metadata[StateKey];
     if (!isMetaEntry(state)) {
       state = { nextIno: 1 };
@@ -495,14 +578,14 @@ export function createStore(root, options = {}) {
     if (!Number.isInteger(state.nextIno) || state.nextIno < 1) state.nextIno = 1;
     return state;
   }
-  function allocIno() {
-    const state = metaState();
+  function allocIno(metadata) {
+    const state = metaState(metadata);
     const ino = state.nextIno;
     state.nextIno = ino + 1;
     return ino;
   }
   function effectiveDefaultContext(key) {
-    const found = metadata[key];
+    const found = namespace.metadata[key];
     if (isMetaEntry(found) && typeof found.defaultContext === "string" && found.defaultContext.length > 0) {
       return found.defaultContext;
     }
@@ -516,7 +599,7 @@ export function createStore(root, options = {}) {
     if (key === "/etc/shadow" || key === "/etc/shadow.test" || key === "/etc/sudoers") {
       return builtinContext(key);
     }
-    const parent = metadata[parentMetaKey(key)];
+    const parent = namespace.metadata[parentMetaKey(key)];
     if (isMetaEntry(parent) && parent.defaultContextExplicit === true
         && typeof parent.defaultContext === "string" && parent.defaultContext.length > 0) {
       return parent.defaultContext;
@@ -532,13 +615,13 @@ export function createStore(root, options = {}) {
     return builtin;
   }
   function effectiveContext(key) {
-    const found = metadata[key];
+    const found = namespace.metadata[key];
     if (isMetaEntry(found) && typeof found.context === "string" && found.context.length > 0) {
       return found.context;
     }
     return inheritedContext(key);
   }
-  function ensureMetaEntry(target, defaults = {}) {
+  function ensureMetaEntry(target, defaults = {}, metadata = namespace.metadata) {
     const key = metaKey(target);
     let found = metadata[key];
     let changed = false;
@@ -548,7 +631,7 @@ export function createStore(root, options = {}) {
       changed = true;
     }
     if (!Number.isInteger(found.ino) || found.ino < 1) {
-      found.ino = allocIno();
+      found.ino = allocIno(metadata);
       changed = true;
     }
     if (!Number.isInteger(found.dev) || found.dev < 1) {
@@ -580,11 +663,11 @@ export function createStore(root, options = {}) {
     return { entry: found, changed };
   }
   function metaFor(target) {
-    const found = metadata[metaKey(target)];
+    const found = namespace.metadata[metaKey(target)];
     if (!isMetaEntry(found)) return null;
     return found;
   }
-  async function dirNlink(dirPath) {
+  async function dirNlink(dirPath, unavailable = 2) {
     try {
       const entries = await fs.readdir(dirPath, { withFileTypes: true });
       let count = 2;
@@ -595,13 +678,12 @@ export function createStore(root, options = {}) {
       }
       return count;
     } catch {
-      return 2;
+      return unavailable;
     }
   }
   function validXattrName(name) {
-    if (typeof name !== "string" || name.length < 1 || name.length > 255) return false;
-    if (!/^(security\.(selinux|selinux_default)|user\.[A-Za-z0-9_.-]+|trusted\.[A-Za-z0-9_.-]+)$/.test(name)) return false;
-    return true;
+    return typeof name === "string" && Buffer.byteLength(name, "utf8") <= 255
+      && /^(user|trusted|security)\.[^\x00-\x20\x7f]+$/u.test(name);
   }
   function validContextText(text) {
     if (typeof text !== "string" || text.length < 1 || Buffer.byteLength(text, "utf8") > 255) return false;
@@ -619,27 +701,32 @@ export function createStore(root, options = {}) {
     return { found: false, value: Buffer.alloc(0) };
   }
   function xattrSet(entry, name, value) {
+    let label;
+    if (name === "security.selinux" || name === "security.selinux_default") {
+      try {
+        label = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(value);
+      } catch {
+        return false;
+      }
+      if (!validContextText(label)) return false;
+    }
     if (name === "security.selinux") {
-      const text = value.toString("utf8");
-      if (!validContextText(text)) return false;
       const old = entry.context;
-      entry.context = text;
+      entry.context = label;
       if (entry.defaultContext === undefined || entry.defaultContext === old || entry.defaultContext.length === 0) {
-        entry.defaultContext = text;
+        entry.defaultContext = label;
         entry.defaultContextExplicit = true;
       }
       entry.generation = (Number.isInteger(entry.generation) ? entry.generation : 1) + 1;
       return true;
     }
     if (name === "security.selinux_default") {
-      const text = value.toString("utf8");
-      if (!validContextText(text)) return false;
-      entry.defaultContext = text;
+      entry.defaultContext = label;
       entry.defaultContextExplicit = true;
       entry.generation = (Number.isInteger(entry.generation) ? entry.generation : 1) + 1;
       return true;
     }
-    if (value.length > XattrMax) return false;
+    if (value.length > MetadataAttributeMax) return false;
     if (!isMetaEntry(entry.xattrs)) entry.xattrs = {};
     entry.xattrs[name] = value.toString("base64");
     entry.generation = (Number.isInteger(entry.generation) ? entry.generation : 1) + 1;
@@ -648,49 +735,40 @@ export function createStore(root, options = {}) {
   function xattrList(entry) {
     const names = ["security.selinux", "security.selinux_default"];
     if (isMetaEntry(entry.xattrs)) {
-      for (const name of Object.keys(entry.xattrs).sort()) {
+      for (const name of Object.keys(entry.xattrs).sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))) {
         if (typeof entry.xattrs[name] === "string") names.push(name);
       }
     }
     return names;
   }
-  /* POSIX 上尽量同步包含目录项的目录。Windows 没有可用的目录 fsync，
-     这里只保证重开后的 journal 恢复，不声明宿主断电/崩溃持久性。 */
+  /* Windows ordinary mutations use the journal and flushed sidecar files.
+     The explicit sync boundary additionally flushes the actual directory. */
   async function syncDirectory(dirPath) {
     if (process.platform === "win32") return true;
-    let directory;
-    try {
-      directory = await fs.open(dirPath, "r");
-      await directory.sync();
-      return true;
-    } catch {
-      return false;
-    } finally {
-      try {
-        await directory?.close();
-      } catch {
-        /* 同步结果已经确定，关闭失败不覆盖它。 */
-      }
-    }
+    return syncHostDirectories(dirPath);
   }
 
   /* 临时文件写满并 flush 后才原子替换目标；替换后的目录同步失败也会报 false。 */
-  async function writeAtomic(target, text, faultName) {
+  async function writeAtomic(target, text, faultName, publish = () => {}, prepare) {
     sidecarSerial += 1;
     const temporary = `${target}.tmp-${String(process.pid)}-${String(sidecarSerial)}-${crypto.randomBytes(4).toString("hex")}`;
     let file = null;
+    let created = false;
     let replaced = false;
     try {
       await injectFault(faultName);
-      file = await fs.open(temporary, "wx");
+      file = await fs.open(temporary, "wx", 0o600);
+      created = true;
       await file.writeFile(text, "utf8");
       await injectFault(`${faultName}Flush`);
       await file.sync();
       await file.close();
       file = null;
       await injectFault(`${faultName}Replace`);
+      if (prepare !== undefined) await prepare();
       await fs.rename(temporary, target);
       replaced = true;
+      publish();
       return await syncDirectory(path.dirname(target));
     } catch {
       return false;
@@ -700,7 +778,7 @@ export function createStore(root, options = {}) {
       } catch {
         /* 保留最初的写入/同步/替换结果。 */
       }
-      if (!replaced) {
+      if (created && !replaced) {
         try {
           await fs.unlink(temporary);
         } catch {
@@ -710,8 +788,8 @@ export function createStore(root, options = {}) {
     }
   }
 
-  async function persistMetadata() {
-    return await writeAtomic(metaPath, `${JSON.stringify(metadata)}\n`, "metadata");
+  async function persistMetadata(state = namespace.metadata, publish, prepare) {
+    return await writeAtomic(metaPath, `${JSON.stringify(state)}\n`, "metadata", publish, prepare);
   }
 
   async function saveMetadata() {
@@ -719,7 +797,93 @@ export function createStore(root, options = {}) {
     await dropSnap();
     return saved;
   }
-  function dropMetaTree(target, state = metadata) {
+
+  async function publishMetadata(planned) {
+    const saved = await persistMetadata(planned, () => { namespace.metadata = planned; });
+    if (namespace.metadata !== planned) return StatusIo;
+    await dropSnap();
+    return saved ? StatusOk : StatusLost;
+  }
+
+  /* The namespace lock makes the name, guest metadata and returned descriptor
+     visible to all NAS bindings together. Stage the sidecar before creating the
+     host name; host access stays private to the service, not the guest uid. */
+  async function createOwnedObject(target, request, openFlags) {
+    const directory = openFlags === undefined;
+    const { permission, uid, gid } = request.owned;
+    if (!Number.isInteger(permission) || permission < 0 || permission > 0o7777
+        || ![uid, gid].every((id) => Number.isInteger(id) && id >= 0 && id <= 0xffffffff)
+        || (directory && request.context !== "" && !validContextText(request.context))) {
+      return { status: StatusBadArgument };
+    }
+    const parent = metaFor(path.dirname(target));
+    const setgid = ((parent?.mode ?? 0) & 0o2000) !== 0;
+    const planned = cloneMetadata(namespace.metadata);
+    dropMetaTree(target, planned);
+    const { entry } = ensureMetaEntry(target, {
+      mode: permission | (directory && setgid ? 0o2000 : 0), uid, gid: setgid ? parent.gid : gid,
+    }, planned);
+    if (directory) {
+      if (request.context !== "") {
+        entry.context = request.context;
+        entry.defaultContext = request.context;
+      }
+      if (request.context !== "" || parent?.defaultContextExplicit === true) entry.defaultContextExplicit = true;
+    }
+    let file;
+    let identity;
+    let created = false;
+    let status = StatusIo;
+    const saved = await persistMetadata(planned, () => { namespace.metadata = planned; }, async () => {
+      try {
+        if (directory) {
+          await fs.mkdir(target, { mode: 0o700 });
+          created = true;
+          identity = await fs.lstat(target, { bigint: true });
+        } else {
+          file = await fs.open(target, openFlags | flags.O_CREAT | flags.O_EXCL, 0o600);
+          created = true;
+          identity = await file.stat({ bigint: true });
+          await file.sync();
+        }
+        await injectFault("ownedPublish");
+        const current = await fs.lstat(target, { bigint: true });
+        if (!sameHostObject(current, identity)) throw new Error("owned creation name changed before publication");
+      } catch (error) {
+        status = mapError(error);
+        throw error;
+      }
+    });
+    if (namespace.metadata === planned) {
+      await dropSnap();
+      if (saved && await syncHostDirectories(...new Set([base, path.dirname(target)]))) {
+        return { status: StatusOk, file, entry };
+      }
+      status = StatusLost;
+    } else if (created) {
+      status = await rollbackCreation(target, identity, directory) ? status : StatusLost;
+    }
+    await file?.close().catch(() => {});
+    return { status };
+  }
+
+  function sameHostObject(current, original) {
+    return original !== undefined && original.ino !== 0n && current.ino === original.ino
+      && current.dev === original.dev && current.isDirectory() === original.isDirectory()
+      && !current.isSymbolicLink();
+  }
+
+  async function rollbackCreation(target, original, directory) {
+    try {
+      const current = await fs.lstat(target, { bigint: true });
+      if (!sameHostObject(current, original)) return false;
+      await (directory ? fs.rmdir(target) : fs.unlink(target));
+      return syncHostDirectories(path.dirname(target));
+    } catch (error) {
+      return error?.code === "ENOENT";
+    }
+  }
+  function dropMetaTree(target, state = namespace.metadata) {
     const key = metaKey(target);
     const prefix = key === "/" ? "/" : `${key}/`;
     let changed = false;
@@ -732,7 +896,7 @@ export function createStore(root, options = {}) {
     return changed;
   }
   /* 纯内存搬运可先对 metadata 副本执行；journal 记录完整目标态，重复恢复不会二次移动。 */
-  function moveMeta(from, to, dropTarget = false, state = metadata) {
+  function moveMeta(from, to, dropTarget = false, state = namespace.metadata) {
     const fromKey = metaKey(from);
     const toKey = metaKey(to);
     const fromPrefix = fromKey === "/" ? "/" : `${fromKey}/`;
@@ -843,7 +1007,7 @@ export function createStore(root, options = {}) {
       return;
     }
     if (!destExists) throw new Error("incomplete rename journal namespace");
-    metadata = cloneMetadata(journal.after);
+    namespace.metadata = cloneMetadata(journal.after);
     if (journal.metadataChanged && !(await persistMetadata())) {
       throw new Error("rename journal metadata recovery failed");
     }
@@ -879,6 +1043,7 @@ export function createStore(root, options = {}) {
           continue;
         }
         if (!info.isFile() && !info.isDirectory()) continue;
+        if (await protectedAlias(base, childPath, info, true)) continue;
         seen.add(childKey);
         const seenInfo = hostStats(info);
         const defaults = {
@@ -892,10 +1057,10 @@ export function createStore(root, options = {}) {
       }
     };
     await visit(base, "/");
-    for (const key of Object.keys(metadata)) {
+    for (const key of Object.keys(namespace.metadata)) {
       if (!key.startsWith("/")) continue;
       if (!seen.has(key)) {
-        delete metadata[key];
+        delete namespace.metadata[key];
         changed = true;
       }
     }
@@ -903,23 +1068,26 @@ export function createStore(root, options = {}) {
     return changed;
   }
   async function initialize() {
+    if (namespace.recovery) {
+      await recoverRenameJournal();
+      namespace.recovery = false;
+    }
     if (initialized !== null) {
       return initialized;
     }
     const pending = (async () => {
       await fs.mkdir(base, { recursive: true });
-      try {
-        const parsed = JSON.parse(await fs.readFile(metaPath, "utf8"));
-        if (typeof parsed === "object" && parsed !== null) metadata = parsed;
-      } catch {
-        metadata = {};
-      }
-      /* 必须先恢复 rename，再迁移整棵树；否则旧源键会在核对宿主树时被删掉。 */
-      await recoverRenameJournal();
-      const migrated = await migrateTree();
-      if (migrated) {
-        await persistMetadata();
-        /* 迁移失败仍留在内存，下一次 metadata save 会重试；journal 恢复失败则不允许继续。 */
+      if (!namespace.loaded) {
+        try {
+          const parsed = JSON.parse(await fs.readFile(metaPath, "utf8"));
+          if (isMetaEntry(parsed)) namespace.metadata = parsed;
+        } catch (error) {
+          if (error?.code !== "ENOENT") throw error;
+        }
+        /* 必须先恢复 rename，再迁移整棵树；否则旧源键会在核对宿主树时被删掉。 */
+        await recoverRenameJournal();
+        if (await migrateTree()) await persistMetadata();
+        namespace.loaded = true;
       }
       try {
         const parsed = JSON.parse(await fs.readFile(snapshotPath, "utf8"));
@@ -991,11 +1159,10 @@ export function createStore(root, options = {}) {
     return saved;
   }
   /** 客根下可见文件的字节合计。写操作按差值维护，不再每次丢掉后整卷重扫。 */
-  let storedBytes = null;
   function adjustStoredBytes(delta) {
-    if (storedBytes === null) return;
-    const next = storedBytes + delta;
-    storedBytes = next < 0 ? 0 : next > 0xffffffff ? 0xffffffff : next;
+    if (namespace.storedBytes === null) return;
+    const next = namespace.storedBytes + delta;
+    namespace.storedBytes = next < 0 ? 0 : next > 0xffffffff ? 0xffffffff : next;
   }
 
   async function dropSnap() {
@@ -1010,8 +1177,8 @@ export function createStore(root, options = {}) {
    * 目录项本身不计入。侧车和符号链接也不计入，和列目录跳过的是同一类。
    */
   async function volumeBytes() {
-    if (storedBytes !== null) {
-      return storedBytes;
+    if (namespace.storedBytes !== null) {
+      return namespace.storedBytes;
     }
     let sum = 0;
     const pending = [base];
@@ -1032,9 +1199,9 @@ export function createStore(root, options = {}) {
           pending.push(full);
         } else if (entry.isFile()) {
           try {
-            const info = await fs.stat(full);
-            if (info.size > 0) {
-              sum += info.size;
+            const info = await fs.lstat(full, { bigint: true });
+            if (info.size > 0n && !await protectedAlias(base, full, info, true)) {
+              sum += Number(info.size);
             }
           } catch {
             /* 文件在统计中途消失时，这一次不把它算进去。 */
@@ -1045,8 +1212,81 @@ export function createStore(root, options = {}) {
     if (!Number.isSafeInteger(sum) || sum < 0 || sum > 0xffffffff) {
       sum = 0xffffffff;
     }
-    storedBytes = sum;
+    namespace.storedBytes = sum;
     return sum;
+  }
+
+  /* Unlike the old root-directory size hint, Wire 30 is a fresh, exact sample.
+     The same root lock serializes it with NAS mutations on every binding. */
+  async function volumeUsage() {
+    try {
+      await injectFault("volumeUsage");
+      const root = await fs.lstat(base, { bigint: true });
+      if (!root.isDirectory()) return emptyReply(StatusIo);
+      const rootNames = await fs.readdir(base);
+      const privateInodes = new Set();
+      for (const name of rootNames) {
+        if (!isInternalName(name)) continue;
+        const info = await fs.lstat(path.join(base, name), { bigint: true });
+        if (info.dev === root.dev && info.isFile()) privateInodes.add(info.ino);
+      }
+      const pending = [{ dir: base, ino: root.ino }];
+      const hardLinks = new Set();
+      let usedBytes = 0n;
+      while (pending.length > 0) {
+        const { dir, ino } = pending.pop();
+        const current = await fs.lstat(dir, { bigint: true });
+        if (!current.isDirectory() || current.dev !== root.dev || current.ino !== ino) return emptyReply(StatusIo);
+        const names = dir === base ? rootNames : await fs.readdir(dir);
+        const targets = names.filter((name) => !isInternalName(name)).map((name) => path.join(dir, name));
+        for (let at = 0; at < targets.length; at += 64) {
+          const batch = targets.slice(at, at + 64);
+          const stats = await Promise.all(batch.map((target) => fs.lstat(target, { bigint: true })));
+          for (const [index, info] of stats.entries()) {
+            if (info.dev !== root.dev) continue;
+            if (info.isDirectory()) {
+              pending.push({ dir: batch[index], ino: info.ino });
+            } else if (info.isFile() && !privateInodes.has(info.ino)) {
+              if (info.nlink > 1n) {
+                if (hardLinks.has(info.ino)) continue;
+                hardLinks.add(info.ino);
+              }
+              usedBytes += info.size;
+              if (info.size < 0n || usedBytes > SignedWordMax) return emptyReply(StatusTooLong);
+            }
+          }
+        }
+      }
+      await injectFault("volumeStatfs");
+      const { unit, available } = await volumeAllocationUnits(base);
+      if (typeof unit !== "bigint" || unit <= 0n) return emptyReply(StatusUnsupported);
+      if (typeof available !== "bigint" || available < 0n) return emptyReply(StatusIo);
+      const availableBytes = available * unit;
+      if (availableBytes > SignedWordMax) return emptyReply(StatusTooLong);
+      return { ...emptyReply(StatusOk), usedBytes, availableBytes };
+    } catch (error) {
+      return emptyReply(error?.code === "ENOSYS" || error?.code === "ENOTSUP" ? StatusUnsupported : StatusIo);
+    }
+  }
+
+  async function allocatedBlocks(handle) {
+    const open = handles.get(handle);
+    if (open === undefined || (!open.readable && !open.directory) || open.writable) return emptyReply(StatusBadHandle);
+    try {
+      await injectFault("allocatedBlocks");
+      const info = await open.file.stat({ bigint: true });
+      const root = await fs.lstat(base, { bigint: true });
+      if (!root.isDirectory() || info.dev !== root.dev || !(info.isFile() || info.isDirectory())) return emptyReply(StatusBadHandle);
+      /* Linux fstat(2) st_blocks and Windows libuv's AllocationSize >> 9
+         are already counts of 512 B. A reported zero is valid, e.g. a hole. */
+      if ((process.platform !== "linux" && process.platform !== "win32") || typeof info.blocks !== "bigint" || info.blocks < 0n) {
+        return emptyReply(StatusUnsupported);
+      }
+      if (info.blocks > SignedWordMax) return emptyReply(StatusTooLong);
+      return { ...emptyReply(StatusOk), blocks: info.blocks };
+    } catch (error) {
+      return emptyReply(error?.code === "ENOSYS" || error?.code === "ENOTSUP" ? StatusUnsupported : StatusIo);
+    }
   }
 
   function sameNames(left, right) {
@@ -1091,15 +1331,20 @@ export function createStore(root, options = {}) {
     for (const name of names) {
       let seen;
       try {
-        seen = await statHost(path.join(dirPath, name));
+        const target = path.join(dirPath, name);
+        const raw = await fs.lstat(target, { bigint: true });
+        if (await protectedAlias(base, target, raw, true)) continue;
+        seen = hostStats(raw);
       } catch (error) {
         return { status: mapError(error) };
       }
       if (seen.isSymbolicLink()) {
         return { status: StatusIo };
       }
-      const mtime = wholeMillis(seen);
-      const mtimeNs = wholeNanoseconds(seen);
+      const meta = metaFor(path.join(dirPath, name));
+      const hostModified = wholeNanoseconds(seen);
+      const mtimeNs = metadataStamp(meta, hostModified);
+      const mtime = mtimeNs === null ? null : Number(mtimeNs / 1000000n);
       if (mtime === null || mtimeNs === null) {
         return { status: StatusIo };
       }
@@ -1115,7 +1360,6 @@ export function createStore(root, options = {}) {
       } else {
         return { status: StatusIo };
       }
-      const meta = metaFor(path.join(dirPath, name));
       entries.push({
         name,
         kind,
@@ -1160,17 +1404,150 @@ export function createStore(root, options = {}) {
     return snap;
   }
 
-  function allocHandle(file, mode, filePath, size) {
-    if (handles.size >= HandleMax) {
-      return 0;
+  function detachOpen(open) {
+    open.meta = metaFor(open.path) ?? open.meta;
+    open.linked = false;
+  }
+
+  /* Run under the shared namespace lock, including sidecar preparation. Never
+     remove the name before all fallible preparation and all checks succeed. */
+  async function removeChecked(request) {
+    const { checks, expectedObject, expectedModified, deadline } = request;
+    if (!validRemoveChecks(checks, expectedObject, expectedModified)) return emptyReply(StatusBadArgument);
+    const located = resolveGuest(base, request.path);
+    if (located.status !== undefined) return emptyReply(located.status);
+    const target = located.path;
+    if (target === base) return emptyReply(StatusDenied);
+    if (request.path !== metaKey(target)) return emptyReply(StatusBadName);
+    if (deadline > 0n && process.hrtime.bigint() >= deadline) return emptyReply(StatusTimeout);
+    const chain = await checkPathChain(base, target);
+    if (chain.status !== StatusOk) return emptyReply(chain.status);
+    if (!chain.info) return emptyReply(StatusNotFound);
+    try {
+      const root = await fs.lstat(base, { bigint: true });
+      if (!root.isDirectory() || root.dev !== chain.info.dev) return emptyReply(StatusDenied);
+    } catch (error) { return emptyReply(mapError(error)); }
+    if (process.platform === "win32") {
+      /* Guest metadata is keyed by exact names. A DOS alias or case variant
+         must not select a different entry for authorization or detachment. */
+      let parent = base;
+      try {
+        for (const segment of path.relative(base, target).split(path.sep)) {
+          if (!(await fs.readdir(parent)).includes(segment)) return emptyReply(StatusNotFound);
+          parent = path.join(parent, segment);
+        }
+      } catch (error) { return emptyReply(mapError(error)); }
     }
-    for (let id = 1; id <= HandleMax; id += 1) {
-      if (!handles.has(id)) {
-        handles.set(id, { file, mode, path: filePath, size, linked: true });
-        return id;
+    const seen = await look(target, chain.info);
+    if (seen.status !== StatusOk) return emptyReply(seen.status);
+    if ((checks & 3) !== seen.kind) return emptyReply(seen.kind === KindFile ? StatusNotDirectory : StatusIsDirectory);
+    const entry = metaFor(target);
+    if ((checks & 4) && (!Number.isSafeInteger(entry?.ino) || BigInt(entry.ino) !== expectedObject)) return emptyReply(StatusStale);
+    if ((checks & 8) && metadataStamp(entry, seen.mtimeNs) !== expectedModified) return emptyReply(StatusStale);
+
+    const planned = cloneMetadata(namespace.metadata);
+    dropMetaTree(target, planned);
+    let failure = StatusIo;
+    let removed = false;
+    const saved = await persistMetadata(planned, () => { namespace.metadata = planned; }, async () => {
+      await injectFault("removeChecked");
+      if (deadline > 0n && process.hrtime.bigint() >= deadline) {
+        failure = StatusTimeout;
+        throw new Error("remove deadline");
+      }
+      try {
+        if (seen.kind === KindDirectory) await fs.rmdir(target);
+        else await fs.unlink(target);
+      } catch (error) {
+        failure = error.code === "EEXIST" && seen.kind === KindDirectory ? StatusNotEmpty : mapError(error);
+        throw error;
+      }
+      removed = true;
+      for (const open of namespace.opens) {
+        if (open.linked && open.path === target) detachOpen(open);
+      }
+      if (seen.kind === KindFile) adjustStoredBytes(-seen.size);
+    });
+    if (!removed) return emptyReply(failure);
+    /* The host name is gone even if final metadata publication failed. Keep
+       the live table consistent and report uncertain completion, never retry. */
+    namespace.metadata = planned;
+    await dropSnap();
+    return emptyReply(saved ? StatusOk : StatusLost);
+  }
+
+  async function metadataObject(request) {
+    if (request.handle !== undefined) {
+      const open = handles.get(request.handle);
+      if (open === undefined) return { status: StatusBadHandle };
+      if (request.op === "updateMetadata" && open.directory) return { status: StatusBadHandle };
+      try {
+        const raw = await open.file.stat({ bigint: true });
+        if (open.linked) {
+          const same = await statHost(open.path).then(
+            (current) => !current.isSymbolicLink() && current.hostInode === raw.ino && current.hostDevice === raw.dev,
+            (error) => { if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return false; throw error; },
+          );
+          /* A host-side unlink or replacement must not redirect an FD update. */
+          if (!same) open.linked = false;
+        }
+        return { status: StatusOk, target: open.linked ? open.path : null,
+          entry: open.linked ? metaFor(open.path) ?? open.meta : open.meta,
+          info: hostStats(raw), kind: open.directory ? KindDirectory : KindFile,
+          size: open.directory ? 0 : Number(raw.size) };
+      } catch (error) {
+        return { status: mapError(error) };
       }
     }
-    return 0;
+    const located = resolveGuest(base, request.path);
+    if (located.status !== undefined) return located;
+    const chain = await checkPathChain(base, located.path);
+    if (chain.status !== StatusOk) return chain;
+    const seen = await look(located.path, chain.info);
+    if (seen.status !== StatusOk) return seen;
+    return { status: StatusOk, target: located.path, entry: metaFor(located.path), ...seen };
+  }
+
+  async function extendedMetadata(request) {
+    const object = await metadataObject(request);
+    if (object.status !== StatusOk) return emptyReply(object.status);
+    const { target, info, kind, size } = object;
+    if (size > FileBytesMax) return emptyReply(StatusTooLong);
+    let { entry } = object;
+    let planned;
+    if ((request.op === "updateMetadata" && target !== null) || entry === null) {
+      planned = cloneMetadata(namespace.metadata);
+      entry = ensureMetaEntry(target, { mode: unixMode(info, target), uid: info.uid, gid: info.gid }, planned).entry;
+    }
+    if (request.op === "updateMetadata") {
+      const { mask } = request;
+      for (const [index, field] of ["mode", "uid", "gid"].entries()) {
+        if (mask & (1 << index)) entry[field] = request[field];
+      }
+      if (mask & 8) {
+        entry.accessedNs = String(request.accessed);
+        entry.hostAccessedNs = String(info.atimeNs);
+      }
+      if (mask & 16) {
+        entry.modifiedNs = String(request.modified);
+        entry.hostModifiedNs = String(info.mtimeNs);
+      }
+      entry.changedNs = String(BigInt(Date.now()) * 1000000n);
+      entry.hostChangedNs = String(info.ctimeNs);
+      entry.generation += 1;
+      return emptyReply(planned === undefined ? StatusOk : await publishMetadata(planned));
+    }
+    if (planned !== undefined) {
+      const status = await publishMetadata(planned);
+      if (status !== StatusOk) return emptyReply(status);
+    }
+    const accessed = entry.hostAccessedNs === String(info.atimeNs) ? BigInt(entry.accessedNs) : checkedNs(info.atimeNs);
+    const changed = entry.hostChangedNs === String(info.ctimeNs)
+      ? BigInt(entry.changedNs) : checkedNs(info.ctimeNs);
+    return { ...emptyReply(StatusOk), kind, size, ino: entry.ino, dev: entry.dev, generation: entry.generation,
+      mode: entry.mode ?? unixMode(info, target ?? ""), uid: entry.uid ?? info.uid, gid: entry.gid ?? info.gid,
+      context: entry.context, mtimeNs: metadataStamp(entry, checkedNs(info.mtimeNs), target === base), accessed, changed,
+      nlink: kind === KindDirectory ? await dirNlink(target, -1) : Number(info.nlink ?? -1n) };
   }
 
   /* 大小属于打开对象，不属于路径。rename 替换目标后，旧句柄仍可写原对象，
@@ -1180,7 +1557,7 @@ export function createStore(root, options = {}) {
       return;
     }
     const before = open.size;
-    const after = open.mode === 3 ? before + filled : Math.max(before, offset + filled);
+    const after = open.append ? before + filled : Math.max(before, offset + filled);
     open.size = after;
     if (open.linked && after > before) {
       adjustStoredBytes(after - before);
@@ -1211,12 +1588,10 @@ export function createStore(root, options = {}) {
     if (open === undefined) {
       return { status: StatusBadHandle };
     }
-    const canRead = open.mode === 0 || open.mode === 2;
-    const canWrite = open.mode === 1 || open.mode === 2 || open.mode === 3;
-    if (writing && !canWrite) {
+    if (writing && !open.writable) {
       return { status: StatusBadHandle };
     }
-    if (!writing && !canRead) {
+    if (!writing && !open.readable) {
       return { status: StatusBadHandle };
     }
     return { status: StatusOk, open };
@@ -1386,11 +1761,16 @@ export function createStore(root, options = {}) {
     if (typeof request !== "object" || request === null) {
       return emptyReply(StatusBadArgument);
     }
-    await initialize();
     const op = request.op;
+    if (op === "privateRecord") {
+      return privateRecord(base, request, options.supervisor === true, writeAtomic, injectFault);
+    }
     if (op === "ping") {
       return emptyReply(StatusOk);
     }
+    if (op === "volumeUsage") return volumeUsage();
+    if (op === "allocatedBlocks") return allocatedBlocks(request.handle);
+    if (op === "removeChecked") return removeChecked(request);
     if (op === "space") {
       const used = await volumeBytes();
       let avail = 0;
@@ -1426,6 +1806,9 @@ export function createStore(root, options = {}) {
       await saveSnapshotState();
       return emptyReply(StatusOk);
     }
+    if (op === "statExtended" || op === "updateMetadata" || op === "statfd") {
+      return extendedMetadata(request);
+    }
     if (op === "stat" || op === "stat64" || op === "statx" || op === "mkdir" || op === "remove" || op === "open" || op === "readdir" || op === "list" || op === "utime" || op === "meta" || op === "setmeta" || op === "getxattr" || op === "setxattr" || op === "listxattr" || op === "removexattr") {
       const located = resolveGuest(base, request.path);
       if (located.status !== undefined) {
@@ -1442,6 +1825,7 @@ export function createStore(root, options = {}) {
           return emptyReply(seen.status);
         }
         const meta = metaFor(located.path);
+        const mtimeNs = metadataStamp(meta, seen.mtimeNs, located.path === base);
         /* 根目录的大小是卷里文件字节的合计。其它目录仍是 0，避免每次列目录都重算整棵树。 */
         const size = seen.kind === KindDirectory && located.path === base ? await volumeBytes() : seen.size;
         if (op === "stat" && size > 0xffffffff) {
@@ -1451,8 +1835,8 @@ export function createStore(root, options = {}) {
           ...emptyReply(StatusOk),
           kind: seen.kind,
           size,
-          mtime: seen.mtime,
-          mtimeNs: seen.mtimeNs,
+          mtime: Number(mtimeNs / 1000000n),
+          mtimeNs,
           mode: meta?.mode ?? seen.mode,
           uid: meta?.uid ?? seen.uid,
           gid: meta?.gid ?? seen.gid,
@@ -1472,14 +1856,15 @@ export function createStore(root, options = {}) {
           }
         }
         const entry = ensured.entry;
+        const mtimeNs = metadataStamp(entry, seen.mtimeNs, located.path === base);
         const size = seen.kind === KindDirectory && located.path === base ? await volumeBytes() : seen.size;
         const links = seen.kind === KindDirectory ? await dirNlink(located.path) : 1;
         return {
           ...emptyReply(StatusOk),
           kind: seen.kind,
           size,
-          mtime: seen.mtime,
-          mtimeNs: seen.mtimeNs,
+          mtime: Number(mtimeNs / 1000000n),
+          mtimeNs,
           mode: entry.mode,
           uid: entry.uid,
           gid: entry.gid,
@@ -1495,15 +1880,16 @@ export function createStore(root, options = {}) {
         if (seen.status !== StatusOk) {
           return emptyReply(seen.status);
         }
-        const ensured = ensureMetaEntry(located.path, {
+        const mutating = op === "setxattr" || op === "removexattr";
+        const existing = metaFor(located.path);
+        const planned = mutating || existing === null ? cloneMetadata(namespace.metadata) : null;
+        const entry = planned === null ? existing : ensureMetaEntry(located.path, {
           mode: seen.mode, uid: seen.uid, gid: seen.gid,
-        });
-        const entry = ensured.entry;
-        let changed = ensured.changed;
+        }, planned).entry;
         if (op === "getxattr") {
           if (!validXattrName(request.name)) return emptyReply(StatusBadArgument);
           const got = xattrValue(entry, request.name);
-          if (!got.found) return emptyReply(StatusNotFound);
+          if (!got.found) return emptyReply(request.wire ? StatusNoData : StatusNotFound);
           return { ...emptyReply(StatusOk), dataBytes: got.value, length: got.value.length };
         }
         if (op === "listxattr") {
@@ -1514,32 +1900,30 @@ export function createStore(root, options = {}) {
         }
         if (!validXattrName(request.name)) return emptyReply(StatusBadArgument);
         if (op === "setxattr") {
+          const exists = xattrValue(entry, request.name).found;
+          if (request.flags === 1 && exists) return emptyReply(StatusExists);
+          if (request.flags === 2 && !exists) return emptyReply(StatusNoData);
           const value = request.dataBytes instanceof Uint8Array
             ? Buffer.from(request.dataBytes.buffer, request.dataBytes.byteOffset, request.dataBytes.byteLength)
             : Buffer.alloc(0);
           if (!xattrSet(entry, request.name, value)) return emptyReply(StatusBadArgument);
-          changed = true;
         } else {
           if (request.name === "security.selinux") return emptyReply(StatusBadArgument);
           if (request.name === "security.selinux_default") {
             entry.defaultContext = entry.context;
             entry.defaultContextExplicit = false;
             entry.generation = (Number.isInteger(entry.generation) ? entry.generation : 1) + 1;
-            changed = true;
           } else {
             if (!isMetaEntry(entry.xattrs) || typeof entry.xattrs[request.name] !== "string") {
-              return emptyReply(StatusNotFound);
+              return emptyReply(request.wire ? StatusNoData : StatusNotFound);
             }
             delete entry.xattrs[request.name];
             entry.generation = (Number.isInteger(entry.generation) ? entry.generation : 1) + 1;
-            changed = true;
           }
         }
-        if (changed) {
-          if (!(await saveMetadata())) return emptyReply(StatusIo);
-        }
-        await dropSnap();
-        return emptyReply(StatusOk);
+        entry.changedNs = String(BigInt(Date.now()) * 1000000n);
+        entry.hostChangedNs = String(seen.info.ctimeNs);
+        return emptyReply(await publishMetadata(planned));
       }
       if (op === "utime") {
         const atime = request.offset;
@@ -1551,6 +1935,12 @@ export function createStore(root, options = {}) {
           await fs.utimes(located.path, atime / 1000, mtime / 1000);
         } catch (error) {
           return emptyReply(mapError(error));
+        }
+        const entry = metaFor(located.path);
+        if (entry?.modifiedNs !== undefined) {
+          delete entry.modifiedNs;
+          delete entry.hostModifiedNs;
+          if (!(await saveMetadata())) return emptyReply(StatusIo);
         }
         await dropSnap();
         return emptyReply(StatusOk);
@@ -1589,66 +1979,71 @@ export function createStore(root, options = {}) {
       }
       if (op === "setmeta") {
         const mode = request.mode;
-        const uid = request.uid;
-        const gid = request.gid;
-        const modified = request.modified;
-        if (typeof mode !== "number" || !Number.isInteger(mode) || mode < 0 || mode > 0o7777
-            || typeof uid !== "number" || !Number.isSafeInteger(uid) || uid < 0
-            || typeof gid !== "number" || !Number.isSafeInteger(gid) || gid < 0
-            || typeof modified !== "number" || !Number.isSafeInteger(modified)) {
+        const uid = Number(request.uid);
+        const gid = Number(request.gid);
+        /* Existing in-process callers supply Unix milliseconds; the binary decoder supplies i64 ns. */
+        const modified = typeof request.modified === "bigint" ? request.modified
+          : Number.isSafeInteger(request.modified) ? BigInt(request.modified) * 1000000n : null;
+        if (!Number.isInteger(mode) || mode < 0 || mode > 0o7777
+            || !Number.isInteger(uid) || uid < 0 || uid > 0xffffffff
+            || !Number.isInteger(gid) || gid < 0 || gid > 0xffffffff
+            || modified === null || modified < -(1n << 63n) || modified >= (1n << 63n)) {
           return emptyReply(StatusBadArgument);
         }
         const beforeMeta = await look(located.path, knownInfo);
         if (beforeMeta.status !== StatusOk) {
           return emptyReply(beforeMeta.status);
         }
-        try {
-          if (modified !== 0) {
-            await fs.utimes(located.path, modified / 1000, modified / 1000);
-          }
-          await fs.chmod(located.path, mode);
-          try {
-            await fs.chown(located.path, uid, gid);
-          } catch {
-            /* 宿主不支持属主时由侧车保存 uid/gid。 */
-          }
-        } catch (error) {
-          return emptyReply(mapError(error));
-        }
-        {
-          const ensured = ensureMetaEntry(located.path, { mode, uid, gid });
-          ensured.entry.mode = mode;
-          ensured.entry.uid = uid;
-          ensured.entry.gid = gid;
-          ensured.entry.generation = (Number.isInteger(ensured.entry.generation) ? ensured.entry.generation : 1) + 1;
-        }
-        if (!(await saveMetadata())) {
-          return emptyReply(StatusIo);
-        }
-        await dropSnap();
-        return emptyReply(StatusOk);
+        /* The guest owns this metadata. Publish all fields at one atomic sidecar replacement;
+           changing host permissions and timestamps separately would expose partial updates. */
+        const planned = cloneMetadata(namespace.metadata);
+        const { entry } = ensureMetaEntry(located.path, { mode, uid, gid }, planned);
+        Object.assign(entry, { mode, uid, gid, generation: entry.generation + 1,
+          modifiedNs: String(modified), hostModifiedNs: String(beforeMeta.mtimeNs) });
+        entry.changedNs = String(BigInt(Date.now()) * 1000000n);
+        entry.hostChangedNs = String(beforeMeta.info.ctimeNs);
+        return emptyReply(await publishMetadata(planned));
       }
       if (op === "mkdir") {
+        if (request.owned !== undefined) {
+          if (knownInfo !== null || located.path === base) return emptyReply(StatusExists);
+          return emptyReply((await createOwnedObject(located.path, request)).status);
+        }
+        const permission = request.permission ?? 0o755;
+        const labeled = request.context !== undefined;
+        if (!Number.isInteger(permission) || permission < 0 || permission > 0o7777
+            || (labeled && !validContextText(request.context))) {
+          return emptyReply(StatusBadArgument);
+        }
+        let identity;
+        let created = false;
         try {
           await fs.mkdir(located.path);
+          created = true;
+          identity = await fs.lstat(located.path, { bigint: true });
         } catch (error) {
-          return emptyReply(mapError(error));
+          return emptyReply(created ? StatusLost : mapError(error));
         }
         const parentKey = parentMetaKey(metaKey(located.path));
-        const parent = metadata[parentKey];
+        const parent = namespace.metadata[parentKey];
         const inheritedGid = isMetaEntry(parent) && Number.isInteger(parent.gid) && ((parent.mode | 0) & 0o2000) !== 0
           ? parent.gid
           : (typeof process.getgid === "function" ? process.getgid() : 0);
         const inheritedUid = typeof process.getuid === "function" ? process.getuid() : 0;
-        const inheritedMode = 0o755 | (isMetaEntry(parent) && ((parent.mode | 0) & 0o2000) !== 0 ? 0o2000 : 0);
-        const ensured = ensureMetaEntry(located.path, {
+        const inheritedMode = permission | (isMetaEntry(parent) && ((parent.mode | 0) & 0o2000) !== 0 ? 0o2000 : 0);
+        const planned = cloneMetadata(namespace.metadata);
+        delete planned[metaKey(located.path)];
+        const { entry } = ensureMetaEntry(located.path, {
           mode: inheritedMode, uid: inheritedUid, gid: inheritedGid,
-        });
-        if (ensured.changed && !(await saveMetadata())) {
-          return emptyReply(StatusIo);
+        }, planned);
+        if (labeled) {
+          entry.context = request.context;
+          entry.defaultContext = request.context;
+          entry.defaultContextExplicit = true;
         }
-        await dropSnap();
-        return emptyReply(StatusOk);
+        const status = await publishMetadata(planned);
+        if (status === StatusIo && !await rollbackCreation(located.path, identity, true)) return emptyReply(StatusLost);
+        return emptyReply(status);
       }
       if (op === "remove") {
         const seen = await look(located.path, knownInfo);
@@ -1660,9 +2055,9 @@ export function createStore(root, options = {}) {
             await fs.rmdir(located.path);
           } else {
             await fs.unlink(located.path);
-            if (storedBytes !== null && seen.kind === KindFile) adjustStoredBytes(-seen.size);
-            for (const open of handles.values()) {
-              if (open.path === located.path) open.linked = false;
+            adjustStoredBytes(-seen.size);
+            for (const open of namespace.opens) {
+              if (open.linked && open.path === located.path) detachOpen(open);
             }
           }
         } catch (error) {
@@ -1777,81 +2172,102 @@ export function createStore(root, options = {}) {
         }
         return { ...emptyReply(StatusOk), name: entry.name, length: Buffer.byteLength(entry.name) };
       }
-      const mode = request.mode;
-      if (typeof mode !== "number" || !Number.isInteger(mode) || mode < 0 || mode > 3) {
+      const mode = request.openMode ?? [1, 22, 7, 38][request.mode];
+      const owned = request.owned !== undefined;
+      if (!Number.isInteger(mode) || mode < 1 || mode > 63 || (mode & 3) === 0
+          || (owned && (mode & 12) !== 12)
+          || ((mode & 8) !== 0 && (mode & 4) === 0)
+          || ((mode & 48) !== 0 && (mode & 2) === 0)) {
         return emptyReply(StatusBadArgument);
       }
+      if (handles.size >= HandleMax || nextHandle > HandleIdMax) return emptyReply(StatusTooLong);
+      const readable = (mode & 1) !== 0;
+      const writable = (mode & 2) !== 0;
+      const create = (mode & 4) !== 0;
+      const exclusive = (mode & 8) !== 0;
+      const truncate = (mode & 16) !== 0;
+      const append = (mode & 32) !== 0;
       const seen = await look(located.path, knownInfo);
-      if (seen.status === StatusOk && seen.kind === KindDirectory) {
+      if (exclusive && seen.status === StatusOk) return emptyReply(StatusExists);
+      const directory = seen.status === StatusOk && seen.kind === KindDirectory;
+      if (directory && !(request.directoryRead && mode === 1)) {
         return emptyReply(StatusIsDirectory);
       }
-      if (mode === 0 && seen.status !== StatusOk) {
+      if (seen.status !== StatusOk && (!create || seen.status !== StatusNotFound)) {
         return emptyReply(seen.status);
       }
-      if (seen.status !== StatusOk && seen.status !== StatusNotFound) {
-        return emptyReply(seen.status);
-      }
-      const flag = mode === 0 ? "r" : mode === 1 ? "w" : mode === 2 ? (seen.status === StatusNotFound ? "w+" : "r+") : "a";
       const created = seen.status === StatusNotFound;
-      const existingSize = seen.status === StatusOk && seen.kind === KindFile ? seen.size : 0;
-      const truncated = mode === 1 ? existingSize : 0;
+      const flag = (writable ? (readable ? flags.O_RDWR : flags.O_WRONLY) : flags.O_RDONLY)
+        | (append ? flags.O_APPEND : 0)
+        | (directory ? flags.O_DIRECTORY ?? 0 : 0)
+        | (flags.O_NOFOLLOW ?? 0);
+      if (owned) {
+        /* Flush the initial inode even when the guest requested read-only;
+           takeHandle enforces the guest rights stored below. */
+        const hostFlags = flags.O_RDWR | (append ? flags.O_APPEND : 0) | (flags.O_NOFOLLOW ?? 0);
+        const result = await createOwnedObject(located.path, request, hostFlags);
+        if (result.status !== StatusOk) return emptyReply(result.status);
+        const open = { file: result.file, readable, writable, append, path: located.path,
+          linked: true, size: 0, meta: result.entry };
+        const id = nextHandle++;
+        handles.set(id, open);
+        namespace.opens.add(open);
+        return { ...emptyReply(StatusOk), handle: id };
+      }
       let file;
       try {
-        file = await fs.open(located.path, flag);
+        file = await fs.open(located.path, flag | (created ? flags.O_CREAT | flags.O_EXCL : 0), 0o600);
       } catch (error) {
         return emptyReply(mapError(error));
       }
-      if (created) {
-        /* ZNP2：新建对象权限 0600（八进制），侧车保存权限/属主以在 Windows 上也能还原。 */
-        let info = null;
-        try {
-          info = await file.stat({ bigint: true });
-        } catch {
-          info = null;
-        }
-        const parentKey = parentMetaKey(metaKey(located.path));
-        const parent = metadata[parentKey];
-        const setgidInherit = isMetaEntry(parent) && ((parent.mode | 0) & 0o2000) !== 0;
-        const uid = typeof process.getuid === "function" ? process.getuid() : Number(info?.uid ?? 0n);
-        const gid = setgidInherit && Number.isInteger(parent.gid)
-          ? parent.gid
-          : (typeof process.getgid === "function" ? process.getgid() : Number(info?.gid ?? 0n));
-        const createdMeta = ensureMetaEntry(located.path, { mode: 0o600, uid, gid });
-        createdMeta.entry.mode = 0o600;
-        createdMeta.entry.uid = uid;
-        createdMeta.entry.gid = gid;
-        try {
-          await fs.chmod(located.path, 0o600);
-        } catch {
-          /* 宿主不支持 chmod 时侧车仍保存 0600。 */
-        }
-        if (!(await saveMetadata())) {
-          delete metadata[metaKey(located.path)];
-          try {
-            await file.close();
-          } catch {
-            /* 回滚关闭失败不覆盖持久化错误。 */
+      let status = StatusOk;
+      let published = false;
+      let entry = created ? null : metaFor(located.path);
+      let identity;
+      try {
+        if (created || request.directoryRead === true) {
+          identity = await file.stat({ bigint: true });
+          if (!created && (directory !== identity.isDirectory() || (!directory && !identity.isFile())
+              || identity.dev !== seen.info.hostDevice || identity.ino !== seen.info.hostInode)) {
+            status = StatusStale;
           }
-          try {
-            await fs.unlink(located.path);
-          } catch {
-            /* 已创建文件若无法删除，仍把持久化失败报回调用方。 */
-          }
-          return emptyReply(StatusIo);
         }
+        if (status === StatusOk && entry === null) {
+          const planned = cloneMetadata(namespace.metadata);
+          const parent = planned[parentMetaKey(metaKey(located.path))];
+          const inheritedGid = ((parent?.mode | 0) & 0o2000) !== 0 ? parent.gid : undefined;
+          const info = await file.stat();
+          if (created) delete planned[metaKey(located.path)];
+          const defaults = created ? { mode: 0o600, uid: info.uid, gid: inheritedGid ?? info.gid }
+            : { mode: seen.mode, uid: seen.uid, gid: seen.gid };
+          entry = ensureMetaEntry(located.path, defaults, planned).entry;
+          const saved = await persistMetadata(planned, () => {
+            namespace.metadata = planned;
+            published = true;
+          });
+          if (!saved) status = StatusIo;
+        }
+        if (status === StatusOk && truncate && !created) await file.truncate(0);
+      } catch (error) {
+        status = mapError(error);
       }
-      const openSize = mode === 1 ? 0 : existingSize;
-      const id = allocHandle(file, mode, located.path, openSize);
-      if (id === 0) {
-        await file.close();
-        return emptyReply(StatusTooLong);
+      if (status !== StatusOk) {
+        if (created) {
+          if (published || !await rollbackCreation(located.path, identity, false)) status = StatusLost;
+        }
+        await file.close().catch(() => {});
+        return emptyReply(status);
       }
+      const open = { file, readable: readable && !directory, writable, append, directory, path: located.path, linked: true,
+        size: created || truncate ? 0 : seen.size, meta: entry };
+      const id = nextHandle++;
+      handles.set(id, open);
+      namespace.opens.add(open);
       if (LogWrites) {
         console.error(`[nas-open] handle=${String(id)} mode=${String(mode)}`);
       }
-      /* 写打开会创建或截断，目录快照里的名字和大小不再可信。只读打开不动它。 */
-      if (mode !== 0) {
-        if (truncated > 0) adjustStoredBytes(-truncated);
+      if (created || truncate) {
+        if (!created) adjustStoredBytes(-seen.size);
         await dropSnap();
       }
       return { ...emptyReply(StatusOk), handle: id };
@@ -1883,6 +2299,7 @@ export function createStore(root, options = {}) {
         return emptyReply(current.status);
       }
       try {
+        await injectFault("resize");
         await taken.open.file.truncate(length);
       } catch (error) {
         return emptyReply(mapError(error));
@@ -1908,24 +2325,12 @@ export function createStore(root, options = {}) {
       if (seen.kind !== KindDirectory) {
         return emptyReply(StatusNotDirectory);
       }
-      /* 目录项持久化边界：POSIX 上同步目录句柄；Windows 宿主不暴露目录 fsync，
-         保持显式成功但由文件 flush 与宿主重命名语义承担落盘边界。 */
-      if (process.platform !== "win32") {
-        let directory;
-        try {
-          directory = await fs.open(located.path, "r");
-          await directory.sync();
-        } catch (error) {
-          return emptyReply(mapError(error));
-        } finally {
-          try {
-            await directory?.close();
-          } catch {
-            /* 关闭目录句柄失败不覆盖已经完成的同步结果。 */
-          }
-        }
+      try {
+        await injectFault("syncdir");
+        return emptyReply(await syncHostDirectories(...new Set([base, located.path])) ? StatusOk : StatusIo);
+      } catch (error) {
+        return emptyReply(mapError(error));
       }
-      return emptyReply(StatusOk);
     }
     if (op === "close") {
       const open = handles.get(request.handle);
@@ -1934,10 +2339,10 @@ export function createStore(root, options = {}) {
       }
       try {
         if (LogWrites) {
-          console.error(`[nas-close] handle=${String(request.handle)} mode=${String(open.mode)}`);
+          console.error(`[nas-close] handle=${String(request.handle)} writable=${String(open.writable)}`);
         }
         /* ZNP2 close：写句柄先 flush；等待已有请求结束；flush 或 close 失败不释放句柄。 */
-        if (open.mode !== 0) {
+        if (open.writable) {
           await injectFault("sync");
           await open.file.sync();
         }
@@ -1946,6 +2351,7 @@ export function createStore(root, options = {}) {
         return emptyReply(mapError(error));
       }
       handles.delete(request.handle);
+      namespace.opens.delete(open);
       return emptyReply(StatusOk);
     }
     if (op === "read" || op === "write") {
@@ -2011,7 +2417,7 @@ export function createStore(root, options = {}) {
       if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) {
         return emptyReply(StatusBadArgument);
       }
-      if (open.mode === 3 && offset !== 0) {
+      if (open.append && offset !== 0) {
         return emptyReply(StatusBadArgument);
       }
       /* 同一路径可能有多个打开句柄；在共享路径锁内重读本对象大小，
@@ -2021,7 +2427,7 @@ export function createStore(root, options = {}) {
         return emptyReply(current.status);
       }
       let end = offset;
-      if (open.mode === 3) {
+      if (open.append) {
         end = current.size;
       }
       if (!Number.isSafeInteger(end) || end < 0 || end > FileBytesMax
@@ -2030,12 +2436,12 @@ export function createStore(root, options = {}) {
       }
       let filled = 0;
       if (LogWrites) {
-        console.error(`[nas-write] handle=${String(request.handle)} offset=${String(offset)} length=${String(bytes.length)} mode=${String(open.mode)}`);
+        console.error(`[nas-write] handle=${String(request.handle)} offset=${String(offset)} length=${String(bytes.length)} append=${String(open.append)}`);
       }
       try {
         while (filled < bytes.length) {
           await injectFault("write");
-          const part = open.mode === 3
+          const part = open.append
             ? await open.file.write(bytes, filled, bytes.length - filled)
             : await open.file.write(bytes, filled, bytes.length - filled, offset + filled);
           const wrote = part.bytesWritten;
@@ -2088,14 +2494,24 @@ export function createStore(root, options = {}) {
       if (fromSeen.status !== StatusOk) {
         return emptyReply(fromSeen.status);
       }
-      /* POSIX 同对象改名是成功 no-op；必须先确认源存在，且不能产生元数据或快照事件。 */
-      if (source.path === dest.path) {
-        return emptyReply(StatusOk);
-      }
+      const checked = request.checks !== undefined;
+      if (checked && (request.checks & 4) && fromSeen.kind !== KindFile) return emptyReply(StatusIsDirectory);
+      /* For checked requests even a same-path rename needs to pass the destination condition. */
+      if (!checked && source.path === dest.path) return emptyReply(StatusOk);
       const toSeen = await look(dest.path, destChain.info);
       if (toSeen.status !== StatusOk && toSeen.status !== StatusNotFound) {
         return emptyReply(toSeen.status);
       }
+      if (checked && (request.checks & 1) && toSeen.status === StatusOk) return emptyReply(StatusExists);
+      if (checked && (request.checks & 2)) {
+        const entry = metaFor(dest.path);
+        if (toSeen.status !== StatusOk || entry === null || BigInt(entry.ino) !== request.expectedObject
+            || metadataStamp(entry, toSeen.mtimeNs, dest.path === base) !== request.expectedModified) {
+          return emptyReply(StatusStale);
+        }
+      }
+      if (source.path === dest.path) return emptyReply(StatusOk);
+      if (source.path === base || dest.path === base) return emptyReply(StatusBadArgument);
       /* 目录移动到自身子树拒绝；用子目录替换包含它的父目录也拒绝。 */
       if (fromSeen.kind === KindDirectory) {
         const intoSelf = path.relative(source.path, dest.path);
@@ -2127,8 +2543,8 @@ export function createStore(root, options = {}) {
         renameSerial += 1;
         return `${dest.path}.zeros-rename-old-${String(process.pid)}-${String(renameSerial)}`;
       };
-      let backup = toSeen.status === StatusOk && toSeen.kind === KindDirectory ? makeBackup() : null;
-      const plannedMetadata = cloneMetadata(metadata);
+      let backup = !checked && toSeen.status === StatusOk && toSeen.kind === KindDirectory ? makeBackup() : null;
+      const plannedMetadata = cloneMetadata(namespace.metadata);
       const metadataChanged = moveMeta(source.path, dest.path, toSeen.status === StatusOk, plannedMetadata);
       const journal = {
         version: 1,
@@ -2140,11 +2556,11 @@ export function createStore(root, options = {}) {
       };
       /* 所有预检完成后先持久化意图；journal 写失败时宿主树尚未改动。 */
       if (!(await writeRenameJournal(journal))) {
-        initialized = null;
+        namespace.recovery = true;
         return emptyReply(StatusIo);
       }
       const abortRename = async (error) => {
-        if (!(await clearRenameJournal())) initialized = null;
+        if (!(await clearRenameJournal())) namespace.recovery = true;
         return emptyReply(mapError(error));
       };
       const rollbackRename = async (error) => {
@@ -2156,14 +2572,25 @@ export function createStore(root, options = {}) {
         }
         if (!restored) {
           /* 保留 journal，下次根锁内恢复；不能把不确定状态清成“未发生”。 */
-          initialized = null;
+          namespace.recovery = true;
           return emptyReply(mapError(error));
         }
         return await abortRename(error);
       };
       try {
         await injectFault("rename");
-        if (toSeen.status === StatusOk && toSeen.kind === KindDirectory) {
+        if (checked && process.platform === "win32") {
+          const result = await renameWindowsFile(source.path, dest.path, (request.checks & 1) === 0);
+          if (result === null) {
+            if (await journalEntryExists(source.path)) return await abortRename({ code: "EIO" });
+            if (!await journalEntryExists(dest.path)) {
+              namespace.recovery = true;
+              return emptyReply(StatusLost);
+            }
+          }
+          if (result === false) return await abortRename({ code: "EIO" });
+          committed = true;
+        } else if (backup !== null) {
           await fs.rename(dest.path, backup);
           try {
             await injectFault("renameCommit");
@@ -2177,7 +2604,7 @@ export function createStore(root, options = {}) {
             await fs.rename(source.path, dest.path);
             committed = true;
           } catch (error) {
-            const fallback = toSeen.status === StatusOk && toSeen.kind === KindFile
+            const fallback = !checked && toSeen.status === StatusOk && toSeen.kind === KindFile
               && (error?.code === "EEXIST" || error?.code === "EPERM" || error?.code === "EACCES");
             if (!fallback) {
               return await abortRename(error);
@@ -2186,7 +2613,7 @@ export function createStore(root, options = {}) {
             journal.backup = backup;
             /* Windows 文件替换需要备份时，先把备份路径并入 journal 再移动目标。 */
             if (!(await writeRenameJournal(journal))) {
-              initialized = null;
+              namespace.recovery = true;
               return emptyReply(StatusIo);
             }
             await fs.rename(dest.path, backup);
@@ -2203,42 +2630,43 @@ export function createStore(root, options = {}) {
         return await abortRename(error);
       }
       if (!committed) {
-        initialized = null;
+        namespace.recovery = true;
         return emptyReply(StatusIo);
       }
       const sourceSynced = await syncDirectory(path.dirname(source.path));
       const destSynced = await syncDirectory(path.dirname(dest.path));
       const hostSynced = sourceSynced && destSynced;
-      if (toSeen.status === StatusOk && toSeen.kind === KindFile && storedBytes !== null) {
+      if (toSeen.status === StatusOk && toSeen.kind === KindFile) {
         adjustStoredBytes(-toSeen.size);
       }
       /* 已打开句柄跟随对象而不是路径：源句柄改用新路径；被覆盖目标的
          旧句柄仍指向已摘除对象，不能跟到新对象或为其累计尺寸/卷字节。 */
-      for (const open of handles.values()) {
+      for (const open of namespace.opens) {
+        if (!open.linked) continue;
         if (open.path === source.path) {
           open.path = dest.path;
         } else if (open.path.startsWith(`${source.path}${path.sep}`)) {
           open.path = `${dest.path}${open.path.slice(source.path.length)}`;
         } else if (toSeen.status === StatusOk && toSeen.kind === KindFile && open.path === dest.path) {
-          open.linked = false;
+          detachOpen(open);
         }
       }
-      metadata = plannedMetadata;
+      namespace.metadata = plannedMetadata;
       const saved = !metadataChanged || await saveMetadata();
       const backupRemoved = await removeRenameBackup(backup);
       const backupSynced = backup === null || await syncDirectory(path.dirname(dest.path));
       await dropSnap();
       if (!saved || !backupRemoved || !backupSynced) {
         /* 已发生的宿主 rename 由 journal 照实恢复，绝不回滚伪报成未发生。 */
-        initialized = null;
-        return emptyReply(StatusIo);
+        namespace.recovery = true;
+        return emptyReply(checked ? StatusLost : StatusIo);
       }
       if (!(await clearRenameJournal())) {
         /* metadata 可能已提交；下次调用先重放同一目标态，再接受新 mutation。 */
-        initialized = null;
-        return emptyReply(StatusIo);
+        namespace.recovery = true;
+        return emptyReply(checked ? StatusLost : StatusIo);
       }
-      return emptyReply(hostSynced ? StatusOk : StatusIo);
+      return emptyReply(hostSynced ? StatusOk : checked ? StatusLost : StatusIo);
     }
     return emptyReply(StatusBadArgument);
   }
@@ -2253,27 +2681,27 @@ export function createStore(root, options = {}) {
       return [];
     }
     const op = request.op;
-    if (op === "ping" || op === "space") {
+    if (op === "ping") {
       return [];
     }
-    if (op === "read" || op === "write" || op === "flush" || op === "close" || op === "resize") {
+    if (op === "read" || op === "flush" || op === "close" || op === "write" || op === "resize" || op === "allocatedBlocks") {
       const open = handles.get(request.handle);
-      return [open?.path ? `${base}\0${open.path}` : `${base}\0handle:${String(request.handle)}`];
+      const object = open === undefined ? null : `${base}\0object:${String(open.meta.ino)}`;
+      return op === "write" || op === "resize" ? [pathLockKey("/"), object] : [object];
     }
     /* rename 会移动整棵子树，精确源/目标路径锁无法覆盖树内的并发增删。
        同 base 的所有命名空间与元数据变更共享客根锁，跨 store 也串行。 */
-    if (op === "rename" || op === "mkdir" || op === "remove" || op === "open"
+    if (op === "privateRecord" || op === "rename" || op === "mkdir" || op === "remove" || op === "removeChecked" || op === "open"
         || op === "utime" || op === "meta" || op === "setmeta" || op === "statx"
-        || op === "setxattr" || op === "removexattr") {
+        || op === "setxattr" || op === "removexattr" || op === "syncdir" || op === "statfd"
+        || op === "statExtended" || op === "updateMetadata"
+         || op === "space" || op === "volumeUsage" || op === "stat" || op === "stat64" || op === "list" || op === "readdir"
+        || op === "getxattr" || op === "listxattr") {
       return [pathLockKey("/")];
     }
     if (op === "release") {
       const held = snapshots.get(request.snapshot);
       return [held?.path ? `${base}\0${held.path}` : `${base}\0snapshot`];
-    }
-    if (op === "stat" || op === "stat64" || op === "list" || op === "readdir" || op === "syncdir"
-        || op === "getxattr" || op === "listxattr") {
-      return [pathLockKey(request.path)];
     }
     return [`${base}\0op:${String(op)}`];
   }
@@ -2283,33 +2711,47 @@ export function createStore(root, options = {}) {
   let callQueue = Promise.resolve();
   let closed = false;
   function call(request) {
+    if (closed) return Promise.resolve(emptyReply(StatusIo));
     const run = callQueue.then(async () => {
-      /* createStore 重开恢复也走同 base 根锁，不能与另一个 store 的 mutation 重放竞态。 */
-      try {
-        await withSharedLocks([pathLockKey("/")], initialize);
-      } catch {
-        return emptyReply(StatusIo);
-      }
+      const rootKey = pathLockKey("/");
       const keys = requestLockKeys(request);
-      return await withSharedLocks(keys, () => callInner(request));
+      if (initialized === null || namespace.recovery) keys.push(rootKey);
+      return await withSharedLocks(keys, async () => {
+        /* Recheck recovery after acquiring the namespace lock: a rename may have
+           left a journal while this request was waiting for that lock. */
+        if (keys.includes(rootKey) && (initialized === null || namespace.recovery)) {
+          try {
+            await initialize();
+          } catch {
+            return emptyReply(StatusIo);
+          }
+        }
+        return await callInner(request);
+      });
     });
     callQueue = run.then(() => undefined, () => undefined);
     return run;
   }
   async function closeAll() {
+    if (closed) return;
     closed = true;
     await callQueue.catch(() => undefined);
     for (const open of handles.values()) {
       try {
-        if (open.mode !== 0) {
-          await open.file.sync();
-        }
+        if (open.writable) await open.file.sync();
+      } catch {
+        /* Keep closing even if syncing failed. */
+      }
+      try {
         await open.file.close();
       } catch {
         /* 自检收尾，关闭失败不影响已经做完的断言。 */
       }
+      namespace.opens.delete(open);
     }
     handles.clear();
+    namespace.stores -= 1;
+    if (namespace.stores === 0) sharedNamespaces.delete(base);
   }
 
   /* 启动后趁空闲把卷字节数算好；首次列根目录或查空间不再被整卷扫描卡住。 */
@@ -2318,5 +2760,5 @@ export function createStore(root, options = {}) {
       void call({ op: "space" }).catch(() => undefined);
     }
   });
-  return { call, closeAll };
+  return { call, closeAll, privateAuthorized: options.supervisor === true };
 }

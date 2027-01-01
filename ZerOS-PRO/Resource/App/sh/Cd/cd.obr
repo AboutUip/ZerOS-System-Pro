@@ -1,7 +1,7 @@
-/* 内建 cd。按 POSIX 的步骤改工作目录和 PWD。不解析整行，不派生别的命令。 */
 #DYN
-#LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import obr.proc.proc;
+/* 内建 cd。按 POSIX 的步骤改工作目录和 PWD。不解析整行，不派生别的命令。 */
+import obr.abi.core;
+import obr.sys.status;
 import obr.fs.path;
 import obr.sys.oct;
 import Layout.span;
@@ -13,8 +13,6 @@ import cd;
 import memory;
 
 
-/* 包一层 __zap__ 块是内联护栏：导入调用只留在这层包装里。
-   ZAP 映像的导入调用点上限 256，包装被内联展开会把每个调用点都变成一次导入引用。 */
 deRfun u8(long addr): long {
   return (memory::loadOctet(addr) & 255L);
 }
@@ -42,93 +40,44 @@ deRfun setCwd(long work, long addr, long count): void {
 
 /* 当前目录先抄出来。normalize 会占用 scratch，不能把旧路径放在那里。 */
 deRfun oldCwdAt(long work): long {
-  return work + 393216L;
+  return work + 49152L;
 }
 
 
 /* 诊断走标准错误。成功时打印的新路径仍走标准输出。 */
-deRfun cdText(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
-    index = index + 1L;
-  }
+deRfun cdText(long streams, string text): void { obr::abi::writeText(shFd(streams, 2L), text); }
+deRfun cdSpan(long streams, long addr, long count): void { obr::abi::writeAll(shFd(streams, 2L), addr, count); }
+
+deRfun cdFail(long streams, long addr, long count, long code): long {
+  cdText(streams, "sh: cd: ");
   if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+    cdSpan(streams, addr, count);
   }
-}
-
-
-deRfun cdSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-
-deRfun cdPiece(long home, long addr, long count, string tail): void {
-  cdText(home, "sh: cd: ");
-  if (count > 0L) {
-    cdSpan(home, addr, count);
-  }
-  cdText(home, tail);
-}
-
-
-deRfun cdFail(long home, long addr, long count, long code): long {
-  if (code == -2L) {
-    cdPiece(home, addr, count, ": Not a directory\n");
-  } else if (code == -3L) {
-    cdPiece(home, addr, count, ": File name too long\n");
-  } else if (code == -4L) {
-    cdPiece(home, addr, count, ": Permission denied\n");
-  } else {
-    cdPiece(home, addr, count, ": No such file or directory\n");
-  }
+  cdText(streams, ": ");
+  cdText(streams, obr::status::reason(code));
+  cdText(streams, "\n");
   return 1L;
 }
 
-
-/* 1 是目录，0 是别的种类，-1 找不到，-3 名字太长，-4 没有权限。 */
-deRfun probeDir(long home, long addr, long count): long {
-  plantRaw(home, addr, count);
-  long status = obr::proc::stat(home);
-  if (status == 0L) {
-    long kind = obr::proc::slot(home, 128L);
-    if (kind == 2L || kind == 4L || kind == 6L) {
-      return 1L;
-    }
-    return 0L;
-  }
-  if (status == -1L) {
-    return -4L;
-  }
-  if (status == 6L) {
-    return -3L;
-  }
-  return -1L;
+/* 目录返回 0。探测和最终切换统一保留 ABI 的负 errno。 */
+deRfun probeDir(long addr, long count): long {
+  ShScratch owner;
+  defer shRelease(&owner);
+  string path = shBorrowText(&owner, addr, count);
+  string absent = undefined;
+  if (path == absent) { return (long)obr::status::Status::Invalid; }
+  obr::abi::Meta meta;
+  long status = obr::abi::statPath(path, &meta);
+  if (status != 0L) { return status; }
+  return meta.kind == 2L ? 0L : (long)obr::status::Status::NotDirectory;
 }
-
 
 /* 规范第 7 步把相对路径接到 base 后面，第 8 步再收成绝对路径，写到 dest。
    base 在 -L 时是壳上的 PWD，在 -P 且路径相对时是 getcwd。绝对路径不用 base。
    . 丢掉。.. 先确认前一段是目录再删；删不掉就返回，目录还没换。
    根上的 .. 留在根：目录项里没有 ..，交给内核会找不到。
-   连续的 / 收成一个，和原来的 pathNorm 一样。超过 512 返回 -3。 */
-deRfun foldCd(long home, long work, long base, long baseLen, long rel, long relLen): long {
+   连续的 / 收成一个。路径上限为 8192 字节。 */
+deRfun foldCd(long streams, long work, long base, long baseLen, long rel, long relLen): long {
   long dest = destAt(work);
   long out = 0L;
   long pass = 0L;
@@ -144,29 +93,24 @@ deRfun foldCd(long home, long work, long base, long baseLen, long rel, long relL
     }
     long index = 0L;
     while (index < count) {
-      while (index < count && u8(addr + index * 8L) == 47L) {
+      while (index < count && u8(addr + index) == 47L) {
         index = index + 1L;
       }
       if (index < count) {
         long start = index;
-        while (index < count && u8(addr + index * 8L) != 47L) {
+        while (index < count && u8(addr + index) != 47L) {
           index = index + 1L;
         }
         long size = index - start;
         long dot = 0L;
-        if (size == 1L && u8(addr + start * 8L) == 46L) {
+        if (size == 1L && u8(addr + start) == 46L) {
           dot = 1L;
         }
-        if (dot == 0L && size == 2L && u8(addr + start * 8L) == 46L && u8(addr + (start + 1L) * 8L) == 46L) {
+        if (dot == 0L && size == 2L && u8(addr + start) == 46L && u8(addr + (start + 1L)) == 46L) {
           if (out > 1L) {
-            long probed = probeDir(home, dest, out);
-            if (probed != 1L) {
-              if (probed == 0L) {
-                return -2L;
-              }
-              return probed;
-            }
-            while (out > 1L && u8(dest + (out - 1L) * 8L) != 47L) {
+            long probed = probeDir(dest, out);
+            if (probed != 0L) { return probed; }
+            while (out > 1L && u8(dest + (out - 1L)) != 47L) {
               out = out - 1L;
             }
             if (out > 1L) {
@@ -178,11 +122,11 @@ deRfun foldCd(long home, long work, long base, long baseLen, long rel, long relL
             out = 0L;
           }
           if (size > 8192L || out + 1L + size > 8192L) {
-            return -3L;
+            return (long)obr::status::Status::TooLong;
           }
-          memory::storeOctet(47L, (dest + out * 8L) + (0L) * 8L);
+          memory::storeOctet(47L, (dest + out) + (0L));
           out = out + 1L;
-          memory::move(dest + out * 8L, addr + start * 8L, size);
+          memory::move(dest + out, addr + start, size);
           out = out + size;
         }
       }
@@ -190,7 +134,7 @@ deRfun foldCd(long home, long work, long base, long baseLen, long rel, long relL
     pass = pass + 1L;
   }
   if (out < 1L) {
-    memory::storeOctet(47L, (dest) + (0L) * 8L);
+    memory::storeOctet(47L, (dest) + (0L));
     out = 1L;
   }
   return out;
@@ -206,77 +150,51 @@ deRfun skipsCdpath(long addr, long count): long {
     return 1L;
   }
   long end = 0L;
-  while (end < count && u8(addr + end * 8L) != 47L) {
+  while (end < count && u8(addr + end) != 47L) {
     end = end + 1L;
   }
   if (end == 1L && u8(addr) == 46L) {
     return 1L;
   }
-  if (end == 2L && u8(addr) == 46L && u8(addr + 8L) == 46L) {
+  if (end == 2L && u8(addr) == 46L && u8(addr + 1L) == 46L) {
     return 1L;
   }
   return 0L;
 }
 
 
-/* 先按第 8 步收成绝对路径，再看结果是不是目录。长度留在 dest。
-   -1 找不到，-2 不是目录，-3 太长，-4 没有权限。 */
-deRfun lookDir(long home, long work, long base, long baseLen, long rel, long relLen): long {
-  long got = foldCd(home, work, base, baseLen, rel, relLen);
+/* 先按第 8 步收成绝对路径，再看结果是不是目录。成功时返回路径长度。 */
+deRfun lookDir(long streams, long work, long base, long baseLen, long rel, long relLen): long {
+  long got = foldCd(streams, work, base, baseLen, rel, relLen);
   if (got < 1L) {
     return got;
   }
-  long probed = probeDir(home, destAt(work), got);
-  if (probed == 1L) {
-    return got;
-  }
-  if (probed == 0L) {
-    return -2L;
-  }
-  return probed;
+  long probed = probeDir(destAt(work), got);
+  return probed == 0L ? got : probed;
 }
 
 
-deRfun pullCwd(long home, long dest): long {
-  if (obr::proc::getcwd(home) != 0L) {
-    return -1L;
-  }
-  long count = obr::proc::slot(home, 256L);
-  if (count < 1L || count > 8192L) {
-    return -1L;
-  }
-  memory::move(dest, obr::proc::bytes(home), count);
-  return count;
-}
-
+deRfun pullCwd(long streams, long dest): long { return shCwd(dest); }
 
 /* 第 10 步。chdir 失败时内核目录还在原地，壳上的 PWD 不动。
    -P 成功后再取 getcwd，作为 pwd -P 会打印的那条；读不到就走回旧目录。
    成功才写 PWD 和 OLDPWD。要打印时写的是这条新绝对路径，走标准输出。 */
-deRfun applyCd(long home, long work, long env, long pathLen, long logical, long printPath): long {
+deRfun applyCd(long streams, long work, long env, long pathLen, long logical, long printPath): long {
   long oldLen = (memory::load64(cwdLenAt(work)));
   memory::move(oldCwdAt(work), cwdAt(work), oldLen);
-  plantRaw(home, destAt(work), pathLen);
-  long status = obr::proc::chdir(home);
-  if (status != 0L) {
-    if (status == -1L) {
-      cdPiece(home, destAt(work), pathLen, ": Permission denied\n");
-    } else if (status == 3L) {
-      cdPiece(home, destAt(work), pathLen, ": Not a directory\n");
-    } else if (status == 6L) {
-      cdPiece(home, destAt(work), pathLen, ": File name too long\n");
-    } else {
-      cdPiece(home, destAt(work), pathLen, ": No such file or directory\n");
-    }
-    return 1L;
-  }
+  ShScratch owner;
+  defer shRelease(&owner);
+  string path = shBorrowText(&owner, destAt(work), pathLen);
+  string absent = undefined;
+  if (path == absent) { return cdFail(streams, destAt(work), pathLen, (long)obr::status::Status::Invalid); }
+  long status = obr::abi::chdir(path);
+  if (status != 0L) { return cdFail(streams, destAt(work), pathLen, status); }
   long got = pathLen;
   if (logical == 0L) {
-    got = pullCwd(home, destAt(work));
+    got = pullCwd(streams, destAt(work));
     if (got < 1L) {
-      plantRaw(home, oldCwdAt(work), oldLen);
-      obr::proc::chdir(home);
-      cdText(home, "sh: cd: cannot get current directory\n");
+      obr::abi::chdir(shString(oldCwdAt(work), oldLen));
+      cdText(streams, "sh: cd: cannot get current directory\n");
       return 1L;
     }
   }
@@ -287,8 +205,8 @@ deRfun applyCd(long home, long work, long env, long pathLen, long logical, long 
   nameLen = putText(name, 0L, "PWD");
   envSet(env, name, nameLen, destAt(work), got);
   if (printPath == 1L) {
-    saySpan(home, work, destAt(work), got);
-    sayByte(home, work, 10L);
+    saySpan(streams, work, destAt(work), got);
+    sayByte(streams, work, 10L);
   }
   return 0L;
 }
@@ -311,11 +229,11 @@ deRfun joinCd(long work, long comp, long compLen, long rel, long relLen): long {
     }
     memory::move(at, comp, compLen);
     filled = compLen;
-    if (u8(at + (filled - 1L) * 8L) != 47L) {
-      memory::storeOctet(47L, (at + filled * 8L) + (0L) * 8L);
+    if (u8(at + (filled - 1L)) != 47L) {
+      memory::storeOctet(47L, (at + filled) + (0L));
       filled = filled + 1L;
     }
-    memory::move(at + filled * 8L, rel, relLen);
+    memory::move(at + filled, rel, relLen);
     return filled + relLen;
   }
   if (relLen > 8192L) {
@@ -326,28 +244,28 @@ deRfun joinCd(long work, long comp, long compLen, long rel, long relLen): long {
 }
 
 
-deRfun doCd(long home, long work, long cmd, long env, long begin): long {
+deRfun doCd(long streams, long work, long cmd, long env, long begin): long {
   long logical = 1L;
   long index = begin + 1L;
   long argc = cmdArgc(cmd);
   while (index < argc) {
     long word = cmdArgAt(cmd, index);
     long len = cmdArgLen(cmd, index);
-    if (len == 2L && u8(word) == 45L && u8(word + 8L) == 45L) {
+    if (len == 2L && u8(word) == 45L && u8(word + 1L) == 45L) {
       index = index + 1L;
       break;
     }
     if (len > 1L && u8(word) == 45L) {
       long cursor = 1L;
       while (cursor < len) {
-        long flag = u8(word + cursor * 8L);
+        long flag = u8(word + cursor);
         if (flag == 76L) {
           logical = 1L;
         } else {
           if (flag == 80L) {
             logical = 0L;
           } else {
-            cdText(home, "sh: cd: invalid option\n");
+            cdText(streams, "sh: cd: invalid option\n");
             return 1L;
           }
         }
@@ -359,7 +277,7 @@ deRfun doCd(long home, long work, long cmd, long env, long begin): long {
     }
   }
   if (argc - index > 1L) {
-    cdText(home, "sh: cd: too many arguments\n");
+    cdText(streams, "sh: cd: too many arguments\n");
     return 1L;
   }
   long rel = paintAt(work);
@@ -369,7 +287,7 @@ deRfun doCd(long home, long work, long cmd, long env, long begin): long {
     long homeVal = 0L;
     long homeLen = 0L;
     if (envByName(env, work, "HOME", &homeVal, &homeLen) == 0L || homeLen < 1L) {
-      cdText(home, "sh: cd: HOME not set\n");
+      cdText(streams, "sh: cd: HOME not set\n");
       return 1L;
     }
     rel = homeVal;
@@ -381,7 +299,7 @@ deRfun doCd(long home, long work, long cmd, long env, long begin): long {
       long oldVal = 0L;
       long oldLen = 0L;
       if (envByName(env, work, "OLDPWD", &oldVal, &oldLen) == 0L || oldLen < 1L) {
-        cdText(home, "sh: cd: OLDPWD not set\n");
+        cdText(streams, "sh: cd: OLDPWD not set\n");
         return 1L;
       }
       rel = oldVal;
@@ -390,23 +308,23 @@ deRfun doCd(long home, long work, long cmd, long env, long begin): long {
     }
   }
   if (relLen < 1L) {
-    cdText(home, "sh: cd: No such file or directory\n");
+    cdText(streams, "sh: cd: No such file or directory\n");
     return 1L;
   }
   /* -L 用壳上的 PWD。-P 且操作数相对时用内核的当前目录，.. 才是物理上的上一层。 */
   long base = cwdAt(work);
   long baseLen = (memory::load64(cwdLenAt(work)));
   if (logical == 0L && u8(rel) != 47L) {
-    baseLen = pullCwd(home, paintAt(work));
+    baseLen = pullCwd(streams, paintAt(work));
     if (baseLen < 1L) {
-      cdText(home, "sh: cd: cannot get current directory\n");
+      cdText(streams, "sh: cd: cannot get current directory\n");
       return 1L;
     }
     base = paintAt(work);
   }
   long got = 0L;
   if (skipsCdpath(rel, relLen) == 1L) {
-    got = lookDir(home, work, base, baseLen, rel, relLen);
+    got = lookDir(streams, work, base, baseLen, rel, relLen);
   } else {
     long cdVal = 0L;
     long cdLen = 0L;
@@ -415,16 +333,16 @@ deRfun doCd(long home, long work, long cmd, long env, long begin): long {
       long cursor = 0L;
       while (found == 0L) {
         long start = cursor;
-        while (cursor < cdLen && u8(cdVal + cursor * 8L) != 58L) {
+        while (cursor < cdLen && u8(cdVal + cursor) != 58L) {
           cursor = cursor + 1L;
         }
         long compLen = cursor - start;
-        long joined = joinCd(work, cdVal + start * 8L, compLen, rel, relLen);
+        long joined = joinCd(work, cdVal + start, compLen, rel, relLen);
         if (joined > 0L) {
-          got = lookDir(home, work, base, baseLen, joinAt(work), joined);
+          got = lookDir(streams, work, base, baseLen, joinAt(work), joined);
           if (got > 0L) {
             found = 1L;
-            if (compLen > 0L && (compLen != 1L || u8(cdVal + start * 8L) != 46L)) {
+            if (compLen > 0L && (compLen != 1L || u8(cdVal + start) != 46L)) {
               printPath = 1L;
             }
           }
@@ -439,11 +357,11 @@ deRfun doCd(long home, long work, long cmd, long env, long begin): long {
     }
     /* 第 5 步没有命中目录时落到第 6 步，直接用操作数。中间那种“不是目录”不算命中。 */
     if (found == 0L) {
-      got = lookDir(home, work, base, baseLen, rel, relLen);
+      got = lookDir(streams, work, base, baseLen, rel, relLen);
     }
   }
   if (got < 1L) {
-    return cdFail(home, rel, relLen, got);
+    return cdFail(streams, rel, relLen, got);
   }
-  return applyCd(home, work, env, got, logical, printPath);
+  return applyCd(streams, work, env, got, logical, printPath);
 }

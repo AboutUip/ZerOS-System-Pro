@@ -333,7 +333,7 @@ export namespace ZerOS {
         return value > 0n && (value & (value - 1n)) === 0n;
       }
 
-      function isModuleName(name: string): boolean {
+      export function isModuleName(name: string): boolean {
         if (name.length === 0) return false;
         const segments = name.split(".");
         for (const segment of segments) {
@@ -1526,6 +1526,20 @@ export namespace ZerOS {
         input: ZbinImage | Uint8Array,
         options: ZbinLoadOptions = {},
       ): ZbinLoadPlan {
+        return planModules(input, options);
+      }
+
+      /** Only the new closure is relocated. Published providers retain their
+       * original addresses, even if their writable sections have changed. */
+      export function planZbinAppend(
+        input: ZbinImage, options: ZbinLoadOptions, resident: readonly ZbinModulePlan[],
+      ): ZbinLoadPlan {
+        return planModules(input, { ...options, role: "library" }, resident);
+      }
+
+      function planModules(
+        input: ZbinImage | Uint8Array, options: ZbinLoadOptions, resident?: readonly ZbinModulePlan[],
+      ): ZbinLoadPlan {
         const image = input instanceof Uint8Array ? parseZbin(input) : input;
         const role: ZbinLoadRole = options.role ?? "exec";
         const pageBytes = options.pageBytes ?? ZbinDefaultPageBytes;
@@ -1614,6 +1628,22 @@ export namespace ZerOS {
         }
         const orderedLibraries: GraphNode[] = [];
         const states = new Map<string, 1 | 2>();
+        const exportAddresses = new Map<string, Map<string, bigint>>();
+        for (const provider of resident ?? []) {
+          const name = provider.moduleName;
+          if (name === null || nodes.has(name) || provider.image.kind !== 2) {
+            fail("ZBIN_AMBIGUOUS_MODULE", 0n, "invalid or duplicate resident module", null);
+          }
+          nodes.set(name, { name, image: provider.image, main: false });
+          states.set(name, 2);
+          const addresses = new Map<string, bigint>();
+          for (const symbol of provider.image.exports) {
+            const section = provider.mappings.find(m => m.sectionIndex === symbol.sectionIndex);
+            if (section === undefined) fail("ZBIN_SYM_SECTION", symbol.fileOffset, "missing resident export mapping", null);
+            addresses.set(symbol.name, section.address + symbol.offset);
+          }
+          exportAddresses.set(name, addresses);
+        }
         const stackNames: string[] = [];
         const visit = (name: string): void => {
           const state = states.get(name);
@@ -1666,10 +1696,13 @@ export namespace ZerOS {
           validateImageImports(image, nodes, "main");
         }
         const dependencyNodes = orderedLibraries.filter((node) => !node.main);
+        if (resident !== undefined && dependencyNodes.length !== libraryNodes.size) {
+          fail("ZBIN_AMBIGUOUS_MODULE", 0n, "staged library outside the requested closure", null);
+        }
+        const occupied = resident !== undefined ? [...existing].sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0) : [];
         const modulesToPlan: GraphNode[] = [mainNode, ...dependencyNodes];
         let cursor = addressSpace.start;
         const reservations: PlannedReservation[] = [];
-        const moduleByName = new Map<string, ModuleDraft>();
         const drafts: ModuleDraft[] = [];
         let totalMappedBytes = 0n;
         let totalGuardBytes = 0n;
@@ -1688,7 +1721,11 @@ export namespace ZerOS {
               );
             }
             const mappingAlignment = section.alignment > pageBytes ? section.alignment : pageBytes;
-            const address = alignUp(cursor, mappingAlignment);
+            let address = alignUp(cursor, mappingAlignment);
+            for (const range of occupied) {
+              if (address + mappedBytes <= range.start) break;
+              if (address < range.end) address = alignUp(range.end, mappingAlignment);
+            }
             if (address >= addressSpace.end) {
               fail(
                 "ZBIN_ADDRESS",
@@ -1815,9 +1852,6 @@ export namespace ZerOS {
           }
           const draft: ModuleDraft = { node, mappings, mappingBySection, stack, entry };
           drafts.push(draft);
-          if (node.name !== null) {
-            moduleByName.set(node.name, draft);
-          }
         }
         for (const reservation of reservations) {
           for (const range of existing) {
@@ -1859,7 +1893,6 @@ export namespace ZerOS {
         for (const node of modulesToPlan) {
           totalImageBytes = addChecked(totalImageBytes, node.image.imageBytes, `total imageBytes for ${node.name ?? "main"}`);
         }
-        const exportAddresses = new Map<string, Map<string, bigint>>();
         for (const draft of drafts) {
           const addresses = new Map<string, bigint>();
           for (const symbol of draft.node.image.exports) {
@@ -1910,10 +1943,8 @@ export namespace ZerOS {
               if (symbol.moduleName === null) {
                 fail("ZBIN_UNRESOLVED_SYMBOL", symbol.fileOffset, `relocation references unresolved symbol ${JSON.stringify(symbol.name)}`, null);
               }
-              const provider = moduleByName.get(symbol.moduleName);
-              const providerExports = provider === undefined ? undefined : exportAddresses.get(symbol.moduleName);
-              const exportedAddress = providerExports?.get(symbol.name);
-              if (provider === undefined || exportedAddress === undefined) {
+              const exportedAddress = exportAddresses.get(symbol.moduleName)?.get(symbol.name);
+              if (exportedAddress === undefined) {
                 fail(
                   "ZBIN_UNRESOLVED_SYMBOL",
                   symbol.fileOffset,

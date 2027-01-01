@@ -16,8 +16,8 @@
 #DYN
 import obr.env.args;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.text.text;
 
 deRfun stop(long code): int {
@@ -28,11 +28,8 @@ deRfun stop(long code): int {
   return 0;
 }
 
-deRfun err(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun take(array[string] args, long index): string {
@@ -166,7 +163,6 @@ deRfun modeOk(string text): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -177,28 +173,28 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1;
     } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
-      obr::print::text(home, "usage: mkfifo [-h] [--help] [-m mode] name...\n");
-      obr::print::flush(home);
+      obr::stdout::text("usage: mkfifo [-h] [--help] [-m mode] name...\n");
+      obr::stdout::flush();
       return stop(0L);
     } else if (obr::text::same(item, "-m") == 1L) {
       if (sawMode == 1) {
-        err(home, "mkfifo: too many -m options\n");
+        err("mkfifo: too many -m options\n");
         return stop(1L);
       }
       sawMode = 1;
       index = index + 1;
       if (index >= count) {
-        err(home, "mkfifo: option requires an argument\n");
+        err("mkfifo: option requires an argument\n");
         return stop(1L);
       }
       string mode = take(args, (long)index);
       if (modeOk(mode) == 0L) {
-        err(home, "mkfifo: invalid mode\n");
+        err("mkfifo: invalid mode\n");
         return stop(1L);
       }
       index = index + 1;
     } else if (isOpt(item) == 1L) {
-      err(home, "mkfifo: invalid option\n");
+      err("mkfifo: invalid option\n");
       return stop(1L);
     } else {
       ended = 1;
@@ -211,9 +207,9 @@ deRfun main(array[string] args): int {
     return stop(1L);
   }
   if (length(names) < 1) {
-    err(home, "mkfifo: missing operand\n");
+    err("mkfifo: missing operand\n");
     return stop(1L);
   }
-  err(home, "mkfifo: FIFO nodes are not supported on this platform\n");
+  err("mkfifo: FIFO nodes are not supported on this platform\n");
   return stop(1L);
 }

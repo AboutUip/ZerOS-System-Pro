@@ -1,11 +1,11 @@
 /* HTTP/1.1 报文。只组请求、读状态行和响应头。
    不连接、不重传、不解析正文、不碰网卡，也不依赖 TCP。
-   地址都是 ZMP2 位地址，相邻八位组隔 8 位。
+   地址都是 字节地址。
    畸形、缺字段返回 -7，并且不读下标大于等于 count 的八位组；不设 8000 固定行长上限。 */
 
 namespace http {
-/* encodeRequest 把请求写到窗口起点之后的这个位偏移。 */
-const long RequestAt = 327680L;
+/* encodeRequest 把请求写到窗口起点之后的这个字节偏移。 */
+const long RequestAt = 40960L;
 
 /* 把请求写到 home + RequestAt。home 是调用者窗口的界限起点。
    依次是请求行、Host、Content-Length、Connection: close、空行、正文。
@@ -17,14 +17,14 @@ const long RequestAt = 327680L;
 deRfun encodeRequest(long home, string method, string target, string host, long body, long bodyLen): long;
 
 /* 从 home 起的 count 个响应八位组读出状态码，写到 *status。
-   这里的 home 是响应第一字节的位地址，不是窗口起点。
+   这里的 home 是响应第一字节的字节地址，不是窗口起点。
    只接受 HTTP/1.1，状态码是 100 到 599 的三位十进制。
    状态行之后必须有头块，并以空行结束；头不必含 Host。
    成功返回 0。报文被截断或字段不合法时返回 -7，*status 不动；行长按 count 内实际 CRLF 判定。 */
 deRfun parseStatus(long home, long count, long* status): long;
 
 /* 在同一段响应里找头。名字按 ASCII 不区分大小写，值区分大小写。
-   成功返回 0：*outAddr 是值第一个八位组的位地址，*outLen 是值的八位组数。
+   成功返回 0：*outAddr 是值第一个八位组的字节地址，*outLen 是值的八位组数。
    值去掉前导和尾随的空格与制表符，中间空白保留。多个同名头只取第一个。
    报文合法但没有这个头时返回 1，两个输出不动。
    名字为空或不是字段名、报文畸形时返回 -7，两个输出不动。 */

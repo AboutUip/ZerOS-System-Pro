@@ -1,0 +1,66 @@
+#VERSION 2
+import lib.zbininfo;
+import memory;
+import obr.fs.stream;
+
+/* A short positive read is progress. Never request more than the stream ABI allows. */
+deRfun zbinRead(long fd, long offset, long dest, long bytes): long {
+  long done = 0L;
+  while (done < bytes) {
+    long take = bytes - done;
+    if (take > obr::stream::MaxBytes) { take = obr::stream::MaxBytes; }
+    long got = obr::stream::readInto(fd, offset + done, dest + done, take);
+    if (got <= 0L || got > take) { return -1L; }
+    done += got;
+  }
+  return 0L;
+}
+
+/* Classification only: no relocation or execution. Ranges use subtraction
+   before addition so a corrupt u64 cannot wrap back into the directory. */
+deRfun zbinKind(long base, long available, long actual): long {
+  if (available < 64L || actual < 64L || memory::load32(base) != 0x4e49425aL
+      || memory::load16(base + 4L) != 1L) { return 0L; }
+  long kind = memory::load16(base + 6L);
+  long entry = memory::load64(base + 16L);
+  long count = memory::load64(base + 32L);
+  long stack = memory::load64(base + 40L);
+  if (kind < 1L || kind > 5L || memory::load64(base + 8L) != actual
+      || memory::load64(base + 24L) != 64L || count <= 0L || count > 6L
+      || count > (available - 64L) / 48L || count > (actual - 64L) / 48L
+      || memory::load64(base + 48L) != 0L || memory::load64(base + 56L) != 0L) { return 0L; }
+  if (kind == 1L || kind == 3L) {
+    if (stack <= 0L || stack % 16L != 0L || entry < 0L || entry % 16L != 0L) { return 0L; }
+  } else if (stack != 0L || entry != 0L) { return 0L; }
+  long last = 0L; long end = 64L + count * 48L;
+  boolean strings = false; boolean symbols = false;
+  for (long i = 0L; i < count; i++) {
+    long row = base + 64L + i * 48L;
+    long type = memory::load64(row);
+    long off = memory::load64(row + 8L);
+    long bytes = memory::load64(row + 16L);
+    long extent = memory::load64(row + 24L);
+    long align = memory::load64(row + 32L);
+    long rights = memory::load64(row + 40L);
+    long expected = 1L;
+    if (type == 1L) { expected = 5L; }
+    if (type == 3L) { expected = 3L; }
+    if (type <= last || type > 7L || off < end || off > actual || bytes <= 0L || bytes > actual - off) { return 0L; }
+    if (extent < bytes || (type != 3L && extent != bytes) || align <= 0L) { return 0L; }
+    long mask = align & (align - 1L);
+    if (mask != 0L || off % align != 0L || rights != expected) { return 0L; }
+    if (kind == 5L) {
+      if (count != 1L || type != 7L) { return 0L; }
+    } else if (type == 7L || (i == 0L && type != 1L)) { return 0L; }
+    if (type == 1L && (align < 16L || bytes % 16L != 0L || entry > bytes - 16L)) { return 0L; }
+    if (type == 4L) { strings = true; }
+    if (type == 5L) {
+      if (!strings || bytes % 48L != 0L) { return 0L; }
+      symbols = true;
+    }
+    if (type == 6L && (!symbols || bytes % 40L != 0L)) { return 0L; }
+    end = off + bytes; last = type;
+  }
+  if (end != actual) { return 0L; }
+  return kind;
+}

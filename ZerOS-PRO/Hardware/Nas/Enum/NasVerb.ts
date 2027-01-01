@@ -78,6 +78,9 @@ export namespace ZerOS {
 
       /** ZNP2 remove extended attribute. */
       export const NasVerbRemovexattr = 21;
+
+      /** Reference Offer bridge for standard ZNP2 operation input and result vectors. */
+      export const NasVerbWire = 22;
     }
   }
 }

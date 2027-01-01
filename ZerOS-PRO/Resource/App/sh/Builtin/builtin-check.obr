@@ -1,68 +1,33 @@
-/* 内建纯核心的自检：名字表、数字、引号、字段切分、getopts 解析和状态块。
-   编成原生映像后由宿主核对三格：用例数、失败数、第一处失败。不进引导，也不打开终端。
-   这里只跑纯计算，不开文件、不派生、不写屏幕。三格在跑完后一次抄给宿主。
-   入口是 deRfun main(array[string] args): int。这不是交互壳，不解析 -h。
-   结束用 obr.proc.exit 的 once(0)。jobs、fg、bg、sudo 不在这份自检里假装完成。 */
-#LINK /builtin-check.obr
 #DYN
-import obr.proc.exit;
+/* In-process checks for the byte-addressed Shell. Return the first failing case. */
+import memory;
+import obr.text.text;
 import obr.sys.oct;
 import builtin;
 import bcore;
 import bstate;
 
-deRfun casesBit(): long {
-  return 33488896L;
+deRfun checkMemory(): long {
+  static long base = 0L;
+  if (base == 0L) { base = (long)memory::alloc(524288L); }
+  return base;
 }
 
-deRfun failsBit(): long {
-  return 33488960L;
-}
-
-deRfun firstBit(): long {
-  return 33489024L;
-}
+deRfun bsAt(): long { return checkMemory() + 8L; }
+deRfun blobAt(): long { return bsAt() + bsSpan(); }
 
 deRfun tick(): long {
-  static long now = 0L;
-  now = now + 1L;
-  return now;
+  static long number = 0L;
+  number++;
+  return number;
 }
 
 deRfun expect(boolean ok, long id): void {
-  obr::oct::le64(casesBit(), obr::oct::le64(casesBit()) + 1L);
-  if (!ok) {
-    if (obr::oct::le64(firstBit()) == 0L) {
-      obr::oct::le64(firstBit(), id);
-    }
-    obr::oct::le64(failsBit(), obr::oct::le64(failsBit()) + 1L);
-    obr::oct::le64(33488320L + obr::oct::le64(failsBit()) * 64L, id);
-  }
-}
-
-deRfun report(): void {
-  obr::oct::le64(2097152L, obr::oct::le64(casesBit()));
-  obr::oct::le64(2097216L, obr::oct::le64(failsBit()));
-  obr::oct::le64(2097280L, obr::oct::le64(firstBit()));
-}
-
-deRfun bsAt(): long {
-  return 33554432L;
-}
-
-deRfun blobAt(): long {
-  return bsAt() + bsSpan();
+  if (!ok && memory::load64(checkMemory()) == 0L) { memory::store64(id, checkMemory()); }
 }
 
 deRfun plant(long addr, string text): long {
-  int raw = length(text);
-  int index = 0;
-  while (index < raw) {
-    obr::oct::put(addr + index * 8L, 0L, text[index]);
-    index = index + 1;
-  }
-  long count = raw;
-  return count;
+  return obr::text::encode(addr, obr::text::span(text), text);
 }
 
 deRfun strIs(long addr, long count, string text): long {
@@ -185,7 +150,7 @@ deRfun split3(long at, long lineLen, long ifs, long ifsLen, long out): long {
     if (bcSplitField(at, lineLen, &pos, ifs, ifsLen, out + n * 1024L, 64L, &len) == 0L) {
       break;
     }
-    obr::oct::le64(out + 3072L + n * 64L, len);
+    obr::oct::le64(out + 3072L + n * 8L, len);
     n = n + 1L;
   }
   return n;
@@ -205,10 +170,10 @@ deRfun splitIs(string line, string ifs, long want, string f0, string f1, string 
   if (want > 0L && strIs(out, obr::oct::le64(out + 3072L), f0) == 0L) {
     ok = 0L;
   }
-  if (want > 1L && strIs(out + 1024L, obr::oct::le64(out + 3136L), f1) == 0L) {
+  if (want > 1L && strIs(out + 1024L, obr::oct::le64(out + 3080L), f1) == 0L) {
     ok = 0L;
   }
-  if (want > 2L && strIs(out + 2048L, obr::oct::le64(out + 3200L), f2) == 0L) {
+  if (want > 2L && strIs(out + 2048L, obr::oct::le64(out + 3088L), f2) == 0L) {
     ok = 0L;
   }
   expect(ok == 1L, tick());
@@ -228,8 +193,8 @@ deRfun tailIs(string line, string ifs, long skip, string want): void {
     }
     n = n + 1L;
   }
-  long rest = bcTrimTail(at + pos * 8L, lineLen - pos, at + 2048L, ifsLen);
-  expect(strIs(at + pos * 8L, rest, want) == 1L, tick());
+  long rest = bcTrimTail(at + pos, lineLen - pos, at + 2048L, ifsLen);
+  expect(strIs(at + pos, rest, want) == 1L, tick());
 }
 
 
@@ -382,7 +347,7 @@ deRfun optCases(): void {
 deRfun tableCases(): void {
   long bs = bsAt();
   bsInit(bs);
-  expect(bsUmask(bs) == 18L && bsWord(bs, 128L) == 1L, tick());
+  expect(bsUmask(bs) == 18L && bsWord(bs, 16L) == 1L, tick());
   expect(bsOptOn(bs, 64L) == 0L, tick());
   bsOptSet(bs, 64L, 1L);
   bsOptSet(bs, 2L, 1L);
@@ -456,11 +421,7 @@ deRfun sigCases(): void {
 
 
 deRfun main(array[string] args): int {
-  int seen = length(args);
-  if (seen < 0) {
-    obr::exit::once(2L);
-    return 2;
-  }
+  if (checkMemory() == 0L) { return 255; }
   nameCases();
   numCases();
   quoteCases();
@@ -469,9 +430,7 @@ deRfun main(array[string] args): int {
   tableCases();
   textCases();
   sigCases();
-  report();
-  obr::exit::once(0L);
-  return 0;
+  return (int)memory::load64(checkMemory());
 }
 
 

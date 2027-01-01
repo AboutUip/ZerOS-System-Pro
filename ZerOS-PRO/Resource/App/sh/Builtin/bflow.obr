@@ -1,9 +1,8 @@
+#DYN
 /* 流程类特殊内建：: . break continue eval exec exit return。
    eval 和 . 复用脚本求值器；exec 使用内核映像替换，保留进程和标准流。
    只有 exit/return/eval/. 能改变壳的走向，其余只回状态。 */
-#DYN
-#LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import obr.proc.proc;
+import obr.abi.core;
 import bcore;
 import bstate;
 import Layout.span;
@@ -11,6 +10,7 @@ import parse;
 import Run.run;
 import draw;
 import bflow;
+import bjob;
 import memory;
 import work;
 import script;
@@ -19,11 +19,11 @@ import obr.text.text;
 import Win.win;
 
 
-deRfun bfExit(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bfExit(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long code = status;
   if (cmdArgc(cmd) > command + 1L) {
     if (bcDec(cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L), &code) != 0L) {
-      sayErr(home, "sh: exit: numeric argument required\n");
+      sayErr(streams, "sh: exit: numeric argument required\n");
       code = 2L;
     }
   }
@@ -48,32 +48,32 @@ deRfun bfCountArg(long cmd, long command, long fallback, long* bad): long {
 
 
 /* break/continue：本壳没有循环，明确报错，不假装成功。 */
-deRfun bfBreak(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bfBreak(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long bad = 0L;
   bfCountArg(cmd, command, 1L, &bad);
-  sayErr(home, "sh: break: not in a loop\n");
+  sayErr(streams, "sh: break: not in a loop\n");
   return 2L;
 }
 
 
-deRfun bfContinue(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bfContinue(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long bad = 0L;
   bfCountArg(cmd, command, 1L, &bad);
-  sayErr(home, "sh: continue: not in a loop\n");
+  sayErr(streams, "sh: continue: not in a loop\n");
   return 2L;
 }
 
 
 /* return [n]：只在 . 的脚本里有意义，设标志让 bfDot 提前收尾。 */
-deRfun bfReturn(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bfReturn(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   if (bsSource(bs) < 1L) {
-    sayErr(home, "sh: return: not in a sourced script\n");
+    sayErr(streams, "sh: return: not in a sourced script\n");
     return 2L;
   }
   long bad = 0L;
   long code = bfCountArg(cmd, command, status, &bad);
   if (bad == 1L) {
-    sayErr(home, "sh: return: numeric argument required\n");
+    sayErr(streams, "sh: return: numeric argument required\n");
     return 2L;
   }
   bsReturnSet(bs, code);
@@ -82,7 +82,7 @@ deRfun bfReturn(long home, long bs, long state, long work, long out, long env, l
 
 
 /* eval [参数...]：接成一行后重新解析执行。空 eval 回 0。 */
-deRfun bfEval(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bfEval(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   if (cmdArgc(cmd) <= command + 1L) {
     return 0L;
   }
@@ -91,7 +91,7 @@ deRfun bfEval(long home, long bs, long state, long work, long out, long env, lon
   for (long i = command + 1L; i < cmdArgc(cmd); i++) {
     long valid = 0L;
     string arg = obr::text::decode(cmdArgAt(cmd, i), cmdArgLen(cmd, i), &valid);
-    if (valid == 0L) { sayErr(home, "sh: eval: invalid UTF-8\n"); return 2L; }
+    if (valid == 0L) { sayErr(streams, "sh: eval: invalid UTF-8\n"); return 2L; }
     source = source + (i > command + 1L ? " " : "") + arg;
   }
   sh.status = status;
@@ -102,31 +102,34 @@ deRfun bfEval(long home, long bs, long state, long work, long out, long env, lon
 
 
 /* exec 的参数区与 spawn 共用。execve 成功后不再返回本壳。 */
-deRfun bfExec(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bfExec(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   if (cmdArgc(cmd) <= command + 1L) {
     return 0L;
   }
-  long n = resolve(home, bs, work, envTmp, cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L));
-  if (n < 1L) { sayErr(home, "sh: exec: command not found\n"); return 127L; }
-  if (packArgs(home, work, out, cmd, command + 1L) != 0L || packEnv(home, envTmp) != 0L) {
-    sayErr(home, "sh: exec: argument list too long\n"); return 126L;
+  long n = resolve(streams, bs, work, envTmp, cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L));
+  if (n < 1L) { sayErr(streams, "sh: exec: command not found\n"); return 127L; }
+  array[string] args = packArgs(streams, work, out, cmd, command + 1L);
+  array[string] vars = packEnv(envTmp);
+  if (args == null || vars == null) { sayErr(streams, "sh: exec: argument or environment budget exceeded\n"); return 126L; }
+  for (long i = 0L; i < 3L; i++) {
+    if (shFd(streams, i) != i) { sayErr(streams, "sh: exec: replacement with redirected handles is unavailable\n"); return 126L; }
   }
-  memory::storeOctet(0L, destAt(work) + n * 8L);
-  winInvoke(35L, destAt(work) / 8L, 1L, 0L, 0L, 0L, 0L);
-  sayErr(home, "sh: exec: cannot execute\n");
+  bjFinishLauncher(work, false);
+  obr::abi::exec(shString(destAt(work), n), args, vars);
+  sayErr(streams, "sh: exec: cannot execute\n");
   return 126L;
 }
 
 
 /* . 文件：按 PATH 或斜杠定位，复用脚本执行器；return 只结束这次读取。 */
-deRfun bfDot(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun bfDot(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   if (cmdArgc(cmd) <= command + 1L) {
-    sayErr(home, "sh: .: filename argument required\n");
+    sayErr(streams, "sh: .: filename argument required\n");
     return 2L;
   }
-  long got = resolve(home, bs, work, env, cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L));
+  long got = resolve(streams, bs, work, env, cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L));
   if (got < 1L) {
-    sayErrMissing(home, "sh: .: ", cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L), ": cannot open\n");
+    sayErrMissing(streams, "sh: .: ", cmdArgAt(cmd, command + 1L), cmdArgLen(cmd, command + 1L), ": cannot open\n");
     return 127L;
   }
   long valid = 0L;
@@ -134,7 +137,7 @@ deRfun bfDot(long home, long bs, long state, long work, long out, long env, long
   Script* sh = (Script*)surface(work).script;
   sh.failed = false;
   string source = scriptRead(sh, path, false);
-  if (valid == 0L || sh.failed) { sayErr(home, "sh: .: cannot read script\n"); return 1L; }
+  if (valid == 0L || sh.failed) { sayErr(streams, "sh: .: cannot read script\n"); return 1L; }
   bsSourceIn(bs);
   sh.status = status;
   long code = scriptRun(sh, source);

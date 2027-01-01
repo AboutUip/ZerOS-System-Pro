@@ -1,18 +1,18 @@
 /* HTTPS 客户端。函数体在 https.obr。
    只做一件事：把 https://主机/路径 收成一次 HTTP/1.1，经 tcp::connect 的 443 和 tls 握手送出去。
    不做这些事：不接受 http://，不写死密钥，不改 tcp、http、net 的实现。
-   地址都是 ZMP2 位地址，相邻八位组隔 8 位。
+   地址都是 字节地址。
    其他程序按这一份签名调用。响应正文在 home + BodyAt，八位组数在 home + BodyLenAt。 */
 
 import net;
 
 namespace https {
 /* 响应正文。到 BodyLenAt 为止是 8192 个八位组。 */
-const long BodyAt = 786432L;
+const long BodyAt = 98304L;
 /* 放进 BodyAt 的八位组数。失败时写成 0。 */
-const long BodyLenAt = 851968L;
+const long BodyLenAt = 106496L;
 /* request 成功时是状态码，失败时是同一个负数。 */
-const long StatusAt = 852032L;
+const long StatusAt = 106504L;
 
 /* 在下一次 open 或 request 之前再追加一个请求头。名字按字段名，值按可见 ASCII。
    两者都不能含 CR 或 LF。空名字、超长、或排不下时返回 -7，队列不动。

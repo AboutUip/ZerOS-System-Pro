@@ -5,7 +5,7 @@
    -- 结束选项；没有文件或文件是 - 读标准输入，重复的 - 都读标准输入。
    -b 覆盖 -n；-s 把连续空行收成一行；-A=-vET，-e=-vE，-t=-vT；-u 在 GNU 中忽略。
    -n/-b 的行号跨所有文件连续；行被分块切开时状态也连续。
-   内容模式（-n/-b/-s/-E/-T/-v 等）与纯流式模式共用同一输入，纯模式直接 readInto/writeFrom。
+   内容模式（-n/-b/-s/-E/-T/-v 等）与纯流式模式共用游标读取，纯模式直接写出缓冲字节。
    打开/读失败写标准错误，继续后面的文件，最终退出 1；写失败立刻退出 1。
    错误文案对齐 GNU：cat: 路径: 原因；选项错误附 Try 'cat --help' for more information.。 */
 #VERSION 2
@@ -14,6 +14,7 @@ import obr.fs.stream;
 import obr.mem.heap;
 import obr.proc.exit;
 import obr.sys.status;
+import obr.sys.stderr;
 import obr.sys.stdout;
 import memory;
 
@@ -44,7 +45,6 @@ struct CatOpt {
   long ends;
   long tabs;
   long show;
-  long outOff;
   long lineNo;
   long prevBlank;
   long atStart;
@@ -52,11 +52,11 @@ struct CatOpt {
 
 /* 诊断输出失败不覆盖主读写错误或退出码；只尽力写到标准错误。 */
 deRfun writeErr(string text): void {
-  obr::stream::writeText(obr::stream::StandardErr, text);
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  if (obr::stdout::flush() < 0L) {
+  if (obr::stdout::flush() != 0L) {
     writeErr("cat: write error\n");
     if (code == ExitOk) {
       code = ExitFailure;
@@ -67,7 +67,7 @@ deRfun stop(long code): int {
 }
 
 deRfun sayText(string text): long {
-  if (obr::stdout::text(text) < 0L) {
+  if (obr::stdout::text(text) != 0L) {
     writeErr("cat: write error\n");
     return PourWriteError;
   }
@@ -98,7 +98,7 @@ deRfun plainOpt(CatOpt* opt): long {
 }
 
 deRfun putByte(long unit): long {
-  if (obr::stdout::byte(unit) < 0L) {
+  if (obr::stdout::byte(unit) != 0L) {
     return PourWriteError;
   }
   return PourOk;
@@ -132,7 +132,7 @@ deRfun putWidth(long value, long width): long {
   return putByte(9L);
 }
 
-deRfun putShown(long unit, long tabs, long show, long force): long {
+deRfun putShown(CatOpt* opt, long unit, long force): long {
   long b = unit;
   if (b < 0L) {
     b = b + 256L;
@@ -140,15 +140,15 @@ deRfun putShown(long unit, long tabs, long show, long force): long {
   if (b > 255L) {
     b = b % 256L;
   }
-  if (show == 0L && force == 0L) {
-    if (b == 9L && tabs == 1L) {
+  if (opt.show == 0L && force == 0L) {
+    if (b == 9L && opt.tabs == 1L) {
       if (putByte(94L) != PourOk) { return PourWriteError; }
       return putByte(73L);
     }
     return putByte(b);
   }
   if (b == 9L) {
-    if (tabs == 1L || force == 1L) {
+    if (opt.tabs == 1L || force == 1L) {
       if (putByte(94L) != PourOk) { return PourWriteError; }
       return putByte(73L);
     }
@@ -157,7 +157,7 @@ deRfun putShown(long unit, long tabs, long show, long force): long {
   if (b >= 128L) {
     if (putByte(77L) != PourOk) { return PourWriteError; }
     if (putByte(45L) != PourOk) { return PourWriteError; }
-    return putShown(b - 128L, tabs, show, 1L);
+    return putShown(opt, b - 128L, 1L);
   }
   if (b == 127L) {
     if (putByte(94L) != PourOk) { return PourWriteError; }
@@ -210,19 +210,18 @@ deRfun catByte(long b, CatOpt* opt): long {
     opt.prevBlank = 0L;
     opt.atStart = 0L;
   }
-  return putShown(b, opt.tabs, opt.show, 0L);
+  return putShown(opt, b, 0L);
 }
 
 /* 返回 PourOk 成功、PourReadError 读失败、PourWriteError 写失败。
-   不在这一函数里保存字符串。plain 模式 readInto/writeFrom 直达堆缓冲，
-   不经过 print 缓冲，也没有额外尾部搬运。内容模式的状态在 opt 里，
+   用游标读取，兼容管道、终端和共享打开说明。plain 模式直接提交堆缓冲。
+   内容模式的状态在 opt 里，
    跨文件连续（行号、空行、行首状态）。 */
 deRfun pourFdInner(long fd, long buf, long cap, CatOpt* opt, string name): long {
-  long offset = 0L;
   long plain = plainOpt(opt);
   long reading = 1L;
   while (reading == 1L) {
-    long n = obr::stream::readInto(fd, offset, buf, cap);
+    long n = obr::stream::read(fd, buf, cap);
     if (n < 0L) {
       writeErr("cat: " + name + ": " + obr::status::reason(n) + "\n");
       return PourReadError;
@@ -230,27 +229,24 @@ deRfun pourFdInner(long fd, long buf, long cap, CatOpt* opt, string name): long 
     if (n == 0L) {
       reading = 0L;
     } else {
-      long base = buf;
       if (plain == 1L) {
         long done = 0L;
         while (done < n) {
-          long chunk = n - done;
-          long wrote = obr::stream::writeFrom(obr::stream::StandardOut, opt.outOff, base + done * 8L, chunk);
+          long wrote = obr::stream::write(obr::stream::StandardOut, buf + done, n - done);
           if (wrote < 0L) {
             writeErr("cat: write error: " + obr::status::reason(wrote) + "\n");
             return PourWriteError;
           }
-          if (wrote < 1L || wrote > chunk) {
+          if (wrote == 0L || wrote > n - done) {
             writeErr("cat: write error\n");
             return PourWriteError;
           }
-          opt.outOff = opt.outOff + wrote;
           done = done + wrote;
         }
       } else {
         long index = 0L;
         while (index < n) {
-          long b = (memory::loadOctet(base + index * 8L) & 255L);
+          long b = memory::loadOctet(buf + index) & 255L;
           if (catByte(b, opt) != PourOk) {
             writeErr("cat: write error\n");
             return PourWriteError;
@@ -259,11 +255,10 @@ deRfun pourFdInner(long fd, long buf, long cap, CatOpt* opt, string name): long 
         }
       }
       /* 每一块都交出去。整文件攒到退出才刷的话，短文件看起来像没有反应。 */
-      if (plain == 0L && obr::stdout::flush() < 0L) {
+      if (plain == 0L && obr::stdout::flush() != 0L) {
         writeErr("cat: write error\n");
         return PourWriteError;
       }
-      offset = offset + n;
     }
   }
   return PourOk;
@@ -271,13 +266,13 @@ deRfun pourFdInner(long fd, long buf, long cap, CatOpt* opt, string name): long 
 
 deRfun pourFd(long fd, CatOpt* opt, string name): long {
   long cap = obr::stream::chunkOctets();
-  long buf = obr::mem::alloc(cap * 8L);
+  long buf = obr::mem::alloc(cap);
   if (buf == 0L) {
     writeErr("cat: out of memory\n");
     return PourReadError;
   }
   long status = pourFdInner(fd, buf, cap, opt, name);
-  long freed = obr::mem::free(buf, cap * 8L);
+  long freed = obr::mem::free(buf, cap);
   if (freed < 0L) {
     writeErr("cat: heap error\n");
     if (status == PourOk) {
@@ -362,7 +357,6 @@ deRfun main(array[string] args): int {
   opt.ends = 0L;
   opt.tabs = 0L;
   opt.show = 0L;
-  opt.outOff = 0L;
   opt.lineNo = 1L;
   opt.prevBlank = 0L;
   opt.atStart = 1L;
@@ -454,7 +448,8 @@ deRfun main(array[string] args): int {
   if (count < 1) {
     long status = pourFd(obr::stream::StandardIn, &opt, "-");
     if (status == PourWriteError) {
-      return stop(ExitFailure);
+      obr::exit::once(ExitFailure);
+      return (int)ExitFailure;
     }
     if (status != PourOk) {
       failed = 1L;
@@ -470,7 +465,8 @@ deRfun main(array[string] args): int {
       status = pourPath(item, &opt);
     }
     if (status == PourWriteError) {
-      return stop(ExitFailure);
+      obr::exit::once(ExitFailure);
+      return (int)ExitFailure;
     }
     if (status != PourOk) {
       failed = 1L;

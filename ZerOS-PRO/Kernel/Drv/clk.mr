@@ -2,16 +2,16 @@
    实时钟是单调纳秒加上有符号偏移，上电偏移是 0。
    比较器的命令、状态和期限偏移也列在这里，设置和读回在 clkdeadline，不另抄一套地址。
    向量不在这张表里。驱动阶段还没有做完。
-   线性位地址按 volatile int* 的约定，相邻八位组隔 8 位。
-   BarBase 是 ClockWindow.BarBaseBytes 乘 8。座位若改基址，这个位地址必须一起改。 */
+   线性字节地址按 volatile int* 的约定，相邻八位组隔 1 B。
+   BarBase 与 ClockWindow.BarBaseBytes 同单位。寄存器偏移直接相加。 */
 enum ClkResult: long {
   Ok = 0,
   Closed = -5
 }
 
 enum ClkMmio: long {
-  BarBase = 77309935616L,
-  Octet = 8
+  BarBase = 9663741952L,
+  Octet = 1
 }
 
 /* 字节偏移相对窗口起点。顺序跟定时器寄存器块一致，这里不另排一套。

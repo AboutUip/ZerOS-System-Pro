@@ -1,6 +1,6 @@
 /* 同一执行环境供 -c、脚本、启动文件和交互复合语句使用。 */
 struct Script {
-  long home;
+  long streams;
   long work;
   long env;
   long tmp;
@@ -13,7 +13,7 @@ struct Script {
   int loop;
   int flow;
   boolean failed;
-  map[string,string] functions;
+  map[string,list[string]] functions;
   string histFile;
   long histSeen;
   long histLimit;
@@ -23,10 +23,13 @@ struct Script {
   long queryLen;
   long queryCap;
   string previous;
+  long imePid;
+  long imeDeadline;
+  boolean imeOffered;
 }
 deRfun scriptRead(Script* sh, string path, boolean optional): string;
 deRfun scriptRun(Script* sh, string source): long;
-deRfun scriptNeed(string source): int;
+deRfun scriptNeed(Script* sh, string source): int;
 deRfun scriptSetArgs(Script* sh, array[string] args, int start): boolean;
 deRfun shellValue(Script* sh, string name): string;
 deRfun scriptArithmetic(Script* sh, string expr): string;

@@ -1,0 +1,73 @@
+/* The test issues raw commands so every write is followed by one status read. */
+import clk;
+import clkdeadline;
+
+const long CoreSelect = 16L;
+const long Mode = 20L;
+const long Stop = 3L;
+const long Continue = 4L;
+const long DeadlineHalf = 7L;
+const long Sentinel = 9L;
+
+private deRfun readRegister(long base, long offset): long {
+  volatile int* cell = (volatile int*)(base + offset);
+  return (long)(*cell) & (long)ClkHalf::Mask;
+}
+
+private deRfun writeRegister(long base, long offset, long value): void {
+  volatile int* cell = (volatile int*)(base + offset);
+  *cell = (int)value;
+}
+
+private deRfun commandStatus(long base, long command): long {
+  writeRegister(base, (long)ClkReg::Command, command);
+  return readRegister(base, (long)ClkReg::Status);
+}
+
+private deRfun sampleCommands(long base, array[long] samples): long {
+  if (base != (long)ClkMmio::BarBase) {
+    return (long)ClkResult::Closed;
+  }
+  writeRegister(base, (long)ClkReg::DeadlineLo, DeadlineHalf);
+  writeRegister(base, (long)ClkReg::DeadlineHi, DeadlineHalf);
+  samples[0] = commandStatus(base, (long)ClkCommand::Set);
+  samples[1] = commandStatus(base, (long)ClkCommand::Cancel);
+  samples[2] = commandStatus(base, Stop);
+  samples[3] = commandStatus(base, Continue);
+  /* Re-arm the same deadline without rewriting either half. */
+  samples[4] = commandStatus(base, (long)ClkCommand::Set);
+  samples[5] = commandStatus(base, Stop);
+  samples[6] = commandStatus(base, Continue);
+  samples[7] = readRegister(base, (long)ClkReg::DeadlineLo);
+  samples[8] = readRegister(base, (long)ClkReg::DeadlineHi);
+  return (long)ClkResult::Ok;
+}
+
+deRfun main(): int {
+  long base = (long)ClkMmio::BarBase;
+  array[long] samples = new array[long](9);
+  if (sampleCommands(base, samples) != (long)ClkResult::Ok) { return 1; }
+  if (samples[0] != (long)ClkStatus::Armed) { return 2; }
+  if (samples[1] != (long)ClkStatus::Quiet) { return 3; }
+  if (samples[2] != (long)ClkStatus::Stopped) { return 4; }
+  if (samples[3] != (long)ClkStatus::Quiet) { return 5; }
+  if (samples[4] != (long)ClkStatus::Armed) { return 6; }
+  long armedStopped = (long)ClkStatus::Armed | (long)ClkStatus::Stopped;
+  if (samples[5] != armedStopped) { return 7; }
+  if (samples[6] != (long)ClkStatus::Armed) { return 8; }
+  if (samples[7] != DeadlineHalf || samples[8] != DeadlineHalf) { return 9; }
+  if (readRegister(base, CoreSelect) != 0L || readRegister(base, Mode) != 0L) { return 10; }
+
+  for (long i = 0L; i < 9L; i = i + 1L) { samples[i] = Sentinel; }
+  long outside = base + (long)ClkReg::OffsetHi + 4L;
+  if (sampleCommands(outside, samples) != (long)ClkResult::Closed) { return 11; }
+  for (long i = 0L; i < 9L; i = i + 1L) {
+    if (samples[i] != Sentinel) { return 12; }
+  }
+
+  long status = Sentinel;
+  if (clkStatus(&status) != (long)ClkResult::Ok || status != (long)ClkStatus::Armed) { return 13; }
+  if (readRegister(base, (long)ClkReg::DeadlineLo) != DeadlineHalf
+      || readRegister(base, (long)ClkReg::DeadlineHi) != DeadlineHalf) { return 14; }
+  return 0;
+}

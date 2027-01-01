@@ -1,0 +1,8 @@
+struct ImeResident {
+    long bytes; long records;
+    long count; long active; long pageSize; long pinyin;
+    long toggle; long dictionary; long scheme;
+}
+deRfun imeResidentRead(ImeResident* cat, string catalogPath): long;
+deRfun imeResidentOpen(ImeResident* cat, long row): long;
+deRfun imeResidentAlias(ImeResident* cat, long row, long out): long;

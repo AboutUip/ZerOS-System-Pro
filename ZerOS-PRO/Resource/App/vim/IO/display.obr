@@ -127,8 +127,8 @@ deRfun renderLine(Vim* v, View* w, int row, int y, int start, int stop, int base
         int n = low(image.rows, maxRows);
         // 只复制正文：行号、相对行号和活动行标记每帧独立更新。
         for (int i = 0; i < n; i++) {
-          memory::move(v.screen + ((row + i) * v.cols + start) * 128L,
-            v.shadow + ((image.row + i) * v.cols + start) * 128L, room * 16L);
+          memory::move(v.screen + ((row + i) * v.cols + start) * 16L,
+            v.shadow + ((image.row + i) * v.cols + start) * 16L, room * 16L);
         }
         image.frame = v.frameNumber; image.row = row; image.y = y;
         if (n < image.rows) { image.complete = false; image.rows = n; }
@@ -141,10 +141,10 @@ deRfun renderLine(Vim* v, View* w, int row, int y, int start, int stop, int base
           && pending >= image.pending && (image.pending == 0 || image.insertAt == w.x)) {
         for (long c in v.pendingText) { if (c < 32L || c >= 127L) { simple = false; break; } }
         if (simple) {
-          long src = v.shadow + image.row * room * 128L;
-          long dest = v.screen + row * room * 128L;
+          long src = v.shadow + image.row * room * 16L;
+          long dest = v.screen + row * room * 16L;
           memory::move(dest, src, w.x * 16L);
-          memory::move(dest + (w.x + pending) * 128L, src + (w.x + image.pending) * 128L,
+          memory::move(dest + (w.x + pending) * 16L, src + (w.x + image.pending) * 16L,
             (room * maxRows - w.x - pending) * 16L);
           int pos = w.x;
           for (long c in v.pendingText) { cell(v, row + pos / room, pos % room, (int)c, base); pos++; }
@@ -253,8 +253,8 @@ deRfun renderBar(Vim* v, View* w, int cursor): void {
   int style = w == v.win ? 8 : 1;
   // 复制已有背景格，避免在每次移动时都逐格调用 cell。
   cell(v, bar, w.col, 32, style);
-  long base = v.screen + (bar * v.cols + w.col) * 128L;
-  for (int n = 1; n < w.width; n *= 2) { memory::move(base + n * 128L, base, low(n, w.width - n) * 16L); }
+  long base = v.screen + (bar * v.cols + w.col) * 16L;
+  for (int n = 1; n < w.width; n *= 2) { memory::move(base + n * 16L, base, low(n, w.width - n) * 16L); }
   int at = drawString(v, bar, w.col, stop - 12, label(w.doc), style);
   const string modified = " [+]";
   if (dirty(w.doc) || (v.doc == w.doc && length(v.pendingText) > 0)) { at = drawString(v, bar, at, stop, modified, style); }
@@ -286,7 +286,7 @@ deRfun renderWindow(Vim* v, View* w): void {
   int cursor = w.x == 0 ? 0 : rowColumn(w.doc, screenRow(w.doc, w.y, w.x + 1), w.x);
   if (w == v.win) { cursor += v.pendingWidth; }
   int room = stop - start;
-  boolean cache = v.grid && length(v.views) == 1 && !v.opt.diff && (v.mode < Visual || v.mode == Prompt);
+  boolean cache = length(v.views) == 1 && !w.diff && (v.mode < Visual || v.mode == Prompt);
   int projected = cursor;
   if (w.wrap) { projected = wrappedOffset(v, w, w.y, room, true); }
   else { w.left = high(0, clamp(w.left, cursor - room + 2, cursor)); }
@@ -314,7 +314,9 @@ deRfun renderWindow(Vim* v, View* w): void {
   if (w.wrap) {
     int space = visible - 1 - projected / room;
     // 从光标向上填充视口；一条超长行本身就超过屏高时，只跳过其不可见前缀。
-    for (int prev = w.y - 1; prev >= w.top; prev--) {
+    int top = w.top;
+    int prev = w.y - 1;
+    while (prev >= top && space >= 0) {
       int rows = 0;
       if (cache) {
         RowImage* old = v.images[prev % v.rows];
@@ -324,12 +326,13 @@ deRfun renderWindow(Vim* v, View* w): void {
         }
       }
       if (rows == 0) { rows = high(1, (wrappedOffset(v, w, prev, room, false) + room - 1) / room); }
-      space -= rows;
+      space = space - rows;
       if (space < 0) { w.top = prev + 1; break; }
+      prev = prev - 1;
     }
   }
   int y = w.top;
-  boolean aligned = v.opt.diff && (w == v.diffA || w == v.diffB);
+  boolean aligned = w.diff && (w == v.diffA || w == v.diffB);
   View* peer = w == v.diffA ? v.diffB : v.diffA;
   int slot = 0;
   if (aligned) {
@@ -380,7 +383,7 @@ deRfun draw(Vim* v): void {
   long total = (long)v.rows * v.cols;
   for (long n = 1L; n < total; n *= 2L) {
     long size = total - n < n ? total - n : n;
-    memory::move(v.screen + n * 128L, v.screen, size * 16L);
+    memory::move(v.screen + n * 16L, v.screen, size * 16L);
   }
   int firstRow = v.tabs > 1 ? 1 : 0;
   int bottom = v.rows - 1;
@@ -394,7 +397,7 @@ deRfun draw(Vim* v): void {
       }
     }
   }
-  if (v.opt.diff) { updateDiff(v); }
+  updateDiff(v);
   layoutViews(v, firstRow, bottom);
   if (v.doc.readFailed && !v.error) { problem(v, "E513: Read failed or invalid UTF-8; cannot write partial data"); }
   if (v.mode == Prompt) {

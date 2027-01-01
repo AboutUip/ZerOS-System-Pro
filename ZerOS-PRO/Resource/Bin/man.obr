@@ -15,46 +15,29 @@
    都没有则写 man: no manual entry，这个名字失败。有任一名字失败则最终 1。
    库做不到、这里不假装的：
    没有 mandoc，不排版 roff。没有 MANPATH，不查 whatis 数据库，也不调分页器。
-   当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。 */
+ */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.fs.directory;
+import obr.fs.file;
 import obr.fs.item;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.print;
-import obr.text.text;
+import obr.sys.stdout;
 
-deRfun manErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    long chunk = count - index;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    long cursor = 0L;
-    while (cursor < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + cursor * 8L, 0L, text[index + cursor]);
-      cursor = cursor + 1L;
-    }
-    if (obr::proc::write(home, 2L, 0L, chunk) != 0L) {
-      return;
-    }
-    index = index + chunk;
-  }
+deRfun manErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun manStop(long home, long code): int {
-  obr::print::flush(home);
+deRfun manStop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun manHelp(long home): int {
-  obr::print::text(home, "usage: man [-h|--help] [-a] [-f] [-k] [-s section] [-w] [--] name...\n");
-  return manStop(home, 0L);
+deRfun manHelp(): int {
+  obr::stdout::text("usage: man [-h|--help] [-a] [-f] [-k] [-s section] [-w] [--] name...\n");
+  return manStop(0L);
 }
 
 deRfun manFile(string path): long {
@@ -69,53 +52,15 @@ deRfun manFile(string path): long {
   return 0L;
 }
 
-deRfun manShow(long home, string path, long where): long {
-  if (manFile(path) == 0L) {
+deRfun manShow(string path, long where): long {
+  if (manFile(path) == 0L) { return 1L; }
+  if (where == 1L) { return obr::stdout::text(path + "\n"); }
+  try {
+    string body = obr::file::read(path)?;
+    return obr::stdout::text(body);
+  } catch (fail bad) {
     return 1L;
   }
-  if (where == 1L) {
-    obr::print::text(home, path);
-    obr::print::text(home, "\n");
-    return 0L;
-  }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1L;
-  }
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long offset = 0L;
-  while (offset < 1048576L) {
-    long ask = 1048576L - offset;
-    if (ask > obr::proc::ioOctets()) {
-      ask = obr::proc::ioOctets();
-    }
-    if (obr::proc::read(home, fd, offset, ask) != 0L) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got <= 0L) {
-      break;
-    }
-    if (got > ask) {
-      got = ask;
-    }
-    long ok = 0L;
-    string chunk = obr::text::decode(obr::proc::bytes(home), got, &ok);
-    if (ok != 1L) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    obr::print::text(home, chunk);
-    offset = offset + got;
-    if (got < ask) {
-      break;
-    }
-  }
-  obr::proc::close(home, fd);
-  return 0L;
 }
 
 deRfun manPush(string path, long* slot, string* a, string* b, string* c, string* d, string* e, string* f): void {
@@ -135,7 +80,7 @@ deRfun manPush(string path, long* slot, string* a, string* b, string* c, string*
   *slot = *slot + 1L;
 }
 
-deRfun manPage(long home, string name, string section, long all, long where): long {
+deRfun manPage(string name, string section, long all, long where): long {
   string a = "";
   string b = "";
   string c = "";
@@ -197,7 +142,7 @@ deRfun manPage(long home, string name, string section, long all, long where): lo
     } else if (index == 5L) {
       path = f;
     }
-    if (manShow(home, path, where) == 0L) {
+    if (manShow(path, where) == 0L) {
       shown = 1L;
       if (all == 0L) {
         return 0L;
@@ -206,7 +151,7 @@ deRfun manPage(long home, string name, string section, long all, long where): lo
     index = index + 1L;
   }
   if (shown == 0L) {
-    manErr(home, "man: no manual entry\n");
+    manErr("man: no manual entry\n");
     return 1L;
   }
   return 0L;
@@ -242,41 +187,16 @@ deRfun manHit(string name, string key, long exact): long {
   return 0L;
 }
 
-deRfun manList(long home, string dir): list[string] {
-  list[string] names = new list[string]();
-  if (obr::text::put(obr::proc::path(home), dir) != 0L) {
-    return names;
+deRfun manList(string dir): list[string] {
+  try {
+    return obr::directory::names(dir)?;
+  } catch (fail bad) {
+    return new list[string]();
   }
-  if (obr::proc::stat(home) != 0L) {
-    return names;
-  }
-  long dent = 0L;
-  while (dent >= 0L) {
-    long listed = obr::proc::readdir(home, dent, 512L);
-    if (listed != 0L) {
-      dent = -1L;
-    } else {
-      long nlen = obr::proc::slot(home, 256L);
-      if (nlen < 1L) {
-        dent = -1L;
-      } else {
-        if (nlen > 512L) {
-          nlen = 512L;
-        }
-        long ok = 0L;
-        string name = obr::text::decode(obr::proc::bytes(home), nlen, &ok);
-        if (ok == 1L && name != "." && name != "..") {
-          names.push(name);
-        }
-        dent = dent + 1L;
-      }
-    }
-  }
-  return names;
 }
 
-deRfun manScan(long home, string dir, string key, long exact, long* any): long {
-  list[string] names = manList(home, dir);
+deRfun manScan(string dir, string key, long exact, long* any): long {
+  list[string] names = manList(dir);
   int count = length(names);
   int index = 0;
   long hit = 0L;
@@ -289,8 +209,8 @@ deRfun manScan(long home, string dir, string key, long exact, long* any): long {
         full = full + "/";
       }
       full = full + name;
-      obr::print::text(home, full);
-      obr::print::text(home, "\n");
+      obr::stdout::text(full);
+      obr::stdout::text("\n");
       hit = 1L;
       *any = 1L;
     }
@@ -302,8 +222,8 @@ deRfun manScan(long home, string dir, string key, long exact, long* any): long {
   return 0L;
 }
 
-deRfun manScanDeep(long home, string dir, string key, long* any): long {
-  list[string] names = manList(home, dir);
+deRfun manScanDeep(string dir, string key, long* any): long {
+  list[string] names = manList(dir);
   int count = length(names);
   int index = 0;
   while (index < count) {
@@ -321,36 +241,35 @@ deRfun manScanDeep(long home, string dir, string key, long* any): long {
       kindDir = 0L;
     }
     if (kindDir == 1L) {
-      manScan(home, full, key, 1L, any);
+      manScan(full, key, 1L, any);
     }
     index = index + 1;
   }
   return 0L;
 }
 
-deRfun manKeyword(long home, string key, string section, long exact): long {
+deRfun manKeyword(string key, string section, long exact): long {
   long any = 0L;
-  manScan(home, "/share/man", key, exact, &any);
-  manScan(home, "/os/man", key, exact, &any);
+  manScan("/share/man", key, exact, &any);
+  manScan("/os/man", key, exact, &any);
   if (exact == 1L) {
-    manScanDeep(home, "/share/man", key, &any);
-    manScanDeep(home, "/os/man", key, &any);
+    manScanDeep("/share/man", key, &any);
+    manScanDeep("/os/man", key, &any);
   }
   if (length(section) > 0) {
-    manScan(home, "/share/man/man" + section, key, exact, &any);
-    manScan(home, "/os/man/man" + section, key, exact, &any);
-    manScan(home, "/share/man/" + section, key, exact, &any);
-    manScan(home, "/os/man/" + section, key, exact, &any);
+    manScan("/share/man/man" + section, key, exact, &any);
+    manScan("/os/man/man" + section, key, exact, &any);
+    manScan("/share/man/" + section, key, exact, &any);
+    manScan("/os/man/" + section, key, exact, &any);
   }
   if (any == 0L) {
-    manErr(home, "man: no manual entry\n");
+    manErr("man: no manual entry\n");
     return 1L;
   }
   return 0L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long count = (long)length(args);
   long index = 1L;
   long ended = 0L;
@@ -367,7 +286,7 @@ deRfun main(array[string] args): int {
     } else if (length(word) < 2 || word[0] != '-') {
       ended = 1L;
     } else if (word == "-h" || word == "--help") {
-      return manHelp(home);
+      return manHelp();
     } else if (word == "-k") {
       keyword = 1L;
       index = index + 1L;
@@ -383,19 +302,19 @@ deRfun main(array[string] args): int {
     } else if (word == "-s") {
       index = index + 1L;
       if (index >= count) {
-        manErr(home, "man: option requires an argument\n");
-        return manStop(home, 1L);
+        manErr("man: option requires an argument\n");
+        return manStop(1L);
       }
       section = args[(int)index];
       index = index + 1L;
     } else {
-      manErr(home, "man: invalid option\n");
-      return manStop(home, 1L);
+      manErr("man: invalid option\n");
+      return manStop(1L);
     }
   }
   if (index >= count) {
-    manErr(home, "man: missing operand\n");
-    return manStop(home, 1L);
+    manErr("man: missing operand\n");
+    return manStop(1L);
   }
   long failed = 0L;
   while (index < count) {
@@ -403,14 +322,14 @@ deRfun main(array[string] args): int {
     long status = 0L;
     if (keyword == 1L || exact == 1L) {
       long mode = exact;
-      status = manKeyword(home, name, section, mode);
+      status = manKeyword(name, section, mode);
     } else {
-      status = manPage(home, name, section, all, where);
+      status = manPage(name, section, all, where);
     }
     if (status != 0L) {
       failed = 1L;
     }
     index = index + 1L;
   }
-  return manStop(home, failed);
+  return manStop(failed);
 }

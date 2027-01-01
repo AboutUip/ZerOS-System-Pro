@@ -1,0 +1,37 @@
+import obr.ime;
+
+struct TermIme {
+  boolean authorized;
+  obr::ime::Client client;
+  obr::ime::Client probe;
+  long frame; long controlFrame;
+  long probeFrame; long probeUid; long probeUntil; long probeRemaining; long probeLimit;
+  long probeTicket; long probeNext; boolean probeCheckingError; boolean probeDeferred;
+  long uid; long epoch; long scope; long job;
+  long until; boolean reset; boolean focused; boolean attempted;
+  long flags; long toggle; long dict; long scheme;
+  long shiftTap; long shiftToken; long heldKeys; long heldCount;
+  long revision; long shown; boolean composing;
+  long fallbackKey; long fallbackText;
+  long manageSend; long manageReceive; long manageUid; long manageUntil;
+  long manageOp; long manageOffset; long manageBytes;
+  long loadTicket; long loadNext; long loadEpoch;
+  long switchNext; long switchTicket; long switchLimit;
+  boolean manageNarrow; boolean manageForwarded;
+}
+
+deRfun termImeInit(TermIme* i): void;
+deRfun termImeClose(TermIme* i): void;
+deRfun termImeDropClient(TermIme* i): void;
+deRfun termImeReset(TermIme* i): void;
+deRfun termImeAuthorize(TermIme* i, long uid): boolean;
+deRfun termImeSuspend(TermIme* i): void;
+deRfun termImeAcquire(TermIme* i, long master, long now): void;
+deRfun termImeDrive(TermIme* i, boolean eligible, long scope, long job, long now): void;
+deRfun termImeRequest(TermIme* i, long op, long arg, long extra, long now): boolean;
+deRfun termImeReadManagement(TermIme* i, long now): void;
+deRfun termImeWriteManagement(TermIme* i, long deadline): void;
+deRfun termImeCloseManagement(TermIme* i): void;
+deRfun termImeFinishManagement(TermIme* i, long status): void;
+deRfun termImeCloseProbe(TermIme* i): void;
+deRfun termImeProbeReply(TermIme* i, long master, boolean eligible): boolean;

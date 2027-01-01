@@ -1,0 +1,23 @@
+struct TermClipboard {
+  long* request;
+  byte* text;
+  long capacity;
+  long bytes;
+  long focus;
+  long scope;
+  long group;
+  long job;
+  long expires;
+  boolean reading;
+}
+
+deRfun termClipInit(TermClipboard* c): long;
+deRfun termClipDispose(TermClipboard* c): void;
+deRfun termClipCancel(TermClipboard* c): void;
+deRfun termClipCopy(TermClipboard* c, long bytes, long until): long;
+deRfun termClipRead(TermClipboard* c, long limit, long epoch, long scope, long group, long job, long until): long;
+deRfun termClipHandle(TermClipboard* c): long;
+deRfun termClipEvents(TermClipboard* c): long;
+deRfun termClipStep(TermClipboard* c, long events): long;
+deRfun termClipEncode(TermClipboard* c, long* keys, byte* out, long room): long;
+deRfun termClipEncodeSecret(TermClipboard* c, byte* out, long room): long;

@@ -1,0 +1,41 @@
+struct TermGridScreen {
+    long lines;
+    long row; long col; long wrap;
+    long savedRow; long savedCol; long savedWrap; long savedStyle; long savedOrigin;
+    long top; long bottom; long origin;
+    long style;
+}
+
+/* Caller-owned, noncopyable state. Initialize once and dispose before reuse. */
+struct TermGrid {
+    long cols; long rows; long dirty;
+    TermGridScreen primary; TermGridScreen alternate;
+    long alt; long autoWrap; long visible;
+    long blink; long blinkMillis; long cursorChange; boolean cursorLit;
+    long epoch; long sentVisible; long sentRow; long sentCol;
+    long history; long limit; long head; long used; long lineBase; long back;
+    long selection; long anchorRow; long anchorCol; long endRow; long endCol;
+    long parser; long length; long utfNeed; long utfCode; long utfLow; long utfHigh;
+    array[byte, 128] frame;
+    fn(long,long):long control;
+}
+
+deRfun gridInit(TermGrid* g, long cols, long rows, long history): long;
+/* Return the consumed prefix. On a short result, retry starting at the first
+   unconsumed byte; failure before consuming any input returns a negative errno. */
+deRfun gridFeed(TermGrid* g, long bytes, long count): long;
+/* Clears the rows emitted; call gridEpoch to invalidate after a failed write. */
+deRfun gridPresent(TermGrid* g, long dest, long cap): long;
+deRfun gridEpoch(TermGrid* g, long epoch): void;
+deRfun gridDirtyRow(TermGrid* g, long row): void;
+/* Sets the configured half-period from decimal bytes; invalid values leave it unchanged. */
+deRfun gridBlinkInterval(TermGrid* g, long value, long bytes): void;
+deRfun gridResize(TermGrid* g, long cols, long rows): long;
+deRfun gridScrollBack(TermGrid* g, long delta): void;
+deRfun gridSelect(TermGrid* g, long row, long col, long phase): void;
+deRfun gridCopy(TermGrid* g, long dest, long cap): long;
+/* Complete Kitty/paste CSI and OSC 1337 TextInput frames, including terminator.
+   Synchronous, non-reentrant; frame is borrowed only for the callback. */
+deRfun gridControl(TermGrid* g, fn(long,long):long callback): void;
+deRfun gridAlternate(TermGrid* g): long;
+deRfun gridDispose(TermGrid* g): void;

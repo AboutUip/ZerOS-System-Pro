@@ -1,19 +1,151 @@
+#VERSION 2
 import cryptodev;
 import board;
 import proc;
+import arena;
+import park;
 import memory;
 
-deRfun cryptoOffer(long pid, long home): long {
-  if (home <= 0L || home % 8L != 0L || procUserAccessOk(pid, home / 8L, 40L) == 0L) { return -14L; }
-  long frame = memory::load64(home + 128L);
-  long count = memory::load64(home + 192L);
-  long limit = memory::load64(home + 256L);
-  if (count < 16L || count > 65536L || limit < 0L || limit > 65536L) { return -22L; }
-  long span = count > limit ? count : limit;
-  if (frame <= 0L || frame % 8L != 0L || procUserAccessOk(pid, frame / 8L, span) == 0L) { return -14L; }
-  /* Check the whole identifier before exposing any input to an optional port. */
-  if (query(5L, 0L, 0L) != 2L) { return -95L; }
-  if (query(5L, 1L, 0L) != 90L || query(5L, 1L, 1L) != 67L || query(5L, 1L, 2L) != 82L
-      || query(5L, 1L, 3L) != 49L || query(5L, 1L, 4L) != 0L) { return -95L; }
-  return offer(0L, frame, count, frame, limit);
+const long CryptoFrameBytes = 65536L;
+const long CryptoMaxBindings = 16L;
+const long CryptoSlot = 0x40000003L;
+
+class CryptoBinding {
+  long pid;
+  long handle;
+  long scratch;
+  long replyBytes;
+  boolean inFlight;
+}
+
+private deRfun cryptoBindings(): array[CryptoBinding] {
+  static array[CryptoBinding] table = new array[CryptoBinding](CryptoMaxBindings);
+  return table;
+}
+
+private deRfun cryptoOwner(long pid): CryptoBinding {
+  if (pid <= 0L) return null;
+  array[CryptoBinding] table = cryptoBindings();
+  for (long i = 0L; i < CryptoMaxBindings; i++) {
+    CryptoBinding binding = table[i];
+    if (binding != null && binding.pid == pid) return binding;
+  }
+  return null;
+}
+
+private deRfun cryptoLookup(long pid, long fd): CryptoBinding {
+  CryptoBinding binding = cryptoOwner(pid);
+  if (binding == null || fd <= 0L || binding.handle != fd) return null;
+  return binding;
+}
+
+private deRfun cryptoPresent(): boolean {
+  return query(5L, 0L, 0L) == 2L && query(5L, 1L, 0L) == 90L
+    && query(5L, 1L, 1L) == 67L && query(5L, 1L, 2L) == 82L
+    && query(5L, 1L, 3L) == 49L && query(5L, 1L, 4L) == 0L;
+}
+
+deRfun cryptoChannelOpen(long pid, long rights): long {
+  if (pid <= 0L || rights != 3L || procState(pid) != 1L || procIsRestrictedDriver(pid) != 0L) return -13L;
+  if (cryptoOwner(pid) != null) return -16L;
+  if (!cryptoPresent()) return -95L;
+  array[CryptoBinding] table = cryptoBindings();
+  long i = 0L;
+  while (i < CryptoMaxBindings && table[i] != null && table[i].pid != 0L) i++;
+  static long generation = 0L;
+  if (i == CryptoMaxBindings || generation == 2147483647L) return -24L;
+  CryptoBinding binding = table[i];
+  if (binding == null) {
+    binding = new CryptoBinding();
+    table[i] = binding;
+  }
+  generation++;
+  binding.pid = pid;
+  binding.handle = generation * 4294967296L + CryptoSlot;
+  return binding.handle;
+}
+
+private deRfun cryptoClear(CryptoBinding binding): void {
+  if (binding.scratch != 0L) {
+    memory::repeat(binding.scratch, 0L, CryptoFrameBytes);
+    kernelArenaFree(binding.scratch, CryptoFrameBytes);
+    binding.scratch = 0L;
+  }
+  binding.replyBytes = 0L;
+}
+
+private deRfun cryptoRetire(CryptoBinding binding): void {
+  binding.handle = 0L;
+  // The board can still write the reply until Offer returns.
+  if (!binding.inFlight) {
+    cryptoClear(binding);
+    binding.pid = 0L;
+  }
+  parkDeviceChanged();
+}
+
+deRfun cryptoChannelClose(long pid, long fd): long {
+  CryptoBinding binding = cryptoLookup(pid, fd);
+  if (binding == null) return -9L;
+  cryptoRetire(binding);
+  return 0L;
+}
+
+deRfun cryptoChannelRevoke(long pid): long {
+  if (pid <= 0L) return -22L;
+  CryptoBinding binding = cryptoOwner(pid);
+  if (binding != null) cryptoRetire(binding);
+  return 0L;
+}
+
+deRfun cryptoChannelReady(long pid, long fd, long mask): long {
+  if (mask < 1L || mask > 7L) return -22L;
+  CryptoBinding binding = cryptoLookup(pid, fd);
+  if (binding == null) return (long)(mask & 4L) != 0L ? 4L : -9L;
+  if (binding.inFlight) return 0L;
+  return (long)(mask & (binding.scratch == 0L ? 2L : 1L));
+}
+
+deRfun cryptoChannelRead(long pid, long fd, long address, long count): long {
+  CryptoBinding binding = cryptoLookup(pid, fd);
+  if (binding == null) return -9L;
+  if (count < 0L || count > CryptoFrameBytes) return -22L;
+  if (binding.inFlight || binding.scratch == 0L) return -11L;
+  long actual = binding.replyBytes;
+  if (count < actual) return -0x40000000L - actual; // SMALL carries the required frame size.
+  if (actual != 0L && (address <= 0L || memory::moveBytes(address, binding.scratch, actual) != actual)) return -14L;
+  cryptoClear(binding);
+  parkDeviceChanged();
+  return actual;
+}
+
+deRfun cryptoChannelWrite(long pid, long fd, long address, long count): long {
+  CryptoBinding binding = cryptoLookup(pid, fd);
+  if (binding == null) return -9L;
+  if (count < 16L || count > CryptoFrameBytes) return -22L;
+  if (address <= 0L) return -14L;
+  if (binding.inFlight || binding.scratch != 0L) return -16L;
+  if (!cryptoPresent()) return -95L;
+  binding.scratch = kernelArenaAlloc(CryptoFrameBytes);
+  if (binding.scratch == 0L) return -12L;
+  if (memory::moveBytes(binding.scratch, address, count) != count) {
+    cryptoClear(binding);
+    return -14L;
+  }
+  binding.inFlight = true;
+  long got = offer(0L, binding.scratch, count, binding.scratch, CryptoFrameBytes);
+  binding.inFlight = false;
+  if (binding.handle == 0L) {
+    cryptoRetire(binding);
+    return -9L;
+  }
+  if (got < 0L || got > CryptoFrameBytes) {
+    cryptoClear(binding);
+    parkDeviceChanged();
+    return got < 0L ? got : -5L;
+  }
+  memory::repeat(binding.scratch + got, 0L, CryptoFrameBytes - got);
+  binding.replyBytes = got;
+  parkDeviceChanged();
+  return count;
 }

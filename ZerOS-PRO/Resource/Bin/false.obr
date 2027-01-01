@@ -23,6 +23,7 @@
 #VERSION 2
 #DYN
 import obr.proc.exit;
+import obr.abi.core;
 import obr.sys.stdout;
 import obr.sys.stderr;
 
@@ -92,12 +93,11 @@ deRfun programNameOf(string raw): string {
 deRfun writeError(string prog): int {
   obr::stderr::write(prog + ": write error\n");
   /* false 的退出码固定为 1；写失败不改变它。 */
-  return (int)obr::exit::once(1L);
+  return (int)obr::abi::exit(1L);
 }
 
 deRfun stop(string prog, long code): int {
-  /* 没有缓冲字节时真实库不碰描述符；这里统一 flush 以覆盖已排队但未写出的正文。 */
-  if (obr::stdout::flush() < 0L) {
+  if (obr::stdout::flush() != 0L) {
     return writeError(prog);
   }
   return (int)obr::exit::once(code);
@@ -127,5 +127,5 @@ deRfun main(array[string] args): int {
     }
   }
   /* 其余所有参数组合（含未知选项、操作数、--、-h、多参数）一律忽略。 */
-  return stop(prog, 1L);
+  return (int)obr::exit::once(1L);
 }

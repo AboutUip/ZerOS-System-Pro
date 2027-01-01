@@ -23,10 +23,11 @@
    "-z" "--zero-terminated" "--help" "--version"。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.proc.proc;
-import obr.proc.exit;
 import obr.env.args;
 import obr.text.text;
 import memory;
@@ -44,7 +45,7 @@ struct Cut {
   long lineDelim;   /* 记录分隔字节：换行或 -z 的 NUL */
   long complement;  /* --complement */
   long outDelimSet; /* 命令行写了 --output-delimiter */
-  long outDelim;    /* 堆上的输出分隔串，八位组相邻隔 8 位 */
+  long outDelim;    /* 堆上的输出分隔串，按字节存放 */
   long outDelimLen; /* 输出分隔串的八位组数，至少 1 */
   long line;        /* 当前记录缓冲 */
   long lineCap;     /* 记录缓冲容量（八位组） */
@@ -65,7 +66,6 @@ struct Walk {
 
 /* 输出缓冲。容量不够时按需换更大的堆块，旧内容一起搬过去。 */
 struct Out {
-  long home;
   long data;
   long cap;
   long len;
@@ -81,7 +81,7 @@ deRfun u8(long addr): long {
 }
 
 /* 把堆块扩到至少 need 个八位组，保留旧内容并释放旧块。容量以字节计。 */
-deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+deRfun growBytes(long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
   *outCap = oldCap;
   if (need < 0L) {
     return 0L;
@@ -106,47 +106,43 @@ deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long
   if (next > 1152921504606846975L) {
     return 0L;
   }
-  long block = obr::proc::alloc(home, next * 8L);
-  if (block == 0L || block < home) {
+  long block = obr::mem::alloc(next);
+  if (block == 0L) {
     return 0L;
   }
-  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
-    /* 显式逐八位组搬移。地址按位算、相邻八位组隔 8 位，和本地存储布局一致。 */
+  if (oldUsed > 0L && ptr != 0L) {
+    /* 逐字节复制输出分隔串。 */
     long index = 0L;
     while (index < oldUsed) {
-      memory::storeOctet(u8(ptr + index * 8L), block + index * 8L);
+      memory::storeOctet(u8(ptr + index), block + index);
       index = index + 1L;
     }
   }
-  if (ptr != 0L && ptr >= home && oldCap > 0L) {
-    obr::proc::free(home, ptr, oldCap * 8L);
+  if (ptr != 0L && oldCap > 0L) {
+    obr::mem::free(ptr, oldCap);
   }
   *outCap = next;
   return block;
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
+  return (int)code;
 }
 
-deRfun sayErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun die(long home, string text): int {
-  sayErr(home, text);
-  return stop(home, 1L);
+deRfun die(string text): int {
+  sayErr(text);
+  return stop(1L);
 }
 
 /* GNU 的 FATAL_ERROR：错误行后跟 Try 'cut --help'。msg 已带换行。 */
-deRfun dieTry(long home, string msg): int {
-  sayErr(home, "cut: " + msg + "Try 'cut --help' for more information.\n");
-  return stop(home, 1L);
+deRfun dieTry(string msg): int {
+  sayErr("cut: " + msg + "Try 'cut --help' for more information.\n");
+  return stop(1L);
 }
 
 deRfun usage(): string {
@@ -184,23 +180,23 @@ deRfun versionText(): string {
   return "cut (ZerOS Obr) 1.0\n";
 }
 
-deRfun writeOut(long home, long addr, long count): long {
+deRfun writeOut(long addr, long count): long {
   if (count < 1L) {
     return 0L;
   }
   if (count <= 64L) {
     long index = 0L;
     while (index < count) {
-      if (obr::print::byte(home, u8(addr + index * 8L)) != 0L) {
-        sayErr(home, "cut: write error\n");
+      if (obr::stdout::byte(u8(addr + index)) != 0L) {
+        sayErr("cut: write error\n");
         return 2L;
       }
       index = index + 1L;
     }
     return 0L;
   }
-  if (obr::print::out(home, addr, count) != 0L) {
-    sayErr(home, "cut: write error\n");
+  if (obr::stdout::out(addr, count) != 0L) {
+    sayErr("cut: write error\n");
     return 2L;
   }
   return 0L;
@@ -214,7 +210,7 @@ deRfun outPut(Out* o, long value): void {
   long len = o.len;
   if (len >= o.cap) {
     long nextCap = o.cap;
-    long block = growBytes(o.home, o.data, o.cap, len, len + 1L, &nextCap);
+    long block = growBytes(o.data, o.cap, len, len + 1L, &nextCap);
     if (block == 0L) {
       o.failed = 1L;
       return;
@@ -222,14 +218,14 @@ deRfun outPut(Out* o, long value): void {
     o.data = block;
     o.cap = nextCap;
   }
-  memory::storeOctet(value, o.data + len * 8L);
+  memory::storeOctet(value, o.data + len);
   o.len = len + 1L;
 }
 
 deRfun putFrom(Out* o, long src, long count): void {
   long index = 0L;
   while (index < count && o.failed == 0L) {
-    outPut(o, u8(src + index * 8L));
+    outPut(o, u8(src + index));
     index = index + 1L;
   }
 }
@@ -238,7 +234,7 @@ deRfun putFrom(Out* o, long src, long count): void {
 deRfun putDelim(Out* o, Cut* job): void {
   long index = 0L;
   while (index < job.outDelimLen && o.failed == 0L) {
-    outPut(o, u8(job.outDelim + index * 8L));
+    outPut(o, u8(job.outDelim + index));
     index = index + 1L;
   }
 }
@@ -539,7 +535,7 @@ deRfun takeBytes(long line, long len, list[long] ranges, Cut* job, Out* o, long*
       if (job.outDelimSet == 1L) {
         *printed = 1L;
       }
-      outPut(o, u8(line + index * 8L));
+      outPut(o, u8(line + index));
     }
     index = index + 1L;
   }
@@ -577,7 +573,7 @@ deRfun useSpan(Walk* w, list[long] ranges, long from, long count, Cut* job, Out*
     if (job.outDelimSet == 1L) {
       *printed = 1L;
     }
-    putFrom(o, w.line + from * 8L, count);
+    putFrom(o, w.line + from, count);
   }
 }
 
@@ -687,7 +683,7 @@ deRfun takeUnits(long line, long len, list[long] ranges, long mode, Cut* job, Ou
   w.start = 0L;
   long index = 0L;
   while (index < len) {
-    feed(&w, ranges, u8(line + index * 8L), index, job, o, printed);
+    feed(&w, ranges, u8(line + index), index, job, o, printed);
     index = index + 1L;
   }
   sealWalk(&w, ranges, job, o, printed);
@@ -696,7 +692,7 @@ deRfun takeUnits(long line, long len, list[long] ranges, long mode, Cut* job, Ou
 deRfun hasDelim(long line, long len, long delim): long {
   long index = 0L;
   while (index < len) {
-    if (u8(line + index * 8L) == delim) {
+    if (u8(line + index) == delim) {
       return 1L;
     }
     index = index + 1L;
@@ -725,7 +721,7 @@ deRfun emitFields(long line, long len, list[long] ranges, Cut* job, Out* o): voi
     if (index == len) {
       isEnd = 1L;
       hit = 1L;
-    } else if (u8(line + index * 8L) == job.delim) {
+    } else if (u8(line + index) == job.delim) {
       hit = 1L;
     }
     if (hit == 1L) {
@@ -733,7 +729,7 @@ deRfun emitFields(long line, long len, list[long] ranges, Cut* job, Out* o): voi
         if (emitted == 1L) {
           putDelim(o, job);
         }
-        putFrom(o, line + start * 8L, index - start);
+        putFrom(o, line + start, index - start);
         emitted = 1L;
       }
       if (isEnd == 1L) {
@@ -750,9 +746,8 @@ deRfun emitFields(long line, long len, list[long] ranges, Cut* job, Out* o): voi
   outPut(o, job.lineDelim);
 }
 
-deRfun emitLine(long home, Cut* job, list[long] ranges, long lineLen): long {
+deRfun emitLine(Cut* job, list[long] ranges, long lineLen): long {
   Out o;
-  o.home = home;
   o.data = job.out;
   o.cap = job.outCap;
   o.len = 0L;
@@ -771,16 +766,19 @@ deRfun emitLine(long home, Cut* job, list[long] ranges, long lineLen): long {
   job.out = o.data;
   job.outCap = o.cap;
   if (o.failed != 0L) {
-    sayErr(home, "cut: out of memory\n");
+    sayErr("cut: out of memory\n");
     return 1L;
   }
-  return writeOut(home, o.data, o.len);
+  return writeOut(o.data, o.len);
 }
 
-deRfun consume(long home, long fd, long* fileAt, Cut* job, list[long] ranges): long {
+deRfun consume(long fd, long* fileAt, Cut* job, list[long] ranges): long {
+  long inputBuffer = obr::mem::alloc(obr::stream::chunkOctets());
+  if (inputBuffer <= 0L) { return 1L; }
+  defer obr::mem::free(inputBuffer, obr::stream::chunkOctets());
   long lineLen = 0L;
   long reading = 1L;
-  long chunkSize = obr::proc::ioOctets();
+  long chunkSize = obr::stream::chunkOctets();
   /* -d '' 与 -z 同用时分隔字节就是 NUL，等于记录分隔字节。GNU 把最后一个这样的字节
      当记录结尾，其余当字段分隔；这里按整段一条记录读，EOF 时再剥掉末尾那个字节。 */
   long special = 0L;
@@ -788,22 +786,19 @@ deRfun consume(long home, long fd, long* fileAt, Cut* job, list[long] ranges): l
     special = 1L;
   }
   while (reading == 1L) {
-    if (obr::proc::read(home, fd, *fileAt, chunkSize) != 0L) {
-      sayErr(home, "cut: read error\n");
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
+    long n = fd == 0L ? obr::stream::read(fd, inputBuffer, chunkSize)
+        : obr::stream::readInto(fd, *fileAt, inputBuffer, chunkSize);
     if (n < 0L) {
-      sayErr(home, "cut: read error\n");
+      sayErr("cut: read error\n");
       return 1L;
     }
     if (n == 0L) {
       reading = 0L;
       if (lineLen > 0L) {
-        if (special == 1L && lineLen > 0L && u8(job.line + (lineLen - 1L) * 8L) == job.lineDelim) {
+        if (special == 1L && lineLen > 0L && u8(job.line + (lineLen - 1L)) == job.lineDelim) {
           lineLen = lineLen - 1L;
         }
-        return emitLine(home, job, ranges, lineLen);
+        return emitLine(job, ranges, lineLen);
       }
     } else {
       if (n > chunkSize) {
@@ -811,15 +806,15 @@ deRfun consume(long home, long fd, long* fileAt, Cut* job, list[long] ranges): l
       }
       *fileAt = *fileAt + n;
       long index = 0L;
-      long raw = obr::proc::bytes(home);
+      long raw = inputBuffer;
       while (index < n) {
-        long b = u8(raw + index * 8L);
+        long b = u8(raw + index);
         long isRecord = 0L;
         if (b == job.lineDelim && special == 0L) {
           isRecord = 1L;
         }
         if (isRecord == 1L) {
-          long status = emitLine(home, job, ranges, lineLen);
+          long status = emitLine(job, ranges, lineLen);
           if (status != 0L) {
             return status;
           }
@@ -827,15 +822,15 @@ deRfun consume(long home, long fd, long* fileAt, Cut* job, list[long] ranges): l
         } else {
           if (lineLen >= job.lineCap) {
             long nextCap = job.lineCap;
-            long line = growBytes(home, job.line, job.lineCap, lineLen, lineLen + 1L, &nextCap);
+            long line = growBytes(job.line, job.lineCap, lineLen, lineLen + 1L, &nextCap);
             if (line == 0L) {
-              sayErr(home, "cut: out of memory\n");
+              sayErr("cut: out of memory\n");
               return 1L;
             }
             job.line = line;
             job.lineCap = nextCap;
           }
-          memory::storeOctet(b, job.line + lineLen * 8L);
+          memory::storeOctet(b, job.line + lineLen);
           lineLen = lineLen + 1L;
         }
         index = index + 1L;
@@ -845,24 +840,20 @@ deRfun consume(long home, long fd, long* fileAt, Cut* job, list[long] ranges): l
   return 0L;
 }
 
-deRfun cutFile(long home, string path, Cut* job, list[long] ranges): long {
+deRfun cutFile(string path, Cut* job, list[long] ranges): long {
   if (obr::text::span(path) < 0L || obr::text::span(path) > 8192L) {
-    sayErr(home, "cut: " + path + ": No such file or directory\n");
+    sayErr("cut: " + path + ": No such file or directory\n");
     return 1L;
   }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    sayErr(home, "cut: " + path + ": No such file or directory\n");
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
+    sayErr("cut: " + path + ": No such file or directory\n");
     return 1L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    sayErr(home, "cut: " + path + ": No such file or directory\n");
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
   long off = 0L;
-  long status = consume(home, fd, &off, job, ranges);
+  long status = consume(fd, &off, job, ranges);
   if (fd != 0L) {
-    obr::proc::close(home, fd);
+    obr::stream::close(fd);
   }
   return status;
 }
@@ -940,7 +931,6 @@ deRfun splitLong(string item, string* name, string* value, long* hasVal): void {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   Cut job;
   job.mode = 0L;
   job.widen = 0L;
@@ -968,7 +958,7 @@ deRfun main(array[string] args): int {
     try {
       item = obr::args::at(args, (long)index)?;
     } catch (fail e) {
-      return dieTry(home, "invalid option\n");
+      return dieTry("invalid option\n");
     }
     if (optionsDone == 1L) {
       operands.push((long)index);
@@ -983,25 +973,25 @@ deRfun main(array[string] args): int {
       splitLong(item, &lname, &lval, &hasVal);
       long id = longNameId(lname);
       if (id < 0L) {
-        return dieTry(home, "unknown option -- " + item.sub(2, length(item) - 2) + "\n");
+        return dieTry("unknown option -- " + item.sub(2, length(item) - 2) + "\n");
       }
       if (id == 0L) {
-        return dieTry(home, "ambiguous option -- " + lname + "\n");
+        return dieTry("ambiguous option -- " + lname + "\n");
       }
       if (id == 1L || id == 2L || id == 3L) {
         if (hasVal == 0L) {
           index = index + 1;
           if (index >= count) {
-            return dieTry(home, "option requires an argument -- " + lname + "\n");
+            return dieTry("option requires an argument -- " + lname + "\n");
           }
           try {
             lval = obr::args::at(args, (long)index)?;
           } catch (fail e) {
-            return dieTry(home, "option requires an argument -- " + lname + "\n");
+            return dieTry("option requires an argument -- " + lname + "\n");
           }
         }
         if (job.mode != 0L) {
-          return dieTry(home, "only one type of list may be specified\n");
+          return dieTry("only one type of list may be specified\n");
         }
         job.mode = id;
         specList = lval;
@@ -1009,17 +999,17 @@ deRfun main(array[string] args): int {
         if (hasVal == 0L) {
           index = index + 1;
           if (index >= count) {
-            return dieTry(home, "option requires an argument -- " + lname + "\n");
+            return dieTry("option requires an argument -- " + lname + "\n");
           }
           try {
             lval = obr::args::at(args, (long)index)?;
           } catch (fail e) {
-            return dieTry(home, "option requires an argument -- " + lname + "\n");
+            return dieTry("option requires an argument -- " + lname + "\n");
           }
         }
         long span = obr::text::span(lval);
         if (span < 0L || span > 1L) {
-          return dieTry(home, "the delimiter must be a single character\n");
+          return dieTry("the delimiter must be a single character\n");
         }
         if (span == 0L) {
           job.delim = 0L;
@@ -1029,45 +1019,45 @@ deRfun main(array[string] args): int {
         job.sawDelim = 1L;
       } else if (id == 5L) {
         if (hasVal == 1L) {
-          return dieTry(home, "option doesn't take an argument -- " + lname + "\n");
+          return dieTry("option doesn't take an argument -- " + lname + "\n");
         }
         job.suppress = 1L;
       } else if (id == 6L) {
         if (hasVal == 0L) {
           index = index + 1;
           if (index >= count) {
-            return dieTry(home, "option requires an argument -- " + lname + "\n");
+            return dieTry("option requires an argument -- " + lname + "\n");
           }
           try {
             lval = obr::args::at(args, (long)index)?;
           } catch (fail e) {
-            return dieTry(home, "option requires an argument -- " + lname + "\n");
+            return dieTry("option requires an argument -- " + lname + "\n");
           }
         }
         job.outDelimSet = 1L;
         outDelimText = lval;
       } else if (id == 7L) {
         if (hasVal == 1L) {
-          return dieTry(home, "option doesn't take an argument -- " + lname + "\n");
+          return dieTry("option doesn't take an argument -- " + lname + "\n");
         }
         job.complement = 1L;
       } else if (id == 8L) {
         if (hasVal == 1L) {
-          return dieTry(home, "option doesn't take an argument -- " + lname + "\n");
+          return dieTry("option doesn't take an argument -- " + lname + "\n");
         }
         job.lineDelim = 0L;
       } else if (id == 9L) {
         if (hasVal == 1L) {
-          return dieTry(home, "option doesn't take an argument -- " + lname + "\n");
+          return dieTry("option doesn't take an argument -- " + lname + "\n");
         }
-        obr::print::text(home, usage());
-        return stop(home, 0L);
+        obr::stdout::text(usage());
+        return stop(0L);
       } else {
         if (hasVal == 1L) {
-          return dieTry(home, "option doesn't take an argument -- " + lname + "\n");
+          return dieTry("option doesn't take an argument -- " + lname + "\n");
         }
-        obr::print::text(home, versionText());
-        return stop(home, 0L);
+        obr::stdout::text(versionText());
+        return stop(0L);
       }
       index = index + 1;
     } else if (length(item) >= 2 && item[0] == '-') {
@@ -1084,12 +1074,12 @@ deRfun main(array[string] args): int {
           } else {
             index = index + 1;
             if (index >= count) {
-              return dieTry(home, "option requires an argument -- " + ch + "\n");
+              return dieTry("option requires an argument -- " + ch + "\n");
             }
             try {
               val = obr::args::at(args, (long)index)?;
             } catch (fail e) {
-              return dieTry(home, "option requires an argument -- " + ch + "\n");
+              return dieTry("option requires an argument -- " + ch + "\n");
             }
           }
           long kind = 1L;
@@ -1100,7 +1090,7 @@ deRfun main(array[string] args): int {
             kind = 3L;
           }
           if (job.mode != 0L) {
-            return dieTry(home, "only one type of list may be specified\n");
+            return dieTry("only one type of list may be specified\n");
           }
           job.mode = kind;
           specList = val;
@@ -1112,17 +1102,17 @@ deRfun main(array[string] args): int {
           } else {
             index = index + 1;
             if (index >= count) {
-              return dieTry(home, "option requires an argument -- " + ch + "\n");
+              return dieTry("option requires an argument -- " + ch + "\n");
             }
             try {
               val = obr::args::at(args, (long)index)?;
             } catch (fail e) {
-              return dieTry(home, "option requires an argument -- " + ch + "\n");
+              return dieTry("option requires an argument -- " + ch + "\n");
             }
           }
           long span = obr::text::span(val);
           if (span < 0L || span > 1L) {
-            return dieTry(home, "the delimiter must be a single character\n");
+            return dieTry("the delimiter must be a single character\n");
           }
           if (span == 0L) {
             job.delim = 0L;
@@ -1141,7 +1131,7 @@ deRfun main(array[string] args): int {
           job.lineDelim = 0L;
           at = at + 1;
         } else {
-          return dieTry(home, "unknown option -- " + ch + "\n");
+          return dieTry("unknown option -- " + ch + "\n");
         }
       }
       index = index + 1;
@@ -1152,17 +1142,17 @@ deRfun main(array[string] args): int {
   }
 
   if (job.mode == 0L) {
-    return dieTry(home, "you must specify a list of bytes, characters, or fields\n");
+    return dieTry("you must specify a list of bytes, characters, or fields\n");
   }
   if (job.sawDelim == 1L && job.mode != 3L) {
-    return dieTry(home, "an input delimiter may be specified only when operating on fields\n");
+    return dieTry("an input delimiter may be specified only when operating on fields\n");
   }
   if (job.suppress == 1L && job.mode != 3L) {
-    return dieTry(home, "suppressing non-delimited lines makes sense\n\tonly when operating on fields\n");
+    return dieTry("suppressing non-delimited lines makes sense\n\tonly when operating on fields\n");
   }
   string listError = parseList(specList, ranges, job.mode == 3L ? 1L : 0L);
   if (length(listError) > 0) {
-    return dieTry(home, listError);
+    return dieTry(listError);
   }
   ranges = normalizeRanges(ranges, job.complement);
 
@@ -1172,9 +1162,9 @@ deRfun main(array[string] args): int {
 
   if (job.outDelimSet == 0L) {
     job.outDelimLen = 1L;
-    long block = obr::proc::alloc(home, 8L);
-    if (block == 0L || block < home) {
-      return dieTry(home, "out of memory\n");
+    long block = obr::mem::alloc(1L);
+    if (block == 0L) {
+      return dieTry("out of memory\n");
     }
     memory::storeOctet(job.delim, block);
     job.outDelim = block;
@@ -1182,20 +1172,20 @@ deRfun main(array[string] args): int {
     long olen = obr::text::span(outDelimText);
     if (olen <= 0L) {
       job.outDelimLen = 1L;
-      long block = obr::proc::alloc(home, 8L);
-      if (block == 0L || block < home) {
-        return dieTry(home, "out of memory\n");
+      long block = obr::mem::alloc(1L);
+      if (block == 0L) {
+        return dieTry("out of memory\n");
       }
       memory::storeOctet(0L, block);
       job.outDelim = block;
     } else {
       job.outDelimLen = olen;
-      long block = obr::proc::alloc(home, olen * 8L);
-      if (block == 0L || block < home) {
-        return dieTry(home, "out of memory\n");
+      long block = obr::mem::alloc(olen);
+      if (block == 0L) {
+        return dieTry("out of memory\n");
       }
       if (obr::text::encode(block, olen, outDelimText) != olen) {
-        return dieTry(home, "out of memory\n");
+        return dieTry("out of memory\n");
       }
       job.outDelim = block;
     }
@@ -1204,9 +1194,9 @@ deRfun main(array[string] args): int {
   long failed = 0L;
   long stdinAt = 0L;
   if (length(operands) < 1) {
-    long status = consume(home, 0L, &stdinAt, &job, ranges);
+    long status = consume(0L, &stdinAt, &job, ranges);
     if (status == 2L) {
-      return stop(home, 1L);
+      return stop(1L);
     }
     if (status != 0L) {
       failed = 1L;
@@ -1223,12 +1213,12 @@ deRfun main(array[string] args): int {
     }
     long status = 0L;
     if (length(path) == 1 && path[0] == '-') {
-      status = consume(home, 0L, &stdinAt, &job, ranges);
+      status = consume(0L, &stdinAt, &job, ranges);
     } else {
-      status = cutFile(home, path, &job, ranges);
+      status = cutFile(path, &job, ranges);
     }
     if (status == 2L) {
-      return stop(home, 1L);
+      return stop(1L);
     }
     if (status != 0L) {
       failed = 1L;
@@ -1237,16 +1227,16 @@ deRfun main(array[string] args): int {
   }
 
   if (job.line != 0L) {
-    obr::proc::free(home, job.line, job.lineCap * 8L);
+    obr::mem::free(job.line, job.lineCap);
   }
   if (job.out != 0L) {
-    obr::proc::free(home, job.out, job.outCap * 8L);
+    obr::mem::free(job.out, job.outCap);
   }
   if (job.outDelim != 0L) {
-    obr::proc::free(home, job.outDelim, job.outDelimLen * 8L);
+    obr::mem::free(job.outDelim, job.outDelimLen);
   }
   if (failed != 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

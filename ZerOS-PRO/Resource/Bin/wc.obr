@@ -44,10 +44,14 @@
    "-w" "--words" "-L" "--max-line-length" "--files0-from" "--help" "--version"。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.sys.status;
+import obr.abi.core;
+import obr.mem.heap;
+import obr.fs.stream;
 import memory;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 import obr.text.width;
 import obr.env.env;
@@ -70,56 +74,24 @@ struct Pick {
 
 /* ---------- 1. 输出、诊断与引用 ---------- */
 
-deRfun writeErr(long home, string text): void {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + room;
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun sayText(long home, string text): long {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote < 0L) {
-      return 1L;
-    }
-    if (wrote > 0L) {
-      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
-        return 1L;
-      }
-    }
-    at = at + room;
-  }
-  return 0L;
+deRfun sayText(string text): long {
+  return obr::stdout::text(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
 /* GNU getopt 的诊断后总是 usage(EXIT_FAILURE) 的 Try 行，退出 1。 */
-deRfun optionError(long home, string text): int {
-  writeErr(home, "wc: " + text + "\nTry 'wc --help' for more information.\n");
-  return stop(home, 1L);
+deRfun optionError(string text): int {
+  writeErr("wc: " + text + "\nTry 'wc --help' for more information.\n");
+  return stop(1L);
 }
 
 /* ---------- GNU quotef / quoteaf 的 shell 引用 ---------- */
@@ -404,30 +376,13 @@ deRfun wideIsPrint(long cp): long {
 
 /* ---------- 5. 路径、名单读取、动态缓冲与列宽 ---------- */
 
-deRfun plantPath(long home, string path): long {
-  long span = obr::text::span(path);
-  if (span < 0L || span > 8192L) {
-    return 6L;
-  }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 6L;
-  }
-  return 0L;
-}
-
-/* 复制 count 个八位组（相邻隔 8 位）。不用 memory::move：ZCP3 的 move 按连续字节
-   计数，而 wc 的缓冲区沿用位地址约定；逐八位组搬运对两种后端都正确。 */
+/* 用 memory::move 复制 count 个字节。 */
 deRfun copyOctets(long to, long from, long count): void {
-  long i = 0L;
-  while (i < count) {
-    long value = memory::loadOctet(from + i * 8L) & 255L;
-    memory::storeOctet(value, to + i * 8L);
-    i = i + 1L;
-  }
+  memory::move(to, from, count);
 }
 
 /* 动态字节缓冲，用于 --files0-from 的名单读取；按 8 位八位组存，可跨块增长。 */
-deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+deRfun growBytes(long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
   *outCap = oldCap;
   if (need < 0L) {
     return 0L;
@@ -436,8 +391,8 @@ deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long
     return ptr;
   }
   long next = oldCap;
-  if (next < obr::proc::ioOctets()) {
-    next = obr::proc::ioOctets();
+  if (next < obr::stream::MaxBytes) {
+    next = obr::stream::MaxBytes;
   }
   while (next < need) {
     if (next > 1152921504606846975L / 2L) {
@@ -448,75 +403,66 @@ deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long
   }
   if (next < need) { next = need; }
   if (next > 1152921504606846975L) { return 0L; }
-  long block = obr::proc::alloc(home, next * 8L);
-  if (block == 0L || block < home) { return 0L; }
-  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+  long block = obr::mem::alloc(next);
+  if (block == 0L) { return 0L; }
+  if (oldUsed > 0L && ptr != 0L) {
     copyOctets(block, ptr, oldUsed);
   }
-  if (ptr != 0L && ptr >= home && oldCap > 0L) {
-    obr::proc::free(home, ptr, oldCap * 8L);
+  if (ptr != 0L && oldCap > 0L) {
+    obr::mem::free(ptr, oldCap);
   }
   *outCap = next;
   return block;
 }
 
-deRfun freeOptional(long home, long block, long bytes): void {
-  if (block != 0L && block >= home && bytes > 0L) {
-    obr::proc::free(home, block, bytes * 8L);
+deRfun freeOptional(long block, long bytes): void {
+  if (block != 0L && bytes > 0L) {
+    obr::mem::free(block, bytes);
   }
 }
 
 /* 读 --files0-from 名单进 list[string]。保留空记录（由 main 报记录号并跳过），
    最后一项没有结尾 NUL 也是合法记录。返回 1 成功（含空名单），0 打开/读取失败。 */
-deRfun loadNames(long home, string spec, list[string] names, long listKnown, long* failed): long {
+deRfun loadNames(string spec, list[string] names, long listKnown, long* failed): long {
   long fd = 0L;
   if (spec != "-") {
-    long planted = plantPath(home, spec);
-    if (planted != 0L) {
-      writeErr(home, "wc: cannot open " + quoteAlways(spec) + " for reading: " + reason(planted) + "\n");
+    fd = length(spec) == 0 ? (long)obr::status::Status::Missing : obr::stream::open(spec, obr::stream::OpenRead);
+    if (fd < 0L) {
+      writeErr("wc: cannot open " + quoteAlways(spec) + " for reading: " + reason(fd) + "\n");
       *failed = 1L;
       return 0L;
     }
-    long opened = obr::proc::open(home, 0L);
-    if (opened != 0L) {
-      writeErr(home, "wc: cannot open " + quoteAlways(spec) + " for reading: " + reason(opened) + "\n");
-      *failed = 1L;
-      return 0L;
-    }
-    fd = obr::proc::slot(home, 192L);
-    /* GNU 用 fopen 打开目录后会在 read 上得到 EISDIR。ZerOS 对目录节点读可能直接
-       返回 EOF，所以打开成功后先按 stat 的目录种类补上同样的 read error 并退出 1。 */
-    if (plantPath(home, spec) == 0L && obr::proc::stat(home) == 0L) {
-      long kind = obr::proc::slot(home, 128L);
+    obr::abi::Meta meta;
+    if (obr::abi::statHandle(fd, &meta) == 0L) {
+      long kind = meta.kind;
       if (isDirKind(kind) == 1L) {
-        writeErr(home, "wc: " + quoteIfNeeded(spec) + ": read error: Is a directory\n");
-        if (fd != 0L) { obr::proc::close(home, fd); }
+        writeErr("wc: " + quoteIfNeeded(spec) + ": read error: Is a directory\n");
+        if (fd != 0L) { obr::stream::close(fd); }
         *failed = 1L;
         return 0L;
       }
     }
   }
-  long cap = obr::proc::ioOctets();
-  long buf = obr::proc::alloc(home, cap * 8L);
+  long cap = obr::stream::MaxBytes;
+  long buf = obr::mem::alloc(cap);
   if (buf == 0L) {
-    if (fd != 0L) { obr::proc::close(home, fd); }
-    writeErr(home, "wc: out of memory\n");
+    if (fd != 0L) { obr::stream::close(fd); }
+    writeErr("wc: out of memory\n");
     *failed = 1L;
     return 0L;
   }
   long body = 0L;
   long bodyCap = 0L;
   long bodyLen = 0L;
-  long offset = 0L;
   long reading = 1L;
   long readError = 0L;
   while (reading == 1L) {
-    long status = obr::proc::readInto(home, fd, offset, buf, cap);
-    if (status != 0L) {
+    long status = obr::stream::read(fd, buf, cap);
+    if (status < 0L) {
       readError = status;
       reading = 0L;
     } else {
-      long n = obr::proc::slot(home, 320L);
+      long n = status;
       if (n < 0L) {
         readError = n;
         reading = 0L;
@@ -525,31 +471,30 @@ deRfun loadNames(long home, string spec, list[string] names, long listKnown, lon
       } else {
         if (n > cap) { n = cap; }
         long nextCap = bodyCap;
-        long grown = growBytes(home, body, bodyCap, bodyLen, bodyLen + n, &nextCap);
+        long grown = growBytes(body, bodyCap, bodyLen, bodyLen + n, &nextCap);
         if (grown == 0L) {
-          freeOptional(home, body, bodyCap);
-          obr::proc::free(home, buf, cap * 8L);
-          if (fd != 0L) { obr::proc::close(home, fd); }
-          writeErr(home, "wc: out of memory\n");
+          freeOptional(body, bodyCap);
+          obr::mem::free(buf, cap);
+          if (fd != 0L) { obr::stream::close(fd); }
+          writeErr("wc: out of memory\n");
           *failed = 1L;
           return 0L;
         }
         body = grown;
         bodyCap = nextCap;
-        copyOctets(body + bodyLen * 8L, buf, n);
+        copyOctets(body + bodyLen, buf, n);
         bodyLen = bodyLen + n;
-        offset = offset + n;
       }
     }
   }
-  obr::proc::free(home, buf, cap * 8L);
-  if (fd != 0L) { obr::proc::close(home, fd); }
+  obr::mem::free(buf, cap);
+  if (fd != 0L) { obr::stream::close(fd); }
   if (readError != 0L) {
-    freeOptional(home, body, bodyCap);
+    freeOptional(body, bodyCap);
     if (listKnown == 1L) {
-      writeErr(home, "wc: cannot read file names from " + quoteAlways(spec) + "\n");
+      writeErr("wc: cannot read file names from " + quoteAlways(spec) + "\n");
     } else {
-      writeErr(home, "wc: " + quoteIfNeeded(spec) + ": read error: " + reason(readError) + "\n");
+      writeErr("wc: " + quoteIfNeeded(spec) + ": read error: " + reason(readError) + "\n");
     }
     *failed = 1L;
     return 0L;
@@ -558,7 +503,7 @@ deRfun loadNames(long home, string spec, list[string] names, long listKnown, lon
   while (start < bodyLen) {
     long end = start;
     while (end < bodyLen) {
-      long probe = memory::loadOctet(body + end * 8L);
+      long probe = memory::loadOctet(body + end);
       if (probe < 0L) { probe = probe + 256L; }
       if (probe == 0L) { break; }
       end = end + 1L;
@@ -567,13 +512,13 @@ deRfun loadNames(long home, string spec, list[string] names, long listKnown, lon
     string token = "";
     if (len > 0L) {
       long good = 0L;
-      token = obr::text::decode(body + start * 8L, len, &good);
+      token = obr::text::decode(body + start, len, &good);
       if (good != 1L) {
         /* Obr string 不能表示非法 UTF-8 字节；按 Latin-1 保底保存标量，至少不丢记录。 */
         token = "";
         long bi = 0L;
         while (bi < len) {
-          long unit = memory::loadOctet(body + (start + bi) * 8L);
+          long unit = memory::loadOctet(body + (start + bi));
           if (unit < 0L) { unit = unit + 256L; }
           token = token + (char)unit;
           bi = bi + 1L;
@@ -586,7 +531,7 @@ deRfun loadNames(long home, string spec, list[string] names, long listKnown, lon
       start = start + 1L;
     }
   }
-  freeOptional(home, body, bodyCap);
+  freeOptional(body, bodyCap);
   return 1L;
 }
 
@@ -635,53 +580,23 @@ deRfun fieldText(long value, long width): string {
 
 /* 8.32 的列宽：成功 stat 的普通文件大小求和取位数；成功 stat 的非普通文件至少 7。
    stat 失败（缺失、空名、名字过长）跳过；"-" 用标准输入的 fstat（seek 成功即普通文件）。 */
-deRfun noteSize(long home, string path, long* totalKnown, long* nonRegular): void {
-  if (path == "-") {
-    long size = obr::proc::seek(home, 0L, 0L, 2L);
-    if (size >= 0L) {
-      *totalKnown = *totalKnown + size;
-      obr::proc::seek(home, 0L, 0L, 0L);
-    } else {
-      *nonRegular = 1L;
-    }
-    return;
-  }
-  if (path == "") {
-    return;
-  }
-  long span = obr::text::span(path);
-  if (span < 0L || span > 8192L) {
-    return;
-  }
-  if (plantPath(home, path) != 0L) {
-    return;
-  }
-  if (obr::proc::stat(home) == 0L) {
-    long kind = obr::proc::slot(home, 128L);
-    long size = obr::proc::slot(home, 192L);
-    if (kind == 1L || kind == 5L) {
-      if (size >= 0L) {
-        *totalKnown = *totalKnown + size;
-      }
-    } else {
-      *nonRegular = 1L;
-    }
-  }
+deRfun noteSize(string path, long* totalKnown, long* nonRegular): void {
+  obr::abi::Meta meta;
+  long status = path == "-" ? obr::abi::statHandle(obr::stream::StandardIn, &meta) : obr::abi::statPath(path, &meta);
+  if (status == 0L && meta.kind == 1L) { *totalKnown = *totalKnown + meta.size; }
+  else if (status == 0L || path == "-") { *nonRegular = 1L; }
 }
 
 deRfun isDirKind(long kind): long {
-  if (kind == 2L || kind == 4L || kind == 6L) {
-    return 1L;
-  }
-  return 0L;
+  return kind == 2L ? 1L : 0L;
 }
 
-deRfun computeWidth(long home, list[string] names, long count): long {
+deRfun computeWidth(list[string] names, long count): long {
   long totalKnown = 0L;
   long nonRegular = 0L;
   long i = 0L;
   while (i < count) {
-    noteSize(home, names[i], &totalKnown, &nonRegular);
+    noteSize(names[i], &totalKnown, &nonRegular);
     i = i + 1L;
   }
   long width = digitsOf(totalKnown);
@@ -692,34 +607,10 @@ deRfun computeWidth(long home, list[string] names, long count): long {
 }
 
 /* 名单是否是普通文件且不超过 GNU 的 10MB 全量读取阈值。 */
-deRfun files0Known(long home, string spec): long {
-  if (spec == "-") {
-    long size = obr::proc::seek(home, 0L, 0L, 2L);
-    if (size < 0L) {
-      return 0L;
-    }
-    obr::proc::seek(home, 0L, 0L, 0L);
-    if (size <= 10485760L) {
-      return 1L;
-    }
-    return 0L;
-  }
-  long span = obr::text::span(spec);
-  if (span < 0L || span > 8192L) {
-    return 0L;
-  }
-  if (plantPath(home, spec) != 0L) {
-    return 0L;
-  }
-  if (obr::proc::stat(home) != 0L) {
-    return 0L;
-  }
-  long kind = obr::proc::slot(home, 128L);
-  long size = obr::proc::slot(home, 192L);
-  if ((kind == 1L || kind == 5L) && size >= 0L && size <= 10485760L) {
-    return 1L;
-  }
-  return 0L;
+deRfun files0Known(string spec): long {
+  obr::abi::Meta meta;
+  long status = spec == "-" ? obr::abi::statHandle(obr::stream::StandardIn, &meta) : obr::abi::statPath(spec, &meta);
+  return status == 0L && meta.kind == 1L && meta.size <= 10485760L ? 1L : 0L;
 }
 
 /* ---------- 计数核心 ---------- */
@@ -727,7 +618,7 @@ deRfun files0Known(long home, string spec): long {
 /* 读一块就累计一块；跨块状态：inWord 词状态、current 当前行列数、need/cp/minCp UTF-8 解码。
    C locale 的 -m 最后直接等于 bytes；UTF-8 locale 的非法字节不计数也不影响词/行宽。
    读失败仍保留已统计计数并打印诊断（GNU 在目录上会打印零计数行）。 */
-deRfun tally(long home, long fd, Count* one, Pick* pick, string label): int {
+deRfun tally(long fd, Count* one, Pick* pick, string label): int {
   one.lines = 0L;
   one.words = 0L;
   one.bytes = 0L;
@@ -735,10 +626,10 @@ deRfun tally(long home, long fd, Count* one, Pick* pick, string label): int {
   one.longest = 0L;
   long utf8 = localeUtf8();
   long posix = posixMode();
-  long cap = obr::proc::ioOctets() * 4L;
-  long buf = obr::proc::alloc(home, cap * 8L);
+  long cap = obr::stream::MaxBytes;
+  long buf = obr::mem::alloc(cap);
   if (buf == 0L) {
-    writeErr(home, "wc: out of memory\n");
+    writeErr("wc: out of memory\n");
     return 1;
   }
   long inWord = 0L;
@@ -746,19 +637,18 @@ deRfun tally(long home, long fd, Count* one, Pick* pick, string label): int {
   long need = 0L;
   long cp = 0L;
   long minCp = 0L;
-  long offset = 0L;
   long reading = 1L;
   int failed = 0;
   while (reading == 1L) {
-    long readStatus = obr::proc::readInto(home, fd, offset, buf, cap);
-    if (readStatus != 0L) {
-      writeErr(home, "wc: " + quoteIfNeeded(label) + ": " + reason(readStatus) + "\n");
+    long readStatus = obr::stream::read(fd, buf, cap);
+    if (readStatus < 0L) {
+      writeErr("wc: " + quoteIfNeeded(label) + ": " + reason(readStatus) + "\n");
       failed = 1;
       reading = 0L;
     } else {
-      long n = obr::proc::slot(home, 320L);
+      long n = readStatus;
       if (n < 0L) {
-        writeErr(home, "wc: " + quoteIfNeeded(label) + ": " + reason(n) + "\n");
+        writeErr("wc: " + quoteIfNeeded(label) + ": " + reason(n) + "\n");
         failed = 1;
         reading = 0L;
       } else if (n == 0L) {
@@ -766,12 +656,11 @@ deRfun tally(long home, long fd, Count* one, Pick* pick, string label): int {
       } else {
         if (n > cap) { n = cap; }
         one.bytes = one.bytes + n;
-        /* 行数按字节 10 计；在下面的字节/UTF-8 循环里顺手累计，避免依赖
-           按位地址存放的缓冲区被 memory::scan 按连续字节误扫。 */
+        /* 只统计行数时直接数换行字节；其他计数走下面的字节或 UTF-8 路径。 */
         if (pick.lines == 1L && pick.words == 0L && pick.chars == 0L && pick.longest == 0L) {
           long li = 0L;
           while (li < n) {
-            long lb = memory::loadOctet(buf + li * 8L) & 255L;
+            long lb = memory::loadOctet(buf + li) & 255L;
             if (lb == 10L) {
               one.lines = one.lines + 1L;
             }
@@ -782,7 +671,7 @@ deRfun tally(long home, long fd, Count* one, Pick* pick, string label): int {
           if (utf8 == 0L) {
             long bi = 0L;
             while (bi < n) {
-              long b = memory::loadOctet(buf + bi * 8L) & 255L;
+              long b = memory::loadOctet(buf + bi) & 255L;
               bi = bi + 1L;
               if (pick.lines == 1L && b == 10L) {
                 one.lines = one.lines + 1L;
@@ -820,7 +709,7 @@ deRfun tally(long home, long fd, Count* one, Pick* pick, string label): int {
           } else {
             long bi = 0L;
             while (bi < n) {
-              long b = memory::loadOctet(buf + bi * 8L) & 255L;
+              long b = memory::loadOctet(buf + bi) & 255L;
               bi = bi + 1L;
               if (pick.lines == 1L && b == 10L) {
                 one.lines = one.lines + 1L;
@@ -912,7 +801,6 @@ deRfun tally(long home, long fd, Count* one, Pick* pick, string label): int {
             }
           }
         }
-        offset = offset + n;
       }
     }
   }
@@ -925,44 +813,30 @@ deRfun tally(long home, long fd, Count* one, Pick* pick, string label): int {
   if (pick.chars == 1L && utf8 == 0L) {
     one.chars = one.bytes;
   }
-  obr::proc::free(home, buf, cap * 8L);
+  obr::mem::free(buf, cap);
   return failed;
 }
 
 /* 0 = 成功计数；1 = 打开成功但读失败（one 已有计数，应打印零/部分计数行并算失败）；
    2 = 打开失败（不打印计数行）。 */
-deRfun tallyFile(long home, string path, Count* one, Pick* pick): int {
+deRfun tallyFile(string path, Count* one, Pick* pick): int {
   long span = obr::text::span(path);
   if (span < 0L || span > 8192L) {
-    writeErr(home, "wc: " + quoteIfNeeded(path) + ": File name too long\n");
+    writeErr("wc: " + quoteIfNeeded(path) + ": File name too long\n");
     return 2;
   }
-  long planted = plantPath(home, path);
-  if (planted != 0L) {
-    writeErr(home, "wc: " + quoteIfNeeded(path) + ": " + reason(planted) + "\n");
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
+    writeErr("wc: " + quoteIfNeeded(path) + ": " + reason(fd) + "\n");
     return 2;
   }
-  long statState = obr::proc::stat(home);
+  obr::abi::Meta meta;
   long kind = 0L;
   long regularBytes = -1L;
-  if (statState == 0L) {
-    kind = obr::proc::slot(home, 128L);
-    if (kind == 1L || kind == 5L) {
-      regularBytes = obr::proc::slot(home, 192L);
-      if (regularBytes < 0L) { regularBytes = -1L; }
-    }
+  if (obr::abi::statHandle(fd, &meta) == 0L) {
+    kind = meta.kind;
+    if (kind == 1L) { regularBytes = meta.size; }
   }
-  planted = plantPath(home, path);
-  if (planted != 0L) {
-    writeErr(home, "wc: " + quoteIfNeeded(path) + ": " + reason(planted) + "\n");
-    return 2;
-  }
-  long opened = obr::proc::open(home, 0L);
-  if (opened != 0L) {
-    writeErr(home, "wc: " + quoteIfNeeded(path) + ": " + reason(opened) + "\n");
-    return 2;
-  }
-  long fd = obr::proc::slot(home, 192L);
   int status = 0;
   /* ZerOS 对目录节点的 read 可能直接返回 EOF，而不是 GNU 的 EISDIR；先按 GNU 的
      可观察结果处理：目录打开成功后仍写一行零计数，再写 "Is a directory" 并计入失败。 */
@@ -972,9 +846,9 @@ deRfun tallyFile(long home, string path, Count* one, Pick* pick): int {
     one.bytes = 0L;
     one.chars = 0L;
     one.longest = 0L;
-    writeErr(home, "wc: " + quoteIfNeeded(path) + ": Is a directory\n");
+    writeErr("wc: " + quoteIfNeeded(path) + ": Is a directory\n");
     if (fd != 0L) {
-      obr::proc::close(home, fd);
+      obr::stream::close(fd);
     }
     return 1;
   }
@@ -989,10 +863,10 @@ deRfun tallyFile(long home, string path, Count* one, Pick* pick): int {
     one.chars = 0L;
     one.longest = 0L;
   } else {
-    status = tally(home, fd, one, pick, path);
+    status = tally(fd, one, pick, path);
   }
   if (fd != 0L) {
-    obr::proc::close(home, fd);
+    obr::stream::close(fd);
   }
   if (status != 0) {
     return 1;
@@ -1013,7 +887,7 @@ deRfun fold(Count* sum, Count* one): void {
 /* ---------- 6. 输出行与长选项 ---------- */
 
 /* hasName：0 无名字（隐式标准输入），1 普通名字，2 total。 */
-deRfun reportLine(long home, Pick* pick, Count* one, string name, long hasName, long width): int {
+deRfun reportLine(Pick* pick, Count* one, string name, long hasName, long width): int {
   string line = "";
   long first = 1L;
   if (pick.lines == 1L) {
@@ -1049,8 +923,8 @@ deRfun reportLine(long home, Pick* pick, Count* one, string name, long hasName, 
   } else if (hasName == 2L) {
     line = line + " total";
   }
-  if (sayText(home, line + "\n") != 0L) {
-    writeErr(home, "wc: write error\n");
+  if (sayText(line + "\n") != 0L) {
+    writeErr("wc: write error\n");
     return 1;
   }
   return 0;
@@ -1092,7 +966,6 @@ deRfun longMatch(string name): long {
 /* ---------- 7. main ---------- */
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   Pick pick;
   pick.lines = 0L;
   pick.words = 0L;
@@ -1129,21 +1002,21 @@ deRfun main(array[string] args): int {
       long which = longMatch(typed);
       if (which == 7L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option doesn't take an argument -- " + typed);
+          return optionError("option doesn't take an argument -- " + typed);
         }
-        sayText(home, helpText());
-        return stop(home, 0L);
+        sayText(helpText());
+        return stop(0L);
       }
       if (which == 8L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option doesn't take an argument -- " + typed);
+          return optionError("option doesn't take an argument -- " + typed);
         }
-        sayText(home, versionText());
-        return stop(home, 0L);
+        sayText(versionText());
+        return stop(0L);
       }
       if (which == 1L || which == 2L || which == 3L || which == 4L || which == 5L) {
         if (hasAttached == 1L) {
-          return optionError(home, "option doesn't take an argument -- " + typed);
+          return optionError("option doesn't take an argument -- " + typed);
         }
         if (which == 1L) { pick.bytes = 1L; }
         if (which == 2L) { pick.chars = 1L; }
@@ -1155,16 +1028,16 @@ deRfun main(array[string] args): int {
         if (hasAttached == 0L) {
           index = index + 1;
           if (index >= count) {
-            return optionError(home, "option requires an argument -- " + typed);
+            return optionError("option requires an argument -- " + typed);
           }
           value = args[index];
         }
         haveFiles0 = 1L;
         files0 = value;
       } else if (which < 0L) {
-        return optionError(home, "ambiguous option -- " + typed);
+        return optionError("ambiguous option -- " + typed);
       } else {
-        return optionError(home, "unknown option -- " + full);
+        return optionError("unknown option -- " + full);
       }
       index = index + 1;
     } else if (stopped == 0L && length(item) > 1 && item[0] == '-') {
@@ -1182,7 +1055,7 @@ deRfun main(array[string] args): int {
         } else if (ch == 'L') {
           pick.longest = 1L;
         } else {
-          return optionError(home, "unknown option -- " + (char)ch);
+          return optionError("unknown option -- " + (char)ch);
         }
         pos = pos + 1;
       }
@@ -1196,8 +1069,8 @@ deRfun main(array[string] args): int {
     }
   }
   if (haveFiles0 == 1L && length(ops) > 0) {
-    writeErr(home, "wc: extra operand " + quoteAlways(ops[0]) + "\nfile operands cannot be combined with --files0-from\nTry 'wc --help' for more information.\n");
-    return stop(home, 1L);
+    writeErr("wc: extra operand " + quoteAlways(ops[0]) + "\nfile operands cannot be combined with --files0-from\nTry 'wc --help' for more information.\n");
+    return stop(1L);
   }
   if (pick.lines == 0L && pick.words == 0L && pick.bytes == 0L && pick.chars == 0L && pick.longest == 0L) {
     pick.lines = 1L;
@@ -1211,10 +1084,10 @@ deRfun main(array[string] args): int {
   long nargs = 0L;
   long listKnown = 0L;
   if (haveFiles0 == 1L) {
-    listKnown = files0Known(home, files0);
-    long listOk = loadNames(home, files0, names, listKnown, &failed);
+    listKnown = files0Known(files0);
+    long listOk = loadNames(files0, names, listKnown, &failed);
     if (listOk == 0L) {
-      return stop(home, 1L);
+      return stop(1L);
     }
     nargs = length(names);
   } else if (length(ops) < 1) {
@@ -1231,20 +1104,20 @@ deRfun main(array[string] args): int {
   long width = 1L;
   if (haveFiles0 == 1L) {
     if (listKnown == 1L && nargs > 0L && !(nargs == 1L && cols == 1L)) {
-      width = computeWidth(home, names, nargs);
+      width = computeWidth(names, nargs);
     }
   } else if (implicitStdin == 1L) {
     if (cols > 1L) {
       long totalKnown = 0L;
       long nonRegular = 0L;
-      noteSize(home, "-", &totalKnown, &nonRegular);
+      noteSize("-", &totalKnown, &nonRegular);
       width = digitsOf(totalKnown);
       if (nonRegular == 1L && width < 7L) {
         width = 7L;
       }
     }
   } else if (nargs > 0L && !(nargs == 1L && cols == 1L)) {
-    width = computeWidth(home, names, nargs);
+    width = computeWidth(names, nargs);
   }
   Count one;
   Count sum;
@@ -1254,13 +1127,13 @@ deRfun main(array[string] args): int {
   sum.chars = 0L;
   sum.longest = 0L;
   if (implicitStdin == 1L) {
-    int status = tally(home, 0L, &one, &pick, "standard input");
+    int status = tally(0L, &one, &pick, "standard input");
     if (status != 0) {
       failed = 1L;
     }
     fold(&sum, &one);
-    if (reportLine(home, &pick, &one, "", 0L, width) != 0) {
-      return stop(home, 1L);
+    if (reportLine(&pick, &one, "", 0L, width) != 0) {
+      return stop(1L);
     }
   } else {
     long i = 0L;
@@ -1268,14 +1141,14 @@ deRfun main(array[string] args): int {
       string item = names[i];
       long skip = 0L;
       if (haveFiles0 == 1L && files0 == "-" && item == "-") {
-        writeErr(home, "wc: when reading file names from stdin, no file name of '-' allowed\n");
+        writeErr("wc: when reading file names from stdin, no file name of '-' allowed\n");
         failed = 1L;
         skip = 1L;
       } else if (item == "") {
         if (haveFiles0 == 1L) {
-          writeErr(home, "wc: " + quoteIfNeeded(files0) + ":" + digits(i + 1L) + ": invalid zero-length file name\n");
+          writeErr("wc: " + quoteIfNeeded(files0) + ":" + digits(i + 1L) + ": invalid zero-length file name\n");
         } else {
-          writeErr(home, "wc: invalid zero-length file name\n");
+          writeErr("wc: invalid zero-length file name\n");
         }
         failed = 1L;
         skip = 1L;
@@ -1283,14 +1156,14 @@ deRfun main(array[string] args): int {
       if (skip == 0L) {
         int status = 0;
         if (item == "-") {
-          status = tally(home, 0L, &one, &pick, "-");
+          status = tally(0L, &one, &pick, "-");
         } else {
-          status = tallyFile(home, item, &one, &pick);
+          status = tallyFile(item, &one, &pick);
         }
         if (status != 2) {
           fold(&sum, &one);
-          if (reportLine(home, &pick, &one, item, 1L, width) != 0) {
-            return stop(home, 1L);
+          if (reportLine(&pick, &one, item, 1L, width) != 0) {
+            return stop(1L);
           }
         }
         if (status != 0) {
@@ -1301,12 +1174,12 @@ deRfun main(array[string] args): int {
     }
   }
   if (nargs > 1L) {
-    if (reportLine(home, &pick, &sum, "", 2L, width) != 0) {
-      return stop(home, 1L);
+    if (reportLine(&pick, &sum, "", 2L, width) != 0) {
+      return stop(1L);
     }
   }
   if (failed != 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

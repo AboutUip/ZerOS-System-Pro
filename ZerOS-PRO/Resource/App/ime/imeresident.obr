@@ -1,0 +1,178 @@
+#VERSION 2
+#DYN
+import imeresident;
+import imeio;
+import imeindex;
+import obr.keymap;
+import obr.abi.core;
+import obr.zcp3;
+import memory;
+
+/* Borrow counted slices from the fixed 64 KiB catalog buffer. No strings or
+   collections are allocated on reload or dictionary switching. */
+deRfun residentByte(long at): long { return memory::loadOctet(at) & 255L; }
+
+deRfun residentMatch(long at, long n, string literal): boolean {
+    if (n != (long)length(literal)) return false;
+    long i = 0L;
+    while (i < n) {
+        if (residentByte(at + i) != (long)literal[i]) return false;
+        i = i + 1L;
+    }
+    return true;
+}
+
+deRfun residentName(long at, long n): boolean {
+    if (n < 1L || n > 64L || residentByte(at) == 46L) return false;
+    long i = 0L;
+    while (i < n) {
+        long ch = residentByte(at + i);
+        if (!((ch >= 48L && ch <= 57L) || (ch >= 65L && ch <= 90L) || (ch >= 97L && ch <= 122L) ||
+            ch == 45L || ch == 46L || ch == 95L)) return false;
+        i = i + 1L;
+    }
+    return true;
+}
+
+deRfun residentSplit(long start, long end, long* fields, long count): boolean {
+    long i = 0L;
+    while (i < count) {
+        long tab = obr::zcp3::locate(start, end - start, 9L, 1L);
+        if (i + 1L == count) {
+            if (tab >= 0L) return false;
+            tab = end - start;
+        } else if (tab < 0L) return false;
+        fields[i * 2L] = start;
+        fields[i * 2L + 1L] = tab;
+        start = start + tab + 1L;
+        i = i + 1L;
+    }
+    return true;
+}
+
+deRfun residentNumber(long at, long n, long max): long {
+    if (n <= 0L || n > 8L) return -1L;
+    long value = 0L;
+    long i = 0L;
+    while (i < n) {
+        long digit = residentByte(at + i) - 48L;
+        if (digit < 0L || digit > 9L) return -1L;
+        value = value * 10L + digit;
+        i = i + 1L;
+    }
+    if (value < 1L || value > max) return -1L;
+    return value;
+}
+
+deRfun residentChord(long at, long n): long {
+    array[long, 8] parsed;
+    if (obr::keymap::parse((byte*)at, n, &parsed[0]) != 1L) return -1L;
+    long event = parsed[0];
+    long mods = event / 2097152L % 256L;
+    if (mods == 0L || mods > 7L || event / 536870912L != 1L) return -1L;
+    return event;
+}
+
+deRfun residentSettings(ImeResident* cat, long* f): boolean {
+    if (!residentMatch(f[0], f[1], "settings") || !residentName(f[2], f[3])) return false;
+    cat.pinyin = 0L;
+    if (residentMatch(f[4], f[5], "pinyin")) cat.pinyin = 1L;
+    else if (!residentMatch(f[4], f[5], "ascii")) return false;
+    cat.pageSize = residentNumber(f[6], f[7], 32L);
+    if (cat.pageSize < 1L || residentNumber(f[8], f[9], 4000000L) < 1L || residentNumber(f[10], f[11], 128L) < 1L) return false;
+    // Both sides use a single physical Shift release token. Only the input
+    // owner can distinguish an isolated tap from a chord or a lost press.
+    if (residentMatch(f[12], f[13], "Shift")) cat.toggle = obr::keymap::event(1114112L + 225L, 0L, 3L);
+    else cat.toggle = residentChord(f[12], f[13]);
+    cat.dictionary = residentChord(f[14], f[15]);
+    cat.scheme = residentChord(f[16], f[17]);
+    return cat.toggle > 0L && cat.dictionary > 0L && cat.scheme > 0L && cat.toggle != cat.dictionary &&
+        cat.toggle != cat.scheme && cat.dictionary != cat.scheme;
+}
+
+deRfun residentPath(long at, long n): boolean {
+    return n > 0L && n <= ImePathLimit && residentByte(at) == 47L && obr::zcp3::locate(at, n, 9L, 1L) == -1L;
+}
+
+deRfun residentRecord(ImeResident* cat, long* f): boolean {
+    if (cat.count == 32L || !residentMatch(f[0], f[1], "dict") || !residentName(f[2], f[3]) ||
+        residentMatch(f[2], f[3], "-") || !residentPath(f[4], f[5]) || !residentName(f[6], f[7]) ||
+        !residentPath(f[8], f[9]) || !residentName(f[10], f[11]) || f[3] + f[9] + f[11] + 16L > ImePathLimit) return false;
+    long i = 0L;
+    while (i < cat.count) {
+        long row = cat.records + i * 48L;
+        if (memory::load64(row + 8L) == f[3] && memory::compare(memory::load64(row), f[2], f[3]) == 0L) return false;
+        i = i + 1L;
+    }
+    long row = cat.records + cat.count * 48L;
+    memory::moveBytes(row, (long)(f + 2L), 16L);
+    memory::moveBytes(row + 16L, (long)(f + 8L), 32L);
+    cat.count = cat.count + 1L;
+    return true;
+}
+
+deRfun imeResidentRead(ImeResident* cat, string catalogPath): long {
+    cat.count = 0L; cat.active = -1L; cat.pageSize = 8L; cat.pinyin = 1L;
+    cat.toggle = obr::keymap::event(32L, 4L, 1L);
+    cat.dictionary = obr::keymap::event(100L, 5L, 1L);
+    cat.scheme = obr::keymap::event(115L, 5L, 1L);
+    long fd = obr::abi::open(catalogPath, 1L);
+    if (fd == -2L) return 0L;
+    if (fd < 0L) return fd;
+    long size = imeReadBounded(fd, cat.bytes, 65536L);
+    long status = obr::abi::close(fd);
+    if (size < 0L) return size;
+    if (status != 0L) return status;
+    long end = imeGetLine(cat.bytes, size, 0L);
+    if (!residentMatch(cat.bytes, end, "IME-CATALOG-1")) return -74L;
+    long start = end + 1L;
+    end = imeGetLine(cat.bytes, size, start);
+    array[long, 18] f;
+    if (end <= start || imeUtf8(cat.bytes + start, end - start) != -1L ||
+        !residentSplit(cat.bytes + start, cat.bytes + end, &f[0], 9L) || !residentSettings(cat, &f[0])) return -74L;
+    long active = f[2]; long activeLen = f[3];
+    start = end + 1L;
+    while (start < size) {
+        end = imeGetLine(cat.bytes, size, start);
+        if (end <= start || end - start > 2000L || imeUtf8(cat.bytes + start, end - start) != -1L ||
+            !residentSplit(cat.bytes + start, cat.bytes + end, &f[0], 6L) || !residentRecord(cat, &f[0])) return -74L;
+        if (f[3] == activeLen && memory::compare(f[2], active, activeLen) == 0L) cat.active = cat.count - 1L;
+        start = end + 1L;
+    }
+    if (cat.active < 0L && !residentMatch(active, activeLen, "-")) return -74L;
+    return 0L;
+}
+
+deRfun residentLiteral(long dest, string value): long {
+    long i = 0L;
+    while (i < (long)length(value)) {
+        memory::storeOctet((long)value[i], dest + i);
+        i = i + 1L;
+    }
+    return dest + i;
+}
+
+deRfun imeResidentOpen(ImeResident* cat, long row): long {
+    if (row < 0L || row >= cat.count) return -2L;
+    array[long, 96] temp;
+    long base = (long)&temp[0];
+    long rec = cat.records + row * 48L;
+    long n = memory::load64(rec + 24L);
+    memory::moveBytes(base, memory::load64(rec + 16L), n);
+    long at = base + n;
+    if (residentByte(at - 1L) != 47L) at = residentLiteral(at, "/");
+    at = residentLiteral(at, ".ime-");
+    n = memory::load64(rec + 8L);
+    memory::moveBytes(at, memory::load64(rec), n);
+    at = residentLiteral(at + n, "-");
+    n = memory::load64(rec + 40L);
+    memory::moveBytes(at, memory::load64(rec + 32L), n);
+    at = residentLiteral(at + n, "/data.idx");
+    return obr::abi::openBytes(base, at - base, 1L);
+}
+
+deRfun imeResidentAlias(ImeResident* cat, long row, long out): long {
+    if (row < 0L || row >= cat.count) return 0L;
+    long rec = cat.records + row * 48L;
+    return memory::moveBytes(out, memory::load64(rec), memory::load64(rec + 8L));
+}

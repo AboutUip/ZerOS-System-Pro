@@ -27,44 +27,43 @@ export deRfun zirqTrapEntry(long frame, long meta): void {
       && line < (long)Zxd2Irq::BaseLine + (long)Zxd2Irq::Count) {
     /* 每队列独立完成线 22..30；只处理该线对应的队列。 */
     long base = (long)Zxd2Mmio::BarBase;
-    long step = (long)Zxd2Mmio::Octet;
     long q = line - (long)Zxd2Irq::BaseLine;
     long qb = (long)Zxd2Reg::QueueRegBase + q * (long)Zxd2Reg::QueueStride;
-    long at = base + (qb + (long)Zxd2Reg::QueueCqTail) * step;
+    long at = base + (qb + (long)Zxd2Reg::QueueCqTail);
     volatile int* cell = (volatile int*)at;
     long tail = (long)(*cell) & 0xFFFFFFFFL;
-    at = base + (qb + (long)Zxd2Reg::QueueCqHead) * step;
+    at = base + (qb + (long)Zxd2Reg::QueueCqHead);
     cell = (volatile int*)at;
     long head = (long)(*cell) & 0xFFFFFFFFL;
     if (tail > head) {
       long slot = (tail - 1L) % (long)Zxd2Reg::QueueDepth;
       long cqAt = (long)Zxd2Reg::CqRing + q * (long)Zxd2Reg::CqRingStride + slot * 64L;
       long resAt = (long)Zxd2Reg::ResultRing + q * (long)Zxd2Reg::ResultRingStride + slot * 64L;
-      at = base + (cqAt + 24L) * step;
+      at = base + (cqAt + 24L);
       cell = (volatile int*)at;
       long tag = (long)(*cell) & 0xFFFFFFFFL;
-      at = base + (cqAt + 32L) * step;
+      at = base + (cqAt + 32L);
       cell = (volatile int*)at;
       long status = (long)(*cell) & 0xFFFFFFFFL;
-      at = base + (cqAt + 40L) * step;
+      at = base + (cqAt + 40L);
       cell = (volatile int*)at;
       long used = (long)(*cell) & 0xFFFFFFFFL;
-      at = base + resAt * step;
+      at = base + resAt;
       cell = (volatile int*)at;
       long ready = (long)(*cell) & 0xFFFFFFFFL;
       if (tag < 1L || tail < 1L) {
         status = 1L;
       }
       long witness = (long)Zxd2Witness::Base;
-      memory::store64(1L, witness + (long)Zxd2Witness::Done * 64L);
-      memory::store64(status, witness + (long)Zxd2Witness::Status * 64L);
-      memory::store64(used, witness + (long)Zxd2Witness::Used * 64L);
-      memory::store64(ready, witness + (long)Zxd2Witness::Ready * 64L);
-      memory::store64(1L, witness + ((long)Zxd2Witness::RouteBase + q) * 64L);
-      at = base + (qb + (long)Zxd2Reg::QueueCqHead) * step;
+      memory::store64(1L, witness + (long)Zxd2Witness::Done * 8L);
+      memory::store64(status, witness + (long)Zxd2Witness::Status * 8L);
+      memory::store64(used, witness + (long)Zxd2Witness::Used * 8L);
+      memory::store64(ready, witness + (long)Zxd2Witness::Ready * 8L);
+      memory::store64(1L, witness + ((long)Zxd2Witness::RouteBase + q) * 8L);
+      at = base + (qb + (long)Zxd2Reg::QueueCqHead);
       cell = (volatile int*)at;
       *cell = (int)tail;
-      at = base + (qb + (long)Zxd2Reg::QueueIrqStatus) * step;
+      at = base + (qb + (long)Zxd2Reg::QueueIrqStatus);
       cell = (volatile int*)at;
       *cell = 1;
     }

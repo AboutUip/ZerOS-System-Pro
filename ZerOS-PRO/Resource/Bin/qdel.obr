@@ -13,11 +13,10 @@
    标准输出只用于用法。诊断走描述符 2。退出只走 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.env.args;
-import obr.fs.fd;
 import obr.fs.file;
 import obr.fs.dir;
 import obr.fs.item;
@@ -26,12 +25,7 @@ import obr.fs.layer;
 const string Spool = "/var/spool/nqs";
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail missed) {
-    long code = missed.code;
-    code = code;
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
@@ -39,9 +33,9 @@ deRfun stop(long code): int {
   return 0;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: qdel [-a] [-u user_list] [-x] [-h] [--help] [--] job_identifier...\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: qdel [-a] [-u user_list] [-x] [-h] [--help] [--] job_identifier...\n");
+  obr::stdout::flush();
 }
 
 deRfun ensureSpool(): void {
@@ -177,7 +171,6 @@ deRfun deleteJob(string id, string user): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int index = 1;
   int count = length(args);
   long ended = 0L;
@@ -198,7 +191,7 @@ deRfun main(array[string] args): int {
       ended = 1L;
     } else if (ended == 0L && length(item) > 0 && item[0] == '-') {
       if (item == "-h" || item == "--help") {
-        usage(home);
+        usage();
         return stop(0L);
       }
       if (item == "-u") {

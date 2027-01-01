@@ -1,0 +1,2 @@
+deRfun imeServe(string directory, long uid, long gid): long;
+deRfun imeManage(long op, long request, long reply, long* flags, string* alias, boolean quiet): long;

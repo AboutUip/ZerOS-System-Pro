@@ -1,71 +1,39 @@
-/**
- * @module ZerOS.Hardware.Sandbox.ReferenceSandboxProvider
- * @description 官方沙盒插头
- *
- * ---------------------------------------------------------------------------
- * 文件职责
- * ---------------------------------------------------------------------------
- * 把 ZSP2 包成扩展口能 Bind 的插头。
- * 运行命令若留下启动请求，就交给 CPU 的客程序入口。失败留在沙盒状态里。
- *
- * ---------------------------------------------------------------------------
- * 代码组织（严格优先级，自上而下，禁止打乱）
- * ---------------------------------------------------------------------------
- *   1. 导入
- *   2. ReferenceSandboxProvider
- */
-
-/* -------------------------------------------------------------------------- */
-/* 1. 导入                                                                     */
-/* -------------------------------------------------------------------------- */
-
-import type { ZerOS as ExpansionProviderRoot } from "../../Motherboard/Slot/Expansion/ExpansionProvider";
-import { ZerOS as CpuSeatRoot } from "../../Motherboard/Seat/CpuSeat";
-import { ZerOS as ConfigRoot } from "../Config/SandboxConfig";
+import type { ZerOS as ExpansionRoot } from "../../Motherboard/Slot/Expansion/ExpansionProvider";
 import { ZerOS as RuntimeRoot } from "../Bootstrap/SandboxRuntime";
-import { ZerOS as SelfCheckRoot } from "../Test/SandboxSelfCheck";
+import { ZerOS as ConfigRoot } from "../Config/SandboxConfig";
 
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Sandbox {
-      const Protocol = ConfigRoot.Hardware.Sandbox.SandboxConfig.Protocol;
-      const ExchangeProtocol = ConfigRoot.Hardware.Sandbox.SandboxConfig.ExchangeProtocol;
-      const GuestCore = ConfigRoot.Hardware.Sandbox.SandboxConfig.GuestCore;
-      const exchangeWord = RuntimeRoot.Hardware.Sandbox.exchangeWord;
-      const takeLaunch = RuntimeRoot.Hardware.Sandbox.takeLaunch;
-      const noteGuestResult = RuntimeRoot.Hardware.Sandbox.noteGuestResult;
-      const runSandboxSelfCheck = SelfCheckRoot.Hardware.Sandbox.runSandboxSelfCheck;
-      const startGuest = CpuSeatRoot.Hardware.Motherboard.startGuest;
+      const config = ConfigRoot.Hardware.Sandbox.SandboxConfig;
+      const sandbox = RuntimeRoot.Hardware.Sandbox.createSandboxRuntime();
+      type Completion = RuntimeRoot.Hardware.Sandbox.Completion;
 
-      /**
-       * 官方参考沙盒。
-       * Boot 先做状态机自检。自检不启动客程序，所以不会碰正在画的引导画面。
-       */
-      export const ReferenceSandboxProvider: ExpansionProviderRoot.Hardware.Motherboard.Slot.ExpansionProvider = {
+      /** Queue callers must forward the absolute deadline for run. */
+      export const ReferenceSandboxProvider = {
         ProviderId: "ZerOS-Reference-Sandbox",
         ProviderVendor: "ZerOS-Team",
-        ActiveProtocol: ExchangeProtocol,
-        DeviceProtocol: Protocol,
-        Load(): void {
-          return;
-        },
-        Boot(): void {
-          runSandboxSelfCheck();
-        },
-        Exchange(direction: number, payload: Uint8Array): Uint8Array {
-          const result = exchangeWord(direction, payload);
-          const pending = takeLaunch();
-          if (pending !== null) {
-            try {
-              startGuest(GuestCore, pending.lines, pending.ticket);
-            } catch (error: unknown) {
-              const message = error instanceof Error ? error.message : "[ZerOS.Hardware.Sandbox] 客程序没有启动";
-              noteGuestResult(pending.ticket, false, message, []);
-            }
+        ActiveProtocol: config.ExchangeProtocol,
+        DeviceProtocol: config.Protocol,
+        RemoteQueue: { endpoint: config.Endpoint, generation: 1n, queues: 1 },
+        Load(): void { sandbox.reset(); },
+        Boot(): void { sandbox.reset(); },
+        Exchange(): Uint8Array { throw new Error("ZSP2 requires a queue submission"); },
+        async Queue(queue: number, op: number, object: number, inputs: readonly Uint8Array[], outputs: readonly number[], deadline = 0n): Promise<Completion> {
+          const invalid = { status: 1, detail: 0, result: new Uint8Array() };
+          if (queue !== 1 || object !== 0 || outputs.some(n => !Number.isSafeInteger(n) || n < 1)) return invalid;
+          let size = 0;
+          for (const vector of inputs) {
+            if (vector.length === 0) return invalid;
+            size += vector.length;
+            if (size > config.ImageBytes + 16) return { ...invalid, status: 6 };
           }
-          return result;
+          const input = new Uint8Array(size);
+          let cursor = 0;
+          for (const vector of inputs) { input.set(vector, cursor); cursor += vector.length; }
+          return sandbox.submit(op, input, outputs.reduce((sum, n) => sum + n, 0), deadline);
         },
-      };
+      } satisfies ExpansionRoot.Hardware.Motherboard.Slot.ExpansionProvider;
     }
   }
 }

@@ -12,21 +12,18 @@
    -h 与 --help 把用法写到标准输出后退出 0。
    不认识的旗标写 prs: invalid option，退出 1。 */
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.mem.heap;
 import sccslib;
-import obr.sys.print;
 import obr.sys.oct;
-import obr.proc.proc;
 import obr.proc.exit;
 import obr.env.args;
 import obr.text.text;
 import obr.text.num;
 
 deRfun prsErr(string text): void {
-  long home = obr::proc::home();
-  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (n > 0L) {
-    obr::proc::write(home, 2L, 0L, n);
-  }
+  obr::stderr::write(text);
 }
 
 deRfun prsDie(string text): int {
@@ -36,9 +33,8 @@ deRfun prsDie(string text): int {
 }
 
 deRfun prsHelp(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: prs [-h] [--help] [-r sid] [-d dataspec] [--] s.file...\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: prs [-h] [--help] [-r sid] [-d dataspec] [--] s.file...\n");
+  obr::stdout::flush();
   obr::exit::once(0L);
   return 0;
 }
@@ -55,7 +51,7 @@ deRfun prsWord(long addr): long {
   return *(long*)addr;
 }
 
-deRfun prsPack(long home, string text, long* addr, long* count): long {
+deRfun prsPack(string text, long* addr, long* count): long {
   long room = obr::text::span(text);
   if (room < 0L) {
     return 0L;
@@ -63,7 +59,7 @@ deRfun prsPack(long home, string text, long* addr, long* count): long {
   if (room > 8192L) {
     return 0L;
   }
-  long buf = obr::proc::alloc(home, (room + 1L) * 8L);
+  long buf = obr::mem::alloc((room + 1L));
   if (buf == 0L) {
     return 0L;
   }
@@ -76,22 +72,21 @@ deRfun prsPack(long home, string text, long* addr, long* count): long {
   return 1L;
 }
 
-deRfun prsOut(long home, string text): void {
-  obr::print::text(home, text);
+deRfun prsOut(string text): void {
+  obr::stdout::text(text);
 }
 
-deRfun prsSpan(long home, long addr, long count): void {
+deRfun prsSpan(long addr, long count): void {
   long index = 0L;
   while (index < count) {
-    obr::print::byte(home, obr::oct::get(addr + index * 8L));
+    obr::stdout::byte(obr::oct::get(addr + index));
     index = index + 1L;
   }
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
+  long st = obr::mem::alloc(16384L);
+  long buf = obr::mem::alloc(65536L);
   if (st == 0L || buf == 0L) {
     return prsDie("prs: out of memory\n");
   }
@@ -142,7 +137,7 @@ deRfun main(array[string] args): int {
   long sidAt = 0L;
   long sidLen = 0L;
   if (haveSid == 1) {
-    if (prsPack(home, sid, &sidAt, &sidLen) == 0L) {
+    if (prsPack(sid, &sidAt, &sidLen) == 0L) {
       return prsDie("prs: out of memory\n");
     }
   }
@@ -152,19 +147,19 @@ deRfun main(array[string] args): int {
     string path = files[fileAt];
     long pathAt = 0L;
     long pathLen = 0L;
-    if (prsPack(home, path, &pathAt, &pathLen) == 0L) {
+    if (prsPack(path, &pathAt, &pathLen) == 0L) {
       prsErr("prs: " + path + ": invalid SCCS file\n");
       failed = 1;
       fileAt = fileAt + 1;
       continue;
     }
-    if (sccsLoad(home, st, buf, pathAt, pathLen) != 0L) {
+    if (sccsLoad(st, buf, pathAt, pathLen) != 0L) {
       prsErr("prs: " + path + ": invalid SCCS file\n");
       failed = 1;
       fileAt = fileAt + 1;
       continue;
     }
-    long n = prsWord(st + 64L);
+    long n = prsWord(st + 8L);
     long row = 0L;
     if (haveSid == 1 && sidLen > 0L) {
       row = sccsFind(st, sidAt, sidLen);
@@ -177,28 +172,28 @@ deRfun main(array[string] args): int {
       n = row + 1L;
     }
     while (row < n) {
-      long entry = st + 8192L + row * 1536L;
-      prsOut(home, "D");
-      prsSpan(home, entry + 64L, prsWord(entry));
-      prsOut(home, "\ndate: ");
-      prsSpan(home, entry + 192L, 16L);
-      prsOut(home, "\nuser: ");
-      prsSpan(home, entry + 512L, prsWord(entry + 448L));
-      prsOut(home, "\nserial: ");
-      prsOut(home, obr::num::text(prsWord(entry + 768L)));
-      prsOut(home, "\npred: ");
-      prsSpan(home, entry + 896L, prsWord(entry + 832L));
-      prsOut(home, "\n");
-      long bodyLen = prsWord(entry + 1088L);
+      long entry = st + 1024L + row * 192L;
+      prsOut("D");
+      prsSpan(entry + 8L, prsWord(entry));
+      prsOut("\ndate: ");
+      prsSpan(entry + 24L, 16L);
+      prsOut("\nuser: ");
+      prsSpan(entry + 64L, prsWord(entry + 56L));
+      prsOut("\nserial: ");
+      prsOut(obr::num::text(prsWord(entry + 96L)));
+      prsOut("\npred: ");
+      prsSpan(entry + 112L, prsWord(entry + 104L));
+      prsOut("\n");
+      long bodyLen = prsWord(entry + 136L);
       if (bodyLen > 0L) {
-        prsSpan(home, buf + prsWord(entry + 1024L) * 8L, bodyLen);
+        prsSpan(buf + prsWord(entry + 128L), bodyLen);
       }
-      prsOut(home, "\n");
+      prsOut("\n");
       row = row + 1L;
     }
     fileAt = fileAt + 1;
   }
-  obr::print::flush(home);
+  obr::stdout::flush();
   long code = 0L;
   if (failed != 0) {
     code = 1L;

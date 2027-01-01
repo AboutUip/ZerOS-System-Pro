@@ -1,0 +1,67 @@
+import probe;
+import kabi;
+import proc;
+import syscall;
+import audit;
+import fsmeta;
+import machine;
+
+deRfun main(): int {
+  long sq = probeStart();
+  if (sq == 0L) { return 1; }
+  long pid = procCurrentPid();
+  long core = procCore(pid);
+  if (kabiDispatch(core, pid, sq + 1L) != 4L) { return 2; }
+  probePrepare(sq, 1L, 0L, 40L, 0L, 0L, 0L);
+  kabiStore(sq + 88L, sq + 97L);
+  if (kabiDispatch(core, pid, sq) != 4L || kabiLoad(sq + 96L) != 0L) { return 3; }
+  probePrepare(sq, 1L, 0L, 40L, 0L, 0L, 0L);
+  kabiStore(sq, 2L);
+  if (!probeResult(sq, 3L, 0L, 0L)) { return 4; }
+  kabiStore(sq, 1L); kabiStore(sq + 8L, 2L);
+  if (!probeResult(sq, 9L, 0L, 0L)) { return 5; }
+  kabiStore(sq + 8L, 1L); kabiStore(sq + 16L, 2L);
+  if (!probeResult(sq, 3L, 0L, 0L)) { return 6; }
+  kabiStore(sq + 16L, 1L); kabiStore(sq + 40L, 1L);
+  if (!probeResult(sq, 1L, 0L, 0L)) { return 7; }
+  kabiStore(sq + 40L, 0L); kabiStore(sq + 24L, 0L);
+  if (!probeResult(sq, 1L, 0L, 0L)) { return 8; }
+  probePrepare(sq, 1L, 0L, 40L, 0L, 0L, 0L);
+  kabiStore(sq + 64L, sq + 193L);
+  if (!probeResult(sq, 4L, 0L, 0L)) { return 9; }
+  kabiStore(sq + 64L, sq + 192L); kabiStore(sq + 200L, 0L);
+  if (!probeResult(sq, 1L, 0L, 0L)) { return 10; }
+  /* One byte past the physical RAM boundary, even without integer wrap. */
+  kabiStore(sq + 200L, MachineRamBytes - (sq + 384L) + 1L);
+  if (!probeResult(sq, 5L, 0L, 0L)) { return 11; }
+  kabiStore(sq + 200L, -1L);
+  if (!probeResult(sq, 5L, 0L, 0L)) { return 28; }
+  probePrepare(sq, 13L, 0L, 16L, 0L, 0L, 0L);
+  kabiStore(sq + 80L, 1L);
+  if (!probeResult(sq, 13L, 0L, 0L)) { return 12; }
+  if (procSetUidForced(pid, 1000L, 1000L) != 0L || procSetCaps(pid, 0L, 0L) != 0L) { return 13; }
+  if (!probeCall(sq, 22L, 16L, 8L, 1L, 1L, 0L, 3L, 0L)) { return 14; }
+  if (!probeCall(sq, 22L, 16L, 8L, 1L, 4L, 0L, 1L, 0L)) { return 15; }
+  if (!probeCall(sq, 66L, 24L, 8L, 0L, 0L, 1L, 3L, 0L)) { return 16; }
+  if (!probeCall(sq, 67L, 0L, 0L, 0L, 0L, 0L, 1L, 0L)) { return 17; }
+  if (!probeCall(sq, 67L, 8L, 0L, 1L, 0L, 0L, 3L, 0L) || procEuid(pid) != 1000L) { return 18; }
+  long other = procAlloc(1L);
+  if (other <= 1L || procSetUidForced(other, 1001L, 1001L) != 0L) { return 19; }
+  long before = auditCount();
+  if (!probeCall(sq, 29L, 16L, 0L, other, 2L, 0L, 3L, 0L) || procSignalPending(other) != 0L) { return 20; }
+  if (auditCount() != before + 1L || syscallKillAudit(pid, 1L, 9L) != -1L || procSignalPending(1L) != 0L) { return 21; }
+  if (syscallKillAudit(pid, other, 63L) != -22L || syscallKillAudit(pid, procCapacity() + 1L, 0L) != -3L) { return 22; }
+  if (kabiDispatch(core, other, sq) != 3L) { return 23; }
+  /* mkdir and setMetadata accept exactly their registered fields. Appending
+     a label must fail before any mutation, including a watch event. */
+  long seq = fsEventCurrent();
+  if (!probeCall(sq, 32L, 25L, 0L, 493L, 1L, 47L, 1L, 0L)) { return 24; }
+  probePrepare(sq, 36L, 49L, 0L, 493L, 0L, 0L);
+  kabiStore(sq + 288L, 1L); kabiStore(sq + 296L, 47L);
+  if (!probeResult(sq, 1L, 0L, 0L) || fsEventCurrent() != seq) { return 25; }
+  long mask = procUmask(pid, 0L, 0L);
+  if (!probeCall(sq, 56L, 8L, 8L, 512L, 0L, 0L, 1L, 0L) || procUmask(pid, 0L, 0L) != mask) { return 26; }
+  if (!probeCall(sq, 56L, 8L, 8L, 63L, 0L, 0L, 0L, 8L) || kabiLoad(sq + 384L) != mask || procUmask(pid, 0L, 0L) != 63L) { return 27; }
+  kabiFree(sq, 512L);
+  return 0;
+}

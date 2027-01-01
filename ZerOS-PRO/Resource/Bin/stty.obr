@@ -19,33 +19,18 @@
    库做不到、这里不做：把上述模式、波特率、控制字符和窗口尺寸写进终端。
    obr.term.win 的 place 只在伪终端从端成功，控制台网格会拒绝；没有 termios 记录可改。
    rows 和 cols 因此只检查数值，不调用 place。
-   标准输出走 obr.sys.print 的 text。标准错误走描述符 2。退出走 obr.proc.exit 的 once。 */
+   标准输出走 obr.sys.stdout 的 text。标准错误走描述符 2。退出走 obr.proc.exit 的 once。 */
 #DYN
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.text.text;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
-deRfun err(long home, string text): void {
-  obr::print::flush(home);
-  int count = length(text);
-  int done = 0;
-  while (done < count) {
-    int chunk = count - done;
-    if (chunk > 1024) {
-      chunk = 1024;
-    }
-    string part = text.sub(done, chunk);
-    long n = obr::text::encode(obr::proc::bytes(home), 8192L, part);
-    if (n > 0L) {
-      obr::proc::write(home, 2L, 0L, n);
-    }
-    done = done + chunk;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   if (code == 0L) {
     return 0;
@@ -53,8 +38,8 @@ deRfun stop(long home, long code): int {
   return 1;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: stty [-a|-all|--all] [-g] [-h|--help] [--] [setting...]\n");
+deRfun usage(): void {
+  obr::stdout::text("usage: stty [-a|-all|--all] [-g] [-h|--help] [--] [setting...]\n");
 }
 
 deRfun nth(array[string] args, int index): string {
@@ -244,7 +229,6 @@ deRfun known(string text): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -255,8 +239,8 @@ deRfun main(array[string] args): int {
     } else if (numNames(item) == 1L || ccNames(item) == 1L) {
       index = index + 1;
     } else if (item == "-h" || item == "--help") {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     }
     index = index + 1;
   }
@@ -269,20 +253,20 @@ deRfun main(array[string] args): int {
     if (ended == 0 && item == "--") {
       ended = 1;
     } else if (ended == 0 && (item == "-h" || item == "--help")) {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (ended == 0 && (item == "-a" || item == "-all" || item == "--all")) {
-      return stop(home, 0L);
+      return stop(0L);
     } else if (ended == 0 && item == "-g") {
-      obr::print::text(home, "sane\n");
-      return stop(home, 0L);
+      obr::stdout::text("sane\n");
+      return stop(0L);
     } else if (ended == 0 && len >= 2 && item[0] == '-' && known(item) == 0L) {
-      err(home, "stty: invalid option\n");
-      return stop(home, 1L);
+      err("stty: invalid option\n");
+      return stop(1L);
     } else if (len == 1 && item == "-") {
       if (dashSeen == 1) {
-        err(home, "stty: too many operands\n");
-        return stop(home, 1L);
+        err("stty: too many operands\n");
+        return stop(1L);
       }
       dashSeen = 1;
     } else if (isDecimal(item) == 1L) {
@@ -290,14 +274,14 @@ deRfun main(array[string] args): int {
     } else if (numNames(item) == 1L) {
       index = index + 1;
       if (index >= count || isDecimal(nth(args, index)) == 0L) {
-        err(home, "stty: invalid argument\n");
-        return stop(home, 1L);
+        err("stty: invalid argument\n");
+        return stop(1L);
       }
     } else if (ccNames(item) == 1L) {
       index = index + 1;
       if (index >= count || validCc(nth(args, index)) == 0L) {
-        err(home, "stty: invalid argument\n");
-        return stop(home, 1L);
+        err("stty: invalid argument\n");
+        return stop(1L);
       }
     } else if (controlModes(item) == 1L) {
       /* 合法设置按原口径接受，不写设备。 */
@@ -308,10 +292,10 @@ deRfun main(array[string] args): int {
     } else if (localModes(item) == 1L) {
     } else if (combos(item) == 1L) {
     } else {
-      err(home, "stty: invalid argument\n");
-      return stop(home, 1L);
+      err("stty: invalid argument\n");
+      return stop(1L);
     }
     index = index + 1;
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

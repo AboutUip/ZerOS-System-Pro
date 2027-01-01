@@ -1,0 +1,238 @@
+#VERSION 2
+import imecatalog;
+import imeio;
+import imeindex;
+import obr.abi.core;
+import obr.zcp3;
+import obr.text.text;
+import memory;
+
+deRfun imeCatalogFind(ImeCatalog* cat, string alias): long {
+    long pos = 0L;
+    while (pos < cat.count) {
+        if (cat.items[pos].alias == alias) return pos;
+        pos = pos + 1L;
+    }
+    return -1L;
+}
+
+deRfun imeIndexDir(ImeRecord record): string {
+    return imeJoin(record.directory, ".ime-" + record.alias + "-" + record.generation);
+}
+
+deRfun imeIndexFile(ImeRecord record): string { return imeJoin(imeIndexDir(record), "data.idx"); }
+
+deRfun hotkey(string value): boolean {
+    int pos = 0;
+    if (imePrefix(value, "Ctrl+")) pos = pos + 5;
+    if (imePrefix(value.sub(pos, length(value) - pos), "Alt+")) pos = pos + 4;
+    if (imePrefix(value.sub(pos, length(value) - pos), "Shift+")) pos = pos + 6;
+    if (pos == 0 || pos == length(value)) return false;
+    string key = value.sub(pos, length(value) - pos);
+    if (key == "Space" || key == "Tab") return true;
+    return length(key) == 1 && ((key[0] >= 'A' && key[0] <= 'Z') || (key[0] >= '0' && key[0] <= '9'));
+}
+
+deRfun imeConfigGet(ImeCatalog* cat, string key): string {
+    switch (key) {
+        case "page-size": return imeNum(cat.pageSize);
+        case "row-limit": return imeNum(cat.rows);
+        case "payload-mib": return imeNum(cat.payloadMiB);
+        case "toggle-key": return cat.toggleKey;
+        case "dict-key": return cat.dictKey;
+        case "scheme-key": return cat.schemeKey;
+    }
+    return "";
+}
+
+deRfun imeConfigSet(ImeCatalog* cat, string key, string value): long {
+    if (key == "toggle-key" && (value == "Shift" || value == "shift")) {
+        cat.toggleKey = "Shift";
+        return 0L;
+    }
+    long n = imeNumber(value, 4000000L);
+    if (key == "page-size" && n >= 1L && n <= 32L) cat.pageSize = n;
+    else if (key == "row-limit" && n >= 1L) cat.rows = n;
+    else if (key == "payload-mib" && n >= 1L && n <= 128L) cat.payloadMiB = n;
+    else if (hotkey(value)) {
+        if (key == "toggle-key" && value != cat.dictKey && value != cat.schemeKey) cat.toggleKey = value;
+        else if (key == "dict-key" && value != cat.toggleKey && value != cat.schemeKey) cat.dictKey = value;
+        else if (key == "scheme-key" && value != cat.toggleKey && value != cat.dictKey) cat.schemeKey = value;
+        else return -22L;
+    } else return -22L;
+    return 0L;
+}
+
+deRfun catalogHandle(string directory): long {
+    return obr::abi::open(imeJoin(directory, "catalog"), 1L);
+}
+
+deRfun splitCatalog(long buffer, long start, long end, array[string] fields): long {
+    long count = 0L;
+    while (start <= end && count < (long)length(fields)) {
+        long tab = obr::zcp3::locate(buffer + start, end - start, 9L, 1L);
+        long split = end;
+        if (tab >= 0L) split = start + tab;
+        fields[count] = imeField(buffer, start, split);
+        count = count + 1L;
+        start = split + 1L;
+    }
+    if (start <= end) return -1L;
+    return count;
+}
+
+deRfun readSettings(ImeCatalog* cat, array[string] f): boolean {
+    if (f[1] != "-" && !imeNameOk(f[1])) return false;
+    if (f[2] != "pinyin" && f[2] != "ascii") return false;
+    if ((f[6] != "Shift" && !hotkey(f[6])) || !hotkey(f[7]) || !hotkey(f[8]) || f[6] == f[7] || f[6] == f[8] || f[7] == f[8]) return false;
+    if (f[1] != "-") cat.active = f[1];
+    cat.scheme = f[2];
+    cat.toggleKey = f[6]; cat.dictKey = f[7]; cat.schemeKey = f[8];
+    return imeConfigSet(cat, "page-size", f[3]) == 0L && imeConfigSet(cat, "row-limit", f[4]) == 0L &&
+        imeConfigSet(cat, "payload-mib", f[5]) == 0L;
+}
+
+deRfun readRecord(ImeCatalog* cat, array[string] f): boolean {
+    if (cat.count == (long)length(cat.items) || !imeNameOk(f[1]) || f[1] == "-" || !imePathOk(f[2]) ||
+        !imeNameOk(f[3]) || !imePathOk(f[4]) || !imeNameOk(f[5]) || imeCatalogFind(cat, f[1]) >= 0L) return false;
+    ImeRecord record;
+    record.alias = f[1]; record.source = f[2]; record.table = f[3]; record.directory = f[4]; record.generation = f[5];
+    if (!imePathOk(imeIndexFile(record)) || record.source == imeIndexFile(record)) return false;
+    cat.items[cat.count] = record;
+    cat.count = cat.count + 1L;
+    return true;
+}
+
+deRfun imeCatalogRead(ImeCatalog* cat, string directory, long scratch): long {
+    cat.directory = directory;
+    cat.active = ""; cat.scheme = "pinyin";
+    cat.pageSize = 8L; cat.rows = 262144L; cat.payloadMiB = 32L;
+    cat.toggleKey = "Ctrl+Space"; cat.dictKey = "Ctrl+Shift+D"; cat.schemeKey = "Ctrl+Shift+S";
+    cat.count = 0L;
+    cat.published = 0L;
+    cat.scratch = scratch;
+    cat.previousExists = 0L;
+    cat.items = new array[ImeRecord](32);
+    long fd = catalogHandle(directory);
+    if (fd == -2L) return 0L;
+    if (fd < 0L) return fd;
+    obr::abi::Meta observed;
+    long stat = obr::abi::statHandle(fd, &observed);
+    if (stat != 0L && stat != -38L) { obr::abi::close(fd); return stat; }
+    if (stat == 0L) {
+        cat.previousExists = 1L;
+        cat.previousObject = observed.object;
+        cat.previousModified = observed.modified;
+    } else cat.previousExists = -1L;
+    long size = imeReadBounded(fd, scratch, 65536L);
+    long closed = obr::abi::close(fd);
+    if (size < 0L) return size;
+    if (closed != 0L) return closed;
+    long end = imeGetLine(scratch, size, 0L);
+    if (end != 13L || imeField(scratch, 0L, end) != "IME-CATALOG-1") return -74L;
+    long start = end + 1L;
+    array[string] fields = new array[string](9);
+    boolean settings = false;
+    while (start < size) {
+        end = imeGetLine(scratch, size, start);
+        if (end <= start || end - start > 2000L || imeUtf8(scratch + start, end - start) >= 0L) return -74L;
+        long count = splitCatalog(scratch, start, end, fields);
+        if (!settings) {
+            if (count != 9L || fields[0] != "settings" || !readSettings(cat, fields)) return -74L;
+            settings = true;
+        } else if (count != 6L || fields[0] != "dict" || !readRecord(cat, fields)) return -74L;
+        start = end + 1L;
+    }
+    if (!settings || (cat.active != "" && imeCatalogFind(cat, cat.active) < 0L)) return -74L;
+    return 0L;
+}
+
+deRfun imeCatalogLock(string directory): long {
+    long status = imeMkdir(directory);
+    if (status == 0L || status == -17L) status = imeMkdir(imeJoin(directory, ".lock"));
+    if (status == -17L) return imeError("catalog is locked; another writer may be active: " + directory, status);
+    if (status != 0L) return imeError("create catalog directory or writer lock: " + directory, status);
+    /* Capability barrier: verify directory sync before creating staging files. */
+    status = imeSyncDir(directory);
+    if (status != 0L) {
+        imeCatalogUnlock(directory);
+        return imeError("catalog directory sync failed before publication (ZKABI2 op 37)", status);
+    }
+    return 0L;
+}
+
+deRfun imeCatalogUnlock(string directory): long {
+    long status = imeRemove(imeJoin(directory, ".lock"));
+    if (status != 0L) return imeError("release catalog writer lock", status);
+    return 0L;
+}
+
+deRfun readCatalogMatch(string path, long expected, long bytes): long {
+    long fd = obr::abi::open(path, 1L);
+    if (fd < 0L) return fd;
+    array[long, 128] buffer;
+    long at = (long)&buffer[0];
+    long offset = 0L;
+    long status = 0L;
+    while (offset < bytes && status == 0L) {
+        long take = bytes - offset;
+        if (take > 1024L) take = 1024L;
+        long n = imeReadExact(fd, at, take);
+        if (n < 0L) status = n;
+        else if (n != take || memory::compare(at, expected + offset, take) != 0L) status = -74L;
+        offset = offset + take;
+    }
+    if (status == 0L) {
+        long extra = obr::abi::read(fd, at, 1L);
+        if (extra != 0L) status = extra < 0L ? extra : -74L;
+    }
+    long closed = obr::abi::close(fd);
+    if (status == 0L) status = closed;
+    return status;
+}
+
+deRfun imeCatalogSave(ImeCatalog* cat): long {
+    if (cat.previousExists < 0L) return imeError("catalog replacement requires statfd to guard the old generation", -38L);
+    long encoded = cat.scratch;
+    string active = cat.active;
+    if (active == "") active = "-";
+    long size = obr::text::encode(encoded, 65535L, "IME-CATALOG-1\nsettings\t" + active + "\t" + cat.scheme + "\t" +
+        imeNum(cat.pageSize) + "\t" + imeNum(cat.rows) + "\t" + imeNum(cat.payloadMiB) + "\t" +
+        cat.toggleKey + "\t" + cat.dictKey + "\t" + cat.schemeKey + "\n");
+    if (size <= 0L) return imeError("encode catalog settings", -75L);
+    for (long i = 0L; i < cat.count; i += 1L) {
+        ImeRecord record = cat.items[i];
+        long n = obr::text::encode(encoded + size, 65535L - size, "dict\t" + record.alias + "\t" + record.source + "\t" + record.table + "\t" +
+            record.directory + "\t" + record.generation + "\n");
+        if (n <= 0L) return imeError("encode catalog records", -75L);
+        size = size + n;
+    }
+    string tmp = imeJoin(cat.directory, ".catalog.tmp");
+    string target = imeJoin(cat.directory, "catalog");
+    long fd = obr::abi::open(tmp, 14L);
+    if (fd < 0L) return imeError("open catalog staging file " + tmp + "; use index recover for a leftover stage", fd);
+    long status = obr::abi::writeAll(fd, encoded, size);
+    if (status >= 0L) status = obr::abi::flush(fd);
+    long closed = obr::abi::close(fd);
+    if (status == 0L) status = closed;
+    if (status == 0L) status = readCatalogMatch(tmp, encoded, size);
+    if (status == 0L) {
+        if (cat.previousExists == 1L) status = obr::abi::renameChecked(tmp, target, 6L, cat.previousObject, cat.previousModified);
+        else status = obr::abi::renameChecked(tmp, target, 5L, 0L, 0L);
+    }
+    if (status != 0L) {
+        if (status == -67L) return imeError("catalog commit unconfirmed; run ime index recover before retrying", status);
+        long cleaned = imeRemove(tmp);
+        if (cleaned != 0L && cleaned != -2L) imeError("remove catalog staging file " + tmp, cleaned);
+        return imeError("write, validate, flush or conditionally replace catalog (ZKABI2 ops 12/98)", status);
+    }
+    status = readCatalogMatch(target, encoded, size);
+    if (status != 0L) return imeError("catalog replacement acknowledged but read-back failed; run ime index recover", -67L);
+    status = imeSyncDir(cat.directory);
+    if (status != 0L) {
+        imeError("sync committed catalog directory", status);
+        return imeError("catalog was switched but durability is unknown; run ime index recover", -67L);
+    }
+    cat.published = 1L;
+    return 0L;
+}

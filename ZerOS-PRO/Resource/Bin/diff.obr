@@ -35,7 +35,7 @@
    标准输入正文都按需放进堆，行表记录每行起止偏移。读失败写 diff: read error，
    写失败写 diff: write error，都退出 2。打不开写
    diff: 路径: No such file or directory，退出 2。
-   诊断英文 ASCII，写描述符 2，前缀 diff:。文字走 obr.sys.print 的 text，行内八位组走 print 的 out。
+   诊断英文 ASCII，写描述符 2，前缀 diff:。文字走 obr.sys.stdout 的 text，行内八位组走 print 的 out。
    退出用 obr.proc.exit 的 once。
    还缺、库做不到，所以不做：
    -i 忽略大小写。obr.text 没有大小写折叠。
@@ -46,11 +46,15 @@
    obr.fs.file 的 line 按 UTF-8 收成字符串，非文本会失败，所以行仍按八位组读。 */
 
 #DYN
+import obr.sys.stderr;
+import obr.fs.directory;
+import obr.sys.status;
+import obr.abi.core;
+import obr.mem.heap;
+import obr.fs.stream;
 import obr.env.args;
-import obr.sys.print;
-import obr.sys.oct;
+import obr.sys.stdout;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 import obr.text.num;
 import memory;
@@ -69,7 +73,6 @@ deRfun store64(long value, long address): void {
 
 /* 格式：0 默认，1 unified，2 context，3 ed 反序，4 正序替代。 */
 struct Diff {
-  long home;
   long mode;
   long context;
   long ignoreBlank;
@@ -111,7 +114,7 @@ deRfun pathMax(): long {
 }
 
 /* 把堆块扩到至少 need 个八位组，保留旧内容并释放旧块。容量以字节计。 */
-deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+deRfun growBytes(long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
   *outCap = oldCap;
   if (need < 0L) {
     return 0L;
@@ -136,15 +139,15 @@ deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long
   if (next > 1152921504606846975L) {
     return 0L;
   }
-  long block = obr::proc::alloc(home, next * 8L);
-  if (block == 0L || block < home) {
+  long block = obr::mem::alloc(next);
+  if (block == 0L) {
     return 0L;
   }
-  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+  if (oldUsed > 0L && ptr != 0L) {
     memory::move(block, ptr, oldUsed);
   }
-  if (ptr != 0L && ptr >= home && oldCap > 0L) {
-    obr::proc::free(home, ptr, oldCap * 8L);
+  if (ptr != 0L && oldCap > 0L) {
+    obr::mem::free(ptr, oldCap);
   }
   *outCap = next;
   return block;
@@ -162,13 +165,13 @@ deRfun putText(long addr, long at, string text): long {
   int raw = length(text);
   int index = 0;
   while (index < raw) {
-storeOctet(text[index], addr + (at + index) * 8L);
+storeOctet(text[index], addr + (at + index));
     index = index + 1;
   }
   return at + raw;
 }
 
-/* 十进制写进隔 8 位的缓冲区，返回下一个偏移。 */
+/* 十进制写进连续字节缓冲区，返回下一个偏移。 */
 deRfun putNum(long addr, long at, long value): long {
   long div = 1L;
   long temp = value;
@@ -180,7 +183,7 @@ deRfun putNum(long addr, long at, long value): long {
   long next = at;
   while (div > 0L) {
     long digit = rest / div;
-storeOctet(48L + digit, addr + next * 8L);
+storeOctet(48L + digit, addr + next);
     rest = rest % div;
     div = div / 10L;
     next = next + 1L;
@@ -188,60 +191,30 @@ storeOctet(48L + digit, addr + next * 8L);
   return next;
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun writeErrSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  long block = obr::proc::ioOctets();
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > block) {
-      chunk = block;
-    }
-    long index = 0L;
-    while (index < chunk) {
-storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
+deRfun writeErrSpan(long addr, long count): void {
+  obr::stream::writeAll(obr::stream::StandardErr, addr, count);
 }
 
-deRfun miss(long home, long addr, long count): void {
-  writeErr(home, "diff: ");
-  writeErrSpan(home, addr, count);
-  writeErr(home, ": No such file or directory\n");
+deRfun miss(long addr, long count): void {
+  writeErr("diff: ");
+  writeErrSpan(addr, count);
+  writeErr(": No such file or directory\n");
 }
 
-deRfun plant(long home, long addr, long count): void {
-store64(count, obr::proc::path(home));
-  if (count > 0L) {
-    memory::move(obr::proc::path(home) + 64L, addr, count);
-  }
-}
-
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
+deRfun finish(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
 deRfun outText(Diff* d, long* place, string text): long {
   *place = *place + 0L;
-  if (obr::print::text(d.home, text) != 0L) {
-    writeErr(d.home, "diff: write error\n");
+  if (obr::stdout::text(text) != 0L) {
+    writeErr("diff: write error\n");
     return 2L;
   }
   return 0L;
@@ -255,16 +228,16 @@ deRfun outSpan(Diff* d, long* place, long addr, long count): long {
   if (count <= 64L) {
     long index = 0L;
     while (index < count) {
-      if (obr::print::byte(d.home, u8(addr + index * 8L)) != 0L) {
-        writeErr(d.home, "diff: write error\n");
+      if (obr::stdout::byte(u8(addr + index)) != 0L) {
+        writeErr("diff: write error\n");
         return 2L;
       }
       index = index + 1L;
     }
     return 0L;
   }
-  if (obr::print::out(d.home, addr, count) != 0L) {
-    writeErr(d.home, "diff: write error\n");
+  if (obr::stdout::out(addr, count) != 0L) {
+    writeErr("diff: write error\n");
     return 2L;
   }
   return 0L;
@@ -274,21 +247,8 @@ deRfun outNum(Diff* d, long* place, long value): long {
   return outText(d, place, obr::num::text(value));
 }
 
-deRfun isDot(long addr, long count): long {
-  if (count == 1L && u8(addr) == 46L) {
-    return 1L;
-  }
-  if (count == 2L && u8(addr) == 46L && u8(addr + 8L) == 46L) {
-    return 1L;
-  }
-  return 0L;
-}
-
 deRfun isDirKind(long kind): long {
-  if (kind == 2L || kind == 4L || kind == 6L) {
-    return 1L;
-  }
-  return 0L;
+  return kind == 2L ? 1L : 0L;
 }
 
 deRfun sameSpan(long a, long aLen, long b, long bLen): long {
@@ -297,7 +257,7 @@ deRfun sameSpan(long a, long aLen, long b, long bLen): long {
   }
   long index = 0L;
   while (index < aLen) {
-    if (u8(a + index * 8L) != u8(b + index * 8L)) {
+    if (u8(a + index) != u8(b + index)) {
       return 0L;
     }
     index = index + 1L;
@@ -305,15 +265,13 @@ deRfun sameSpan(long a, long aLen, long b, long bLen): long {
   return 1L;
 }
 
-deRfun entryKind(long home, long addr, long count): long {
-  if (count < 0L || count > 8192L) {
-    return -1L;
-  }
-  plant(home, addr, count);
-  if (obr::proc::stat(home) != 0L) {
-    return -1L;
-  }
-  return obr::proc::slot(home, 128L);
+deRfun entryKind(long addr, long count): long {
+  long ok = 0L;
+  string path = obr::text::decode(addr, count, &ok);
+  if (ok == 0L) { return -1L; }
+  obr::abi::Meta meta;
+  long status = obr::abi::statPath(path, &meta);
+  return status == 0L ? meta.kind : status;
 }
 
 /* 拼 parent/name。parent 已经以 / 结尾时不重复加斜杠。放不下返回 -1。 */
@@ -322,7 +280,7 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest,
     return -1L;
   }
   long slash = 0L;
-  if (parentLen > 0L && u8(parent + (parentLen - 1L) * 8L) != 47L) {
+  if (parentLen > 0L && u8(parent + (parentLen - 1L)) != 47L) {
     slash = 1L;
   }
   long total = parentLen + slash + nameLen;
@@ -333,10 +291,10 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest,
     memory::move(dest, parent, parentLen);
   }
   if (slash == 1L) {
-storeOctet(47L, dest + parentLen * 8L);
+storeOctet(47L, dest + parentLen);
   }
   if (nameLen > 0L) {
-    memory::move(dest + (parentLen + slash) * 8L, name, nameLen);
+    memory::move(dest + (parentLen + slash), name, nameLen);
   }
   return total;
 }
@@ -344,7 +302,7 @@ storeOctet(47L, dest + parentLen * 8L);
 /* 去掉末尾斜杠后的路径末尾。 */
 deRfun leafEnd(long addr, long count): long {
   long end = count;
-  while (end > 0L && u8(addr + (end - 1L) * 8L) == 47L) {
+  while (end > 0L && u8(addr + (end - 1L)) == 47L) {
     end = end - 1L;
   }
   return end;
@@ -353,14 +311,14 @@ deRfun leafEnd(long addr, long count): long {
 /* 最后一个路径分量的起点。全是斜杠或空时返回 -1。 */
 deRfun leafStart(long addr, long count): long {
   long end = count;
-  while (end > 0L && u8(addr + (end - 1L) * 8L) == 47L) {
+  while (end > 0L && u8(addr + (end - 1L)) == 47L) {
     end = end - 1L;
   }
   if (end == 0L) {
     return -1L;
   }
   long start = end;
-  while (start > 0L && u8(addr + (start - 1L) * 8L) != 47L) {
+  while (start > 0L && u8(addr + (start - 1L)) != 47L) {
     start = start - 1L;
   }
   return start;
@@ -368,8 +326,8 @@ deRfun leafStart(long addr, long count): long {
 
 /* 行表里第 index 行的长度。 */
 deRfun lineLen(Lines* ln, long index): long {
-  long start = load64(ln.starts + index * 64L);
-  long end = load64(ln.starts + (index + 1L) * 64L);
+  long start = load64(ln.starts + index * 8L);
+  long end = load64(ln.starts + (index + 1L) * 8L);
   if (index + 1L == ln.count && ln.finalNl == 0L) {
     return end - start;
   }
@@ -377,45 +335,45 @@ deRfun lineLen(Lines* ln, long index): long {
 }
 
 /* 把第 index 行读进 dest；dest 的容量由调用方按需扩容。 */
-deRfun lineGet(long home, Lines* ln, long index, long dest): long {
+deRfun lineGet(Lines* ln, long index, long dest): long {
   long len = lineLen(ln, index);
   if (len < 0L) {
-    writeErr(home, "diff: read error\n");
+    writeErr("diff: read error\n");
     return 2L;
   }
   if (len == 0L) {
     return 0L;
   }
-  long start = load64(ln.starts + index * 64L);
+  long start = load64(ln.starts + index * 8L);
   if (ln.body != 0L) {
     if (len <= 1024L) {
       long offset = 0L;
       while (offset < len) {
-        memory::storeOctet(u8(ln.body + (start + offset) * 8L), dest + offset * 8L);
+        memory::storeOctet(u8(ln.body + (start + offset)), dest + offset);
         offset = offset + 1L;
       }
     } else {
-      memory::move(dest, ln.body + start * 8L, len);
+      memory::move(dest, ln.body + start, len);
     }
     return 0L;
   }
-  writeErr(home, "diff: read error\n");
+  writeErr("diff: read error\n");
   return 2L;
 }
 
 /* 放下已经打开的普通文件或标准输入缓冲。 */
 deRfun dropLines(Diff* d, Lines* ln): void {
   if (ln.owned == 1L) {
-    obr::proc::close(d.home, ln.fd);
+    obr::stream::close(ln.fd);
     ln.owned = 0L;
   }
   if (ln.body != 0L && ln.bodyCap > 0L) {
-    obr::proc::free(d.home, ln.body, ln.bodyCap * 8L);
+    obr::mem::free(ln.body, ln.bodyCap);
     ln.body = 0L;
     ln.bodyCap = 0L;
   }
   if (ln.starts != 0L && ln.startsCap > 0L) {
-    obr::proc::free(d.home, ln.starts, ln.startsCap * 8L);
+    obr::mem::free(ln.starts, ln.startsCap);
     ln.starts = 0L;
     ln.startsCap = 0L;
   }
@@ -427,7 +385,7 @@ deRfun ensureStart(Diff* d, Lines* ln, long entries): long {
     return 1L;
   }
   long nextCap = ln.startsCap;
-  long grown = growBytes(d.home, ln.starts, ln.startsCap, (ln.count + 1L) * 8L, need, &nextCap);
+  long grown = growBytes(ln.starts, ln.startsCap, (ln.count + 1L) * 8L, need, &nextCap);
   if (grown == 0L) {
     return 0L;
   }
@@ -450,78 +408,62 @@ deRfun loadLines(Diff* d, long addr, long count, long stdinFlag, Lines* ln): lon
     ln.fd = 0L;
   } else {
     if (count < 1L || count > 8192L) {
-      miss(d.home, addr, count);
+      miss(addr, count);
       dropLines(d, ln);
       return 2L;
     }
-    plant(d.home, addr, count);
-    if (obr::proc::open(d.home, 0L) != 0L) {
-      miss(d.home, addr, count);
-      dropLines(d, ln);
+    long ok = 0L;
+    string path = obr::text::decode(addr, count, &ok);
+    ln.fd = ok == 1L ? obr::stream::open(path, obr::stream::OpenRead) : -1L;
+    if (ln.fd < 0L) {
+      miss(addr, count);
       return 2L;
     }
-    ln.fd = obr::proc::slot(d.home, 192L);
     ln.owned = 1L;
   }
   long off = 0L;
-  long reading = 1L;
-  long block = obr::proc::ioOctets();
-  while (reading == 1L) {
-    if (obr::proc::read(d.home, ln.fd, off, block) != 0L) {
-      writeErr(d.home, "diff: read error\n");
-      dropLines(d, ln);
-      return 2L;
-    }
-    long got = obr::proc::slot(d.home, 320L);
-    if (got < 0L) {
-      writeErr(d.home, "diff: read error\n");
-      dropLines(d, ln);
-      return 2L;
-    }
-    if (got > block) {
-      got = block;
-    }
-    if (got == 0L) {
-      reading = 0L;
-    } else {
-      long need = off + got;
-      if (need > ln.bodyCap) {
-        long nextCap = ln.bodyCap;
-        long grown = growBytes(d.home, ln.body, ln.bodyCap, off, need, &nextCap);
-        if (grown == 0L) {
-          writeErr(d.home, "diff: out of memory\n");
-          dropLines(d, ln);
-          return 2L;
-        }
-        ln.body = grown;
-        ln.bodyCap = nextCap;
-      }
-      if (memory::move(ln.body + off * 8L, obr::proc::bytes(d.home), got) != got) {
-        writeErr(d.home, "diff: read error\n");
+  long block = obr::stream::MaxBytes;
+  while (1L) {
+    if (off == ln.bodyCap) {
+      long nextCap = ln.bodyCap;
+      long grown = growBytes(ln.body, ln.bodyCap, off, off + block, &nextCap);
+      if (grown == 0L) {
+        writeErr("diff: out of memory\n");
         dropLines(d, ln);
         return 2L;
       }
-      off = need;
+      ln.body = grown;
+      ln.bodyCap = nextCap;
     }
+    long ask = ln.bodyCap - off;
+    if (ask > block) { ask = block; }
+    long got = obr::stream::read(ln.fd, ln.body + off, ask);
+    if (got < 0L) {
+      writeErr("diff: read error\n");
+      dropLines(d, ln);
+      return 2L;
+    }
+    if (got == 0L) { break; }
+    off = off + got;
   }
   if (ln.owned == 1L) {
-    obr::proc::close(d.home, ln.fd);
+    obr::stream::close(ln.fd);
     ln.owned = 0L;
   }
   ln.bodyLen = off;
   if (off == 0L) {
     if (ensureStart(d, ln, 2L) == 0L) {
-      writeErr(d.home, "diff: out of memory\n");
+      writeErr("diff: out of memory\n");
       dropLines(d, ln);
       return 2L;
     }
     store64(0L, ln.starts);
     return 0L;
   }
-  ln.finalNl = u8(ln.body + (off - 1L) * 8L) == 10L ? 1L : 0L;
+  ln.finalNl = u8(ln.body + (off - 1L)) == 10L ? 1L : 0L;
   long lines = memory::scan(ln.body, off, 0L, 0L);
   if (lines < 0L) {
-    writeErr(d.home, "diff: read error\n");
+    writeErr("diff: read error\n");
     dropLines(d, ln);
     return 2L;
   }
@@ -530,7 +472,7 @@ deRfun loadLines(Diff* d, long addr, long count, long stdinFlag, Lines* ln): lon
     rows = rows + 1L;
   }
   if (ensureStart(d, ln, rows + 1L) == 0L) {
-    writeErr(d.home, "diff: out of memory\n");
+    writeErr("diff: out of memory\n");
     dropLines(d, ln);
     return 2L;
   }
@@ -538,15 +480,15 @@ deRfun loadLines(Diff* d, long addr, long count, long stdinFlag, Lines* ln): lon
   long index = 0L;
   long row = 0L;
   while (index < off) {
-    if (u8(ln.body + index * 8L) == 10L) {
+    if (u8(ln.body + index) == 10L) {
       row = row + 1L;
-      store64(index + 1L, ln.starts + row * 64L);
+      store64(index + 1L, ln.starts + row * 8L);
     }
     index = index + 1L;
   }
   if (ln.finalNl == 0L) {
     row = row + 1L;
-    store64(off, ln.starts + row * 64L);
+    store64(off, ln.starts + row * 8L);
   }
   ln.count = row;
   return 0L;
@@ -555,39 +497,39 @@ deRfun loadLines(Diff* d, long addr, long count, long stdinFlag, Lines* ln): lon
 deRfun lineA(Diff* d, Lines* ln, long index): long {
   long len = lineLen(ln, index);
   if (len < 0L) {
-    writeErr(d.home, "diff: read error\n");
+    writeErr("diff: read error\n");
     return 2L;
   }
   if (len > 0L) {
     long nextCap = d.bufACap;
-    long grown = growBytes(d.home, d.bufA, d.bufACap, 0L, len, &nextCap);
+    long grown = growBytes(d.bufA, d.bufACap, 0L, len, &nextCap);
     if (grown == 0L) {
-      writeErr(d.home, "diff: out of memory\n");
+      writeErr("diff: out of memory\n");
       return 2L;
     }
     d.bufA = grown;
     d.bufACap = nextCap;
   }
-  return lineGet(d.home, ln, index, d.bufA);
+  return lineGet(ln, index, d.bufA);
 }
 
 deRfun lineB(Diff* d, Lines* ln, long index): long {
   long len = lineLen(ln, index);
   if (len < 0L) {
-    writeErr(d.home, "diff: read error\n");
+    writeErr("diff: read error\n");
     return 2L;
   }
   if (len > 0L) {
     long nextCap = d.bufBCap;
-    long grown = growBytes(d.home, d.bufB, d.bufBCap, 0L, len, &nextCap);
+    long grown = growBytes(d.bufB, d.bufBCap, 0L, len, &nextCap);
     if (grown == 0L) {
-      writeErr(d.home, "diff: out of memory\n");
+      writeErr("diff: out of memory\n");
       return 2L;
     }
     d.bufB = grown;
     d.bufBCap = nextCap;
   }
-  return lineGet(d.home, ln, index, d.bufB);
+  return lineGet(ln, index, d.bufB);
 }
 
 deRfun isBlank(long octet): long {
@@ -602,17 +544,17 @@ deRfun sameBuffers(long a, long aLen, long b, long bLen, long ignoreBlank): long
   long ai = 0L;
   long bi = 0L;
   while (ai < aLen && bi < bLen) {
-    long ac = u8(a + ai * 8L);
-    long bc = u8(b + bi * 8L);
+    long ac = u8(a + ai);
+    long bc = u8(b + bi);
     if (ignoreBlank == 1L) {
       if (isBlank(ac) == 1L) {
         if (isBlank(bc) == 0L) {
           return 0L;
         }
-        while (ai < aLen && isBlank(u8(a + ai * 8L)) == 1L) {
+        while (ai < aLen && isBlank(u8(a + ai)) == 1L) {
           ai = ai + 1L;
         }
-        while (bi < bLen && isBlank(u8(b + bi * 8L)) == 1L) {
+        while (bi < bLen && isBlank(u8(b + bi)) == 1L) {
           bi = bi + 1L;
         }
       } else if (isBlank(bc) == 1L) {
@@ -632,10 +574,10 @@ deRfun sameBuffers(long a, long aLen, long b, long bLen, long ignoreBlank): long
     }
   }
   if (ignoreBlank == 1L) {
-    while (ai < aLen && isBlank(u8(a + ai * 8L)) == 1L) {
+    while (ai < aLen && isBlank(u8(a + ai)) == 1L) {
       ai = ai + 1L;
     }
-    while (bi < bLen && isBlank(u8(b + bi * 8L)) == 1L) {
+    while (bi < bLen && isBlank(u8(b + bi)) == 1L) {
       bi = bi + 1L;
     }
   }
@@ -646,7 +588,7 @@ deRfun sameBuffers(long a, long aLen, long b, long bLen, long ignoreBlank): long
 }
 
 deRfun mapAt(Diff* d, long index): long {
-  return u8(d.map + index * 8L);
+  return u8(d.map + index);
 }
 
 /* 0 相同，1 不同，2 读失败。 */
@@ -660,19 +602,19 @@ deRfun sameAt(Diff* d, Lines* a, Lines* b, long index): long {
     if (aLen <= 0L) {
       return 0L;
     }
-    long aStart = load64(a.starts + index * 64L);
-    long bStart = load64(b.starts + index * 64L);
+    long aStart = load64(a.starts + index * 8L);
+    long bStart = load64(b.starts + index * 8L);
     if (aLen <= 1024L) {
       long offset = 0L;
       while (offset < aLen) {
-        if (u8(a.body + (aStart + offset) * 8L) != u8(b.body + (bStart + offset) * 8L)) {
+        if (u8(a.body + (aStart + offset)) != u8(b.body + (bStart + offset))) {
           return 1L;
         }
         offset = offset + 1L;
       }
       return 0L;
     }
-    if (memory::compare(a.body + aStart * 8L, b.body + bStart * 8L, aLen) == 0L) {
+    if (memory::compare(a.body + aStart, b.body + bStart, aLen) == 0L) {
       return 0L;
     }
     return 1L;
@@ -692,9 +634,9 @@ deRfun sameAt(Diff* d, Lines* a, Lines* b, long index): long {
 deRfun buildMap(Diff* d, Lines* a, Lines* b, long total, long* differed): long {
   if (total > 0L) {
     long nextCap = d.mapCap;
-    long mapBuf = growBytes(d.home, d.map, d.mapCap, 0L, total, &nextCap);
+    long mapBuf = growBytes(d.map, d.mapCap, 0L, total, &nextCap);
     if (mapBuf == 0L) {
-      writeErr(d.home, "diff: out of memory\n");
+      writeErr("diff: out of memory\n");
       return 2L;
     }
     d.map = mapBuf;
@@ -717,7 +659,7 @@ deRfun buildMap(Diff* d, Lines* a, Lines* b, long total, long* differed): long {
         mark = 1L;
       }
     }
-storeOctet(mark, d.map + index * 8L);
+storeOctet(mark, d.map + index);
     if (mark == 1L) {
       count = count + 1L;
     }
@@ -734,8 +676,8 @@ deRfun emitLine(Diff* d, Lines* ln, long index, string mark, long* place): long 
   }
   if (len > 0L) {
     if (ln.body != 0L) {
-      long start = load64(ln.starts + index * 64L);
-      if (outSpan(d, place, ln.body + start * 8L, len) != 0L) {
+      long start = load64(ln.starts + index * 8L);
+      if (outSpan(d, place, ln.body + start, len) != 0L) {
         return 2L;
       }
     } else {
@@ -1279,8 +1221,8 @@ deRfun breakMillis(long ms, long* year, long* month, long* day, long* hour, long
 }
 
 deRfun putTwo(long buf, long at, long value): long {
-storeOctet(48L + value / 10L, buf + at * 8L);
-storeOctet(48L + value % 10L, buf + (at + 1L) * 8L);
+storeOctet(48L + value / 10L, buf + at);
+storeOctet(48L + value % 10L, buf + (at + 1L));
   return at + 2L;
 }
 
@@ -1291,10 +1233,10 @@ deRfun putFour(long buf, long at, long value): long {
   rest = rest - d1 * 100L;
   long d2 = rest / 10L;
   long d3 = rest - d2 * 10L;
-storeOctet(48L + d0, buf + at * 8L);
-storeOctet(48L + d1, buf + (at + 1L) * 8L);
-storeOctet(48L + d2, buf + (at + 2L) * 8L);
-storeOctet(48L + d3, buf + (at + 3L) * 8L);
+storeOctet(48L + d0, buf + at);
+storeOctet(48L + d1, buf + (at + 1L));
+storeOctet(48L + d2, buf + (at + 2L));
+storeOctet(48L + d3, buf + (at + 3L));
   return at + 4L;
 }
 
@@ -1360,19 +1302,16 @@ deRfun weekText(long buf, long week): long {
 /* 普通文件看修改时间；标准输入看现在。失败按 0 写，即 1970-01-01。 */
 deRfun stampOf(Diff* d, long addr, long count, long stdinFlag): long {
   if (stdinFlag == 1L) {
-    if (obr::proc::clock(d.home) != 0L) {
-      return 0L;
-    }
-    return obr::proc::slot(d.home, 128L);
+    long seconds = 0L;
+    long nanos = 0L;
+    if (obr::abi::realtime(&seconds, &nanos) != 0L) { return 0L; }
+    return seconds * 1000L + nanos / 1000000L;
   }
-  if (count < 1L || count > 8192L) {
-    return 0L;
-  }
-  plant(d.home, addr, count);
-  if (obr::proc::stat(d.home) != 0L) {
-    return 0L;
-  }
-  return obr::proc::slot(d.home, 576L);
+  long ok = 0L;
+  string path = obr::text::decode(addr, count, &ok);
+  obr::abi::Meta meta;
+  if (ok != 1L || obr::abi::statPath(path, &meta) != 0L) { return 0L; }
+  return meta.modified / 1000000L;
 }
 
 deRfun emitUnifiedStamp(Diff* d, long addr, long count, long stdinFlag, long* place): long {
@@ -1385,19 +1324,19 @@ deRfun emitUnifiedStamp(Diff* d, long addr, long count, long stdinFlag, long* pl
   long second = 0L;
   breakMillis(ms, &year, &month, &day, &hour, &minute, &second);
   long at = putFour(d.stamp, 0L, year);
-storeOctet(45L, d.stamp + at * 8L);
+storeOctet(45L, d.stamp + at);
   at = at + 1L;
   at = putTwo(d.stamp, at, month);
-storeOctet(45L, d.stamp + at * 8L);
+storeOctet(45L, d.stamp + at);
   at = at + 1L;
   at = putTwo(d.stamp, at, day);
-storeOctet(32L, d.stamp + at * 8L);
+storeOctet(32L, d.stamp + at);
   at = at + 1L;
   at = putTwo(d.stamp, at, hour);
-storeOctet(58L, d.stamp + at * 8L);
+storeOctet(58L, d.stamp + at);
   at = at + 1L;
   at = putTwo(d.stamp, at, minute);
-storeOctet(58L, d.stamp + at * 8L);
+storeOctet(58L, d.stamp + at);
   at = at + 1L;
   at = putTwo(d.stamp, at, second);
   at = putText(d.stamp, at, " +0000");
@@ -1419,29 +1358,29 @@ deRfun emitContextStamp(Diff* d, long addr, long count, long stdinFlag, long* pl
     week = week + 7L;
   }
   long at = weekText(d.stamp, week);
-storeOctet(32L, d.stamp + at * 8L);
+storeOctet(32L, d.stamp + at);
   at = at + 1L;
-  long monthLen = monthText(d.stamp + at * 8L, month);
+  long monthLen = monthText(d.stamp + at, month);
   at = at + monthLen;
-storeOctet(32L, d.stamp + at * 8L);
+storeOctet(32L, d.stamp + at);
   at = at + 1L;
   if (day < 10L) {
-storeOctet(32L, d.stamp + at * 8L);
-storeOctet(48L + day, d.stamp + (at + 1L) * 8L);
+storeOctet(32L, d.stamp + at);
+storeOctet(48L + day, d.stamp + (at + 1L));
     at = at + 2L;
   } else {
     at = putTwo(d.stamp, at, day);
   }
-storeOctet(32L, d.stamp + at * 8L);
+storeOctet(32L, d.stamp + at);
   at = at + 1L;
   at = putTwo(d.stamp, at, hour);
-storeOctet(58L, d.stamp + at * 8L);
+storeOctet(58L, d.stamp + at);
   at = at + 1L;
   at = putTwo(d.stamp, at, minute);
-storeOctet(58L, d.stamp + at * 8L);
+storeOctet(58L, d.stamp + at);
   at = at + 1L;
   at = putTwo(d.stamp, at, second);
-storeOctet(32L, d.stamp + at * 8L);
+storeOctet(32L, d.stamp + at);
   at = at + 1L;
   at = putFour(d.stamp, at, year);
   return outSpan(d, place, d.stamp, at);
@@ -1650,178 +1589,130 @@ deRfun typeClash(Diff* d, long p1, long p1Len, long p2, long p2Len, long* place)
 deRfun compareDirs(Diff* d, long p1, long p1Len, long p2, long p2Len, long depth, long* place): long {
   long trim1 = p1Len;
   long trim2 = p2Len;
-  while (trim1 > 0L && u8(p1 + (trim1 - 1L) * 8L) == 47L) {
+  while (trim1 > 0L && u8(p1 + (trim1 - 1L)) == 47L) {
     trim1 = trim1 - 1L;
   }
-  while (trim2 > 0L && u8(p2 + (trim2 - 1L) * 8L) == 47L) {
+  while (trim2 > 0L && u8(p2 + (trim2 - 1L)) == 47L) {
     trim2 = trim2 - 1L;
   }
   if (trim1 > 0L && trim1 == trim2 && sameSpan(p1, trim1, p2, trim2) == 1L) {
     return 0L;
   }
   if (depth > depthMax()) {
-    writeErr(d.home, "diff: too deep\n");
+    writeErr("diff: too deep\n");
     return 2L;
   }
-  long child1 = obr::proc::alloc(d.home, pathMax() * 8L);
-  long child2 = obr::proc::alloc(d.home, pathMax() * 8L);
-  long name = obr::proc::alloc(d.home, 1024L * 8L);
+  long child1 = obr::mem::alloc(pathMax());
+  long child2 = obr::mem::alloc(pathMax());
+  long name = obr::mem::alloc(1024L);
   if (child1 == 0L || child2 == 0L || name == 0L) {
     if (child1 != 0L) {
-      obr::proc::free(d.home, child1, pathMax() * 8L);
+      obr::mem::free(child1, pathMax());
     }
     if (child2 != 0L) {
-      obr::proc::free(d.home, child2, pathMax() * 8L);
+      obr::mem::free(child2, pathMax());
     }
     if (name != 0L) {
-      obr::proc::free(d.home, name, 1024L * 8L);
+      obr::mem::free(name, 1024L);
     }
-    writeErr(d.home, "diff: out of memory\n");
+    writeErr("diff: out of memory\n");
     return 2L;
   }
   long failed = 0L;
-  long index = 0L;
-  long reading = 1L;
-  while (reading == 1L) {
-    plant(d.home, p1, p1Len);
-    long listed = obr::proc::readdir(d.home, index, 512L);
-    if (listed == 2L) {
-      reading = 0L;
-    } else if (listed != 0L) {
-      writeErr(d.home, "diff: ");
-      writeErrSpan(d.home, p1, p1Len);
-      writeErr(d.home, ": cannot read\n");
-      failed = 2L;
-      reading = 0L;
-    } else {
-      long nameLen = obr::proc::slot(d.home, 256L);
-      if (nameLen == 0L) {
-        reading = 0L;
-      } else if (nameLen < 0L || nameLen > 512L) {
-        writeErr(d.home, "diff: ");
-        writeErrSpan(d.home, p1, p1Len);
-        writeErr(d.home, ": cannot read\n");
+  long valid = 0L;
+  string left = obr::text::decode(p1, p1Len, &valid);
+  string right = obr::text::decode(p2, p2Len, &valid);
+  try {
+    list[string] names = obr::directory::names(left)?;
+    for (string entry in names) {
+      if (failed == 2L) { break; }
+      if (entry == "." || entry == "..") { continue; }
+      long nameLen = obr::text::encode(name, 1024L, entry);
+      if (nameLen < 0L) { failed = 2L; break; }
+      long len1 = joinPath(p1, p1Len, name, nameLen, child1, pathMax());
+      long len2 = joinPath(p2, p2Len, name, nameLen, child2, pathMax());
+      if (len1 < 0L || len2 < 0L) {
+        writeErr("diff: path too long\n");
         failed = 2L;
-        reading = 0L;
       } else {
-        memory::move(name, obr::proc::bytes(d.home), nameLen);
-        index = index + 1L;
-        if (isDot(name, nameLen) == 0L) {
-          long len1 = joinPath(p1, p1Len, name, nameLen, child1, pathMax());
-          long len2 = joinPath(p2, p2Len, name, nameLen, child2, pathMax());
-          if (len1 < 0L || len2 < 0L) {
-            writeErr(d.home, "diff: path too long\n");
-            failed = 2L;
-            reading = 0L;
-          } else {
-            long kind1 = entryKind(d.home, child1, len1);
-            if (kind1 < 0L) {
-              writeErr(d.home, "diff: ");
-              writeErrSpan(d.home, child1, len1);
-              writeErr(d.home, ": No such file or directory\n");
-              failed = 2L;
-              reading = 0L;
-            } else {
-              long kind2 = entryKind(d.home, child2, len2);
-              if (kind2 < 0L) {
-                if (onlyIn(d, p1, p1Len, name, nameLen, place) != 0L) {
-                  failed = 2L;
-                  reading = 0L;
-                } else if (failed == 0L) {
-                  failed = 1L;
-                }
-              } else if (isDirKind(kind1) == 1L && isDirKind(kind2) == 1L) {
-                if (d.recursive == 1L) {
-                  long inner = compareDirs(d, child1, len1, child2, len2, depth + 1L, place);
-                  if (inner == 2L) {
-                    failed = 2L;
-                    reading = 0L;
-                  } else if (inner == 1L && failed == 0L) {
-                    failed = 1L;
-                  }
-                } else {
-                  if (commonDirs(d, child1, len1, child2, len2, place) != 0L) {
-                    failed = 2L;
-                    reading = 0L;
-                  }
-                }
-              } else if (isDirKind(kind1) == 1L || isDirKind(kind2) == 1L) {
-                long clash = 0L;
-                if (isDirKind(kind1) == 1L) {
-                  clash = typeClash(d, child1, len1, child2, len2, place);
-                } else {
-                  clash = typeClash(d, child2, len2, child1, len1, place);
-                }
-                if (clash != 0L) {
-                  failed = 2L;
-                  reading = 0L;
-                } else if (failed == 0L) {
-                  failed = 1L;
-                }
-              } else {
-                long inner = compareFiles(d, child1, len1, 0L, child2, len2, 0L, 1L, place);
-                if (inner == 2L) {
-                  failed = 2L;
-                  reading = 0L;
-                } else if (inner == 1L && failed == 0L) {
-                  failed = 1L;
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  if (failed != 2L) {
-    index = 0L;
-    reading = 1L;
-    while (reading == 1L) {
-      plant(d.home, p2, p2Len);
-      long listed = obr::proc::readdir(d.home, index, 512L);
-      if (listed == 2L) {
-        reading = 0L;
-      } else if (listed != 0L) {
-        writeErr(d.home, "diff: ");
-        writeErrSpan(d.home, p2, p2Len);
-        writeErr(d.home, ": cannot read\n");
-        failed = 2L;
-        reading = 0L;
-      } else {
-        long nameLen = obr::proc::slot(d.home, 256L);
-        if (nameLen == 0L) {
-          reading = 0L;
-        } else if (nameLen < 0L || nameLen > 512L) {
-          writeErr(d.home, "diff: ");
-          writeErrSpan(d.home, p2, p2Len);
-          writeErr(d.home, ": cannot read\n");
+        long kind1 = entryKind(child1, len1);
+        if (kind1 < 0L) {
+          writeErr("diff: ");
+          writeErrSpan(child1, len1);
+          writeErr(": No such file or directory\n");
           failed = 2L;
-          reading = 0L;
         } else {
-          memory::move(name, obr::proc::bytes(d.home), nameLen);
-          index = index + 1L;
-          if (isDot(name, nameLen) == 0L) {
-            long len1 = joinPath(p1, p1Len, name, nameLen, child1, pathMax());
-            if (len1 < 0L) {
-              writeErr(d.home, "diff: path too long\n");
+          long kind2 = entryKind(child2, len2);
+          if (kind2 < 0L) {
+            if (onlyIn(d, p1, p1Len, name, nameLen, place) != 0L) {
               failed = 2L;
-              reading = 0L;
-            } else if (entryKind(d.home, child1, len1) < 0L) {
-              if (onlyIn(d, p2, p2Len, name, nameLen, place) != 0L) {
+            } else if (failed == 0L) {
+              failed = 1L;
+            }
+          } else if (isDirKind(kind1) == 1L && isDirKind(kind2) == 1L) {
+            if (d.recursive == 1L) {
+              long inner = compareDirs(d, child1, len1, child2, len2, depth + 1L, place);
+              if (inner == 2L) {
                 failed = 2L;
-                reading = 0L;
-              } else if (failed == 0L) {
+              } else if (inner == 1L && failed == 0L) {
                 failed = 1L;
               }
+            } else {
+              if (commonDirs(d, child1, len1, child2, len2, place) != 0L) {
+                failed = 2L;
+              }
+            }
+          } else if (isDirKind(kind1) == 1L || isDirKind(kind2) == 1L) {
+            long clash = 0L;
+            if (isDirKind(kind1) == 1L) {
+              clash = typeClash(d, child1, len1, child2, len2, place);
+            } else {
+              clash = typeClash(d, child2, len2, child1, len1, place);
+            }
+            if (clash != 0L) {
+              failed = 2L;
+            } else if (failed == 0L) {
+              failed = 1L;
+            }
+          } else {
+            long inner = compareFiles(d, child1, len1, 0L, child2, len2, 0L, 1L, place);
+            if (inner == 2L) {
+              failed = 2L;
+            } else if (inner == 1L && failed == 0L) {
+              failed = 1L;
             }
           }
         }
       }
     }
+    if (failed != 2L) {
+      left = right;
+      names = obr::directory::names(right)?;
+      for (string entry in names) {
+        if (failed == 2L) { break; }
+        if (entry == "." || entry == "..") { continue; }
+        long nameLen = obr::text::encode(name, 1024L, entry);
+        if (nameLen < 0L) { failed = 2L; break; }
+        long len1 = joinPath(p1, p1Len, name, nameLen, child1, pathMax());
+        if (len1 < 0L) {
+          writeErr("diff: path too long\n");
+          failed = 2L;
+        } else if (entryKind(child1, len1) < 0L) {
+          if (onlyIn(d, p2, p2Len, name, nameLen, place) != 0L) {
+            failed = 2L;
+          } else if (failed == 0L) {
+            failed = 1L;
+          }
+        }
+      }
+    }
+  } catch (fail bad) {
+    writeErr("diff: " + left + ": cannot read: " + obr::status::reason(bad.code) + "\n");
+    failed = 2L;
   }
-  obr::proc::free(d.home, child1, pathMax() * 8L);
-  obr::proc::free(d.home, child2, pathMax() * 8L);
-  obr::proc::free(d.home, name, 1024L * 8L);
+  obr::mem::free(child1, pathMax());
+  obr::mem::free(child2, pathMax());
+  obr::mem::free(name, 1024L);
   return failed;
 }
 
@@ -1882,7 +1773,7 @@ deRfun parseContext(long at, long len, long mode, long* value): long {
     return 0L;
   }
   while (cursor < len) {
-    long octet = u8(at + cursor * 8L);
+    long octet = u8(at + cursor);
     if (octet < 48L || octet > 57L) {
       return 0L;
     }
@@ -1923,9 +1814,7 @@ deRfun contextText(string text, long mode, long* value): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   Diff d;
-  d.home = home;
   d.mode = 0L;
   d.context = 3L;
   d.ignoreBlank = 0L;
@@ -1948,8 +1837,8 @@ deRfun main(array[string] args): int {
     try {
       word = obr::args::at(args, index);
     } catch (fail e) {
-      writeErr(home, "diff: invalid option\n");
-      return finish(home, 1L);
+      writeErr("diff: invalid option\n");
+      return finish(1L);
     }
     int wlen = length(word);
     if (wlen == 2 && word == "--") {
@@ -1957,8 +1846,8 @@ deRfun main(array[string] args): int {
       index = index + 1L;
     } else if (wlen >= 2 && word[0] == '-') {
       if (word == "-h" || word == "--help") {
-        obr::print::text(home, "usage: diff [-h|--help] [-c|-e|-f|-u|-q|-s] [-b] [-r] [-C n] [-U n] [--] file1 file2\n-h, --help  print this help and exit\n-c, -u      context or unified, 3 lines\n-C n, -U n  context n > 0, or unified n >= 0; n is the next item\n-e, -f      ed script, or forward script\n-q          report only that files differ\n-s          also report identical files\n-b          treat blank strings as equal\n-r          recurse into directories\n");
-        return finish(home, 0L);
+        obr::stdout::text("usage: diff [-h|--help] [-c|-e|-f|-u|-q|-s] [-b] [-r] [-C n] [-U n] [--] file1 file2\n-h, --help  print this help and exit\n-c, -u      context or unified, 3 lines\n-C n, -U n  context n > 0, or unified n >= 0; n is the next item\n-e, -f      ed script, or forward script\n-q          report only that files differ\n-s          also report identical files\n-b          treat blank strings as equal\n-r          recurse into directories\n");
+        return finish(0L);
       } else if (word == "-c") {
         d.mode = 2L;
         d.context = 3L;
@@ -1985,25 +1874,25 @@ deRfun main(array[string] args): int {
         d.mode = mode;
         index = index + 1L;
         if (index >= count) {
-          writeErr(home, "diff: invalid context\n");
-          return finish(home, 2L);
+          writeErr("diff: invalid context\n");
+          return finish(2L);
         }
         string numText = "";
         try {
           numText = obr::args::at(args, index);
         } catch (fail e) {
-          writeErr(home, "diff: invalid context\n");
-          return finish(home, 2L);
+          writeErr("diff: invalid context\n");
+          return finish(2L);
         }
         long value = 0L;
         if (contextText(numText, mode, &value) == 0L) {
-          writeErr(home, "diff: invalid context\n");
-          return finish(home, 2L);
+          writeErr("diff: invalid context\n");
+          return finish(2L);
         }
         d.context = value;
       } else {
-        writeErr(home, "diff: invalid option\n");
-        return finish(home, 1L);
+        writeErr("diff: invalid option\n");
+        return finish(1L);
       }
       index = index + 1L;
     } else {
@@ -2012,12 +1901,12 @@ deRfun main(array[string] args): int {
   }
   long files = count - index;
   if (files < 2L) {
-    writeErr(home, "diff: missing operand\n");
-    return finish(home, 2L);
+    writeErr("diff: missing operand\n");
+    return finish(2L);
   }
   if (files > 2L) {
-    writeErr(home, "diff: too many arguments\n");
-    return finish(home, 2L);
+    writeErr("diff: too many arguments\n");
+    return finish(2L);
   }
   string s1 = "";
   string s2 = "";
@@ -2025,20 +1914,20 @@ deRfun main(array[string] args): int {
     s1 = obr::args::at(args, index);
     s2 = obr::args::at(args, index + 1L);
   } catch (fail e) {
-    writeErr(home, "diff: missing operand\n");
-    return finish(home, 2L);
+    writeErr("diff: missing operand\n");
+    return finish(2L);
   }
-  long p1 = obr::proc::alloc(home, 8192L * 8L);
-  long p2 = obr::proc::alloc(home, 8192L * 8L);
+  long p1 = obr::mem::alloc(8192L);
+  long p2 = obr::mem::alloc(8192L);
   if (p1 == 0L || p2 == 0L) {
-    writeErr(home, "diff: out of memory\n");
-    return finish(home, 2L);
+    writeErr("diff: out of memory\n");
+    return finish(2L);
   }
   long p1Len = obr::text::encode(p1, 8192L, s1);
   long p2Len = obr::text::encode(p2, 8192L, s2);
   if (p1Len < 0L || p2Len < 0L) {
-    writeErr(home, "diff: path too long\n");
-    return finish(home, 2L);
+    writeErr("diff: path too long\n");
+    return finish(2L);
   }
   long in1 = 0L;
   long in2 = 0L;
@@ -2049,31 +1938,31 @@ deRfun main(array[string] args): int {
     in2 = 1L;
   }
   if (in1 == 1L && in2 == 1L) {
-    writeErr(home, "diff: standard input used twice\n");
-    return finish(home, 2L);
+    writeErr("diff: standard input used twice\n");
+    return finish(2L);
   }
-  d.opt = obr::proc::alloc(home, 128L * 8L);
-  d.stamp = obr::proc::alloc(home, 128L * 8L);
-  d.leaf = obr::proc::alloc(home, 8192L * 8L);
+  d.opt = obr::mem::alloc(128L);
+  d.stamp = obr::mem::alloc(128L);
+  d.leaf = obr::mem::alloc(8192L);
   if (d.opt == 0L || d.stamp == 0L || d.leaf == 0L) {
-    writeErr(home, "diff: out of memory\n");
-    return finish(home, 2L);
+    writeErr("diff: out of memory\n");
+    return finish(2L);
   }
   buildOptions(&d);
   long kind1 = -1L;
   long kind2 = -1L;
   if (in1 == 0L) {
-    kind1 = entryKind(home, p1, p1Len);
+    kind1 = entryKind(p1, p1Len);
     if (kind1 < 0L) {
-      miss(home, p1, p1Len);
-      return finish(home, 2L);
+      miss(p1, p1Len);
+      return finish(2L);
     }
   }
   if (in2 == 0L) {
-    kind2 = entryKind(home, p2, p2Len);
+    kind2 = entryKind(p2, p2Len);
     if (kind2 < 0L) {
-      miss(home, p2, p2Len);
-      return finish(home, 2L);
+      miss(p2, p2Len);
+      return finish(2L);
     }
   }
   long status = 0L;
@@ -2098,21 +1987,21 @@ deRfun main(array[string] args): int {
       firstDir = 0L;
     }
     if ((fileLen == 1L && u8(fileAt) == 45L) || fileLen < 1L) {
-      writeErr(home, "diff: cannot compare standard input with a directory\n");
-      return finish(home, 2L);
+      writeErr("diff: cannot compare standard input with a directory\n");
+      return finish(2L);
     }
     long leaf = leafStart(fileAt, fileLen);
     if (leaf < 0L) {
-      writeErr(home, "diff: ");
-      writeErrSpan(home, fileAt, fileLen);
-      writeErr(home, ": is a directory\n");
-      return finish(home, 2L);
+      writeErr("diff: ");
+      writeErrSpan(fileAt, fileLen);
+      writeErr(": is a directory\n");
+      return finish(2L);
     }
     long leafStop = leafEnd(fileAt, fileLen);
-    long made = joinPath(dirAt, dirLen, fileAt + leaf * 8L, leafStop - leaf, d.leaf, 8192L);
+    long made = joinPath(dirAt, dirLen, fileAt + leaf, leafStop - leaf, d.leaf, 8192L);
     if (made < 0L) {
-      writeErr(home, "diff: path too long\n");
-      return finish(home, 2L);
+      writeErr("diff: path too long\n");
+      return finish(2L);
     }
     if (firstDir == 1L) {
       status = compareFiles(&d, d.leaf, made, 0L, fileAt, fileLen, 0L, 0L, &place);
@@ -2122,5 +2011,5 @@ deRfun main(array[string] args): int {
   } else {
     status = compareFiles(&d, p1, p1Len, in1, p2, p2Len, in2, 0L, &place);
   }
-  return finish(home, status);
+  return finish(status);
 }

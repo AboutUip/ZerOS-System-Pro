@@ -1,4 +1,4 @@
-/* POSIX vi 的稳定子集。显示走 cell-grid 服务 73–77。
+/* POSIX vi 的稳定子集。显示通过标准输出发送 ANSI 终端序列。
    选项：vi [-rR] [-c command] [-t tagstring] [-w size] [-h] [--] [file]
    也接受单独的 +command。一项一个参数。-c、-t、-w 的值是下一项。
    不把 -rR 粘成一个参数，不认 --name=value。下标 0 是程序名。
@@ -8,27 +8,24 @@
    普通模式：h j k l、0 $、G、gg、x、dd、i a o O、/ ?、n N、:、ZZ。
    插入模式：可打印字节、回车拆行、退格、Tab、ESC 回普通模式。
    命令模式：:q :q! :w :w path :wq :x :e :e! :<行号> :$ :help。
-   标准输出的用法用 obr.sys.print 的 text。画面仍是格子，不是这条流。
-   当前 obrc 读 obr.env.args 的清单时拒绝 ../text/num.obr，所以不 import 该模块。
+   编辑器在字符格中排版，并经标准输出发送终端序列。
    库做不到，不假装做完：-r 恢复。没有恢复文件。
-   -w 只检查窗口数字。格子尺寸来自已经发布的帧。obr.term.win 要调用
-   obr::sys::home，当前 obrc 报「没有函数 obr::sys::home」，不能拿它改这一帧。
-   EXINIT 和 .exrc 不读。obr.env.env 的清单同样被 ../text/num.obr 拒绝。
+   -w 只检查窗口数字，不改变编辑器布局。EXINIT 和 .exrc 不读。
    没有实现：宏、寄存器、块选择、撤销栈、语法高亮、diff 模式。
    退出码：正常 0；带未写修改退出 1；参数或文件错误 1。 */
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.mem.heap;
+import obr.fs.stream;
+import obr.abi.core;
 import obr.sys.oct;
-import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 import binutil;
 import editlib;
 import screen;
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   return (int)code;
 }
 
@@ -37,7 +34,6 @@ deRfun poke(long addr, long value): void {
 }
 
 struct View {
-  long home;
   long cols;
   long rows;
   long textRows;
@@ -59,7 +55,6 @@ struct View {
 }
 
 struct Input {
-  long home;
   long buf;
   long len;
   long pos;
@@ -81,16 +76,16 @@ deRfun editInsert(Ed* ed, long at, long octet): long {
   if (oldLen >= lineMax()) {
     return 0L;
   }
-  long block = obr::proc::alloc(ed.home, (oldLen + 1L) * 8L);
+  long block = obr::mem::alloc((oldLen + 1L));
   if (block == 0L) {
     return 0L;
   }
   obr::oct::copy(old, block, at);
-  poke(block + at * 8L, octet);
-  obr::oct::copy(old + at * 8L, block + (at + 1L) * 8L, oldLen - at);
+  poke(block + at, octet);
+  obr::oct::copy(old + at, block + (at + 1L), oldLen - at);
   setLine(ed, ed.cur, oldLen + 1L, block);
   if (oldLen > 0L) {
-    obr::proc::free(ed.home, old, oldLen * 8L);
+    obr::mem::free(old, oldLen);
   }
   ed.dirty = 1L;
   return 1L;
@@ -105,15 +100,15 @@ deRfun editDelete(Ed* ed, long at): void {
   }
   long block = 0L;
   if (oldLen > 1L) {
-    block = obr::proc::alloc(ed.home, (oldLen - 1L) * 8L);
+    block = obr::mem::alloc((oldLen - 1L));
     if (block == 0L) {
       return;
     }
     obr::oct::copy(old, block, at);
-    obr::oct::copy(old + (at + 1L) * 8L, block + at * 8L, oldLen - at - 1L);
+    obr::oct::copy(old + (at + 1L), block + at, oldLen - at - 1L);
   }
   setLine(ed, ed.cur, oldLen - 1L, block);
-  obr::proc::free(ed.home, old, oldLen * 8L);
+  obr::mem::free(old, oldLen);
   ed.dirty = 1L;
 }
 
@@ -130,15 +125,15 @@ deRfun deleteSpan(Ed* ed, long at, long count): void {
   long newLen = oldLen - count;
   long block = 0L;
   if (newLen > 0L) {
-    block = obr::proc::alloc(ed.home, newLen * 8L);
+    block = obr::mem::alloc(newLen);
     if (block == 0L) {
       return;
     }
     obr::oct::copy(old, block, at);
-    obr::oct::copy(old + (at + count) * 8L, block + at * 8L, oldLen - at - count);
+    obr::oct::copy(old + (at + count), block + at, oldLen - at - count);
   }
   setLine(ed, ed.cur, newLen, block);
-  obr::proc::free(ed.home, old, oldLen * 8L);
+  obr::mem::free(old, oldLen);
   ed.dirty = 1L;
 }
 
@@ -153,16 +148,16 @@ deRfun splitLine(Ed* ed, long col): long {
   long head = 0L;
   long tail = 0L;
   if (col > 0L) {
-    head = obr::proc::alloc(ed.home, col * 8L);
+    head = obr::mem::alloc(col);
     if (head == 0L) {
       return 0L;
     }
   }
   if (tailLen > 0L) {
-    tail = obr::proc::alloc(ed.home, tailLen * 8L);
+    tail = obr::mem::alloc(tailLen);
     if (tail == 0L) {
       if (head != 0L) {
-        obr::proc::free(ed.home, head, col * 8L);
+        obr::mem::free(head, col);
       }
       return 0L;
     }
@@ -171,12 +166,12 @@ deRfun splitLine(Ed* ed, long col): long {
     obr::oct::copy(old, head, col);
   }
   if (tailLen > 0L) {
-    obr::oct::copy(old + col * 8L, tail, tailLen);
+    obr::oct::copy(old + col, tail, tailLen);
   }
   setLine(ed, ed.cur, col, head);
   if (insertAt(ed, ed.cur + 1L, tailLen, tail) != 1L) {
     if (tailLen > 0L) {
-      obr::proc::free(ed.home, tail, tailLen * 8L);
+      obr::mem::free(tail, tailLen);
     }
     return 0L;
   }
@@ -198,19 +193,19 @@ deRfun joinBack(Ed* ed, long* at): long {
   }
   long block = 0L;
   if (total > 0L) {
-    block = obr::proc::alloc(ed.home, total * 8L);
+    block = obr::mem::alloc(total);
     if (block == 0L) {
       return 0L;
     }
     obr::oct::copy(lineData(ed, prev), block, prevLen);
-    obr::oct::copy(lineData(ed, ed.cur), block + prevLen * 8L, curLen);
+    obr::oct::copy(lineData(ed, ed.cur), block + prevLen, curLen);
   }
   long oldPrev = lineData(ed, prev);
   long oldPrevLen = prevLen;
   setLine(ed, prev, total, block);
   deleteRange(ed, ed.cur, ed.cur);
   if (oldPrevLen > 0L) {
-    obr::proc::free(ed.home, oldPrev, oldPrevLen * 8L);
+    obr::mem::free(oldPrev, oldPrevLen);
   }
   *at = prevLen;
   ed.cur = prev;
@@ -223,25 +218,25 @@ deRfun charLenAt(long data, long len, long at): long {
   if (at < 0L || at >= len) {
     return 0L;
   }
-  long b = byteAt(data + at * 8L);
+  long b = byteAt(data + at);
   if (b < 128L) {
     return 1L;
   }
   if (b >= 194L && b <= 223L && at + 1L < len) {
-    long b1 = byteAt(data + (at + 1L) * 8L);
+    long b1 = byteAt(data + (at + 1L));
     if (b1 >= 128L && b1 <= 191L) {
       return 2L;
     }
   } else if (b >= 224L && b <= 239L && at + 2L < len) {
-    long b1 = byteAt(data + (at + 1L) * 8L);
-    long b2 = byteAt(data + (at + 2L) * 8L);
+    long b1 = byteAt(data + (at + 1L));
+    long b2 = byteAt(data + (at + 2L));
     if (b1 >= 128L && b1 <= 191L && b2 >= 128L && b2 <= 191L) {
       return 3L;
     }
   } else if (b >= 240L && b <= 244L && at + 3L < len) {
-    long b1 = byteAt(data + (at + 1L) * 8L);
-    long b2 = byteAt(data + (at + 2L) * 8L);
-    long b3 = byteAt(data + (at + 3L) * 8L);
+    long b1 = byteAt(data + (at + 1L));
+    long b2 = byteAt(data + (at + 2L));
+    long b3 = byteAt(data + (at + 3L));
     if (b1 >= 128L && b1 <= 191L && b2 >= 128L && b2 <= 191L && b3 >= 128L && b3 <= 191L) {
       return 4L;
     }
@@ -275,7 +270,7 @@ deRfun prevChar(Ed* ed, long at): long {
   long pos = at - 1L;
   long data = lineData(ed, ed.cur);
   while (pos > 0L) {
-    long b = byteAt(data + pos * 8L);
+    long b = byteAt(data + pos);
     if (b < 128L || b >= 192L) {
       break;
     }
@@ -355,7 +350,7 @@ deRfun setMsg(View* v, string msg): void {
   }
   long index = 0L;
   while (index < count) {
-    poke(v.msgBuf + index * 8L, msg[index]);
+    poke(v.msgBuf + index, msg[index]);
     index = index + 1L;
   }
   v.msgLen = count;
@@ -371,8 +366,7 @@ deRfun setMsgSpan(View* v, long addr, long count): void {
   v.msgLen = count;
 }
 
-deRfun initView(View* v, long home): long {
-  v.home = home;
+deRfun initView(View* v): long {
   v.cols = 80L;
   v.rows = 24L;
   v.textRows = 22L;
@@ -386,17 +380,17 @@ deRfun initView(View* v, long home): long {
   v.mode = 0L;
   v.pending = 0L;
   v.readOnly = 0L;
-  v.cellBuf = obr::proc::alloc(home, 160L * 128L);
-  v.rowLens = obr::proc::alloc(home, 48L * 64L);
-  v.msgBuf = obr::proc::alloc(home, 512L * 8L);
-  v.cmdBuf = obr::proc::alloc(home, 4096L * 8L);
-  v.searchBuf = obr::proc::alloc(home, 4096L * 8L);
+  v.cellBuf = obr::mem::alloc(160L * 16L);
+  v.rowLens = obr::mem::alloc(48L * 8L);
+  v.msgBuf = obr::mem::alloc(512L);
+  v.cmdBuf = obr::mem::alloc(4096L);
+  v.searchBuf = obr::mem::alloc(4096L);
   if (v.cellBuf == 0L || v.rowLens == 0L || v.msgBuf == 0L || v.cmdBuf == 0L || v.searchBuf == 0L) {
     return 0L;
   }
   long row = 0L;
   while (row < 48L) {
-    obr::oct::le64(v.rowLens + row * 64L, 0L);
+    obr::oct::le64(v.rowLens + row * 8L, 0L);
     row = row + 1L;
   }
   return 1L;
@@ -406,12 +400,12 @@ deRfun rowLenAt(View* v, long row): long {
   if (row < 0L || row >= 48L) {
     return 0L;
   }
-  return obr::oct::le64(v.rowLens + row * 64L);
+  return obr::oct::le64(v.rowLens + row * 8L);
 }
 
 deRfun setRowLen(View* v, long row, long len): void {
   if (row >= 0L && row < 48L) {
-    obr::oct::le64(v.rowLens + row * 64L, len);
+    obr::oct::le64(v.rowLens + row * 8L, len);
   }
 }
 
@@ -453,7 +447,7 @@ deRfun renderLine(View* v, Ed* ed, long line, long row): long {
   screen::blank(v.cellBuf, v.cols, attr);
   if (line < 0L || line >= ed.count) {
     if (prev > 0L) {
-      screen::write(v.home, row, 0L, prev, v.cellBuf);
+      screen::write(row, 0L, prev, v.cellBuf);
       setRowLen(v, row, 0L);
     }
     return -1L;
@@ -467,7 +461,7 @@ deRfun renderLine(View* v, Ed* ed, long line, long row): long {
     if (line == ed.cur && index == v.cursorByte) {
       cursorCol = col;
     }
-    long b = byteAt(data + index * 8L);
+    long b = byteAt(data + index);
     if (b == 9L) {
       long stop = 8L - col % 8L;
       while (stop > 0L && col < v.cols) {
@@ -515,7 +509,7 @@ deRfun renderLine(View* v, Ed* ed, long line, long row): long {
     writeCount = v.cols;
   }
   if (writeCount > 0L) {
-    screen::write(v.home, row, 0L, writeCount, v.cellBuf);
+    screen::write(row, 0L, writeCount, v.cellBuf);
   }
   setRowLen(v, row, used);
   return cursorCol;
@@ -534,7 +528,7 @@ deRfun visualCursor(View* v, Ed* ed): long {
     if (index >= v.cursorByte) {
       return col;
     }
-    long b = byteAt(data + index * 8L);
+    long b = byteAt(data + index);
     if (b == 9L) {
       long stop = 8L - col % 8L;
       col = col + stop;
@@ -570,7 +564,7 @@ deRfun moveOnly(View* v, Ed* ed): void {
     row = 0L;
   }
   v.cursorCol = visualCursor(v, ed);
-  screen::cursor(v.home, row, v.cursorCol);
+  screen::cursor(row, v.cursorCol);
 }
 
 /* 插入模式逐键只重画当前行，不重画状态行/消息行。 */
@@ -591,7 +585,7 @@ deRfun renderInsertRow(View* v, Ed* ed): void {
   if (cursorCol < 0L) {
     cursorCol = 0L;
   }
-  screen::cursor(v.home, row, cursorCol);
+  screen::cursor(row, cursorCol);
 }
 
 deRfun renderStatus(View* v, Ed* ed): void {
@@ -630,7 +624,7 @@ deRfun renderStatus(View* v, Ed* ed): void {
   if (ed.dirty == 1L) {
     at = screen::text(v.cellBuf, at, v.cols, " [modified]", attr);
   }
-  screen::write(v.home, row, 0L, v.cols, v.cellBuf);
+  screen::write(row, 0L, v.cols, v.cellBuf);
 }
 
 deRfun renderMessage(View* v): void {
@@ -650,13 +644,13 @@ deRfun renderMessage(View* v): void {
   } else if (v.msgLen > 0L) {
     at = screen::span(v.cellBuf, at, v.cols, v.msgBuf, v.msgLen, attr);
   }
-  screen::write(v.home, row, 0L, v.cols, v.cellBuf);
+  screen::write(row, 0L, v.cols, v.cellBuf);
 }
 
 deRfun renderAll(View* v, Ed* ed): void {
   long colsNow = 0L;
   long rowsNow = 0L;
-  screen::info(v.home, &colsNow, &rowsNow);
+  screen::info(&colsNow, &rowsNow);
   v.cols = colsNow;
   v.rows = rowsNow;
   if (v.cols < 1L) {
@@ -697,7 +691,7 @@ deRfun renderAll(View* v, Ed* ed): void {
     if (v.mode == 3L) {
       promptLen = v.searchLen;
     }
-    screen::cursor(v.home, v.rows - 2L, promptLen + 1L);
+    screen::cursor(v.rows - 2L, promptLen + 1L);
   } else {
     long screenRow = ed.cur - v.top;
     if (screenRow < 0L) {
@@ -706,7 +700,7 @@ deRfun renderAll(View* v, Ed* ed): void {
     if (cursorCol < 0L) {
       cursorCol = 0L;
     }
-    screen::cursor(v.home, screenRow, cursorCol);
+    screen::cursor(screenRow, cursorCol);
   }
 }
 
@@ -730,12 +724,12 @@ deRfun renderCurrent(View* v, Ed* ed): void {
     if (v.mode == 3L) {
       promptLen = v.searchLen;
     }
-    screen::cursor(v.home, v.rows - 2L, promptLen + 1L);
+    screen::cursor(v.rows - 2L, promptLen + 1L);
   } else {
     if (cursorCol < 0L) {
       cursorCol = 0L;
     }
-    screen::cursor(v.home, row < 0L ? 0L : row, cursorCol);
+    screen::cursor(row < 0L ? 0L : row, cursorCol);
   }
 }
 
@@ -767,18 +761,17 @@ deRfun renderFromCursor(View* v, Ed* ed): void {
     if (v.mode == 3L) {
       promptLen = v.searchLen;
     }
-    screen::cursor(v.home, v.rows - 2L, promptLen + 1L);
+    screen::cursor(v.rows - 2L, promptLen + 1L);
   } else {
     if (cursorCol < 0L) {
       cursorCol = 0L;
     }
-    screen::cursor(v.home, row, cursorCol);
+    screen::cursor(row, cursorCol);
   }
 }
 
-deRfun inputInit(Input* in, long home): long {
-  in.home = home;
-  in.buf = obr::proc::alloc(home, 16L * 8L);
+deRfun inputInit(Input* in): long {
+  in.buf = obr::mem::alloc(16L);
   in.len = 0L;
   in.pos = 0L;
   in.off = 0L;
@@ -793,21 +786,8 @@ deRfun inputFill(Input* in): long {
   if (in.eof == 1L) {
     return 0L;
   }
-  if (obr::proc::read(in.home, 0L, in.off, 8L) != 0L) {
-    in.eof = 1L;
-    return 0L;
-  }
-  long got = obr::proc::slot(in.home, 320L);
-  if (got < 1L) {
-    in.eof = 1L;
-    return 0L;
-  }
-  long index = 0L;
-  while (index < got) {
-    poke(in.buf + index * 8L, byteAt(obr::proc::bytes(in.home) + index * 8L));
-    index = index + 1L;
-  }
-  in.off = in.off + got;
+  long got = obr::stream::read(0L, in.buf, 8L);
+  if (got <= 0L) { in.eof = 1L; return 0L; }
   in.len = got;
   in.pos = 0L;
   return 1L;
@@ -817,7 +797,7 @@ deRfun inputKey(Input* in): long {
   if (inputFill(in) == 0L) {
     return -1L;
   }
-  long key = byteAt(in.buf + in.pos * 8L);
+  long key = byteAt(in.buf + in.pos);
   in.pos = in.pos + 1L;
   return key;
 }
@@ -830,7 +810,7 @@ deRfun inputPeek(Input* in, long ahead): long {
   if (at >= in.len) {
     return -1L;
   }
-  return byteAt(in.buf + at * 8L);
+  return byteAt(in.buf + at);
 }
 
 deRfun inputDrop(Input* in, long count): void {
@@ -842,14 +822,14 @@ deRfun inputDrop(Input* in, long count): void {
 
 deRfun commandAddress(View* v, Ed* ed, long cmd, long len, long* pos): long {
   long at = *pos;
-  while (at < len && byteAt(cmd + at * 8L) == 32L) {
+  while (at < len && byteAt(cmd + at) == 32L) {
     at = at + 1L;
   }
   if (at >= len) {
     *pos = at;
     return 0L;
   }
-  long first = byteAt(cmd + at * 8L);
+  long first = byteAt(cmd + at);
   long target = 0L;
   if (first == 36L) {
     target = ed.count;
@@ -859,7 +839,7 @@ deRfun commandAddress(View* v, Ed* ed, long cmd, long len, long* pos): long {
     at = at + 1L;
   } else if (first >= 48L && first <= 57L) {
     while (at < len) {
-      long b = byteAt(cmd + at * 8L);
+      long b = byteAt(cmd + at);
       if (b < 48L || b > 57L) {
         break;
       }
@@ -902,7 +882,7 @@ deRfun execCommand(View* v, Ed* ed, long cmd, long len): long {
     renderCurrent(v, ed);
     return 1L;
   }
-  while (pos < len && byteAt(cmd + pos * 8L) == 32L) {
+  while (pos < len && byteAt(cmd + pos) == 32L) {
     pos = pos + 1L;
   }
   if (pos >= len) {
@@ -910,11 +890,11 @@ deRfun execCommand(View* v, Ed* ed, long cmd, long len): long {
     renderAll(v, ed);
     return 1L;
   }
-  long letter = byteAt(cmd + pos * 8L);
+  long letter = byteAt(cmd + pos);
   pos = pos + 1L;
   if (letter == 113L) { /* q */
     long force = 0L;
-    while (pos < len && byteAt(cmd + pos * 8L) == 33L) {
+    while (pos < len && byteAt(cmd + pos) == 33L) {
       force = 1L;
       pos = pos + 1L;
     }
@@ -930,11 +910,11 @@ deRfun execCommand(View* v, Ed* ed, long cmd, long len): long {
   }
   if (letter == 119L) { /* w [path] */
     long quitAfter = 0L;
-    if (pos < len && byteAt(cmd + pos * 8L) == 113L) {
+    if (pos < len && byteAt(cmd + pos) == 113L) {
       quitAfter = 1L;
       pos = pos + 1L;
     }
-    while (pos < len && byteAt(cmd + pos * 8L) == 32L) {
+    while (pos < len && byteAt(cmd + pos) == 32L) {
       pos = pos + 1L;
     }
     if (v.readOnly == 1L) {
@@ -942,9 +922,9 @@ deRfun execCommand(View* v, Ed* ed, long cmd, long len): long {
       renderCurrent(v, ed);
       return 1L;
     }
-    long path = cmd + pos * 8L;
+    long path = cmd + pos;
     long pathLen = len - pos;
-    while (pathLen > 0L && (byteAt(path + (pathLen - 1L) * 8L) == 32L || byteAt(path + (pathLen - 1L) * 8L) == 9L)) {
+    while (pathLen > 0L && (byteAt(path + (pathLen - 1L)) == 32L || byteAt(path + (pathLen - 1L)) == 9L)) {
       pathLen = pathLen - 1L;
     }
     long rc = 0L;
@@ -953,10 +933,10 @@ deRfun execCommand(View* v, Ed* ed, long cmd, long len): long {
       if (rc == 1L) {
         long oldNameLen = ed.fnameLen;
         if (ed.fname != 0L) {
-          obr::proc::free(ed.home, ed.fname, oldNameLen * 8L);
+          obr::mem::free(ed.fname, oldNameLen);
         }
         ed.fnameLen = pathLen;
-        ed.fname = obr::proc::alloc(ed.home, pathLen * 8L);
+        ed.fname = obr::mem::alloc(pathLen);
         if (ed.fname != 0L) {
           obr::oct::copy(path, ed.fname, pathLen);
         }
@@ -1005,7 +985,7 @@ deRfun execCommand(View* v, Ed* ed, long cmd, long len): long {
   }
   if (letter == 101L) { /* e [path] */
     long force = 0L;
-    if (pos < len && byteAt(cmd + pos * 8L) == 33L) {
+    if (pos < len && byteAt(cmd + pos) == 33L) {
       force = 1L;
       pos = pos + 1L;
     }
@@ -1014,10 +994,10 @@ deRfun execCommand(View* v, Ed* ed, long cmd, long len): long {
       renderCurrent(v, ed);
       return 1L;
     }
-    while (pos < len && byteAt(cmd + pos * 8L) == 32L) {
+    while (pos < len && byteAt(cmd + pos) == 32L) {
       pos = pos + 1L;
     }
-    long path = cmd + pos * 8L;
+    long path = cmd + pos;
     long pathLen = len - pos;
     if (pathLen > 0L) {
       if (loadFile(ed, path, pathLen) != 1L) {
@@ -1078,10 +1058,10 @@ deRfun readPrompt(Input* in, View* v, long which): long {
       }
     } else if (key >= 32L) {
       if (which == 2L) {
-        poke(v.cmdBuf + len * 8L, key);
+        poke(v.cmdBuf + len, key);
         v.cmdLen = len + 1L;
       } else {
-        poke(v.searchBuf + len * 8L, key);
+        poke(v.searchBuf + len, key);
         v.searchLen = len + 1L;
       }
       len = len + 1L;
@@ -1094,7 +1074,7 @@ deRfun readPrompt(Input* in, View* v, long which): long {
     renderMessage(v);
     long promptLen = which == 2L ? v.cmdLen : v.searchLen;
     if (v.rows >= 2L) {
-      screen::cursor(v.home, v.rows - 2L, promptLen + 1L);
+      screen::cursor(v.rows - 2L, promptLen + 1L);
     }
   }
   return 1L;
@@ -1390,15 +1370,15 @@ deRfun handleNormal(Input* in, View* v, Ed* ed, long key): long {
   return 0L;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: vi [-rR] [-c command] [-t tag] [-w size] [-h] [--] [file]\n");
-  obr::print::text(home, "  -c command  run an editor command after opening\n");
-  obr::print::text(home, "  -t tag      open the file named by the tag\n");
-  obr::print::text(home, "  -w size     check a window size, the frame is not resized\n");
-  obr::print::text(home, "  -r          no recovery files on this platform\n");
-  obr::print::text(home, "  -R          open the file readonly\n");
-  obr::print::text(home, "  -h, --help  print this help and exit\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: vi [-rR] [-c command] [-t tag] [-w size] [-h] [--] [file]\n");
+  obr::stdout::text("  -c command  run an editor command after opening\n");
+  obr::stdout::text("  -t tag      open the file named by the tag\n");
+  obr::stdout::text("  -w size     check a window size, the frame is not resized\n");
+  obr::stdout::text("  -r          no recovery files on this platform\n");
+  obr::stdout::text("  -R          open the file readonly\n");
+  obr::stdout::text("  -h, --help  print this help and exit\n");
+  return stop(0L);
 }
 
 deRfun restOf(string text, int start): string {
@@ -1416,12 +1396,12 @@ deRfun restOf(string text, int start): string {
   return obr::text::from(units, (long)count);
 }
 
-deRfun holdSpan(long home, string text, long* at, long* len): int {
+deRfun holdSpan(string text, long* at, long* len): int {
   long n = obr::text::span(text);
   if (n < 0L || n > 8192L) {
     return 0;
   }
-  long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
+  long buf = obr::mem::alloc((n > 0L ? n : 1L));
   if (buf == 0L) {
     return 0;
   }
@@ -1434,7 +1414,6 @@ deRfun holdSpan(long home, string text, long* at, long* len): int {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -1452,10 +1431,10 @@ deRfun main(array[string] args): int {
     if (ended == 0 && item == "--") {
       ended = 1;
     } else if (ended == 0 && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0 && item == "-r") {
-      writeErr(home, "vi: option -r: no recovery files on this platform\n");
-      return stop(home, 1L);
+      writeErr("vi: option -r: no recovery files on this platform\n");
+      return stop(1L);
     } else if (ended == 0 && item == "-R") {
       readOnly = 1L;
     } else if (ended == 0 && (item == "-c" || item == "-t")) {
@@ -1465,49 +1444,49 @@ deRfun main(array[string] args): int {
       }
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "vi: option requires an argument\n");
-        return stop(home, 1L);
+        writeErr("vi: option requires an argument\n");
+        return stop(1L);
       }
       if (wantTag == 1) {
-        if (holdSpan(home, args[index], &tagAt, &tagLen) == 0) {
-          writeErr(home, "vi: tag not found\n");
-          return stop(home, 1L);
+        if (holdSpan(args[index], &tagAt, &tagLen) == 0) {
+          writeErr("vi: tag not found\n");
+          return stop(1L);
         }
-      } else if (holdSpan(home, args[index], &cmdAt, &cmdLen) == 0) {
-        writeErr(home, "vi: invalid option\n");
-        return stop(home, 1L);
+      } else if (holdSpan(args[index], &cmdAt, &cmdLen) == 0) {
+        writeErr("vi: invalid option\n");
+        return stop(1L);
       }
     } else if (ended == 0 && item == "-w") {
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "vi: option requires an argument\n");
-        return stop(home, 1L);
+        writeErr("vi: option requires an argument\n");
+        return stop(1L);
       }
       long valueAt = 0L;
       long valueLen = 0L;
       long value = 0L;
-      if (holdSpan(home, args[index], &valueAt, &valueLen) == 0 || spanNum(valueAt, valueLen, &value) != 0L || value < 1L) {
-        writeErr(home, "vi: invalid window size\n");
-        return stop(home, 1L);
+      if (holdSpan(args[index], &valueAt, &valueLen) == 0 || spanNum(valueAt, valueLen, &value) != 0L || value < 1L) {
+        writeErr("vi: invalid window size\n");
+        return stop(1L);
       }
     } else if (ended == 0 && length(item) >= 1 && item[0] == '+') {
       if (length(item) == 1) {
         plusSeen = 1L;
-      } else if (holdSpan(home, restOf(item, 1), &cmdAt, &cmdLen) == 0) {
-        writeErr(home, "vi: invalid option\n");
-        return stop(home, 1L);
+      } else if (holdSpan(restOf(item, 1), &cmdAt, &cmdLen) == 0) {
+        writeErr("vi: invalid option\n");
+        return stop(1L);
       }
     } else if (ended == 0 && length(item) >= 1 && item[0] == '-' && item != "-") {
-      writeErr(home, "vi: invalid option\n");
-      return stop(home, 1L);
+      writeErr("vi: invalid option\n");
+      return stop(1L);
     } else {
       if (haveFile == 1) {
-        writeErr(home, "vi: too many operands\n");
-        return stop(home, 1L);
+        writeErr("vi: too many operands\n");
+        return stop(1L);
       }
-      if (holdSpan(home, item, &operandAt, &operandLen) == 0) {
-        writeErr(home, "vi: cannot open\n");
-        return stop(home, 1L);
+      if (holdSpan(item, &operandAt, &operandLen) == 0) {
+        writeErr("vi: cannot open\n");
+        return stop(1L);
       }
       haveFile = 1;
     }
@@ -1515,27 +1494,27 @@ deRfun main(array[string] args): int {
   }
 
   Ed ed;
-  if (initEditor(&ed, home, 1L) != 1L) {
-    writeErr(home, "vi: out of memory\n");
-    return stop(home, 1L);
+  if (initEditor(&ed, 1L) != 1L) {
+    writeErr("vi: out of memory\n");
+    return stop(1L);
   }
   if (haveFile == 1) {
     if (loadFile(&ed, operandAt, operandLen) != 1L) {
-      writeErr(home, "vi: cannot open\n");
-      return stop(home, 1L);
+      writeErr("vi: cannot open\n");
+      return stop(1L);
     }
   }
   if (tagLen > 0L) {
-    long tagBuf = obr::proc::alloc(home, 65536L);
+    long tagBuf = obr::mem::alloc(65536L);
     long fileLen = 0L;
     long line = 0L;
-    if (tagBuf == 0L || findTag(home, tagAt, tagLen, tagBuf, &fileLen, &line) != 1L) {
-      writeErr(home, "vi: tag not found\n");
-      return stop(home, 1L);
+    if (tagBuf == 0L || findTag(tagAt, tagLen, tagBuf, &fileLen, &line) != 1L) {
+      writeErr("vi: tag not found\n");
+      return stop(1L);
     }
     if (loadFile(&ed, tagBuf, fileLen) != 1L) {
-      writeErr(home, "vi: cannot open\n");
-      return stop(home, 1L);
+      writeErr("vi: cannot open\n");
+      return stop(1L);
     }
     ed.cur = line - 1L;
     if (ed.cur >= ed.count) {
@@ -1547,9 +1526,9 @@ deRfun main(array[string] args): int {
   }
 
   View v;
-  if (initView(&v, home) != 1L) {
-    writeErr(home, "vi: out of memory\n");
-    return stop(home, 1L);
+  if (initView(&v) != 1L) {
+    writeErr("vi: out of memory\n");
+    return stop(1L);
   }
   v.readOnly = readOnly;
   if (plusSeen == 1L || (cmdLen == 1L && spanSame(cmdAt, cmdLen, "$") == 1L)) {
@@ -1573,11 +1552,21 @@ deRfun main(array[string] args): int {
   }
 
   Input input;
-  if (inputInit(&input, home) != 1L) {
-    writeErr(home, "vi: out of memory\n");
-    return stop(home, 1L);
+  if (inputInit(&input) != 1L) {
+    writeErr("vi: out of memory\n");
+    return stop(1L);
   }
-  screen::clear(home);
+  long saved = 0L;
+  long ignored = 0L;
+  boolean raw = false;
+  if (obr::abi::termMode(0L, &saved) == 0L) {
+    if (obr::abi::setTermMode(0L, saved & -4L, &ignored) != 0L) {
+      writeErr("vi: cannot set terminal mode\n");
+      return stop(1L);
+    }
+    raw = true;
+  }
+  screen::clear();
   v.mode = 0L;
   v.cursorByte = 0L;
   renderAll(&v, &ed);
@@ -1585,14 +1574,16 @@ deRfun main(array[string] args): int {
   if (cmdLen > 0L && plusSeen == 0L) {
     long quit = execCommand(&v, &ed, cmdAt, cmdLen);
     if (quit == 2L) {
-      screen::clear(home);
-      return stop(home, 0L);
+      screen::clear();
+      if (raw && obr::abi::setTermMode(0L, saved, &ignored) != 0L) { return stop(1L); }
+      return stop(0L);
     }
     renderAll(&v, &ed);
   }
 
   long quit = 0L;
   while (quit == 0L) {
+    if (obr::stdout::flush() != 0L) { break; }
     long key = inputKey(&input);
     if (key < 0L) {
       break;
@@ -1630,13 +1621,14 @@ deRfun main(array[string] args): int {
     }
   }
 
-  screen::clear(home);
+  screen::clear();
+  if (raw && obr::abi::setTermMode(0L, saved, &ignored) != 0L) { return stop(1L); }
   if (ed.dirty == 1L) {
-    writeErr(home, "vi: no write since last change\n");
-    return stop(home, 1L);
+    writeErr("vi: no write since last change\n");
+    return stop(1L);
   }
   if (ed.hadErr != 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

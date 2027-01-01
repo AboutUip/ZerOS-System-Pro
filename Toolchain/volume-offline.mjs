@@ -79,13 +79,23 @@ function normalizeGuestPath(raw) {
   return value;
 }
 
+// Private records are bound to identities on their original volume. They
+// must not be exported as ordinary files or re-associated with a new UID.
+const privateStore = /^\.zeros-private\.json(?:\.cache)?(?:\.tmp-[^/]*)?[. ]*$/iu;
+
+function rejectPrivateLinks(name, stat) {
+  if (privateStore.test(name) && (stat.isSymbolicLink() || (stat.isFile() && stat.nlink !== 1))) {
+    throw new Error("volume contains linked private metadata");
+  }
+}
+
 function isProtectedFile(relative) {
-  if (ProtectedFiles.has(relative)) return true;
-  return ProtectedPrefixes.some((prefix) => relative === prefix || relative.startsWith(`${prefix}/`));
+  return ProtectedFiles.has(relative) || isProtectedDirectory(relative);
 }
 
 function isProtectedDirectory(relative) {
-  return ProtectedPrefixes.some((prefix) => relative === prefix || relative.startsWith(`${prefix}/`));
+  return relative.split("/").some((part) => privateStore.test(part))
+    || ProtectedPrefixes.some((prefix) => relative === prefix || relative.startsWith(`${prefix}/`));
 }
 
 function defaultMode(relative, directory) {
@@ -196,6 +206,7 @@ function scanSourceTree(sourceRoot) {
       if (collisions.has(key)) throw new Error(`case-insensitive source collision ${collisions.get(key)} / ${relative}`);
       collisions.set(key, relative);
       const stat = fs.lstatSync(full);
+      rejectPrivateLinks(entry.name, stat);
       if (stat.isSymbolicLink()) throw new Error(`old volume contains symbolic link ${relative}`);
       if (stat.isDirectory()) {
         directories.push(relative);
@@ -439,6 +450,7 @@ export function verifyVolumeBundle(bundleInput) {
         actualDirs.add(relative);
         visit(full);
       } else if (stat.isFile()) {
+        if (stat.nlink !== 1) problems.push("bundle contains a hard-linked file");
         actualFiles.set(relative, full);
       } else {
         problems.push(`bundle contains special entry ${relative}`);
@@ -516,6 +528,11 @@ function copyDirectoryTree(from, to) {
     const target = path.join(to, entry.name);
     if (entry.isDirectory()) copyDirectoryTree(source, target);
     else if (entry.isFile()) {
+      if (privateStore.test(entry.name)) {
+        rejectPrivateLinks(entry.name, fs.lstatSync(source));
+        fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+        continue;
+      }
       /* Unchanged files may share storage with the old staging copy; the swap
          keeps the staged tree alive and removes the backup afterward. */
       try {

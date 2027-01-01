@@ -11,33 +11,28 @@
    退出只走 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.env.args;
-import obr.text.text;
 import obr.fs.file;
 import obr.fs.layer;
 
 const string Spool = "/var/spool/nqs";
 
-deRfun err(long home, string text): void {
-  obr::print::flush(home);
-  long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (wrote > 0L) {
-    obr::proc::write(home, 2L, 0L, wrote);
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: qmsg [-E] [-O] [-h] [--help] [--] message job_identifier...\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: qmsg [-E] [-O] [-h] [--help] [--] message job_identifier...\n");
+  obr::stdout::flush();
 }
 
 deRfun argAt(array[string] args, long index): string {
@@ -187,7 +182,7 @@ deRfun appendMsg(string msg, string word): string {
   return msg + " " + word;
 }
 
-deRfun sendOne(long home, string id, string msg, string stream): long {
+deRfun sendOne(string id, string msg, string stream): long {
   ensureSpool();
   string stem = jobStem(id);
   string path = jobPath(stem);
@@ -196,7 +191,7 @@ deRfun sendOne(long home, string id, string msg, string stream): long {
   long ok = 0L;
   string body = loadJob(path, keys, fields, ok);
   if (ok == 0L) {
-    err(home, "qmsg: " + stem + ": nonexistent job\n");
+    err("qmsg: " + stem + ": nonexistent job\n");
     return 1L;
   }
   if (length(msg) > 0) {
@@ -206,14 +201,13 @@ deRfun sendOne(long home, string id, string msg, string stream): long {
     putField(keys, fields, "msgstream", stream);
   }
   if (saveJob(path, keys, fields, body) == 0L) {
-    err(home, "qmsg: cannot write job\n");
+    err("qmsg: cannot write job\n");
     return 1L;
   }
   return 0L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int index = 1;
   int count = length(args);
   long ended = 0L;
@@ -226,18 +220,18 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (ended == 0L && item == "-E") {
       stream = "E";
     } else if (ended == 0L && item == "-O") {
       stream = "O";
     } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
-      err(home, "qmsg: invalid option\n");
-      return stop(home, 1L);
+      err("qmsg: invalid option\n");
+      return stop(1L);
     } else if (digitStart(item) == 1L) {
       operands = operands + 1L;
-      if (sendOne(home, item, msg, stream) != 0L) {
+      if (sendOne(item, msg, stream) != 0L) {
         failed = 1L;
       }
     } else {
@@ -246,8 +240,8 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (operands == 0L) {
-    err(home, "qmsg: missing operand\n");
-    return stop(home, 1L);
+    err("qmsg: missing operand\n");
+    return stop(1L);
   }
-  return stop(home, failed);
+  return stop(failed);
 }

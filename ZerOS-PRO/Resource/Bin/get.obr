@@ -3,7 +3,7 @@
          [-h] [--help] [--] s.file...
    一项一个参数。短旗标不粘成 -sp，-r 的 sid 是下一项，不认 -r1.1，不认 --name=value。
    下标 0 是程序名。单独一项 -- 之后都是操作数。旗标可以出现在操作数之间，直到 --。
-   -r 指定 SID，只支持 1.n；缺省取最新。正文是各插入段拼接。
+   -r 指定 SID，只支持 1.n；缺省取最新。每个正文段为一个完整版本。
    -p 写标准输出。没有 -p 时写 g 文件：操作数去掉 s. 前缀（含目录段）。
    -s 不写统计行。统计行在标准错误：get: <sid> 然后 get: <字节数> bytes。
    -e、-i、-l 都登记活动到 p 文件（去 s. 前缀后再加一个 p）。
@@ -15,12 +15,14 @@
    没有操作数写 get: missing operand。诊断英文 ASCII。退出用 obr::exit::once。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.mem.heap;
+import obr.fs.stream;
 import obr.env.args;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.sys.atomic;
 import obr.sys.oct;
-import obr.sys.print;
 import obr.text.num;
 import obr.text.text;
 import sccslib;
@@ -44,31 +46,18 @@ deRfun isOpt(string item): int {
   return 1;
 }
 
-deRfun err(long home, string text): void {
-  int n = length(text);
-  int at = 0;
-  while (at < n) {
-    int take = n - at;
-    if (take > 256) {
-      take = 256;
-    }
-    string part = text.sub(at, take);
-    long room = obr::text::span(part);
-    if (room > 0L && obr::text::encode(obr::proc::bytes(home), room, part) == room) {
-      obr::proc::write(home, 2L, 0L, room);
-    }
-    at = at + take;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: get [-r sid] [-s] [-p] [-e] [-i] [-l] [-c cutoff] [-x list] [-h] [--help] [--] s.file...\n");
+deRfun usage(): void {
+  obr::stdout::text("usage: get [-r sid] [-s] [-p] [-e] [-i] [-l] [-c cutoff] [-x list] [-h] [--help] [--] s.file...\n");
 }
 
 deRfun word(long addr): long {
@@ -82,7 +71,7 @@ deRfun octetsToText(long addr, long count): string {
   array[long] scalars = new array[long](count);
   long index = 0L;
   while (index < count) {
-    scalars[index] = obr::oct::get(addr + index * 8L);
+    scalars[index] = obr::oct::get(addr + index);
     index = index + 1L;
   }
   return obr::text::from(scalars, count);
@@ -107,60 +96,39 @@ deRfun gName(string path): string {
   return path;
 }
 
-deRfun writeRaw(long home, string path, long addr, long count): int {
-  if (obr::text::span(path) < 0L || obr::text::span(path) > 8192L) {
-    return 1;
-  }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1;
-  }
-  if (obr::proc::open(home, 1L) != 0L) {
-    return 1;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long done = 0L;
-  while (done < count) {
-    long chunk = count - done;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
-    if (obr::proc::write(home, fd, 0L, chunk) != 0L) {
-      obr::proc::close(home, fd);
-      return 1;
-    }
-    done = done + chunk;
-  }
-  obr::proc::close(home, fd);
-  return 0;
+deRfun writeRaw(string path, long addr, long count): int {
+  long fd = obr::stream::open(path, obr::stream::OpenWrite);
+  if (fd < 0L) { return 1; }
+  long got = obr::stream::writeAll(fd, 0L, addr, count);
+  return obr::stream::close(fd) == 0L && got == count ? 0 : 1;
 }
 
-deRfun writeText(long home, string path, string text): int {
+deRfun writeText(string path, string text): int {
   long room = obr::text::span(text);
   if (room < 0L) {
     return 1;
   }
-  long bits = 8L;
+  long bits = 1L;
   long buf = 0L;
   if (room > 0L) {
-    bits = room * 8L;
-    buf = obr::proc::alloc(home, bits);
+    bits = room;
+    buf = obr::mem::alloc(bits);
     if (buf == 0L) {
       return 1;
     }
     if (obr::text::encode(buf, room, text) != room) {
-      obr::proc::free(home, buf, bits);
+      obr::mem::free(buf, bits);
       return 1;
     }
   }
-  int status = writeRaw(home, path, buf, room);
+  int status = writeRaw(path, buf, room);
   if (room > 0L) {
-    obr::proc::free(home, buf, bits);
+    obr::mem::free(buf, bits);
   }
   return status;
 }
 
-deRfun encodeSpan(long home, string text, long buf, long room, long* outLen): int {
+deRfun encodeSpan(string text, long buf, long room, long* outLen): int {
   long n = obr::text::span(text);
   if (n < 0L || n > room) {
     return 1;
@@ -177,15 +145,14 @@ deRfun encodeSpan(long home, string text, long buf, long room, long* outLen): in
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
-  long out = obr::proc::alloc(home, 524288L);
-  long pathBuf = obr::proc::alloc(home, 65536L);
-  long sidBuf = obr::proc::alloc(home, 2048L);
+  long st = obr::mem::alloc(16384L);
+  long buf = obr::mem::alloc(65536L);
+  long out = obr::mem::alloc(65536L);
+  long pathBuf = obr::mem::alloc(8192L);
+  long sidBuf = obr::mem::alloc(256L);
   if (st == 0L || buf == 0L || out == 0L || pathBuf == 0L || sidBuf == 0L) {
-    err(home, "get: out of memory\n");
-    return stop(home, 1L);
+    err("get: out of memory\n");
+    return stop(1L);
   }
   int count = length(args);
   int index = 1;
@@ -203,8 +170,8 @@ deRfun main(array[string] args): int {
       ended = 1;
     } else if (ended == 0 && isOpt(item) == 1) {
       if (item == "-h" || item == "--help") {
-        usage(home);
-        return stop(home, 0L);
+        usage();
+        return stop(0L);
       }
       int takes = 0;
       if (item == "-r" || item == "-c" || item == "-x") {
@@ -213,13 +180,13 @@ deRfun main(array[string] args): int {
       string val = "";
       if (takes == 1) {
         if (index + 1 >= count) {
-          err(home, "get: option requires an argument\n");
-          return stop(home, 1L);
+          err("get: option requires an argument\n");
+          return stop(1L);
         }
         val = argAt(args, index + 1);
         if (val == "--") {
-          err(home, "get: option requires an argument\n");
-          return stop(home, 1L);
+          err("get: option requires an argument\n");
+          return stop(1L);
         }
         index = index + 1;
       }
@@ -235,20 +202,20 @@ deRfun main(array[string] args): int {
       } else if (item == "-c" || item == "-x") {
         /* 截止日期和 exclude 只登记，线性子集不裁剪。 */
       } else {
-        err(home, "get: invalid option\n");
-        return stop(home, 1L);
+        err("get: invalid option\n");
+        return stop(1L);
       }
     } else {
       operands = operands + 1;
       long pathLen = 0L;
-      if (encodeSpan(home, item, pathBuf, 8192L, &pathLen) != 0) {
-        err(home, "get: " + item + ": can't get file\n");
+      if (encodeSpan(item, pathBuf, 8192L, &pathLen) != 0) {
+        err("get: " + item + ": can't get file\n");
         failed = 1;
         index = index + 1;
         continue;
       }
-      if (sccsLoad(home, st, buf, pathBuf, pathLen) != 0L) {
-        err(home, "get: " + item + ": can't get file\n");
+      if (sccsLoad(st, buf, pathBuf, pathLen) != 0L) {
+        err("get: " + item + ": can't get file\n");
         failed = 1;
         index = index + 1;
         continue;
@@ -256,8 +223,8 @@ deRfun main(array[string] args): int {
       long sidAt = 0L;
       long sidLen = 0L;
       if (haveSid == 1) {
-        if (encodeSpan(home, sidText, sidBuf, 256L, &sidLen) != 0) {
-          err(home, "get: " + item + ": nonexistent sid\n");
+        if (encodeSpan(sidText, sidBuf, 256L, &sidLen) != 0) {
+          err("get: " + item + ": nonexistent sid\n");
           failed = 1;
           index = index + 1;
           continue;
@@ -266,36 +233,36 @@ deRfun main(array[string] args): int {
       }
       long idx = sccsFind(st, sidAt, sidLen);
       if (idx < 0L) {
-        err(home, "get: " + item + ": nonexistent sid\n");
+        err("get: " + item + ": nonexistent sid\n");
         failed = 1;
         index = index + 1;
         continue;
       }
       long bodyLen = sccsBody(st, buf, idx, out);
       if (bodyLen < 0L) {
-        err(home, "get: " + item + ": can't get file\n");
+        err("get: " + item + ": can't get file\n");
         failed = 1;
         index = index + 1;
         continue;
       }
-      long entry = st + 8192L + idx * 1536L;
+      long entry = st + 1024L + idx * 192L;
       if (silent == 0) {
         long shown = word(entry);
-        err(home, "get: " + octetsToText(entry + 64L, shown) + "\n");
-        err(home, "get: " + obr::num::text(bodyLen) + " bytes\n");
+        err("get: " + octetsToText(entry + 8L, shown) + "\n");
+        err("get: " + obr::num::text(bodyLen) + " bytes\n");
       }
       if (toStdout == 1) {
-        obr::print::text(home, octetsToText(out, bodyLen));
-      } else if (writeRaw(home, gName(item), out, bodyLen) != 0) {
-        err(home, "get: cannot write g file\n");
+        if (obr::stdout::out(out, bodyLen) != 0L) { err("get: write error\n"); return stop(1L); }
+      } else if (writeRaw(gName(item), out, bodyLen) != 0) {
+        err("get: cannot write g file\n");
         failed = 1;
       }
       if (lockEdit == 1) {
         long shown = word(entry);
-        string sid = octetsToText(entry + 64L, shown);
+        string sid = octetsToText(entry + 8L, shown);
         string line = sid + " " + sid + " root 00/00/00 00:00:00\n";
-        if (writeText(home, gName(item) + "p", line) != 0) {
-          err(home, "get: cannot write p file\n");
+        if (writeText(gName(item) + "p", line) != 0) {
+          err("get: cannot write p file\n");
           failed = 1;
         }
       }
@@ -303,11 +270,11 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (operands == 0) {
-    err(home, "get: missing operand\n");
-    return stop(home, 1L);
+    err("get: missing operand\n");
+    return stop(1L);
   }
   if (failed != 0) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

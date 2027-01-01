@@ -11,11 +11,12 @@ deRfun formatBits(Document* d): int {
 }
 deRfun decimalLong(long value): string {
   string s = "";
+  if (value < 0L) { return "-" + (value <= -10L ? decimalLong(-(value / 10L)) : "") + (char)(48L - value % 10L); }
   while (value >= 10L) { s = (char)(48L + value % 10L) + s; value /= 10L; }
   return (char)(48L + value) + s;
 }
 deRfun deltaHeader(Document* d): string {
-  return "ZerOS Vim delta 1 " + decimalLong(d.device) + " " + decimalLong(d.inode) + " "
+  return "ZerOS Vim delta 2 " + decimalLong(d.inode) + " "
     + decimalLong(d.size) + " " + decimalLong(d.stamp);
 }
 /* 正数重放，负数撤销。允许保存后继续修改、跨保存点撤销和在旧版本上分支。 */
@@ -31,15 +32,15 @@ deRfun versionPath(Document* d, int from, int to): list[int] {
 }
 /* 两端都可能很长。按标量二分匹配公共区段，不逐字符扫描未改动的后缀。 */
 deRfun commonRun(string a, string b, int limit, boolean back): int {
-  long left = memory::load64((long)&a) + 64L;
-  long right = memory::load64((long)&b) + 64L;
+  long left = memory::load64((long)&a) + 8L;
+  long right = memory::load64((long)&b) + 8L;
   int n = 0;
   while (n < limit) {
     int m = low(65536, limit - n);
     while (m > 0) {
       long x = back ? length(a) - n - m : n;
       long y = back ? length(b) - n - m : n;
-      if (memory::compare(left + x * 32L, right + y * 32L, (long)m * 4L) == 0L) { break; }
+      if (memory::compare(left + x * 4L, right + y * 4L, (long)m * 4L) == 0L) { break; }
       if (m == 1) { return n; }
       limit = n + m - 1;
       m /= 2;
@@ -65,12 +66,12 @@ deRfun deltaRecord(list[string] output, int row, string before, string after): v
   if (n > 0) {
     string text = part(after, prefix, length(after) - suffix);
     // 无 LF 的常见情况无需逐标量扫长行。高位字节命中只触发一次精确检查。
-    if (memory::scan(memory::load64((long)&text) + 64L, (long)length(text) * 4L, 0L, 0L) != 0L && has(text, 10)) {
+    if (memory::scan(memory::load64((long)&text) + 8L, (long)length(text) * 4L, 0L, 0L) != 0L && has(text, 10)) {
       for (string piece in splitText(text, 10)) { output.push(piece + "."); }
     } else { output.push(text + "."); }
   }
 }
-deRfun writeDelta(long home, long fd, Document* d, out long bytes): boolean {
+deRfun writeDelta(long fd, long offset, Document* d, out long bytes): boolean {
   bytes = 0L;
   Document body;
   body.lines = new list[string](); body.pieces = new list[Piece](); body.eol = true;
@@ -95,7 +96,7 @@ deRfun writeDelta(long home, long fd, Document* d, out long bytes): boolean {
   }
   body.lines.push(d.emptyFile ? "end empty" : "end");
   long written = 0L;
-  boolean ok = writeBody(home, fd, &body, 0, length(body.lines) - 1, false, written);
+  boolean ok = writeBody(fd, offset, &body, 0, length(body.lines) - 1, false, written);
   bytes = written;
   return ok;
 }

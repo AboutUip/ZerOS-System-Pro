@@ -1,11 +1,10 @@
+#DYN
 /* read、umask。read 从描述符 0 逐个八位组读入行，按 IFS 切给变量。
    r 不吃反斜杠，-p 把提示写到标准错误。
    umask 是壳状态（bstate 里的 umask 字）：查询和八进制设置完整，内核创建没有 umask 参数。
-   ulimit 在 run 的分发表里明确报不支持（内核没有资源限制面，不记假状态）。 */
-#DYN
-#LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
+   ulimit 通过 ZKABI2 108 读取和调整文件描述符及匿名映射上限。 */
 import obr.sys.oct;
-import obr.proc.proc;
+import obr.abi.core;
 import bcore;
 import bstate;
 import bvar;
@@ -15,15 +14,16 @@ import parse;
 import draw;
 import work;
 import bio;
+import obr.text.num;
 import memory;
 
 
 /* 收一行的缓冲只在这里申请一次：原始行、去反斜杠行、IFS、字段区，8192 八位组。 */
-deRfun biBuf(long home, long work): long {
+deRfun biBuf(long streams, long work): long {
   long slot = lineBufAt(work);
   long buf = (memory::load64(slot));
   if (buf == 0L) {
-    buf = obr::proc::alloc(home, 8192L * 4L * 8L);
+    buf = shAlloc(8192L * 4L);
     memory::store64(buf, slot);
   }
   return buf;
@@ -48,29 +48,29 @@ deRfun biIfs(long env, long work, long ifs): long {
 }
 
 
-deRfun biRead(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun biRead(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long keep = 0L;
   long at = command + 1L;
   while (at < cmdArgc(cmd)) {
     long word = cmdArgAt(cmd, at);
     long len = cmdArgLen(cmd, at);
-    if (len < 2L || bcU8(word) != 45L || bcU8(word + 8L) == 45L) {
+    if (len < 2L || bcU8(word) != 45L || bcU8(word + 1L) == 45L) {
       break;
     }
     long index = 1L;
     while (index < len) {
-      long letter = bcU8(word + index * 8L);
+      long letter = bcU8(word + index);
       if (letter == 114L) {
         keep = 1L;
       } else if (letter == 112L) {
         at = at + 1L;
         if (at >= cmdArgc(cmd)) {
-          sayErr(home, "sh: read: -p requires a prompt\n");
+          sayErr(streams, "sh: read: -p requires a prompt\n");
           return 2L;
         }
-        sayErrSpan(home, cmdArgAt(cmd, at), cmdArgLen(cmd, at));
+        sayErrSpan(streams, cmdArgAt(cmd, at), cmdArgLen(cmd, at));
       } else {
-        sayErr(home, "sh: read: invalid option\n");
+        sayErr(streams, "sh: read: invalid option\n");
         return 2L;
       }
       index = index + 1L;
@@ -79,32 +79,20 @@ deRfun biRead(long home, long bs, long state, long work, long out, long env, lon
   }
   long names = cmdArgc(cmd) - at;
   if (names < 1L) {
-    sayErr(home, "sh: read: usage: read [-r] [-p prompt] name ...\n");
+    sayErr(streams, "sh: read: usage: read [-r] [-p prompt] name ...\n");
     return 2L;
   }
-  if (biBuf(home, work) == 0L) {
-    sayErr(home, "sh: read: out of memory\n");
+  if (biBuf(streams, work) == 0L) {
+    sayErr(streams, "sh: read: out of memory\n");
     return 1L;
   }
-  long buf = biBuf(home, work);
+  long buf = biBuf(streams, work);
   long total = 0L;
   long eof = 0L;
-  /* 内核的 read 是定位读（与 pwrite 对称）：位移要按实际个数往前推，
-     文件重定向才不会每轮都重读第一个八位组、到不了 EOF。控制台和管道忽略位移，
-     推进无害；bfDot 的脚本读取就是这个推法。 */
-  long offset = 0L;
-  while (1) {
-    if (obr::proc::read(home, 0L, offset, 1L) != 0L) {
-      eof = 1L;
-      break;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got < 1L) {
-      eof = 1L;
-      break;
-    }
-    offset = offset + got;
-    long unit = bcU8(obr::proc::bytes(home));
+  while (true) {
+    byte input = (byte)0;
+    if (obr::abi::read(shFd(streams, 0L), (long)&input, 1L) != 1L) { eof = 1L; break; }
+    long unit = (long)input & 255L;
     if (unit == 10L) {
       break;
     }
@@ -113,9 +101,9 @@ deRfun biRead(long home, long bs, long state, long work, long out, long env, lon
       total = total + 1L;
     }
   }
-  long line = buf + 8192L * 8L;
+  long line = buf + 8192L;
   long lineLen = bcUnescape(line, buf, total, keep);
-  long ifs = buf + 16384L * 8L;
+  long ifs = buf + 16384L;
   long ifsLen = biIfs(env, work, ifs);
   long pos = 0L;
   long index = 0L;
@@ -124,19 +112,19 @@ deRfun biRead(long home, long bs, long state, long work, long out, long env, lon
     long name = cmdArgAt(cmd, at + index);
     long nameLen = cmdArgLen(cmd, at + index);
     if (index + 1L < names) {
-      long outAddr = buf + 24576L * 8L;
+      long outAddr = buf + 24576L;
       long fieldLen = 0L;
       if (bcSplitField(line, lineLen, &pos, ifs, ifsLen, outAddr, 1024L, &fieldLen) == 0L) {
         fieldLen = 0L;
       }
       if (bvAssign(bs, env, name, nameLen, outAddr, fieldLen) != 0L) {
-        sayErrMissing(home, "sh: read: ", name, nameLen, ": readonly variable\n");
+        sayErrMissing(streams, "sh: read: ", name, nameLen, ": readonly variable\n");
         code = 1L;
       }
     } else {
-      long rest = bcTrimTail(line + pos * 8L, lineLen - pos, ifs, ifsLen);
-      if (bvAssign(bs, env, name, nameLen, line + pos * 8L, rest) != 0L) {
-        sayErrMissing(home, "sh: read: ", name, nameLen, ": readonly variable\n");
+      long rest = bcTrimTail(line + pos, lineLen - pos, ifs, ifsLen);
+      if (bvAssign(bs, env, name, nameLen, line + pos, rest) != 0L) {
+        sayErrMissing(streams, "sh: read: ", name, nameLen, ": readonly variable\n");
         code = 1L;
       }
     }
@@ -149,24 +137,94 @@ deRfun biRead(long home, long bs, long state, long work, long out, long env, lon
 }
 
 
-deRfun biUmask(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun biUmask(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   if (cmdArgc(cmd) <= command + 1L) {
     long at = bcPutOct3(scratchAt(work), bsUmask(bs));
-    saySpan(home, work, scratchAt(work), at);
-    say(home, work, "\n");
+    saySpan(streams, work, scratchAt(work), at);
+    say(streams, work, "\n");
     return 0L;
   }
   long word = cmdArgAt(cmd, command + 1L);
   long len = cmdArgLen(cmd, command + 1L);
   if (len == 2L && bcU8(word) == 45L) {
-    sayErr(home, "sh: umask: symbolic form is not supported\n");
+    sayErr(streams, "sh: umask: symbolic form is not supported\n");
     return 1L;
   }
   long value = 0L;
   if (bcOct(word, len, &value) != 0L) {
-    sayErr(home, "sh: umask: bad octal mask\n");
+    sayErr(streams, "sh: umask: bad octal mask\n");
     return 1L;
   }
   bsUmaskSet(bs, value);
   return 0L;
+}
+
+// The numeric controls use counts for -n and bytes for -v (op 108 resource 9).
+deRfun biUlimitValue(long word, long bytes, long* value): boolean {
+  if (bytes < 1L) { return false; }
+  *value = 0L;
+  for (long i = 0L; i < bytes; i++) {
+    long digit = bcU8(word + i) - 48L;
+    if (digit < 0L || digit > 9L || *value > (9223372036854775807L - digit) / 10L) { return false; }
+    *value = *value * 10L + digit;
+  }
+  return true;
+}
+
+deRfun biUlimitError(long streams, long status): long {
+  if (status == -38L || status == -95L) {
+    sayErr(streams, "sh: ulimit: resource limits are not available on this system\n");
+  } else if (status == -13L || status == -1L) {
+    sayErr(streams, "sh: ulimit: permission denied\n");
+  } else { sayErr(streams, "sh: ulimit: resource limit request failed\n"); }
+  return 1L;
+}
+
+deRfun biUlimit(long streams, long work, long cmd, long command): long {
+  long resource = 0L;
+  boolean soft = false; boolean hard = false;
+  long at = command + 1L; long argc = cmdArgc(cmd);
+  while (at < argc) {
+    long word = cmdArgAt(cmd, at); long bytes = cmdArgLen(cmd, at);
+    if (bytes < 2L || bcU8(word) != 45L) { break; }
+    at++;
+    if (bcText(word, bytes, "--") == 1L) { break; }
+    if (bcText(word, bytes, "--help") == 1L) {
+      say(streams, work, "usage: ulimit [-S|-H] {-n|-v} [limit]\n-n: descriptor count; -v: mapped bytes\n");
+      return 0L;
+    }
+    for (long i = 1L; i < bytes; i++) {
+      long flag = bcU8(word + i);
+      if (flag == 83L) { soft = true; }
+      else if (flag == 72L) { hard = true; }
+      else if (flag == 110L || flag == 118L) {
+        long selected = flag == 110L ? 7L : 9L;
+        if (resource != 0L && selected != resource) {
+          sayErr(streams, "sh: ulimit: select one resource\n"); return 2L;
+        }
+        resource = selected;
+      } else { return biUlimitError(streams, -38L); }
+    }
+  }
+  if (resource == 0L) { return biUlimitError(streams, -38L); }
+  boolean setting = at < argc;
+  long limit = 0L;
+  if (setting && (argc - at != 1L || !biUlimitValue(cmdArgAt(cmd, at), cmdArgLen(cmd, at), &limit))) {
+    sayErr(streams, "sh: ulimit: invalid limit\n"); return 2L;
+  }
+  long current = 0L; long maximum = 0L;
+  long status = obr::abi::resourceLimit(resource, 0L, &current, &maximum);
+  if (status != 0L) { return biUlimitError(streams, status); }
+  if (!setting) {
+    if (!hard || soft) { say(streams, work, obr::num::text(current) + "\n"); }
+    if (hard) { say(streams, work, obr::num::text(maximum) + "\n"); }
+    return 0L;
+  }
+  if (!soft && !hard) { soft = true; hard = true; }
+  if (limit > maximum) { return biUlimitError(streams, -13L); }
+  if (hard) { maximum = limit; }
+  if (soft) { current = limit; }
+  else if (current > maximum) { current = maximum; }
+  status = obr::abi::resourceLimit(resource, 1L, &current, &maximum);
+  return status == 0L ? 0L : biUlimitError(streams, status);
 }

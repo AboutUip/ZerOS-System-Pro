@@ -8,46 +8,40 @@ import dmaq;
 import dmadir;
 
 /* 队列寄存器、门铃和复位控制都是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。 */
-private deRfun dmadirBit(long byteOffset): long {
+private deRfun dmadirAddress(long byteOffset): long {
   long base = (long)DmaidMmio::BarBase;
-  long step = (long)DmaidMmio::Octet;
-  return base + byteOffset * step;
+  return base + byteOffset;
 }
 
 private deRfun dmadirWord(long byteOffset, long value): void {
-  volatile int* cell = (volatile int*)dmadirBit(byteOffset);
+  volatile int* cell = (volatile int*)dmadirAddress(byteOffset);
   *cell = (int)value;
 }
 
 private deRfun dmadirWordAt(long byteOffset): long {
-  volatile int* cell = (volatile int*)dmadirBit(byteOffset);
+  volatile int* cell = (volatile int*)dmadirAddress(byteOffset);
   long raw = (long)(*cell);
   return raw & (long)DmaidWord::Mask;
 }
 
-/* 环不在 BAR 里。字节地址乘 8 才是线性位地址，和 MMIO 用的是同一档八位组距。 */
-private deRfun dmadirMem(long byteAddress): long {
-  return byteAddress * (long)DmaidMmio::Octet;
-}
-
 private deRfun dmadirMem32(long byteAddress, long value): void {
-  volatile int* cell = (volatile int*)dmadirMem(byteAddress);
+  volatile int* cell = (volatile int*)byteAddress;
   *cell = (int)value;
 }
 
 private deRfun dmadirMem32At(long byteAddress): long {
-  volatile int* cell = (volatile int*)dmadirMem(byteAddress);
+  volatile int* cell = (volatile int*)byteAddress;
   long raw = (long)(*cell);
   return raw & (long)DmaidWord::Mask;
 }
 
 private deRfun dmadirMem64(long byteAddress, long value): void {
-  volatile long* cell = (volatile long*)dmadirMem(byteAddress);
+  volatile long* cell = (volatile long*)byteAddress;
   *cell = value;
 }
 
 private deRfun dmadirMem64At(long byteAddress): long {
-  volatile long* cell = (volatile long*)dmadirMem(byteAddress);
+  volatile long* cell = (volatile long*)byteAddress;
   return *cell;
 }
 

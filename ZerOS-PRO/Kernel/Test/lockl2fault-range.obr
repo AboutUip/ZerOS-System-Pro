@@ -4,15 +4,15 @@ import obr.sys.smp;
 import memory;
 import board;
 
-const long PhaseBits = 1078720L;
-const long DoneBits = 1079040L;
+const long PhaseBytes = 134840L;
+const long DoneBytes = 134880L;
 
 deRfun main(): int {
   obr::os::gate();
-  memory::store64(0x4C324632L, PhaseBits); /* "L2F2" */
+  memory::store64(0x4C324632L, PhaseBytes); /* "L2F2" */
   long value = obr::smp::ldAcquire(32768L);
-  memory::store64(value, 1114112L + 200L * 64L);
-  memory::store64(1L, DoneBits);
+  memory::store64(value, 139264L + 200L * 8L);
+  memory::store64(1L, DoneBytes);
   halt();
   return 0;
 }

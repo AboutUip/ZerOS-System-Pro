@@ -1,0 +1,34 @@
+/* Repeated hot dispatch with fresh tags, migration and a stale owner. */
+import probe;
+import proc;
+import cpu;
+import machine;
+import kabi;
+
+deRfun main(): int {
+  long sq = probeStart();
+  if (sq == 0L) { return 1; }
+  long pid = procCurrentPid();
+  long core = procCore(pid);
+  long next = 0L;
+  while (next < MachineCoreCount && (next == core || procCoreSchedulable(next) != 1L || cpuOnline(next) == 0L || procByCore(next) != 0L)) { next++; }
+  if (next == MachineCoreCount) { return 2; }
+  probePrepare(sq, 1L, 0L, 40L, 0L, 0L, 0L);
+  long tid = threadPrimary(pid);
+  long first = kabiAlloc(56L);
+  if (first == 0L) { return 3; }
+  kabiFree(first, 56L);
+  for (long tag = 1L; tag <= 1024L; tag++) {
+    kabiStore(sq + 24L, tag);
+    if (tag == 513L) {
+      if (procBindCore(pid, next) != 0L || procByCore(core) != 0L || kabiDispatch(core, pid, sq) != 3L) { return 4; }
+      core = next;
+    }
+    if (kabiDispatch(core, pid, sq) != 0L || kabiLoad(sq + 120L) != tag || kabiLoad(sq + 128L) != 0L
+        || kabiLoad(sq + 136L) != 40L || kabiLoad(sq + 384L) != pid || kabiLoad(sq + 400L) != tid) { return 5; }
+  }
+  long after = kabiAlloc(56L);
+  if (after != first) { return 6; }
+  kabiFree(after, 56L); kabiFree(sq, 512L);
+  return 0;
+}

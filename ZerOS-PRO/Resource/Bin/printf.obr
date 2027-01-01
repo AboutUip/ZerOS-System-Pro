@@ -52,9 +52,10 @@
    %n 不把已经写出的个数写回调用方。
    obr.fs、obr.proc、obr.env、obr.stat 没有能加到这条命令上的旗标：它不读文件，也不列进程。 */
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.proc.proc;
 import obr.proc.exit;
 import obr.env.args;
 import obr.text.text;
@@ -84,23 +85,14 @@ deRfun u8(long addr): long {
 }
 
 /* 诊断写描述符 2。控制台不看偏移，这一路每次从 0 写。 */
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
 /* 把还留在 obr.sys.print 里的标准输出写完。失败时诊断已经写过。 */
-deRfun flushOut(long home, long* filled, long* place): long {
-  if (obr::print::flush(home) != 0L) {
-    writeErr(home, "printf: write error\n");
+deRfun flushOut(long* filled, long* place): long {
+  if (obr::stdout::flush() != 0L) {
+    writeErr("printf: write error\n");
     return 1L;
   }
   *filled = 0L;
@@ -108,49 +100,49 @@ deRfun flushOut(long home, long* filled, long* place): long {
 }
 
 /* 先把已经能写的标准输出送走，再写诊断。写标准输出失败则不再写这条诊断。 */
-deRfun note(long home, long* filled, long* place, string text): long {
-  if (flushOut(home, filled, place) != 0L) {
+deRfun note(long* filled, long* place, string text): long {
+  if (flushOut(filled, place) != 0L) {
     return 1L;
   }
-  writeErr(home, text);
+  writeErr(text);
   return 0L;
 }
 
-deRfun emitByte(long home, long* filled, long* place, long value): long {
-  if (obr::print::byte(home, value) != 0L) {
-    writeErr(home, "printf: write error\n");
+deRfun emitByte(long* filled, long* place, long value): long {
+  if (obr::stdout::byte(value) != 0L) {
+    writeErr("printf: write error\n");
     return 1L;
   }
   return 0L;
 }
 
-deRfun emitRepeat(long home, long* filled, long* place, long value, long count): long {
-  if (obr::print::fill(home, value, count) != 0L) {
-    writeErr(home, "printf: write error\n");
+deRfun emitRepeat(long* filled, long* place, long value, long count): long {
+  if (obr::stdout::fill(value, count) != 0L) {
+    writeErr("printf: write error\n");
     return 1L;
   }
   return 0L;
 }
 
 /* 从参数或数字缓冲按八位组抄到描述符 1。空的一段什么都不写。 */
-deRfun emitSpan(long home, long* filled, long* place, long addr, long count): long {
+deRfun emitSpan(long* filled, long* place, long addr, long count): long {
   if (count < 1L) {
     return 0L;
   }
-  if (obr::print::out(home, addr, count) != 0L) {
-    writeErr(home, "printf: write error\n");
+  if (obr::stdout::out(addr, count) != 0L) {
+    writeErr("printf: write error\n");
     return 1L;
   }
   return 0L;
 }
 
 /* 字符串里的字符都是数字或字母，标量和八位组相同。 */
-deRfun emitLit(long home, long* filled, long* place, string text): long {
+deRfun emitLit(long* filled, long* place, string text): long {
   int raw = length(text);
   long count = raw;
   long index = 0L;
   while (index < count) {
-    if (emitByte(home, filled, place, text[index]) != 0L) {
+    if (emitByte(filled, place, text[index]) != 0L) {
       return 1L;
     }
     index = index + 1L;
@@ -158,14 +150,12 @@ deRfun emitLit(long home, long* filled, long* place, string text): long {
   return 0L;
 }
 
-deRfun finish(long home, long code): int {
-  if (obr::print::flush(home) != 0L) {
-    writeErr(home, "printf: write error\n");
-    obr::exit::once(1L);
-    return 0;
+deRfun finish(long code): int {
+  if (obr::stdout::flush() != 0L) {
+    writeErr("printf: write error\n");
+    return (int)1L;
   }
-  obr::exit::once(code);
-  return 0;
+  return (int)code;
 }
 
 /* 按进制取一位。不合法返回 -1。十六进制接受 a–f 和 A–F。 */
@@ -244,9 +234,9 @@ deRfun takeInt(long at, long len, long* out, long* huge): long {
     return 0L;
   }
   long radix = 10L;
-  long head = u8(at + pos * 8L);
+  long head = u8(at + pos);
   if (pos + 1L < len && head == 48L) {
-    long second = u8(at + (pos + 1L) * 8L);
+    long second = u8(at + (pos + 1L));
     if (second == 120L || second == 88L) {
       radix = 16L;
       pos = pos + 2L;
@@ -260,7 +250,7 @@ deRfun takeInt(long at, long len, long* out, long* huge): long {
   long value = 0L;
   long saw = 0L;
   while (pos < len) {
-    long digit = digitOf(u8(at + pos * 8L), radix);
+    long digit = digitOf(u8(at + pos), radix);
     if (digit < 0L) {
       return 0L;
     }
@@ -302,32 +292,32 @@ deRfun fmtHold(long op, long value): long {
 }
 
 /* 还有参数就抄走并返回 1。没有了返回 0，地址和长度都是 0，下标不动。 */
-deRfun pull(long home, long* index, long count, long* addr, long* len): long {
+deRfun pull(long* index, long count, long* addr, long* len): long {
   if (*index >= count) {
     *addr = 0L;
     *len = 0L;
     return 0L;
   }
   long table = fmtHold(0L, 0L);
-  *addr = (*(long*)(table + *index * 128L));
-  *len = (*(long*)(table + *index * 128L + 64L));
+  *addr = (*(long*)(table + *index * 16L));
+  *len = (*(long*)(table + *index * 16L + 8L));
   *index = *index + 1L;
   return 1L;
 }
 
 /* 下一个参数当成整数。缺了或解不开都得到 0，并记 *bad。
    解开失败会写 invalid number。写标准输出失败返回 1，其它返回 0。 */
-deRfun readArgInt(long home, long* filled, long* place, long* index, long count, long* bad, long* value, long* huge): long {
+deRfun readArgInt(long* filled, long* place, long* index, long count, long* bad, long* value, long* huge): long {
   long addr = 0L;
   long len = 0L;
   *value = 0L;
   *huge = 0L;
-  if (pull(home, index, count, &addr, &len) == 0L) {
+  if (pull(index, count, &addr, &len) == 0L) {
     *bad = 1L;
     return 0L;
   }
   if (takeInt(addr, len, value, huge) == 0L) {
-    if (note(home, filled, place, "printf: invalid number\n") != 0L) {
+    if (note(filled, place, "printf: invalid number\n") != 0L) {
       return 1L;
     }
     *bad = 1L;
@@ -346,7 +336,7 @@ deRfun readDec(long addr, long len, long* pos, long* out): long {
   long step = bound / 10L;
   long room = bound % 10L;
   while (*pos < len) {
-    long ch = u8(addr + *pos * 8L);
+    long ch = u8(addr + *pos);
     if (ch < 48L || ch > 57L) {
       break;
     }
@@ -382,17 +372,17 @@ deRfun plantDigits(long buf, long mag, long base, long upper): long {
         ascii = 55L + digit;
       }
     }
-    obr::oct::put(buf + count * 8L, 0L, ascii);
+    obr::oct::put(buf + count, 0L, ascii);
     count = count + 1L;
   }
   return count;
 }
 
-deRfun emitRev(long home, long* filled, long* place, long buf, long count): long {
+deRfun emitRev(long* filled, long* place, long buf, long count): long {
   long index = count;
   while (index > 0L) {
     index = index - 1L;
-    if (emitByte(home, filled, place, u8(buf + index * 8L)) != 0L) {
+    if (emitByte(filled, place, u8(buf + index)) != 0L) {
       return 1L;
     }
   }
@@ -411,43 +401,43 @@ deRfun hugeText(long base): string {
 }
 
 /* 符号在前。八进制前缀一个 0。十六进制前缀 0x 或 0X。 */
-deRfun emitMark(long home, long* filled, long* place, long sign, long signChar, long prefix, long upper): long {
+deRfun emitMark(long* filled, long* place, long sign, long signChar, long prefix, long upper): long {
   if (sign == 1L) {
-    if (emitByte(home, filled, place, signChar) != 0L) {
+    if (emitByte(filled, place, signChar) != 0L) {
       return 1L;
     }
   }
   if (prefix == 1L) {
-    if (emitByte(home, filled, place, 48L) != 0L) {
+    if (emitByte(filled, place, 48L) != 0L) {
       return 1L;
     }
   } else if (prefix == 2L) {
-    if (emitByte(home, filled, place, 48L) != 0L) {
+    if (emitByte(filled, place, 48L) != 0L) {
       return 1L;
     }
     long mark = 120L;
     if (upper == 1L) {
       mark = 88L;
     }
-    if (emitByte(home, filled, place, mark) != 0L) {
+    if (emitByte(filled, place, mark) != 0L) {
       return 1L;
     }
   }
   return 0L;
 }
 
-deRfun emitBody(long home, long buf, long* filled, long* place, long raw, long lead, long huge, long base): long {
-  if (emitRepeat(home, filled, place, 48L, lead) != 0L) {
+deRfun emitBody(long buf, long* filled, long* place, long raw, long lead, long huge, long base): long {
+  if (emitRepeat(filled, place, 48L, lead) != 0L) {
     return 1L;
   }
   if (huge == 1L) {
-    return emitLit(home, filled, place, hugeText(base));
+    return emitLit(filled, place, hugeText(base));
   }
-  return emitRev(home, filled, place, buf, raw);
+  return emitRev(filled, place, buf, raw);
 }
 
 /* 按宽度把整数排好。0 标志只在没有精度、也没有左对齐时填在符号和前缀后面。 */
-deRfun emitInt(long home, long buf, long* filled, long* place, Field* field, long value, long huge): long {
+deRfun emitInt(long buf, long* filled, long* place, Field* field, long value, long huge): long {
   long base = 10L;
   long upper = 0L;
   long signedConv = 0L;
@@ -525,50 +515,50 @@ deRfun emitInt(long home, long buf, long* filled, long* place, Field* field, lon
     padZero = 1L;
   }
   if (field.left == 1L) {
-    if (emitMark(home, filled, place, sign, signChar, prefix, upper) != 0L) {
+    if (emitMark(filled, place, sign, signChar, prefix, upper) != 0L) {
       return 1L;
     }
-    if (emitBody(home, buf, filled, place, raw, lead, huge, base) != 0L) {
+    if (emitBody(buf, filled, place, raw, lead, huge, base) != 0L) {
       return 1L;
     }
-    return emitRepeat(home, filled, place, 32L, pad);
+    return emitRepeat(filled, place, 32L, pad);
   }
   if (padZero == 1L) {
-    if (emitMark(home, filled, place, sign, signChar, prefix, upper) != 0L) {
+    if (emitMark(filled, place, sign, signChar, prefix, upper) != 0L) {
       return 1L;
     }
-    if (emitRepeat(home, filled, place, 48L, pad) != 0L) {
+    if (emitRepeat(filled, place, 48L, pad) != 0L) {
       return 1L;
     }
-    return emitBody(home, buf, filled, place, raw, lead, huge, base);
+    return emitBody(buf, filled, place, raw, lead, huge, base);
   }
-  if (emitRepeat(home, filled, place, 32L, pad) != 0L) {
+  if (emitRepeat(filled, place, 32L, pad) != 0L) {
     return 1L;
   }
-  if (emitMark(home, filled, place, sign, signChar, prefix, upper) != 0L) {
+  if (emitMark(filled, place, sign, signChar, prefix, upper) != 0L) {
     return 1L;
   }
-  return emitBody(home, buf, filled, place, raw, lead, huge, base);
+  return emitBody(buf, filled, place, raw, lead, huge, base);
 }
 
 /* 右对齐先补空格。len 是实际要写的八位组数，可以是 0。 */
-deRfun emitPlain(long home, long* filled, long* place, long addr, long len, long left, long width): long {
+deRfun emitPlain(long* filled, long* place, long addr, long len, long left, long width): long {
   long pad = 0L;
   if (width > len) {
     pad = width - len;
   }
   if (left == 0L) {
-    if (emitRepeat(home, filled, place, 32L, pad) != 0L) {
+    if (emitRepeat(filled, place, 32L, pad) != 0L) {
       return 1L;
     }
   }
   if (len > 0L) {
-    if (emitSpan(home, filled, place, addr, len) != 0L) {
+    if (emitSpan(filled, place, addr, len) != 0L) {
       return 1L;
     }
   }
   if (left == 1L) {
-    if (emitRepeat(home, filled, place, 32L, pad) != 0L) {
+    if (emitRepeat(filled, place, 32L, pad) != 0L) {
       return 1L;
     }
   }
@@ -648,7 +638,7 @@ deRfun nextUnit(long addr, long len, long cursor, long* unit, long* kind): long 
 }
 
 /* 先把转义走完，确认没有非法转义，再按宽度写出。\c 把 *halt 设成 1。 */
-deRfun emitB(long home, long* filled, long* place, long addr, long len, long left, long width, long precSet, long prec, long* halt): long {
+deRfun emitB(long* filled, long* place, long addr, long len, long left, long width, long precSet, long prec, long* halt): long {
   long cursor = 0L;
   long produced = 0L;
   long stopped = 0L;
@@ -657,7 +647,7 @@ deRfun emitB(long home, long* filled, long* place, long addr, long len, long lef
     long kind = 0L;
     cursor = nextUnit(addr, len, cursor, &unit, &kind);
     if (kind == 2L) {
-      if (note(home, filled, place, "printf: invalid escape\n") != 0L) {
+      if (note(filled, place, "printf: invalid escape\n") != 0L) {
         return 1L;
       }
       return 1L;
@@ -677,7 +667,7 @@ deRfun emitB(long home, long* filled, long* place, long addr, long len, long lef
     pad = width - show;
   }
   if (left == 0L) {
-    if (emitRepeat(home, filled, place, 32L, pad) != 0L) {
+    if (emitRepeat(filled, place, 32L, pad) != 0L) {
       return 1L;
     }
   }
@@ -688,7 +678,7 @@ deRfun emitB(long home, long* filled, long* place, long addr, long len, long lef
     long kind = 0L;
     cursor = nextUnit(addr, len, cursor, &unit, &kind);
     if (kind == 2L) {
-      if (note(home, filled, place, "printf: invalid escape\n") != 0L) {
+      if (note(filled, place, "printf: invalid escape\n") != 0L) {
         return 1L;
       }
       return 1L;
@@ -696,13 +686,13 @@ deRfun emitB(long home, long* filled, long* place, long addr, long len, long lef
     if (kind != 0L) {
       break;
     }
-    if (emitByte(home, filled, place, unit) != 0L) {
+    if (emitByte(filled, place, unit) != 0L) {
       return 1L;
     }
     written = written + 1L;
   }
   if (left == 1L) {
-    if (emitRepeat(home, filled, place, 32L, pad) != 0L) {
+    if (emitRepeat(filled, place, 32L, pad) != 0L) {
       return 1L;
     }
   }
@@ -714,7 +704,7 @@ deRfun emitB(long home, long* filled, long* place, long addr, long len, long lef
 
 /* 从 *cursor 指向的百分号开始，把这一次转换的标志收进 *field。
    硬错误返回 1，诊断已经写过。成功返回 0，*cursor 停在转换字符后面。 */
-deRfun fillField(long home, long* filled, long* place, long fmt, long fmtLen, long* cursor, long* argIndex, long argCount, long* bad, Field* field): long {
+deRfun fillField(long* filled, long* place, long fmt, long fmtLen, long* cursor, long* argIndex, long argCount, long* bad, Field* field): long {
   long pos = *cursor + 1L;
   field.left = 0L;
   field.plus = 0L;
@@ -726,7 +716,7 @@ deRfun fillField(long home, long* filled, long* place, long fmt, long fmtLen, lo
   field.prec = 0L;
   field.kind = 0L;
   while (pos < fmtLen) {
-    long ch = u8(fmt + pos * 8L);
+    long ch = u8(fmt + pos);
     if (ch == 45L) {
       field.left = 1L;
     } else if (ch == 43L) {
@@ -743,17 +733,17 @@ deRfun fillField(long home, long* filled, long* place, long fmt, long fmtLen, lo
     pos = pos + 1L;
   }
   if (pos < fmtLen) {
-    long ch = u8(fmt + pos * 8L);
+    long ch = u8(fmt + pos);
     if (ch == 42L) {
       pos = pos + 1L;
       long number = 0L;
       long huge = 0L;
-      if (readArgInt(home, filled, place, argIndex, argCount, bad, &number, &huge) != 0L) {
+      if (readArgInt(filled, place, argIndex, argCount, bad, &number, &huge) != 0L) {
         return 1L;
       }
       long bound = fieldMax();
       if (huge == 1L || number > bound || number < (0L - bound)) {
-        if (note(home, filled, place, "printf: invalid width\n") != 0L) {
+        if (note(filled, place, "printf: invalid width\n") != 0L) {
           return 1L;
         }
         return 1L;
@@ -766,7 +756,7 @@ deRfun fillField(long home, long* filled, long* place, long fmt, long fmtLen, lo
     } else if (ch >= 48L && ch <= 57L) {
       long number = 0L;
       if (readDec(fmt, fmtLen, &pos, &number) == 0L) {
-        if (note(home, filled, place, "printf: invalid width\n") != 0L) {
+        if (note(filled, place, "printf: invalid width\n") != 0L) {
           return 1L;
         }
         return 1L;
@@ -774,22 +764,22 @@ deRfun fillField(long home, long* filled, long* place, long fmt, long fmtLen, lo
       field.width = number;
     }
   }
-  if (pos < fmtLen && u8(fmt + pos * 8L) == 46L) {
+  if (pos < fmtLen && u8(fmt + pos) == 46L) {
     pos = pos + 1L;
     field.precSet = 1L;
     field.prec = 0L;
-    if (pos < fmtLen && u8(fmt + pos * 8L) == 42L) {
+    if (pos < fmtLen && u8(fmt + pos) == 42L) {
       pos = pos + 1L;
       long number = 0L;
       long huge = 0L;
-      if (readArgInt(home, filled, place, argIndex, argCount, bad, &number, &huge) != 0L) {
+      if (readArgInt(filled, place, argIndex, argCount, bad, &number, &huge) != 0L) {
         return 1L;
       }
       if (huge == 1L || number < 0L) {
         field.precSet = 0L;
         field.prec = 0L;
       } else if (number > fieldMax()) {
-        if (note(home, filled, place, "printf: invalid width\n") != 0L) {
+        if (note(filled, place, "printf: invalid width\n") != 0L) {
           return 1L;
         }
         return 1L;
@@ -797,11 +787,11 @@ deRfun fillField(long home, long* filled, long* place, long fmt, long fmtLen, lo
         field.prec = number;
       }
     } else if (pos < fmtLen) {
-      long ch = u8(fmt + pos * 8L);
+      long ch = u8(fmt + pos);
       if (ch >= 48L && ch <= 57L) {
         long number = 0L;
         if (readDec(fmt, fmtLen, &pos, &number) == 0L) {
-          if (note(home, filled, place, "printf: invalid width\n") != 0L) {
+          if (note(filled, place, "printf: invalid width\n") != 0L) {
             return 1L;
           }
           return 1L;
@@ -811,59 +801,59 @@ deRfun fillField(long home, long* filled, long* place, long fmt, long fmtLen, lo
     }
   }
   if (pos >= fmtLen) {
-    if (note(home, filled, place, "\nprintf: invalid conversion\n") != 0L) {
+    if (note(filled, place, "\nprintf: invalid conversion\n") != 0L) {
       return 1L;
     }
     return 1L;
   }
-  field.kind = u8(fmt + pos * 8L);
+  field.kind = u8(fmt + pos);
   *cursor = pos + 1L;
   return 0L;
 }
 
 /* 37 是 %，98 b，99 c，100 d，105 i，111 o，115 s，117 u，120 x，88 X。 */
-deRfun conversion(long home, long buf, long* filled, long* place, long fmt, long fmtLen, long* cursor, long* argIndex, long argCount, long* bad, long* halt): long {
+deRfun conversion(long buf, long* filled, long* place, long fmt, long fmtLen, long* cursor, long* argIndex, long argCount, long* bad, long* halt): long {
   Field field;
-  if (fillField(home, filled, place, fmt, fmtLen, cursor, argIndex, argCount, bad, &field) != 0L) {
+  if (fillField(filled, place, fmt, fmtLen, cursor, argIndex, argCount, bad, &field) != 0L) {
     return 1L;
   }
   if (field.kind == 37L) {
     obr::oct::put(buf, 0L, 37L);
-    return emitPlain(home, filled, place, buf, 1L, field.left, field.width);
+    return emitPlain(filled, place, buf, 1L, field.left, field.width);
   }
   if (field.kind == 98L || field.kind == 99L || field.kind == 115L) {
     long addr = 0L;
     long len = 0L;
-    if (pull(home, argIndex, argCount, &addr, &len) == 0L) {
+    if (pull(argIndex, argCount, &addr, &len) == 0L) {
       *bad = 1L;
       addr = 0L;
       len = 0L;
     }
     if (field.kind == 98L) {
-      return emitB(home, filled, place, addr, len, field.left, field.width, field.precSet, field.prec, halt);
+      return emitB(filled, place, addr, len, field.left, field.width, field.precSet, field.prec, halt);
     }
     if (field.kind == 99L) {
       long show = 0L;
       if (len > 0L) {
         show = 1L;
       }
-      return emitPlain(home, filled, place, addr, show, field.left, field.width);
+      return emitPlain(filled, place, addr, show, field.left, field.width);
     }
     long show = len;
     if (field.precSet == 1L && field.prec < len) {
       show = field.prec;
     }
-    return emitPlain(home, filled, place, addr, show, field.left, field.width);
+    return emitPlain(filled, place, addr, show, field.left, field.width);
   }
   if (field.kind == 100L || field.kind == 105L || field.kind == 111L || field.kind == 117L || field.kind == 120L || field.kind == 88L) {
     long number = 0L;
     long huge = 0L;
-    if (readArgInt(home, filled, place, argIndex, argCount, bad, &number, &huge) != 0L) {
+    if (readArgInt(filled, place, argIndex, argCount, bad, &number, &huge) != 0L) {
       return 1L;
     }
-    return emitInt(home, buf, filled, place, &field, number, huge);
+    return emitInt(buf, filled, place, &field, number, huge);
   }
-  if (note(home, filled, place, "\nprintf: invalid conversion\n") != 0L) {
+  if (note(filled, place, "\nprintf: invalid conversion\n") != 0L) {
     return 1L;
   }
   return 1L;
@@ -871,15 +861,15 @@ deRfun conversion(long home, long buf, long* filled, long* place, long fmt, long
 
 /* 把格式走一遍。百分号进入转换。其余字节里的反斜杠按 \n \t \\ \r 这些转义展开。
    *halt 为 1 时是 \c，调用方不要再重复。 */
-deRfun pass(long home, long buf, long* filled, long* place, long fmt, long fmtLen, long* argIndex, long argCount, long* bad, long* halt): long {
+deRfun pass(long buf, long* filled, long* place, long fmt, long fmtLen, long* argIndex, long argCount, long* bad, long* halt): long {
   long cursor = 0L;
   while (cursor < fmtLen && *halt == 0L) {
-    while (cursor < fmtLen && u8(fmt + cursor * 8L) != 37L && *halt == 0L) {
+    while (cursor < fmtLen && u8(fmt + cursor) != 37L && *halt == 0L) {
       long unit = 0L;
       long kind = 0L;
       long next = nextUnit(fmt, fmtLen, cursor, &unit, &kind);
       if (kind == 2L) {
-        if (note(home, filled, place, "printf: invalid escape\n") != 0L) {
+        if (note(filled, place, "printf: invalid escape\n") != 0L) {
           return 1L;
         }
         return 1L;
@@ -892,13 +882,13 @@ deRfun pass(long home, long buf, long* filled, long* place, long fmt, long fmtLe
         *halt = 1L;
       } else {
         obr::oct::put(buf, 0L, unit);
-        if (emitPlain(home, filled, place, buf, 1L, 0L, 0L) != 0L) {
+        if (emitPlain(filled, place, buf, 1L, 0L, 0L) != 0L) {
           return 1L;
         }
       }
     }
-    if (cursor < fmtLen && *halt == 0L && u8(fmt + cursor * 8L) == 37L) {
-      if (conversion(home, buf, filled, place, fmt, fmtLen, &cursor, argIndex, argCount, bad, halt) != 0L) {
+    if (cursor < fmtLen && *halt == 0L && u8(fmt + cursor) == 37L) {
+      if (conversion(buf, filled, place, fmt, fmtLen, &cursor, argIndex, argCount, bad, halt) != 0L) {
         return 1L;
       }
     }
@@ -915,17 +905,16 @@ deRfun fmtAt(array[string] args, int index): string {
 }
 
 deRfun fmtHelp(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: printf [-h] [--help] [--] format [argument...]\n");
-  obr::print::flush(home);
+  obr::stdout::text("usage: printf [-h] [--help] [--] format [argument...]\n");
+  obr::stdout::flush();
   obr::exit::once(0L);
   return 0;
 }
 
-deRfun fmtPack(long home, array[string] args): long {
+deRfun fmtPack(array[string] args): long {
   int n = length(args);
-  long table = obr::proc::alloc(home, (long)n * 128L);
-  long blob = obr::proc::alloc(home, 8192L * 8L);
+  long table = obr::mem::alloc((long)n * 16L);
+  long blob = obr::mem::alloc(8192L);
   if (table == 0L || blob == 0L) {
     return 0L;
   }
@@ -944,12 +933,12 @@ deRfun fmtPack(long home, array[string] args): long {
     if (used + room > 8192L) {
       return 0L;
     }
-    long wrote = obr::text::encode(blob + used * 8L, cap, item);
+    long wrote = obr::text::encode(blob + used, cap, item);
     if (wrote < 0L) {
       return 0L;
     }
-    *(long*)(table + (long)index * 128L) = blob + used * 8L;
-    *(long*)(table + (long)index * 128L + 64L) = wrote;
+    *(long*)(table + (long)index * 16L) = blob + used;
+    *(long*)(table + (long)index * 16L + 8L) = wrote;
     used = used + wrote;
     index = index + 1;
   }
@@ -958,10 +947,9 @@ deRfun fmtPack(long home, array[string] args): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  if (fmtPack(home, args) == 0L) {
-    writeErr(home, "printf: out of memory\n");
-    return finish(home, 1L);
+  if (fmtPack(args) == 0L) {
+    writeErr("printf: out of memory\n");
+    return finish(1L);
   }
   int count = length(args);
   int index = 1;
@@ -978,25 +966,25 @@ deRfun main(array[string] args): int {
       return fmtHelp();
     }
     if (ended == 0 && length(item) >= 2 && item[0] == '-') {
-      writeErr(home, "printf: invalid option\n");
-      return finish(home, 1L);
+      writeErr("printf: invalid option\n");
+      return finish(1L);
     }
     haveFmt = 1;
   }
   if (haveFmt == 0 || index >= count) {
-    writeErr(home, "printf: missing operand\n");
-    return finish(home, 1L);
+    writeErr("printf: missing operand\n");
+    return finish(1L);
   }
-  long slot = (long)index * 128L;
+  long slot = (long)index * 16L;
   long table = fmtHold(0L, 0L);
   long fmt = (*(long*)(table + slot));
-  long fmtLen = (*(long*)(table + slot + 64L));
+  long fmtLen = (*(long*)(table + slot + 8L));
   /* 分配单位是位。32 个八位组倒着放各位，有符号范围内的八进制最多 22 位。
      %% 也暂存一个百分号在这里。 */
-  long buf = obr::proc::alloc(home, 32L * 8L);
+  long buf = obr::mem::alloc(32L);
   if (buf == 0L) {
-    writeErr(home, "printf: out of memory\n");
-    return finish(home, 1L);
+    writeErr("printf: out of memory\n");
+    return finish(1L);
   }
   long filled = 0L;
   long place = 0L;
@@ -1007,8 +995,8 @@ deRfun main(array[string] args): int {
   while (again == 1L) {
     long mark = argIndex;
     long halt = 0L;
-    if (pass(home, buf, &filled, &place, fmt, fmtLen, &argIndex, total, &bad, &halt) != 0L) {
-      return finish(home, 1L);
+    if (pass(buf, &filled, &place, fmt, fmtLen, &argIndex, total, &bad, &halt) != 0L) {
+      return finish(1L);
     }
     if (halt == 1L || argIndex >= total) {
       again = 0L;
@@ -1016,11 +1004,11 @@ deRfun main(array[string] args): int {
       argIndex = argIndex + 1L;
     }
   }
-  if (flushOut(home, &filled, &place) != 0L) {
-    return finish(home, 1L);
+  if (flushOut(&filled, &place) != 0L) {
+    return finish(1L);
   }
   if (bad != 0L) {
-    return finish(home, 1L);
+    return finish(1L);
   }
-  return finish(home, 0L);
+  return finish(0L);
 }

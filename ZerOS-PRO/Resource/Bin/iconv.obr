@@ -17,11 +17,12 @@
    以及按替换格式统计的 --verbose。obr.text 只有 UTF-8 标量，没有码表。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.env.args;
-import obr.sys.print;
 import obr.sys.oct;
-import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 
 deRfun argCount(array[string] args): long {
@@ -52,43 +53,18 @@ deRfun dashed(string token): long {
   return 1L;
 }
 
-deRfun sayErr(long home, string text): void {
-  long count = obr::text::span(text);
-  if (count < 1L) {
-    return;
-  }
-  if (count > 8192L) {
-    count = 8192L;
-  }
-  long buf = obr::proc::alloc(home, count * 8L);
-  if (buf == 0L) {
-    return;
-  }
-  long wrote = obr::text::encode(buf, count, text);
-  if (wrote < 1L) {
-    return;
-  }
-  long offset = 0L;
-  while (offset < wrote) {
-    long chunk = wrote - offset;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    obr::oct::copy(buf + offset * 8L, obr::proc::bytes(home), chunk);
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
+  return (int)code;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: iconv [-c] [-s] [-l] [-h] [-o file] [-f fromcode] [-t tocode] [--help] [file...]\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: iconv [-c] [-s] [-l] [-h] [-o file] [-f fromcode] [-t tocode] [--help] [file...]\n");
+  obr::stdout::flush();
 }
 
 deRfun isUtf8(string name): long {
@@ -99,45 +75,16 @@ deRfun isUtf8(string name): long {
 }
 
 /* 把 addr 起 count 个八位组交出去。标准输出走 print，-o 走描述符。返回 3 是写失败。 */
-deRfun emitOut(long home, long addr, long count, long outFd, long side, long* outAt): long {
-  if (count < 1L) {
-    return 0L;
-  }
-  obr::oct::copy(addr, side, count);
-  if (outFd == 1L) {
-    if (obr::print::out(home, side, count) != 0L) {
-      sayErr(home, "iconv: write error\n");
-      return 3L;
-    }
-    *outAt = *outAt + count;
-    return 0L;
-  }
-  long pending = count;
-  long local = 0L;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    obr::oct::copy(side + local * 8L, obr::proc::bytes(home), chunk);
-    if (obr::proc::write(home, outFd, *outAt, chunk) != 0L) {
-      sayErr(home, "iconv: write error\n");
-      return 3L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L || wrote > chunk) {
-      sayErr(home, "iconv: write error\n");
-      return 3L;
-    }
-    pending = pending - wrote;
-    local = local + wrote;
-    *outAt = *outAt + wrote;
-  }
+deRfun emitOut(long addr, long count, long outFd, long* outAt): long {
+  if (outFd == 1L) { return obr::stdout::out(addr, count); }
+  long wrote = obr::stream::writeAll(outFd, *outAt, addr, count);
+  if (wrote != count) { return 1L; }
+  *outAt = *outAt + wrote;
   return 0L;
 }
 
 /* 校验并写出一段。more 非 0 表示后面还有 read。0 成功，2 非法，3 写失败。 */
-deRfun processChunk(long home, long base, long totalLen, long more, long hold, long* carryLen, long* outAt, long outFd, long side, long flagC, long flagS): long {
+deRfun processChunk(long base, long totalLen, long more, long hold, long* carryLen, long* outAt, long outFd, long flagC, long flagS): long {
   long cursor = 0L;
   long mark = 0L;
   while (cursor < totalLen) {
@@ -146,20 +93,20 @@ deRfun processChunk(long home, long base, long totalLen, long more, long hold, l
     if (nextAt < 0L) {
       long remain = totalLen - cursor;
       if (more == 1L && remain <= 3L) {
-        long status = emitOut(home, base + mark * 8L, cursor - mark, outFd, side, outAt);
+        long status = emitOut(base + mark, cursor - mark, outFd, outAt);
         if (status != 0L) {
           return status;
         }
         long index = 0L;
         while (index < remain) {
-          obr::oct::put(hold, index, obr::oct::get(base + (cursor + index) * 8L));
+          obr::oct::put(hold, index, obr::oct::get(base + (cursor + index)));
           index = index + 1L;
         }
         *carryLen = remain;
         return 0L;
       }
       if (flagC == 1L) {
-        long status = emitOut(home, base + mark * 8L, cursor - mark, outFd, side, outAt);
+        long status = emitOut(base + mark, cursor - mark, outFd, outAt);
         if (status != 0L) {
           return status;
         }
@@ -167,7 +114,7 @@ deRfun processChunk(long home, long base, long totalLen, long more, long hold, l
         mark = cursor;
       } else {
         if (flagS == 0L) {
-          sayErr(home, "iconv: illegal input sequence\n");
+          sayErr("iconv: illegal input sequence\n");
         }
         return 2L;
       }
@@ -175,7 +122,7 @@ deRfun processChunk(long home, long base, long totalLen, long more, long hold, l
       cursor = nextAt;
     }
   }
-  long status = emitOut(home, base + mark * 8L, totalLen - mark, outFd, side, outAt);
+  long status = emitOut(base + mark, totalLen - mark, outFd, outAt);
   if (status != 0L) {
     return status;
   }
@@ -183,88 +130,44 @@ deRfun processChunk(long home, long base, long totalLen, long more, long hold, l
   return 0L;
 }
 
-deRfun convertStream(long home, long fd, long* outAt, long outFd, long side, long scan, long hold, long flagC, long flagS): long {
-  long carryLen = 0L;
+deRfun convertStream(long fd, long* outAt, long outFd, long scan, long hold, long flagC, long flagS): long {
+  long chunk = obr::stream::chunkOctets();
   long inOff = 0L;
-  long reading = 1L;
-  while (reading == 1L) {
-    if (obr::proc::read(home, fd, inOff, obr::proc::ioOctets()) != 0L) {
-      sayErr(home, "iconv: read error\n");
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
+  long carryLen = 0L;
+  while (true) {
+    obr::oct::copy(hold, scan, carryLen);
+    long n = fd == 0L ? obr::stream::read(fd, scan + carryLen, chunk)
+        : obr::stream::readInto(fd, inOff, scan + carryLen, chunk);
     if (n < 0L) {
-      sayErr(home, "iconv: read error\n");
+      sayErr("iconv: read error\n");
       return 1L;
     }
-    if (n == 0L) {
-      reading = 0L;
-      if (carryLen > 0L) {
-        long base = obr::proc::bytes(home);
-        long index = 0L;
-        while (index < carryLen) {
-          obr::oct::put(base, index, obr::oct::get(hold + index * 8L));
-          index = index + 1L;
-        }
-        obr::oct::copy(base, scan, carryLen);
-        long status = processChunk(home, scan, carryLen, 0L, hold, &carryLen, outAt, outFd, side, flagC, flagS);
-        if (status != 0L) {
-          return status;
-        }
-      }
-    } else {
-      if (n > obr::proc::ioOctets()) {
-        n = obr::proc::ioOctets();
-      }
-      long base = obr::proc::bytes(home);
-      if (carryLen > 0L) {
-        long move = n;
-        while (move > 0L) {
-          move = move - 1L;
-          obr::oct::put(base, carryLen + move, obr::oct::get(base + move * 8L));
-        }
-        long index = 0L;
-        while (index < carryLen) {
-          obr::oct::put(base, index, obr::oct::get(hold + index * 8L));
-          index = index + 1L;
-        }
-      }
-      long totalLen = carryLen + n;
-      obr::oct::copy(base, scan, totalLen);
-      long status = processChunk(home, scan, totalLen, 1L, hold, &carryLen, outAt, outFd, side, flagC, flagS);
-      if (status != 0L) {
-        return status;
-      }
-      inOff = inOff + n;
-    }
+    long status = processChunk(scan, carryLen + n, n > 0L ? 1L : 0L, hold, &carryLen, outAt, outFd, flagC, flagS);
+    if (status != 0L || n == 0L) { return status; }
+    inOff = inOff + n;
   }
-  return 0L;
+  return 1L;
 }
 
-deRfun convertPath(long home, string path, long* outAt, long outFd, long side, long scan, long hold, long flagC, long flagS): long {
+deRfun convertPath(string path, long* outAt, long outFd, long scan, long hold, long flagC, long flagS): long {
   long count = obr::text::span(path);
   if (count < 1L || count > 8192L) {
-    sayErr(home, "iconv: " + path + ": No such file or directory\n");
+    sayErr("iconv: " + path + ": No such file or directory\n");
     return 4L;
   }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    sayErr(home, "iconv: " + path + ": No such file or directory\n");
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
+    sayErr("iconv: " + path + ": No such file or directory\n");
     return 4L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    sayErr(home, "iconv: " + path + ": No such file or directory\n");
-    return 4L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long status = convertStream(home, fd, outAt, outFd, side, scan, hold, flagC, flagS);
+  long status = convertStream(fd, outAt, outFd, scan, hold, flagC, flagS);
   if (fd != 0L) {
-    obr::proc::close(home, fd);
+    obr::stream::close(fd);
   }
   return status;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long count = argCount(args);
   long index = 1L;
   long ended = 0L;
@@ -281,15 +184,15 @@ deRfun main(array[string] args): int {
     long ok = 0L;
     string token = nth(args, index, &ok);
     if (ok == 0L) {
-      sayErr(home, "iconv: invalid option\n");
-      return stop(home, 1L);
+      sayErr("iconv: invalid option\n");
+      return stop(1L);
     }
     if (token == "--") {
       index = index + 1L;
       ended = 1L;
     } else if (token == "-h" || token == "--help") {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (token == "-c") {
       flagC = 1L;
       index = index + 1L;
@@ -303,13 +206,13 @@ deRfun main(array[string] args): int {
       string which = token;
       index = index + 1L;
       if (index >= count) {
-        sayErr(home, "iconv: missing operand\n");
-        return stop(home, 1L);
+        sayErr("iconv: missing operand\n");
+        return stop(1L);
       }
       string value = nth(args, index, &ok);
       if (ok == 0L) {
-        sayErr(home, "iconv: missing operand\n");
-        return stop(home, 1L);
+        sayErr("iconv: missing operand\n");
+        return stop(1L);
       }
       if (which == "-f") {
         fromSet = 1L;
@@ -327,15 +230,15 @@ deRfun main(array[string] args): int {
       }
       index = index + 1L;
     } else if (dashed(token) == 1L) {
-      sayErr(home, "iconv: invalid option\n");
-      return stop(home, 1L);
+      sayErr("iconv: invalid option\n");
+      return stop(1L);
     } else {
       ended = 1L;
     }
   }
   if (listOnly == 1L) {
-    obr::print::text(home, "UTF-8\nutf-8\nUTF8\n");
-    return stop(home, 0L);
+    obr::stdout::text("UTF-8\nutf-8\nUTF8\n");
+    return stop(0L);
   }
   if (fromSet == 0L) {
     fromOk = 1L;
@@ -344,51 +247,46 @@ deRfun main(array[string] args): int {
     toOk = 1L;
   }
   if (fromOk == 0L || toOk == 0L) {
-    sayErr(home, "iconv: unsupported conversion\n");
-    return stop(home, 1L);
+    sayErr("iconv: unsupported conversion\n");
+    return stop(1L);
   }
-  long side = obr::proc::alloc(home, (obr::proc::ioOctets() + 4L) * 8L);
-  long scan = obr::proc::alloc(home, (obr::proc::ioOctets() + 4L) * 8L);
-  long hold = obr::proc::alloc(home, 32L);
-  if (side == 0L || scan == 0L || hold == 0L) {
-    sayErr(home, "iconv: out of memory\n");
-    return stop(home, 1L);
+  long scan = obr::mem::alloc((obr::stream::chunkOctets() + 4L));
+  long hold = obr::mem::alloc(32L);
+  if (scan == 0L || hold == 0L) {
+    sayErr("iconv: out of memory\n");
+    return stop(1L);
   }
   long outFd = 1L;
   if (outSet == 1L) {
-    if (obr::text::put(obr::proc::path(home), outPath) != 0L) {
-      sayErr(home, "iconv: " + outPath + ": cannot open\n");
-      return stop(home, 1L);
+    outFd = obr::stream::open(outPath, obr::stream::OpenWrite);
+    if (outFd < 0L) {
+      sayErr("iconv: " + outPath + ": cannot open\n");
+      return stop(1L);
     }
-    if (obr::proc::open(home, 1L) != 0L) {
-      sayErr(home, "iconv: " + outPath + ": cannot open\n");
-      return stop(home, 1L);
-    }
-    outFd = obr::proc::slot(home, 192L);
   }
   long outAt = 0L;
   long failed = 0L;
   if (index >= count) {
-    long status = convertStream(home, 0L, &outAt, outFd, side, scan, hold, flagC, flagS);
+    long status = convertStream(0L, &outAt, outFd, scan, hold, flagC, flagS);
     if (status != 0L) {
-      return stop(home, 1L);
+      return stop(1L);
     }
   }
   while (index < count) {
     long ok = 0L;
     string token = nth(args, index, &ok);
     if (ok == 0L) {
-      sayErr(home, "iconv: invalid option\n");
-      return stop(home, 1L);
+      sayErr("iconv: invalid option\n");
+      return stop(1L);
     }
     long status = 0L;
     if (token == "-") {
-      status = convertStream(home, 0L, &outAt, outFd, side, scan, hold, flagC, flagS);
+      status = convertStream(0L, &outAt, outFd, scan, hold, flagC, flagS);
     } else {
-      status = convertPath(home, token, &outAt, outFd, side, scan, hold, flagC, flagS);
+      status = convertPath(token, &outAt, outFd, scan, hold, flagC, flagS);
     }
     if (status == 1L || status == 2L || status == 3L) {
-      return stop(home, 1L);
+      return stop(1L);
     }
     if (status == 4L) {
       failed = 1L;
@@ -396,10 +294,10 @@ deRfun main(array[string] args): int {
     index = index + 1L;
   }
   if (outFd != 0L && outFd != 1L) {
-    obr::proc::close(home, outFd);
+    obr::stream::close(outFd);
   }
   if (failed == 1L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

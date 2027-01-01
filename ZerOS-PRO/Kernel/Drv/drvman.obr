@@ -1,1456 +1,690 @@
-/* 驱动管理器：读取 /drivers/drivers.index 与 .drvmeta，按 DeviceBus slot 描述
-   匹配并拉起驱动任务；轮询热插拔/代次变化，监督退出并有限重试。
-   同时实现旧服务 46（spawnFlat）、55（restartDriver）、56（drvManage）、
-   57（handover，按驱动路径分槽并保留旧单槽/CLI 镜像语义）。 */
+/* Device lifetime is (slot,generation); public identities are never slot or PID values. */
 import drvman;
 import devicebus;
 import inputhub;
 import memory;
 import machine;
-import board;
 import proc;
 import fd;
 import loader;
+import imagecheck;
 import vfs;
 import user;
-import guestsvc;
 import park;
-import cpu;
 import sched;
 import clk;
 import obr.sys.nas;
 import obr.sys.os;
 import obr.text.text;
 
-const string DrvIndexPath = "/drivers/drivers.index";
-const long DrvIndexScratch = 651000000L;
-const long DrvMetaScratch = 651600000L;
-const long DrvPathScratch = 652200000L;
-const long DrvMaxFileBytes = 65536L;
+/* Supervisor scratch, in physical bytes. Never shared with the calling process. */
+const long DrvIndexScratch = 81375000L;
+const long DrvMetaScratch = 81450000L;
+const long DrvPathScratch = 81525000L;
 const long DrvMetaMax = 32L;
-const long DrvInstanceMax = 32L;
-const long DrvHandoverMax = 16L;
-const long DrvRetryMax = 3L;
-/* 普通实例超时仍为两个调度 tick。使用服务 57 恢复过状态的实例需要在退出前
-   取信号、释放设备并回写，堆积的 tick 可在同一批内连续送达，另计单调钟下限。
-   正常退出由 drvProcessExit 立即回收，不等截止时刻。 */
-const long DrvStopTimeout = 2L;
-const long DrvStopGraceNs = 250000000L;
-const long DrvKillTimeout = 2L;
-const long DrvRestartDelay = 1L;
-const long DrvHealthyTime = 20L;
-const long DrvMailboxResource = 1L;
-const long DrvListMax = 8192L;
+const long DrvStateMax = 4096L;
+
+class DrvFile {
+  long object;
+  long size;
+  long modifiedNs;
+  long mode;
+  long gid;
+}
 
 class DrvMeta {
-  long used;
-  string metaName;
+  DrvFile image;
   string path;
   string module;
   string version;
-  long abi;
   string matches;
   string provides;
 }
 
 class DrvInstance {
-  long used;
-  long managed;
-  long slotIndex;
+  long id;
   long generation;
   long state;
   long pid;
-  long core;
   long retries;
-  long started;
+  long retryAt;
   long startedAt;
-  long restartAt;
-  long stopAt;
-  long handover;
-  long stopDeadline;
-  long stopSignal;
-  long failed;
-  string path;
-  string metaName;
-  string moduleName;
-  string version;
-  string provides;
-  string key;
+  boolean installed;
+  DrvMeta current;
+  array[DrvMeta] history;
+  long depth;
+  long version;
+  long bytes;
+  array[byte] blob;
 }
 
-class DrvManagerState {
+class DrvManager {
   long ready;
-  long lastHotplug;
-  long lastSlotCount;
-  long pumpCount;
-  long lastPid;
-  string currentPath;
-  string prev1;
-  string prev2;
-  string prev3;
+  long hotplug;
+  long epoch;
+  long serial;
+  long count;
+  array[DrvMeta] catalog;
+  array[DrvInstance] slots;
 }
 
-class DrvHandoverEntry {
-  long used;
-  string key;
-  long length;
-  array[long] data;
+deRfun drvManager(): DrvManager {
+  static DrvManager manager = new DrvManager();
+  return manager;
 }
 
-deRfun drvMetaTable(): array[DrvMeta] {
-  static array[DrvMeta] table = new array[DrvMeta](DrvMetaMax);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long index = 0L;
-    while (index < DrvMetaMax) {
-      table[index] = new DrvMeta();
-      index = index + 1L;
-    }
-    ready = 1L;
-  }
-  return table;
+deRfun drvSame(string a, string b): boolean { return obr::text::same(a, b) == 1L; }
+
+/* Trust the directory and every component separately. The build index contains
+   only basenames, so no nested or normalized path can bypass these checks. */
+deRfun drvTrustedMode(long mode, long uid, long gid): boolean {
+  return uid == 0L && gid >= 0L && mode >= 0L && mode <= 4095L && (long)(mode & 18L) == 0L;
 }
 
-deRfun drvInstances(): array[DrvInstance] {
-  static array[DrvInstance] table = new array[DrvInstance](DrvInstanceMax);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long index = 0L;
-    while (index < DrvInstanceMax) {
-      table[index] = new DrvInstance();
-      index = index + 1L;
-    }
-    ready = 1L;
-  }
-  return table;
+deRfun drvDirectory(): boolean {
+  long kind = 0L; long mode = 0L; long uid = -1L; long gid = 0L; long size = 0L;
+  if (obr::text::put(DrvPathScratch, "/drivers") != 0L) { return false; }
+  if (obr::nas::statMeta64At(DrvPathScratch, &kind, &size, &mode, &uid, &gid) != 0L) { return false; }
+  return kind == 2L && drvTrustedMode(mode, uid, gid);
 }
 
-deRfun drvManagerState(): DrvManagerState {
-  static DrvManagerState state = new DrvManagerState();
-  return state;
+deRfun drvStat(long handle, DrvFile file): boolean {
+  long kind = 0L; long uid = -1L;
+  long object = 0L; long size = 0L; long stamp = 0L; long mode = 0L; long gid = 0L;
+  if (obr::nas::statfd(handle, &object, &kind, &size, &stamp, &mode, &uid, &gid) != 0L
+      || kind != 1L || object == 0L || size < 1L || !drvTrustedMode(mode, uid, gid)) { return false; }
+  file.object = object; file.size = size; file.modifiedNs = stamp; file.mode = mode; file.gid = gid;
+  return true;
 }
 
-deRfun drvHandoverEntries(): array[DrvHandoverEntry] {
-  static array[DrvHandoverEntry] table = new array[DrvHandoverEntry](DrvHandoverMax);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long index = 0L;
-    while (index < DrvHandoverMax) {
-      table[index] = new DrvHandoverEntry();
-      table[index].data = new array[long](256L);
-      index = index + 1L;
-    }
-    ready = 1L;
-  }
-  return table;
+deRfun drvSameFile(DrvFile a, DrvFile b): boolean {
+  return a.object == b.object && a.size == b.size && a.modifiedNs == b.modifiedNs;
 }
 
-deRfun drvSpace(long ch): long {
-  return ch == 32L || ch == 9L || ch == 13L ? 1L : 0L;
-}
-
-deRfun drvTrim(string text): string {
-  int total = length(text);
-  int start = 0;
-  int end = total;
-  while (start < end && drvSpace((long)text[start]) == 1L) { start = start + 1; }
-  while (end > start && drvSpace((long)text[end - 1]) == 1L) { end = end - 1; }
-  if (end <= start) { return ""; }
-  return text.sub(start, end - start);
-}
-
-deRfun drvSame(string left, string right): long {
-  return obr::text::same(left, right);
-}
-
-deRfun drvDec(string text, long* out): long {
-  int total = length(text);
-  if (total < 1) { return 0L; }
-  long value = 0L;
-  int index = 0;
-  while (index < total) {
-    long ch = (long)text[index];
-    if (ch < 48L || ch > 57L) { return 0L; }
-    if (value > 100000000L) { return 0L; }
-    value = value * 10L + ch - 48L;
-    index = index + 1;
-  }
-  *out = value;
-  return 1L;
-}
-
-deRfun drvIntText(long value): string {
-  if (value == 0L) { return "0"; }
-  long v = value;
-  string out = "";
-  while (v > 0L) {
-    long digit = v % 10L;
-    out = (char)(48L + digit) + out;
-    v = v / 10L;
-  }
-  return out;
-}
-
-deRfun drvVersionOk(string text): long {
-  int total = length(text);
-  if (total < 5) { return 0L; }
-  int part = 0;
-  int count = 0;
-  int index = 0;
-  long dots = 0L;
-  while (index < total) {
-    long ch = (long)text[index];
-    if (ch == 46L) {
-      if (count < 1) { return 0L; }
-      dots = dots + 1L;
-      if (dots > 2L) { return 0L; }
-      count = 0;
-      part = part + 1;
-    } else if (ch >= 48L && ch <= 57L) {
-      count = count + 1;
-      if (count > 6) { return 0L; }
-    } else {
-      return 0L;
-    }
-    index = index + 1;
-  }
-  if (dots != 2L || count < 1) { return 0L; }
-  return 1L;
-}
-
-deRfun drvReadFile(string path, long scratch, long maxBytes, long* outLen): long {
-  *outLen = 0L;
-  long kind = 0L;
-  long size = 0L;
-  long st = obr::nas::stat64(path, &kind, &size);
-  if (st == 2L) { return 2L; }
-  if (st != 0L) { return -5L; }
-  if (kind != 1L) { return -13L; }
-  if (size < 0L || size > maxBytes) { return -28L; }
+deRfun drvRegisterImage(DrvMeta meta): boolean {
   long handle = 0L;
-  st = obr::nas::open(path, 0L, &handle);
-  if (st == 2L) { return 2L; }
-  if (st != 0L) { return -5L; }
+  if (obr::nas::open(meta.path, 0L, &handle) != 0L) { return false; }
+  meta.image = new DrvFile();
+  boolean valid = drvStat(handle, meta.image);
+  return obr::nas::close(handle) == 0L && valid && meta.image.size <= MachineImageBudgetOctets;
+}
+
+deRfun drvReadText(string path, long address): string {
+  long handle = 0L;
+  if (obr::nas::open(path, 0L, &handle) != 0L) { return ""; }
+  DrvFile before = new DrvFile();
+  if (!drvStat(handle, before) || before.size > 65536L) { obr::nas::close(handle); return ""; }
+  long size = before.size;
   long offset = 0L;
+  long tries = 0L;
   while (offset < size) {
     long got = 0L;
-    long piece = size - offset;
-    st = obr::nas::read(handle, offset, scratch + offset * 8L, piece, &got);
-    long tries = 0L;
-    while (st == 1L && tries < 4L) {
-      obr::os::dwell(1L);
-      got = 0L;
-      st = obr::nas::read(handle, offset, scratch + offset * 8L, piece, &got);
-      tries = tries + 1L;
-    }
-    if (st != 0L || got < 1L || got > piece) {
-      obr::nas::close(handle);
-      return -5L;
-    }
-    offset = offset + got;
+    long status = obr::nas::read(handle, offset, address + offset, size - offset, &got);
+    if (status == 1L && tries < 4L) { tries++; obr::os::dwell(1L); continue; }
+    if (status != 0L || got <= 0L || got > size - offset) { break; }
+    offset += got;
   }
-  obr::nas::close(handle);
-  *outLen = offset;
-  return 0L;
-}
-
-deRfun drvFieldLength(long slot, long field): long {
-  long count = 0L;
-  while (count < 64L && deviceBusSlotFieldByte(slot, field, count) != 0L) {
-    count = count + 1L;
-  }
-  return count;
-}
-
-deRfun drvPatternMatch(string pat, long slot, long field): long {
-  long pLen = (long)length(pat);
-  long tLen = drvFieldLength(slot, field);
-  long pi = 0L;
-  long ti = 0L;
-  long star = -1L;
-  long starTi = 0L;
-  while (ti < tLen) {
-    if (pi < pLen && (long)pat[(int)pi] == 42L) {
-      star = pi;
-      starTi = ti;
-      pi = pi + 1L;
-    } else if (pi < pLen && (long)pat[(int)pi] != 42L
-               && (long)pat[(int)pi] == deviceBusSlotFieldByte(slot, field, ti)) {
-      pi = pi + 1L;
-      ti = ti + 1L;
-    } else if (star >= 0L) {
-      pi = star + 1L;
-      starTi = starTi + 1L;
-      ti = starTi;
-    } else {
-      return 0L;
-    }
-  }
-  while (pi < pLen && (long)pat[(int)pi] == 42L) { pi = pi + 1L; }
-  return pi == pLen ? 1L : 0L;
-}
-
-/* 校验并评估一条 match 行。slot<0 只检查语法；否则要求全部 token 命中。 */
-deRfun drvMatchEval(string spec, long slot): long {
-  int total = length(spec);
-  int at = 0;
-  long tokens = 0L;
-  long hasClass = 0L;
-  while (at < total) {
-    while (at < total && drvSpace((long)spec[at]) == 1L) { at = at + 1; }
-    if (at >= total) { break; }
-    int start = at;
-    while (at < total && drvSpace((long)spec[at]) != 1L) { at = at + 1; }
-    int end = at;
-    int eq = -1;
-    int scan = start;
-    while (scan < end) {
-      if ((long)spec[scan] == 61L) { eq = scan; break; }
-      scan = scan + 1;
-    }
-    if (eq <= start || eq >= end - 1) { return 0L; }
-    string key = spec.sub(start, eq - start);
-    string val = spec.sub(eq + 1, end - eq - 1);
-    long field = -1L;
-    if (drvSame(key, "class") == 1L) { field = 0L; hasClass = 1L; }
-    else if (drvSame(key, "vendor") == 1L) { field = 1L; }
-    else if (drvSame(key, "device") == 1L) { field = 2L; }
-    else if (drvSame(key, "protocol") == 1L) { field = 3L; }
-    if (field < 0L) { return 0L; }
-    if (slot >= 0L && drvPatternMatch(val, slot, field) == 0L) { return 0L; }
-    tokens = tokens + 1L;
-  }
-  if (tokens < 1L || hasClass == 0L) { return 0L; }
-  return 1L;
-}
-
-deRfun drvMetaClear(DrvMeta m): void {
-  m.used = 0L;
-  m.metaName = "";
-  m.path = "";
-  m.module = "";
-  m.version = "";
-  m.abi = 0L;
-  m.matches = "";
-  m.provides = "";
-}
-
-deRfun drvParseMeta(string text, string metaName, string path, array[DrvMeta] table, long index): long {
-  DrvMeta m = table[(int)index];
-  drvMetaClear(m);
-  int total = length(text);
-  int at = 0;
-  long lineNo = 0L;
-  long haveModule = 0L;
-  long haveVersion = 0L;
-  long haveAbi = 0L;
-  long haveMatch = 0L;
-  while (at <= total) {
-    int stop = at;
-    while (stop < total && (long)text[stop] != 10L) { stop = stop + 1; }
-    string line = drvTrim(text.sub(at, stop - at));
-    if (lineNo == 0L) {
-      if (drvSame(line, "obr-driver-meta 1") == 0L) { return -22L; }
-      lineNo = lineNo + 1L;
-    } else if (length(line) > 0) {
-      int lineLen = length(line);
-      int space = -1;
-      int scan = 0;
-      while (scan < lineLen) {
-        if (drvSpace((long)line[scan]) == 1L) { space = scan; break; }
-        scan = scan + 1;
-      }
-      if (space <= 0 || space >= lineLen - 1) { return -22L; }
-      string key = drvTrim(line.sub(0, space));
-      string val = drvTrim(line.sub(space + 1, lineLen - space - 1));
-      if (length(val) < 1) { return -22L; }
-      if (drvSame(key, "module") == 1L) {
-        if (haveModule == 1L || length(val) > 64) { return -22L; }
-        m.module = val;
-        haveModule = 1L;
-      } else if (drvSame(key, "version") == 1L) {
-        if (haveVersion == 1L || drvVersionOk(val) == 0L) { return -22L; }
-        m.version = val;
-        haveVersion = 1L;
-      } else if (drvSame(key, "abi") == 1L) {
-        long parsed = 0L;
-        if (haveAbi == 1L || drvDec(val, &parsed) == 0L || parsed != 1L) { return -22L; }
-        m.abi = parsed;
-        haveAbi = 1L;
-      } else if (drvSame(key, "match") == 1L) {
-        if (drvMatchEval(val, -1L) == 0L) { return -22L; }
-        if (haveMatch == 0L) { m.matches = val; }
-        else { m.matches = m.matches + "\n" + val; }
-        haveMatch = 1L;
-      } else if (drvSame(key, "provides") == 1L) {
-        if (length(m.provides) < 1) { m.provides = val; }
-        else { m.provides = m.provides + " " + val; }
-      } else {
-        return -22L;
-      }
-    }
-    if (stop >= total) { break; }
-    at = stop + 1;
-  }
-  if (lineNo < 1L || haveModule != 1L || haveVersion != 1L
-      || haveAbi != 1L || haveMatch != 1L) {
-    drvMetaClear(m);
-    return -22L;
-  }
-  m.used = 1L;
-  m.metaName = metaName;
-  m.path = path;
-  return 0L;
-}
-
-deRfun drvRelativeOk(string rel): long {
-  int total = length(rel);
-  if (total < 9 || total > 256) { return 0L; }
-  if ((long)rel[0] == 47L || (long)rel[0] == 92L) { return 0L; }
-  int suffixAt = total - 8;
-  string suffix = rel.sub(suffixAt, 8);
-  if (drvSame(suffix, ".drvmeta") == 0L) { return 0L; }
-  int index = 0;
-  int segStart = 0;
-  while (index <= total) {
-    if (index == total || (long)rel[index] == 47L || (long)rel[index] == 92L) {
-      int segLen = index - segStart;
-      if (segLen < 1) { return 0L; }
-      if (segLen == 2 && (long)rel[segStart] == 46L && (long)rel[segStart + 1] == 46L) {
-        return 0L;
-      }
-      segStart = index + 1;
-    } else {
-      long ch = (long)rel[index];
-      if (ch < 32L || ch == 127L) { return 0L; }
-    }
-    index = index + 1;
-  }
-  return 1L;
-}
-
-deRfun drvIndexLoad(): long {
-  array[DrvMeta] table = drvMetaTable();
-  long clear = 0L;
-  while (clear < DrvMetaMax) {
-    drvMetaClear(table[(int)clear]);
-    clear = clear + 1L;
-  }
-  long len = 0L;
-  long st = drvReadFile(DrvIndexPath, DrvIndexScratch, DrvMaxFileBytes, &len);
-  if (st == 2L) { return 0L; }
-  if (st != 0L) { return st; }
-  if (len == 0L) { return 0L; }
+  DrvFile after = new DrvFile();
+  boolean stable = drvStat(handle, after) && drvSameFile(before, after) && before.mode == after.mode && before.gid == after.gid;
+  if (obr::nas::close(handle) != 0L || !stable || offset != size || memory::loadOctet(address + (size - 1L)) != 10L) { return ""; }
   long ok = 0L;
-  string text = obr::text::decode(DrvIndexScratch, len, &ok);
-  if (ok != 1L) { return -22L; }
-  int total = length(text);
+  string text = obr::text::decode(address, size, &ok);
+  if (ok != 1L || obr::text::span(text) != size) { return ""; }
+  return text;
+}
+
+deRfun drvToken(string val): boolean {
+  for (int i = 0; i < length(val); i++) {
+    if ((long)val[i] <= 32L || (long)val[i] == 127L) { return false; }
+  }
+  return length(val) > 0;
+}
+
+deRfun drvVersion(string val): boolean {
+  int dots = 0; int digits = 0;
+  for (int i = 0; i < length(val); i++) {
+    long ch = (long)val[i];
+    if (ch == 46L && digits > 0) { dots++; digits = 0; }
+    else if (ch >= 48L && ch <= 57L && digits < 6) { digits++; }
+    else { return false; }
+  }
+  return dots == 2 && digits > 0;
+}
+
+deRfun drvPattern(string pattern, long slot, long field): boolean {
+  int pos = 0; int star = -1; long start = 0L; long at = 0L;
+  while (at < 64L && deviceBusSlotFieldByte(slot, field, at) != 0L) {
+    if (pos < length(pattern) && (long)pattern[pos] == 42L) {
+      star = pos; pos++; start = at;
+    } else if (pos < length(pattern) && (long)pattern[pos] == deviceBusSlotFieldByte(slot, field, at)) {
+      pos++; at++;
+    } else if (star >= 0) {
+      pos = star + 1; start++; at = start;
+    } else { return false; }
+  }
+  while (pos < length(pattern) && (long)pattern[pos] == 42L) { pos++; }
+  return pos == length(pattern);
+}
+
+/* A single policy maps exact descriptor pairs to mailbox rights and publisher.
+   A match may narrow vendor/device. provides can only veto a profile. */
+deRfun drvProfile(string cls, string protocol, string provides): long {
+  if (drvSame(provides, "input")) {
+    if (drvSame(cls, "input.keyboard") && drvSame(protocol, "ZKP2")) { return 1L; }
+    if (drvSame(cls, "input.pointer") && drvSame(protocol, "ZPP2")) { return 2L; }
+  }
+  if (drvSame(provides, "test") && drvSame(cls, "input.synthetic") && drvSame(protocol, "TEST")) { return 0L; }
+  return -1L;
+}
+
+deRfun drvMatch(string line, string provides, long slot): long {
+  int at = 0; long seen = 0L;
+  string cls = ""; string protocol = "";
+  while (at < length(line)) {
+    int begin = at;
+    while (at < length(line) && (long)line[at] != 61L) { at++; }
+    if (at >= length(line)) { return -1L; }
+    string key = line.sub(begin, at - begin);
+    at++; begin = at;
+    while (at < length(line) && (long)line[at] != 32L) { at++; }
+    string val = line.sub(begin, at - begin);
+    if (!drvToken(val)) { return -1L; }
+    long field = -1L;
+    if (drvSame(key, "class")) { field = 0L; cls = val; }
+    else if (drvSame(key, "vendor")) { field = 1L; }
+    else if (drvSame(key, "device")) { field = 2L; }
+    else if (drvSame(key, "protocol")) { field = 3L; protocol = val; }
+    if (field < 0L || (long)(seen & (1L << field)) != 0L) { return -1L; }
+    seen = seen | (1L << field);
+    if (slot >= 0L && !drvPattern(val, slot, field)) { return -1L; }
+    while (at < length(line) && (long)line[at] == 32L) { at++; }
+  }
+  return drvProfile(cls, protocol, provides);
+}
+
+deRfun drvGrant(DrvMeta meta, long slot): long {
+  string lines = meta.matches;
+  int at = 0; long profile = -1L;
+  while (at < length(lines)) {
+    int start = at;
+    while (at < length(lines) && (long)lines[at] != 10L) { at++; }
+    profile = drvMatch(lines.sub(start, at - start), meta.provides, slot);
+    if (slot >= 0L && profile >= 0L) { return profile; }
+    if (slot < 0L && profile < 0L) { return -1L; }
+    at++;
+  }
+  return profile;
+}
+
+deRfun drvParse(DrvMeta meta, string text): boolean {
+  meta.module = ""; meta.matches = ""; meta.provides = ""; meta.version = "";
+  boolean abi = false;
+  int rules = 0;
   int at = 0;
-  long count = 0L;
-  while (at <= total) {
-    int stop = at;
-    while (stop < total && (long)text[stop] != 10L) { stop = stop + 1; }
-    string rel = drvTrim(text.sub(at, stop - at));
-    if (length(rel) > 0 && count < DrvMetaMax && drvRelativeOk(rel) == 1L) {
-      int relLen = length(rel);
-      string metaPath = "/drivers/" + rel;
-      string driverPath = "/drivers/" + rel.sub(0, relLen - 8);
-      long metaLen = 0L;
-      long ms = drvReadFile(metaPath, DrvMetaScratch, DrvMaxFileBytes, &metaLen);
-      if (ms == 0L) {
-        long mok = 0L;
-        string metaText = obr::text::decode(DrvMetaScratch, metaLen, &mok);
-        if (mok == 1L && drvParseMeta(metaText, rel, driverPath, table, count) == 0L) {
-          count = count + 1L;
-        }
-      }
+  while (at < length(text)) {
+    int start = at;
+    while (at < length(text) && (long)text[at] != 10L) { at++; }
+    string line = text.sub(start, at - start);
+    at++;
+    if (start == 0) {
+      if (!drvSame(line, "obr-driver-meta 1")) { return false; }
+      continue;
     }
-    if (stop >= total) { break; }
-    at = stop + 1;
+    int split = 0;
+    while (split < length(line) && (long)line[split] != 32L) { split++; }
+    if (split >= length(line) - 1) { return false; }
+    string key = line.sub(0, split);
+    string val = line.sub(split + 1, length(line) - split - 1);
+    if (drvSame(key, "match")) {
+      /* Bound concatenation and rescans even for a malformed index entry. */
+      if (rules >= 32 || length(val) > 512) { return false; }
+      rules++;
+      meta.matches = meta.matches + val + "\n";
+    }
+    else if (!drvToken(val)) { return false; }
+    else if (drvSame(key, "module") && length(meta.module) == 0 && length(val) <= 64) { meta.module = val; }
+    else if (drvSame(key, "version") && length(meta.version) == 0 && drvVersion(val)) { meta.version = val; }
+    else if (drvSame(key, "abi") && !abi && drvSame(val, "2")) { abi = true; }
+    else if (drvSame(key, "provides") && length(meta.provides) == 0) { meta.provides = val; }
+    else { return false; }
   }
-  return count;
+  return abi && length(meta.module) > 0 && length(meta.version) > 0 && drvGrant(meta, -1L) >= 0L;
 }
 
-deRfun drvMetaHitsSlot(DrvMeta m, long slot): long {
-  if (slot < 0L || slot >= DeviceBusMaxSlots) { return 0L; }
-  if (deviceBusSlotState(slot) != 1L) { return 0L; }
-  long mask = deviceBusSlotResourceMask(slot);
-  if ((long)(mask & DrvMailboxResource) == 0L) { return 0L; }
-  string lines = m.matches;
-  int total = length(lines);
-  int at = 0;
-  while (at <= total) {
-    int stop = at;
-    while (stop < total && (long)lines[stop] != 10L) { stop = stop + 1; }
-    string line = drvTrim(lines.sub(at, stop - at));
-    if (length(line) > 0 && drvMatchEval(line, slot) == 1L) { return 1L; }
-    if (stop >= total) { break; }
-    at = stop + 1;
-  }
-  return 0L;
-}
-
-deRfun drvInstanceClear(DrvInstance inst): void {
-  inst.used = 0L;
-  inst.managed = 0L;
-  inst.slotIndex = -1L;
-  inst.generation = 0L;
-  inst.state = 0L;
-  inst.pid = 0L;
-  inst.core = 0L;
-  inst.retries = 0L;
-  inst.started = 0L;
-  inst.startedAt = 0L;
-  inst.restartAt = 0L;
-  inst.stopAt = 0L;
-  inst.handover = 0L;
-  inst.stopDeadline = 0L;
-  inst.stopSignal = 0L;
-  inst.failed = 0L;
-  inst.path = "";
-  inst.metaName = "";
-  inst.moduleName = "";
-  inst.version = "";
-  inst.provides = "";
-  inst.key = "";
-}
-
-deRfun drvFindFreeInstance(): long {
-  array[DrvInstance] table = drvInstances();
-  long index = 0L;
-  while (index < DrvInstanceMax) {
-    if (table[(int)index].used == 0L) { return index; }
-    index = index + 1L;
+deRfun drvFind(string path): long {
+  DrvManager manager = drvManager();
+  for (long i = 0L; i < manager.count; i++) {
+    if (drvSame(manager.catalog[i].path, path)) { return i; }
   }
   return -1L;
 }
 
-deRfun drvFindSlotInstance(long slot): long {
-  array[DrvInstance] table = drvInstances();
-  long index = 0L;
-  while (index < DrvInstanceMax) {
-    DrvInstance inst = table[(int)index];
-    if (inst.used == 1L && inst.managed == 1L && inst.slotIndex == slot
-        && inst.generation != -1L) {
-      return index;
-    }
-    index = index + 1L;
+/* Supervised restart and rollback cannot silently substitute a different
+   package for the remembered one. Changing metadata requires explicit swap. */
+deRfun drvSamePackage(DrvMeta a, DrvMeta b): boolean {
+  return drvSameFile(a.image, b.image) && drvSame(a.module, b.module) && drvSame(a.version, b.version)
+      && drvSame(a.matches, b.matches) && drvSame(a.provides, b.provides);
+}
+
+/* An administrator may retain a version under another indexed basename by
+   renaming the original object and its manifest. A copy or a reused path is
+   insufficient: require the registered NAS version and the entire policy. */
+deRfun drvHistoryIndex(DrvMeta saved): long {
+  DrvManager manager = drvManager();
+  long original = drvFind(saved.path);
+  if (original >= 0L && drvSamePackage(saved, manager.catalog[original])) { return original; }
+  for (long i = 0L; i < manager.count; i++) {
+    if (drvSamePackage(saved, manager.catalog[i])) { return i; }
   }
   return -1L;
 }
 
-deRfun drvFindPidInstance(long pid): long {
-  array[DrvInstance] table = drvInstances();
-  long best = -1L;
-  long index = 0L;
-  while (index < DrvInstanceMax) {
-    DrvInstance inst = table[(int)index];
-    if (inst.used == 1L && inst.pid == pid && pid > 0L) {
-      if (best < 0L) { best = index; }
+deRfun drvBasename(string name): boolean {
+  if (length(name) <= 11 || obr::text::span(name) + 9L > VfsPathMax || !drvToken(name)
+      || !drvSame(name.sub(length(name) - 11, 11), ".zo.drvmeta")) { return false; }
+  for (int i = 0; i < length(name); i++) {
+    if ((long)name[i] == 47L || (long)name[i] == 92L || (long)name[i] == 58L) { return false; }
+  }
+  return true;
+}
+
+deRfun drvReload(): void {
+  DrvManager manager = drvManager();
+  manager.count = 0L;
+  if (!drvDirectory()) { return; }
+  string text = drvReadText("/drivers/drivers.index", DrvIndexScratch);
+  int at = 0;
+  while (at < length(text) && manager.count < DrvMetaMax) {
+    int start = at;
+    while (at < length(text) && (long)text[at] != 10L) { at++; }
+    string name = text.sub(start, at - start);
+    at++;
+    if (!drvBasename(name)) { continue; }
+    string path = "/drivers/" + name.sub(0, length(name) - 8);
+    if (drvFind(path) >= 0L) { continue; }
+    DrvMeta meta = new DrvMeta();
+    meta.path = path;
+    if (drvParse(meta, drvReadText("/drivers/" + name, DrvMetaScratch)) && drvRegisterImage(meta)) {
+      manager.catalog[manager.count] = meta;
+      manager.count++;
     }
-    index = index + 1L;
-  }
-  return best;
-}
-
-deRfun drvLiveCount(): long {
-  array[DrvInstance] table = drvInstances();
-  long count = 0L;
-  long index = 0L;
-  while (index < DrvInstanceMax) {
-    DrvInstance inst = table[(int)index];
-    if (inst.used == 1L && inst.pid > 0L && procState(inst.pid) == 1L) {
-      count = count + 1L;
-    }
-    index = index + 1L;
-  }
-  return count;
-}
-
-/* 手动停止/重启旧 pid 前，把仍受监督的实例标成持久停止，避免退出后被自动拉起成双实例。 */
-deRfun drvSuppressPid(long pid): void {
-  if (pid < 1L) { return; }
-  array[DrvInstance] table = drvInstances();
-  long index = 0L;
-  while (index < DrvInstanceMax) {
-    DrvInstance inst = table[(int)index];
-    if (inst.used == 1L && inst.managed == 1L && inst.pid == pid && inst.state == 1L) {
-      inst.state = 3L;
-      inst.failed = 1L;
-      inst.restartAt = 0L;
-    }
-    index = index + 1L;
   }
 }
 
-/* SIGTERM 后立即唤醒停在 yield 上的驱动核心，让它执行 svc(19) 导出 handover。 */
-deRfun drvWakeStopped(long pid): void {
-  if (pid < 1L) { return; }
-  long core = procCore(pid);
-  if (core < 4L || core >= MachineCoreCount || procCoreSchedulable(core) != 1L) {
-    return;
-  }
-  if (query(1L, 5L, core) == 0L && query(1L, 11L, core) == 1L
-      && query(1L, 13L, core) == 0L) {
-    obr::os::schedule(core);
-  }
+deRfun drvLive(long slot, long generation): boolean {
+  return deviceBusSlotLive(slot, generation) == 1L && (long)(deviceBusSlotResourceMask(slot) & 1L) != 0L;
 }
 
-/* 受监督实例退出：有活槽则按次数退避重启，超过 DrvRetryMax 后留在失败态占槽隔离。 */
-deRfun drvManagedExit(DrvInstance inst): void {
-  if (deviceBusSlotLive(inst.slotIndex, inst.generation) == 0L) {
-    inst.used = 0L;
-    inst.state = 0L;
-    return;
-  }
-  inst.retries = inst.retries + 1L;
-  if (inst.retries > DrvRetryMax) {
-    inst.state = 3L;
-    inst.failed = 1L;
-    inst.restartAt = 0L;
-  } else {
-    inst.state = 0L;
-    inst.restartAt = schedClock() + DrvRestartDelay * inst.retries;
-  }
+deRfun drvExpired(long deadline): boolean {
+  long now = 0L;
+  return deadline != 0L && (clkMonotonic(&now) != 0L || now >= deadline);
 }
 
-/* 进程退出即时通知：撤掉 pid 名下的 claim/绑定/输入端点，并处理驱动实例。
-   立即回收可避免 pid 被新进程复用后旧句柄/端点被误认为仍属于旧驱动。 */
-deRfun drvProcessExit(long pid): void {
-  if (pid < 1L) { return; }
+deRfun drvStatus(long status): long {
+  if (status == -13L || status == -1L) { return 3L; }
+  if (status == -9L || status == -116L) { return 9L; }
+  if (status == -16L) { return 8L; }
+  if (status == -2L || status == 2L) { return 10L; }
+  if (status == -12L || status == -24L || status == -28L || status == -7L) { return 6L; }
+  if (status == -22L || status == -8L) { return 1L; }
+  return 14L;
+}
+
+deRfun drvRevoke(long pid): void {
   deviceBusRevokePid(pid);
   inputHubDropPid(pid);
-  array[DrvInstance] table = drvInstances();
-  long index = 0L;
-  while (index < DrvInstanceMax) {
-    DrvInstance inst = table[(int)index];
-    if (inst.used == 1L && inst.pid == pid) {
-      inst.pid = 0L;
-      inst.core = 0L;
-      if (inst.state == 2L) {
-        inst.used = 0L;
-      } else if (inst.state == 3L) {
-        inst.started = 0L;
-        inst.startedAt = 0L;
-      } else if (inst.state == 1L && inst.managed == 1L) {
-        drvManagedExit(inst);
-      } else {
-        inst.used = 0L;
-      }
-    }
-    index = index + 1L;
-  }
 }
 
-deRfun drvRegisterInstance(string path, long managed, long slot, long generation,
-                           long pid, long core, long state): long {
-  long index = drvFindFreeInstance();
-  if (index < 0L) { return -12L; }
-  array[DrvInstance] table = drvInstances();
-  DrvInstance inst = table[(int)index];
-  drvInstanceClear(inst);
-  inst.used = 1L;
-  inst.managed = managed;
-  inst.slotIndex = slot;
-  inst.generation = generation;
-  inst.state = state;
-  inst.pid = pid;
-  inst.core = core;
-  inst.path = path;
-  inst.key = path;
-  inst.started = pid > 0L ? 1L : 0L;
-  return index;
+deRfun drvReset(DrvInstance inst): void {
+  inst.id = 0L; inst.pid = 0L; inst.state = 0L; inst.generation = 0L;
+  inst.depth = 0L; inst.retryAt = 0L; inst.retries = 0L;
+  inst.installed = false;
+  inst.bytes = 0L; inst.version = 0L;
 }
 
-deRfun drvPushHistory(string path): void {
-  DrvManagerState state = drvManagerState();
-  state.prev3 = state.prev2;
-  state.prev2 = state.prev1;
-  state.prev1 = state.currentPath;
-  state.currentPath = path;
-}
-
-deRfun drvPathValid(string path): long {
-  int total = length(path);
-  if (total < 1 || total > (int)VfsPathMax) { return 0L; }
-  if ((long)path[0] != 47L) { return 0L; }
-  int index = 0;
-  while (index < total) {
-    long ch = (long)path[index];
-    if (ch == 0L || ch == 10L || ch == 13L) { return 0L; }
-    index = index + 1;
-  }
-  return 1L;
-}
-
-deRfun drvWriteCounted(string path): long {
-  long count = (long)length(path);
-  if (count < 1L || count > VfsPathMax) { return -22L; }
-  memory::store64(count, DrvPathScratch);
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet((long)path[(int)index] & 255L,
-                       DrvPathScratch + 64L + index * 8L);
-    index = index + 1L;
-  }
-  memory::storeOctet(0L, DrvPathScratch + 64L + count * 8L);
-  return 0L;
-}
-
-deRfun drvPickCore(long exclude, long pin): long {
-  if (pin > 0L && pin < MachineCoreCount && pin != exclude
-      && procCoreSchedulable(pin) == 1L && cpuOnline(pin) == 1L) {
-    return pin;
-  }
-  long core = 4L;
-  while (core < MachineCoreCount) {
-    if (core != exclude && procCoreSchedulable(core) == 1L
-        && cpuOnline(core) == 1L && procByCore(core) == 0L
-        && query(1L, 5L, core) == 0L && query(1L, 13L, core) == 0L) {
-      return core;
-    }
-    core = core + 1L;
-  }
-  core = 4L;
-  long best = 0L;
-  long bestLoad = 0L;
-  while (core < MachineCoreCount) {
-    if (core != exclude && procCoreSchedulable(core) == 1L && cpuOnline(core) == 1L) {
-      long load = cpuRqCount(core);
-      if (procByCore(core) > 0L) { load = load + 1L; }
-      if (best == 0L || load < bestLoad) {
-        best = core;
-        bestLoad = load;
-      }
-    }
-    core = core + 1L;
-  }
-  return best;
-}
-
-/* 装入并启动一个驱动 .zo，返回 pid/core/origin。ppid=0 时退出自动回收。 */
-deRfun drvSpawnExec(string path, long ppid, long pin, long bindSlot, long bindGeneration,
-                    long* outPid, long* outCore, long* outOrigin): long {
-  *outPid = 0L;
-  *outCore = 0L;
-  *outOrigin = 0L;
-  if (drvPathValid(path) == 0L) { return -22L; }
-  if (drvWriteCounted(path) != 0L) { return -22L; }
-  long core = drvPickCore(-1L, pin);
-  if (core < 4L || core >= MachineCoreCount || procCoreSchedulable(core) != 1L) {
-    return -16L;
-  }
-  long prepared = procPrepareInstall(core);
-  if (prepared != 0L) { return prepared; }
+/* The candidate is unscheduled until all fallible steps, including grant and
+   deadline checks, have passed. No activation or signal on a failed swap. */
+deRfun drvStart(long slot, long generation, DrvMeta meta, long action, long level, long deadline): long {
+  DrvManager manager = drvManager();
+  DrvInstance inst = manager.slots[slot];
+  if (!drvLive(slot, generation)) { return 9L; }
+  long profile = drvGrant(meta, slot);
+  if (profile < 0L) { return 3L; }
   long size = 0L;
-  long st = loaderInstallDriver(core, DrvPathScratch, &size);
-  if (st != 0L) { return st < 0L ? st : -8L; }
-  procBound(core, procCoreHome(core), procCoreSpan(core));
-  long origin = procCoreHome(core);
-  long span = procCoreSpan(core);
+  if (obr::text::put(DrvPathScratch, meta.path) != 0L) { return 1L; }
+  if (drvExpired(deadline)) { return 13L; }
+  long core = procIdleCore(0L);
+  if (core <= 0L) { core = threadChooseCore(MachineUserCoreMask); }
+  if (core <= 0L) { return 8L; }
+  long previous = procPrepareInstall(core);
+  if (previous < 0L) { return drvStatus(previous); }
+  DrvFile image = meta.image;
+  long status = loaderInstallDriverVersion(core, DrvPathScratch, image.object, image.size, image.modifiedNs, &size);
+  if (status != 0L) {
+    procAbortInstall(core, previous, 0L);
+    return drvStatus(status);
+  }
   long table = fdTableAlloc();
   if (table < 0L) {
-    procUnbound(core);
-    loaderWindowFree(origin, span);
-    return table;
+    procAbortInstall(core, previous, 1L);
+    return drvStatus(table);
   }
   long source = fdOpenNode(table, 9L, 2L);
   if (source < 0L || fdDup2(table, source, 0L) < 0L || fdDup2(table, source, 1L) < 0L
       || fdDup2(table, source, 2L) < 0L) {
     fdTableFree(table);
-    procUnbound(core);
-    loaderWindowFree(origin, span);
-    return -9L;
+    procAbortInstall(core, previous, 1L);
+    return 6L;
   }
-  fdClose(table, source);
-  long childHome = procCoreHome(core);
-  long args = childHome + MachineWindowArgBlockBits;
-  long built = procArgsBuild(args, path, "");
-  if (built != 0L) {
-    fdTableFree(table);
-    procUnbound(core);
-    loaderWindowFree(origin, span);
-    return built;
-  }
-  long child = procSpawn(ppid, core, table, path);
+  if (source > 2L) { fdClose(table, source); }
+  long child = procSpawnConfigured(0L, core, table, meta.path, "");
   if (child < 1L) {
     fdTableFree(table);
-    procUnbound(core);
-    loaderWindowFree(origin, span);
-    return child;
+    procAbortInstall(core, previous, 1L);
+    return drvStatus(child);
   }
-  long tokenLen = (long)length(path);
-  procSetProgramToken(child, spawnProgramToken(DrvPathScratch, tokenLen), core);
+  status = procRestrictDriver(child);
+  if (status == 0L) { status = procSetCtty(child, -1L); }
+  if (status == 0L) { status = deviceBusBindTask(child, slot, generation); }
+  if (status == 0L) { status = deviceBusGrant(child, profile == 0L ? 3L : 1L, profile); }
+  if (status == 0L) {
+    procSetCwd(child, 0L);
+    procUmask(child, 18L, 1L);
+    status = procSetProgramToken(child, spawnProgramToken(DrvPathScratch, memory::load64(DrvPathScratch)), core);
+  }
+  if (status == 0L && !drvLive(slot, generation)) { status = -9L; }
+  if (status == 0L && drvExpired(deadline)) { status = -110L; }
+  long old = inst.pid;
+  if (status == 0L && old > 0L && procState(old) == 1L) { status = procSignal(old, 9L); }
+  if (status != 0L) {
+    drvRevoke(child);
+    procExit(child, 1L);
+    procWaitFor(0L, child);
+    procAbortInstall(core, previous, 1L);
+    return status == -110L ? 13L : drvStatus(status);
+  }
+  if (old > 0L) { drvRevoke(old); }
+  if (action == 1L) { drvReset(inst); }
+  if (action == 3L && inst.installed && !drvSamePackage(inst.current, meta)) {
+    if (inst.depth < 3L) { inst.depth++; }
+    for (long i = inst.depth - 1L; i > 0L; i--) { inst.history[i] = inst.history[i - 1L]; }
+    inst.history[0] = inst.current;
+  }
+  if (action == 4L) {
+    inst.depth -= level;
+    for (long i = 0L; i < inst.depth; i++) { inst.history[i] = inst.history[i + level]; }
+  }
+  if (action != 0L) { inst.retries = 0L; }
+  manager.serial++;
+  inst.id = manager.serial; inst.generation = generation; inst.current = meta;
+  inst.installed = true;
+  inst.state = 1L; inst.pid = child; inst.startedAt = schedClock(); inst.retryAt = 0L;
+  manager.epoch++;
   procSetWindowOwned(child, 1L);
-  procSetCaps(child, procRootCaps(), procRootCaps());
-  procSetCwd(child, 0L);
-  procUmask(child, 18L, 1L);
-  guestReset(child);
-  procSetCtty(child, -1L);
-  if (bindSlot >= 0L) { deviceBusBindTask(child, bindSlot, bindGeneration); }
   parkForget(core);
-  *outPid = child;
-  *outCore = core;
-  *outOrigin = origin;
-  return 0L;
-}
-
-deRfun drvReadCallerPath(long caller, long home): string {
-  long pathAt = home + 16384L;
-  if (pathAt % 8L != 0L || procUserAccessOk(caller, pathAt / 8L, 8L) == 0L) {
-    return "";
-  }
-  long len = memory::load64(pathAt);
-  if (len < 1L || len > VfsPathMax) { return ""; }
-  if (procUserAccessOk(caller, pathAt / 8L, 9L + len) == 0L) { return ""; }
-  string path = vfsCountedText(pathAt);
-  if (drvPathValid(path) == 0L) { return ""; }
-  return path;
-}
-
-deRfun drvCopyCountedOut(long caller, long home, string path): long {
-  int count = length(path);
-  if (count < 0 || count > (int)VfsPathMax) { return -22L; }
-  if (procUserAccessOk(caller, (home + 16384L) / 8L, 9L + count) == 0L) { return -14L; }
-  memory::store64(count, home + 16384L);
-  int index = 0;
-  while (index < count) {
-    memory::storeOctet((long)path[index] & 255L,
-                       home + 16448L + index * 8L);
-    index = index + 1L;
-  }
-  memory::storeOctet(0L, home + 16448L + count * 8L);
-  return count;
-}
-
-deRfun drvSpawnFlat(long caller, long home): long {
-  long pid = 0L;
-  long core = 0L;
-  long origin = 0L;
-  if (procUserAccessOk(caller, home / 8L, 256L) == 0L) { return -14L; }
-  string path = drvReadCallerPath(caller, home);
-  if (length(path) < 1) { return -22L; }
-  long pin = memory::load64(home + 576L);
-  long status = drvSpawnExec(path, caller, pin, -1L, 0L, &pid, &core, &origin);
-  if (status != 0L) { return status; }
-  long reg = drvRegisterInstance(path, 0L, -1L, 0L, pid, core, 1L);
-  if (reg < 0L) {
-    procSignal(pid, 9L);
-    obr::os::schedule(core);
-    return reg;
-  }
   obr::os::schedule(core);
-  memory::store64(pid, home + 192L);
-  memory::store64(core, home + 256L);
-  memory::store64(origin, home + 320L);
   return 0L;
 }
 
-deRfun drvRestartDriver(long caller, long home): long {
-  long pid = 0L;
-  long core = 0L;
-  long origin = 0L;
-  if (procUserAccessOk(caller, home / 8L, 256L) == 0L) { return -14L; }
-  string path = drvReadCallerPath(caller, home);
-  if (length(path) < 1) { return -22L; }
-  long oldPid = memory::load64(home + 128L);
-  if (oldPid > 1L && procState(oldPid) == 1L) {
-    drvSuppressPid(oldPid);
-    procSignal(oldPid, 9L);
-    deviceBusRevokePid(oldPid);
-    inputHubDropPid(oldPid);
-  }
-  long status = drvSpawnExec(path, 0L, 0L, -1L, 0L, &pid, &core, &origin);
-  if (status != 0L) { return status; }
-  long reg = drvRegisterInstance(path, 0L, -1L, 0L, pid, core, 1L);
-  if (reg < 0L) {
-    procSignal(pid, 9L);
-    obr::os::schedule(core);
-    return reg;
-  }
-  obr::os::schedule(core);
-  drvManagerState().lastPid = pid;
-  memory::store64(pid, home + 192L);
-  memory::store64(core, home + 256L);
-  memory::store64(origin, home + 320L);
-  return 0L;
+deRfun drvFailure(DrvInstance inst): void {
+  inst.retries++;
+  inst.state = inst.retries > 3L ? 3L : 0L;
+  inst.retryAt = schedClock() + inst.retries;
+  drvManager().epoch++;
 }
 
-deRfun drvManageList(long caller, long home): long {
-  array[DrvInstance] table = drvInstances();
-  string out = "";
-  long count = 0L;
-  long index = 0L;
-  while (index < DrvInstanceMax) {
-    DrvInstance inst = table[(int)index];
-    if (inst.used == 1L && inst.pid > 1L && procState(inst.pid) == 1L && count < 20L) {
-      out = out + "pid " + drvIntText(inst.pid)
-          + " ppid " + drvIntText(procPpid(inst.pid))
-          + " state " + drvIntText(procState(inst.pid))
-          + " core " + drvIntText(inst.core)
-          + " " + inst.path + "\n";
-      count = count + 1L;
-    }
-    index = index + 1L;
-  }
-  if (length(out) < 1) { return 0L; }
-  if (procUserAccessOk(caller, (home + 131072L) / 8L, DrvListMax) == 0L) {
-    return -14L;
-  }
-  long wrote = obr::text::encode(home + 131072L, DrvListMax, out);
-  return wrote < 0L ? 0L : wrote;
-}
-
-deRfun drvManageLoad(long caller, long home, long useCurrent, long killOld, long force): long {
-  string path = "";
-  if (useCurrent == 1L) {
-    path = drvManagerState().currentPath;
-  } else {
-    path = drvReadCallerPath(caller, home);
-  }
-  if (length(path) < 1) { return -22L; }
-  long oldPid = memory::load64(home + 128L);
-  if (killOld == 1L && oldPid > 1L && procState(oldPid) == 1L) {
-    drvSuppressPid(oldPid);
-    if (force == 0L) {
-      /* Let svc(19) drivers observe SIGTERM and export handover before exiting. */
-      procSignalIgnore(oldPid, 15L, 2L);
-      procSignal(oldPid, 15L);
-      drvWakeStopped(oldPid);
-      return 12L;
-    }
-    procSignal(oldPid, 9L);
-    deviceBusRevokePid(oldPid);
-    inputHubDropPid(oldPid);
-  }
-  long pid = 0L;
-  long core = 0L;
-  long origin = 0L;
-  long status = drvSpawnExec(path, 0L, 0L, -1L, 0L, &pid, &core, &origin);
-  if (status != 0L) { return status; }
-  long reg = drvRegisterInstance(path, 0L, -1L, 0L, pid, core, 1L);
-  if (reg < 0L) {
-    procSignal(pid, 9L);
-    obr::os::schedule(core);
-    return reg;
-  }
-  obr::os::schedule(core);
-  if (useCurrent == 0L) {
-    drvPushHistory(path);
-  } else {
-    drvManagerState().currentPath = path;
-  }
-  DrvManagerState st = drvManagerState();
-  st.lastPid = pid;
-  memory::store64(pid, home + 192L);
-  memory::store64(core, home + 256L);
-  memory::store64(origin, home + 320L);
-  return 0L;
-}
-
-deRfun drvManageRollback(long caller, long home, long force): long {
-  DrvManagerState state = drvManagerState();
-  long level = memory::load64(home + 2112L);
-  if (level < 1L || level > 3L) { return -2L; }
-  string path = state.prev1;
-  if (level == 2L) { path = state.prev2; }
-  else if (level == 3L) { path = state.prev3; }
-  if (length(path) < 1) { return -2L; }
-  if (drvCopyCountedOut(caller, home, path) < 0L) { return -14L; }
-  long oldPid = memory::load64(home + 128L);
-  if (oldPid > 1L && procState(oldPid) == 1L) {
-    drvSuppressPid(oldPid);
-    if (force == 0L) {
-      /* Let svc(19) drivers observe SIGTERM and export handover before exiting. */
-      procSignalIgnore(oldPid, 15L, 2L);
-      procSignal(oldPid, 15L);
-      drvWakeStopped(oldPid);
-      return 12L;
-    }
-    procSignal(oldPid, 9L);
-    deviceBusRevokePid(oldPid);
-    inputHubDropPid(oldPid);
-  }
-  long pid = 0L;
-  long core = 0L;
-  long origin = 0L;
-  long status = drvSpawnExec(path, 0L, 0L, -1L, 0L, &pid, &core, &origin);
-  if (status != 0L) { return status; }
-  long reg = drvRegisterInstance(path, 0L, -1L, 0L, pid, core, 1L);
-  if (reg < 0L) {
-    procSignal(pid, 9L);
-    obr::os::schedule(core);
-    return reg;
-  }
-  obr::os::schedule(core);
-  if (level == 1L) {
-    state.prev1 = state.prev2;
-    state.prev2 = state.prev3;
-    state.prev3 = "";
-  } else if (level == 2L) {
-    state.prev2 = state.prev3;
-    state.prev3 = "";
-  } else {
-    state.prev3 = "";
-  }
-  state.currentPath = path;
-  state.lastPid = pid;
-  memory::store64(pid, home + 192L);
-  memory::store64(core, home + 256L);
-  memory::store64(origin, home + 320L);
-  return 0L;
-}
-
-deRfun drvManage(long caller, long home): long {
-  if (procUserAccessOk(caller, home / 8L, 272L) == 0L) { return -14L; }
-  long op = memory::load64(home + 64L);
-  long pid = memory::load64(home + 128L);
-  long force = memory::load64(home + 2048L);
-  if (op == 6L) {
-    op = 3L;
-    force = 1L;
-  }
-  if (op == 1L) {
-    return drvManageLoad(caller, home, 0L, 0L, 0L);
-  }
-  if (op == 2L) {
-    if (pid < 2L || procState(pid) != 1L) { return -2L; }
-    drvSuppressPid(pid);
-    procSignal(pid, 9L);
-    deviceBusRevokePid(pid);
-    inputHubDropPid(pid);
-    return 0L;
-  }
-  if (op == 8L) {
-    if (pid < 2L || procState(pid) != 1L) { return -2L; }
-    drvSuppressPid(pid);
-    procSignalIgnore(pid, 15L, 2L);
-    procSignal(pid, 15L);
-    drvWakeStopped(pid);
-    return 0L;
-  }
-  if (op == 9L) {
-    return drvManagerState().lastPid;
-  }
-  if (op == 10L) {
-    return drvLiveCount();
-  }
-  if (op == 5L) {
-    return drvManageList(caller, home);
-  }
-  if (op == 7L) {
-    string current = drvManagerState().currentPath;
-    return drvCopyCountedOut(caller, home, current);
-  }
-  if (op == 3L) {
-    return drvManageLoad(caller, home, 0L, 1L, force);
-  }
-  if (op == 4L) {
-    return drvManageRollback(caller, home, force);
-  }
-  if (op == 12L) {
-    return drvManageLoad(caller, home, 1L, 1L, 1L);
-  }
-  return -22L;
-}
-
-/* 服务 57：handover。旧调用者没有驱动绑定时读写默认槽；驱动按路径使用
-   独立槽，同时把写镜像到默认槽，兼容 `drv state` 的旧读取路径。 */
-deRfun drvHandoverKey(long pid): string {
-  long index = drvFindPidInstance(pid);
-  if (index >= 0L) {
-    DrvInstance inst = drvInstances()[(int)index];
-    if (length(inst.path) > 0) {
-      /* 受管驱动绑定设备槽：路径加 slot/generation 隔离同路径多实例与新代设备。 */
-      if (inst.managed == 1L && inst.slotIndex >= 0L && inst.generation != -1L) {
-        return inst.path + "#" + drvIntText(inst.slotIndex)
-            + "#" + drvIntText(inst.generation);
-      }
-      return inst.path;
-    }
-  }
-  return "";
-}
-
-deRfun drvHandoverFind(string key, long create): long {
-  array[DrvHandoverEntry] table = drvHandoverEntries();
-  long index = 0L;
-  while (index < DrvHandoverMax) {
-    DrvHandoverEntry entry = table[(int)index];
-    if (entry.used == 1L && drvSame(entry.key, key) == 1L) { return index; }
-    index = index + 1L;
-  }
-  if (create == 0L) { return -1L; }
-  index = 0L;
-  while (index < DrvHandoverMax) {
-    if (table[(int)index].used == 0L) {
-      table[(int)index].used = 1L;
-      table[(int)index].key = key;
-      table[(int)index].length = 0L;
-      return index;
-    }
-    index = index + 1L;
-  }
-  /* 表满时轮换淘汰最旧槽位，避免多次换代/多实例把 handover 永久堵死。 */
-  static var[long] evict = 0L;
-  long victim = evict % DrvHandoverMax;
-  evict = victim + 1L;
-  table[(int)victim].used = 1L;
-  table[(int)victim].key = key;
-  table[(int)victim].length = 0L;
-  return victim;
-}
-
-deRfun drvHandoverWrite(string key, long home, long len): long {
-  long index = drvHandoverFind(key, 1L);
-  if (index < 0L) { return 2L; }
-  DrvHandoverEntry entry = drvHandoverEntries()[(int)index];
-  long i = 0L;
-  while (i < len) {
-    entry.data[(int)i] = memory::loadOctet(home + 131072L + i * 8L) & 255L;
-    i = i + 1L;
-  }
-  entry.length = len;
-  return 0L;
-}
-
-deRfun drvHandoverRead(string key, long home): long {
-  long index = drvHandoverFind(key, 0L);
-  if (index < 0L) {
-    memory::store64(0L, home + 128L);
-    return 0L;
-  }
-  DrvHandoverEntry entry = drvHandoverEntries()[(int)index];
-  long count = entry.length;
-  if (count < 0L || count > 256L) { count = 0L; }
-  long i = 0L;
-  while (i < count) {
-    memory::storeOctet(entry.data[(int)i], home + 131072L + i * 8L);
-    i = i + 1L;
-  }
-  memory::store64(count, home + 128L);
-  return count;
-}
-
-deRfun drvHandoverClearKey(string key): void {
-  long index = drvHandoverFind(key, 0L);
-  if (index >= 0L) {
-    DrvHandoverEntry entry = drvHandoverEntries()[(int)index];
-    entry.used = 0L;
-    entry.key = "";
-    entry.length = 0L;
-  }
-}
-
-deRfun drvHandover(long caller, long home): long {
-  if (procUserAccessOk(caller, home / 8L, 256L) == 0L) { return 2L; }
-  long op = memory::load64(home + 64L);
-  string key = drvHandoverKey(caller);
-  if (op == 1L) {
-    long len = memory::load64(home + 128L);
-    if (len < 0L || len > 256L) { return 2L; }
-    if (len > 0L && procUserAccessOk(caller, (home + 131072L) / 8L, len) == 0L) {
-      return 2L;
-    }
-    if (drvHandoverWrite(key, home, len) != 0L) { return 2L; }
-    if (length(key) > 0) { drvHandoverWrite("", home, len); }
-    return 0L;
-  }
-  if (op == 2L) {
-    long entry = drvHandoverFind(key, 0L);
-    long count = 0L;
-    if (entry >= 0L) {
-      count = drvHandoverEntries()[(int)entry].length;
-      if (count < 0L || count > 256L) { count = 0L; }
-    }
-    if (count > 0L
-        && procUserAccessOk(caller, (home + 131072L) / 8L, count) == 0L) {
-      return 2L;
-    }
-    /* 首次启动时槽内可以没有数据。只有实际登记为受管驱动的调用者可声明交接。 */
-    long index = drvFindPidInstance(caller);
-    if (index >= 0L) {
-      DrvInstance inst = drvInstances()[(int)index];
-      if (inst.managed == 1L && inst.state == 1L) { inst.handover = 1L; }
-    }
-    return drvHandoverRead(key, home);
-  }
-  if (op == 3L) {
-    drvHandoverClearKey(key);
-    if (length(key) > 0) { drvHandoverClearKey(""); }
-    return 0L;
-  }
-  return 2L;
-}
-
-/* 实例生命周期与热插拔扫描。 */
-deRfun drvStopInstance(long index): void {
-  array[DrvInstance] table = drvInstances();
-  DrvInstance inst = table[(int)index];
-  if (inst.state != 1L || inst.pid < 2L) {
-    inst.used = 0L;
-    return;
-  }
-  if (procState(inst.pid) == 1L) {
-    inst.state = 2L;
-    inst.stopAt = schedClock();
-    long now = 0L;
-    inst.stopDeadline = inst.handover == 1L && clkMonotonic(&now) == 0L ? now + DrvStopGraceNs : 0L;
-    inst.stopSignal = 1L;
-    procSignalIgnore(inst.pid, 15L, 2L);
-    procSignal(inst.pid, 15L);
-    drvWakeStopped(inst.pid);
-  } else {
-    deviceBusRevokePid(inst.pid);
-    inputHubDropPid(inst.pid);
-    inst.used = 0L;
-  }
-}
-
-deRfun drvPumpRunningExits(): void {
-  long now = schedClock();
-  array[DrvInstance] table = drvInstances();
-  long index = 0L;
-  while (index < DrvInstanceMax) {
-    DrvInstance inst = table[(int)index];
-    if (inst.used == 1L && inst.state == 1L
-        && (inst.pid < 1L || procState(inst.pid) != 1L)) {
-      long oldPid = inst.pid;
-      if (oldPid > 0L) {
-        deviceBusRevokePid(oldPid);
-        inputHubDropPid(oldPid);
-      }
+deRfun drvProcessExit(long pid): void {
+  DrvManager manager = drvManager();
+  if (manager.ready == 0L || pid <= 0L) { return; }
+  for (long slot = 0L; slot < DeviceBusMaxSlots; slot++) {
+    DrvInstance inst = manager.slots[slot];
+    if (inst.pid == pid) {
       inst.pid = 0L;
-      inst.core = 0L;
-      if (inst.managed == 1L) {
-        drvManagedExit(inst);
-      } else {
-        inst.state = 0L;
-        inst.used = 0L;
-      }
-    } else if (inst.used == 1L && inst.state == 3L && inst.pid > 0L
-               && procState(inst.pid) != 1L) {
-      deviceBusRevokePid(inst.pid);
-      inputHubDropPid(inst.pid);
-      inst.pid = 0L;
-      inst.core = 0L;
-      inst.started = 0L;
-      inst.startedAt = 0L;
-    } else if (inst.used == 1L && inst.state == 1L && inst.pid > 0L
-               && procState(inst.pid) == 1L && inst.retries != 0L
-               && now - inst.startedAt >= DrvHealthyTime) {
-      inst.retries = 0L;
-      inst.startedAt = now;
+      drvRevoke(pid);
+      if (inst.state == 2L) {
+        inst.state = 0L; inst.retryAt = -1L;
+        manager.epoch++;
+      } else { drvFailure(inst); }
+      return;
     }
-    index = index + 1L;
-  }
-}
-
-deRfun drvPumpStopping(): void {
-  long now = schedClock();
-  array[DrvInstance] table = drvInstances();
-  long index = 0L;
-  while (index < DrvInstanceMax) {
-    DrvInstance inst = table[(int)index];
-    if (inst.used == 1L && inst.state == 2L) {
-      if (inst.pid < 1L || procState(inst.pid) != 1L) {
-        if (inst.pid > 0L) {
-          deviceBusRevokePid(inst.pid);
-          inputHubDropPid(inst.pid);
-        }
-        inst.used = 0L;
-      } else if (inst.stopSignal == 1L) {
-        long stamp = 0L;
-        if (now - inst.stopAt >= DrvStopTimeout && (inst.stopDeadline == 0L
-            || clkMonotonic(&stamp) != 0L || stamp >= inst.stopDeadline)) {
-          procSignal(inst.pid, 9L);
-          deviceBusRevokePid(inst.pid);
-          inputHubDropPid(inst.pid);
-          inst.stopSignal = 2L;
-          inst.stopAt = now;
-        } else if ((long)(procSignalPending(inst.pid) & (1L << 15L)) != 0L) {
-          /* 发信号时驱动可能正从 recv 返回，稍后才在 yield 上停驻。 */
-          drvWakeStopped(inst.pid);
-        }
-      } else if (inst.stopSignal == 2L && now - inst.stopAt >= DrvKillTimeout) {
-        procSignal(inst.pid, 9L);
-        inst.stopAt = now;
-      }
-    }
-    index = index + 1L;
-  }
-}
-
-deRfun drvSlotOwners(): array[long] {
-  static array[long] owners = new array[long](DeviceBusMaxSlots);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long index = 0L;
-    while (index < DeviceBusMaxSlots) {
-      owners[(int)index] = -1L;
-      index = index + 1L;
-    }
-    ready = 1L;
-  }
-  return owners;
-}
-
-deRfun drvReconcileSlots(): void {
-  array[DrvMeta] metas = drvMetaTable();
-  array[DrvInstance] instances = drvInstances();
-  array[long] owners = drvSlotOwners();
-  long reset = 0L;
-  while (reset < DeviceBusMaxSlots) {
-    owners[(int)reset] = -1L;
-    reset = reset + 1L;
-  }
-  long scan = 0L;
-  while (scan < DrvInstanceMax) {
-    DrvInstance inst = instances[(int)scan];
-    if (inst.used == 1L && inst.managed == 1L && inst.slotIndex >= 0L
-        && inst.slotIndex < DeviceBusMaxSlots && owners[(int)inst.slotIndex] < 0L) {
-      owners[(int)inst.slotIndex] = scan;
-    }
-    scan = scan + 1L;
-  }
-  long count = deviceBusSlotCount();
-  long slot = 0L;
-  while (slot < DeviceBusMaxSlots) {
-    long slotState = 0L;
-    long generation = 0L;
-    if (slot < count) {
-      slotState = deviceBusSlotState(slot);
-      generation = deviceBusSlotGeneration(slot);
-    }
-    long index = owners[(int)slot];
-    if (index >= 0L) {
-      DrvInstance inst = drvInstances()[(int)index];
-      if (slotState != 1L || generation != inst.generation) {
-        if (inst.state == 0L || inst.state == 3L) {
-          inst.used = 0L;
-        } else if (inst.state == 1L) {
-          drvStopInstance(index);
-        }
-      } else if (inst.state == 2L) {
-        /* 同代次但正在停止（例如人工停止请求）：保持等待退出。 */
-      }
-    } else if (slotState == 1L
-               && (long)(deviceBusSlotResourceMask(slot) & DrvMailboxResource) != 0L) {
-      long chosen = -1L;
-      long metaIndex = 0L;
-      while (metaIndex < DrvMetaMax) {
-        DrvMeta m = metas[(int)metaIndex];
-        if (m.used == 1L && drvMetaHitsSlot(m, slot) == 1L) {
-          chosen = metaIndex;
-          break;
-        }
-        metaIndex = metaIndex + 1L;
-      }
-      if (chosen >= 0L && deviceBusSlotLive(slot, generation) == 1L
-          && (long)(deviceBusSlotResourceMask(slot) & DrvMailboxResource) != 0L) {
-        long freeIndex = drvFindFreeInstance();
-        if (freeIndex >= 0L) {
-          DrvMeta m = metas[(int)chosen];
-          DrvInstance inst = drvInstances()[(int)freeIndex];
-          drvInstanceClear(inst);
-          inst.used = 1L;
-          inst.managed = 1L;
-          inst.slotIndex = slot;
-          inst.generation = generation;
-          inst.state = 0L;
-          inst.pid = 0L;
-          inst.core = 0L;
-          inst.retries = 0L;
-          inst.started = 0L;
-          inst.startedAt = 0L;
-          inst.restartAt = 0L;
-          inst.path = m.path;
-          inst.metaName = m.metaName;
-          inst.moduleName = m.module;
-          inst.version = m.version;
-          inst.provides = m.provides;
-          inst.key = m.path;
-        }
-      }
-    }
-    slot = slot + 1L;
-  }
-}
-
-deRfun drvPumpStarts(): void {
-  long now = schedClock();
-  array[DrvInstance] table = drvInstances();
-  long index = 0L;
-  while (index < DrvInstanceMax) {
-    DrvInstance inst = table[(int)index];
-    if (inst.used == 1L && inst.managed == 1L && inst.state == 0L
-        && inst.pid == 0L && inst.restartAt <= now) {
-      if (deviceBusSlotLive(inst.slotIndex, inst.generation) == 0L) {
-        inst.used = 0L;
-      } else {
-        long pid = 0L;
-        long core = 0L;
-        long origin = 0L;
-        long status = drvSpawnExec(inst.path, 0L, 0L, inst.slotIndex, inst.generation,
-                                   &pid, &core, &origin);
-        if (status == 0L) {
-          inst.pid = pid;
-          inst.core = core;
-          inst.handover = 0L;
-          inst.state = 1L;
-          inst.failed = 0L;
-          inst.started = 1L;
-          inst.startedAt = now;
-          inst.restartAt = 0L;
-          drvManagerState().lastPid = pid;
-          obr::os::schedule(core);
-        } else {
-          inst.failed = 1L;
-          inst.retries = inst.retries + 1L;
-          if (inst.retries > DrvRetryMax) {
-            inst.state = 3L;
-            inst.restartAt = 0L;
-          } else {
-            inst.restartAt = now + DrvRestartDelay * inst.retries;
-          }
-        }
-      }
-    }
-    index = index + 1L;
   }
 }
 
 deRfun drvManagerPump(): void {
-  DrvManagerState state = drvManagerState();
-  if (state.ready == 0L) { return; }
-  state.pumpCount = state.pumpCount + 1L;
+  DrvManager manager = drvManager();
+  if (manager.ready == 0L) { return; }
   deviceBusRefreshClaims();
   inputHubPump();
   long seq = deviceBusHotplugSeq();
-  if (seq != state.lastHotplug) {
-    drvIndexLoad();
-    state.lastHotplug = seq;
+  boolean changed = seq != manager.hotplug;
+  boolean refreshed = changed;
+  if (changed) { manager.hotplug = seq; manager.epoch++; drvReload(); }
+  long now = schedClock();
+  for (long slot = 0L; slot < DeviceBusMaxSlots; slot++) {
+    DrvInstance inst = manager.slots[slot];
+    if (inst.id != 0L && !drvLive(slot, inst.generation)) {
+      long old = inst.pid;
+      drvReset(inst);
+      manager.epoch++;
+      deviceBusRevokeSlot(slot);
+      if (old > 0L) {
+        drvRevoke(old);
+        if (procState(old) == 1L) { procSignal(old, 9L); }
+      }
+    }
+    if (inst.pid > 0L && procState(inst.pid) != 1L) { drvProcessExit(inst.pid); }
+    if (inst.state == 1L && now - inst.startedAt >= 20L) { inst.retries = 0L; }
+    if (inst.id == 0L) {
+      if (!changed || slot >= deviceBusSlotCount()) { continue; }
+      long gen = deviceBusSlotGeneration(slot);
+      if (!drvLive(slot, gen)) { continue; }
+      for (long i = 0L; i < manager.count; i++) {
+        DrvMeta meta = manager.catalog[i];
+        if (drvGrant(meta, slot) >= 0L) {
+          manager.serial++; inst.id = manager.serial; inst.generation = gen; inst.current = meta;
+          break;
+        }
+      }
+    }
+    if (inst.id == 0L || inst.state != 0L || inst.retryAt < 0L || inst.retryAt > now) { continue; }
+    if (!refreshed) { drvReload(); refreshed = true; }
+    long index = drvFind(inst.current.path);
+    if (index < 0L || !drvSamePackage(inst.current, manager.catalog[index])
+        || drvStart(slot, inst.generation, manager.catalog[index], 0L, 0L, 0L) != 0L) { drvFailure(inst); }
   }
-  state.lastSlotCount = deviceBusSlotCount();
-  drvPumpRunningExits();
-  drvPumpStopping();
-  drvReconcileSlots();
-  drvPumpStarts();
 }
 
 deRfun drvManagerInit(): long {
-  DrvManagerState state = drvManagerState();
+  DrvManager manager = drvManager();
+  if (manager.ready != 0L) { return 0L; }
   deviceBusInit();
-  drvIndexLoad();
-  state.lastHotplug = deviceBusHotplugSeq();
-  state.lastSlotCount = deviceBusSlotCount();
-  state.pumpCount = 0L;
-  state.lastPid = 0L;
-  state.currentPath = "";
-  state.prev1 = "";
-  state.prev2 = "";
-  state.prev3 = "";
-  state.ready = 1L;
+  manager.slots = new array[DrvInstance](DeviceBusMaxSlots);
+  manager.catalog = new array[DrvMeta](DrvMetaMax);
+  for (long i = 0L; i < DeviceBusMaxSlots; i++) {
+    DrvInstance inst = new DrvInstance();
+    inst.history = new array[DrvMeta](3L);
+    inst.blob = new array[byte](DrvStateMax);
+    manager.slots[i] = inst;
+  }
+  manager.ready = 1L; manager.hotplug = -1L;
   drvManagerPump();
   return 0L;
+}
+
+deRfun drvWord(long buf): long { return memory::load64(buf); }
+deRfun drvPut(long buf, long value): void { memory::store64(value, buf); }
+
+deRfun drvRecord(long buf, long id, long generation, long pid, long state, DrvMeta meta): void {
+  drvPut(buf, id); drvPut(buf + 8L, generation); drvPut(buf + 16L, pid); drvPut(buf + 24L, state);
+  obr::text::put((buf + 32L), meta.module);
+  obr::text::put((buf + 40L + obr::text::span(meta.module)), meta.path);
+}
+
+deRfun drvList(long buf, long room, long cursor, string path, long* used): long {
+  DrvManager manager = drvManager();
+  long start = 0L;
+  if (cursor != 0L) {
+    if (length(path) != 0) { return 1L; }
+    if (cursor < 0L || cursor / 256L != manager.epoch || manager.hotplug != deviceBusHotplugSeq()) { return 9L; }
+    start = cursor % 256L;
+    if (start == 0L || start >= DeviceBusMaxSlots || manager.slots[start].id == 0L) { return 9L; }
+  }
+  long offset = 16L;
+  long next = 0L;
+  for (long i = start; i < DeviceBusMaxSlots; i++) {
+    DrvInstance inst = manager.slots[i];
+    if (inst.id == 0L || (length(path) != 0 && !drvSame(path, inst.current.path))) { continue; }
+    long size = 48L + obr::text::span(inst.current.module) + obr::text::span(inst.current.path);
+    if (offset + size > room) {
+      if (offset == 16L) { *used = offset + size; return 11L; }
+      next = manager.epoch * 256L + i;
+      break;
+    }
+    drvRecord(buf + offset, inst.id, inst.generation, inst.pid, inst.state, inst.current);
+    offset += size;
+    if (length(path) != 0) { break; }
+  }
+  if (offset == 16L && length(path) != 0) {
+    drvReload();
+    long index = drvFind(path);
+    if (index < 0L) { return 10L; }
+    DrvMeta meta = manager.catalog[index];
+    long size = 0L;
+    if (obr::text::put(DrvPathScratch, meta.path) != 0L) { return 1L; }
+    long status = loaderReadTrusted(DrvPathScratch, loaderImageAt(), &size);
+    if (status != 0L) { return drvStatus(status); }
+    if (loaderValidate(loaderImageAt(), size, ImagecheckRoleDriver) != 0L) { return 1L; }
+    offset += 48L + obr::text::span(meta.module) + obr::text::span(meta.path);
+    if (offset > room) { *used = offset; return 11L; }
+    drvRecord(buf + 16L, 0L, 0L, 0L, 0L, meta);
+  }
+  if (offset > room) { *used = offset; return 11L; }
+  drvPut(buf, next); drvPut(buf + 8L, next == 0L ? 1L : 0L);
+  *used = offset;
+  return 0L;
+}
+
+/* A stopped record suppresses automatic rebinding until explicit load or a
+   generation change. Polling the same stop observes the original transition. */
+deRfun drvStop(DrvInstance inst): long {
+  if (inst.state == 2L) {
+    if (procState(inst.pid) == 1L) { return 7L; }
+    drvProcessExit(inst.pid);
+    return 0L;
+  }
+  if (inst.retryAt == -1L) { return 0L; }
+  long pid = inst.pid;
+  if (pid > 0L && procState(pid) == 1L) {
+    long status = procSignal(pid, 9L);
+    if (status != 0L) { return drvStatus(status); }
+    drvRevoke(pid);
+  }
+  inst.bytes = 0L; inst.version = 0L; inst.depth = 0L; inst.retryAt = -1L;
+  drvManager().epoch++;
+  if (pid > 0L && procState(pid) == 1L) { inst.state = 2L; return 7L; }
+  inst.pid = 0L; inst.state = 0L;
+  return 0L;
+}
+
+deRfun drvControl(long buf, long room, string path, long deadline, long* used): long {
+  long action = drvWord(buf); long id = drvWord(buf + 8L); long level = drvWord(buf + 16L);
+  if (action < 1L || action > 4L || id < 0L || (action == 1L ? id != 0L : id == 0L)
+      || (action == 1L || action == 3L ? length(path) == 0 : length(path) > 0)
+      || (action == 4L ? level < 1L : level != 0L)) { return 1L; }
+  if (room < 8L) { *used = 8L; return 11L; }
+  if (drvExpired(deadline)) { return 13L; }
+  DrvManager manager = drvManager();
+  long slot = -1L;
+  if (id > 0L) {
+    for (long i = 0L; i < DeviceBusMaxSlots; i++) {
+      if (manager.slots[i].id == id) { slot = i; break; }
+    }
+    if (slot < 0L) { return 9L; }
+    DrvInstance inst = manager.slots[slot];
+    if (!drvLive(slot, inst.generation)) { return 9L; }
+    if (action == 2L) {
+      long status = drvStop(inst);
+      if (status != 0L) { return status; }
+      drvPut(buf, 0L); *used = 8L; return 0L;
+    }
+    if (inst.state == 2L || inst.retryAt == -1L) { return 8L; }
+    if (action == 4L) {
+      if (level > inst.depth) { return 10L; }
+    }
+  }
+  drvReload();
+  long index = action == 4L ? drvHistoryIndex(manager.slots[slot].history[level - 1L]) : drvFind(path);
+  if (index < 0L) { return action == 4L ? 9L : 10L; }
+  DrvMeta meta = manager.catalog[index];
+  if (action == 1L) {
+    boolean busy = false;
+    for (long i = 0L; i < deviceBusSlotCount() && i < DeviceBusMaxSlots; i++) {
+      if (!drvLive(i, deviceBusSlotGeneration(i)) || drvGrant(meta, i) < 0L) { continue; }
+      DrvInstance candidate = manager.slots[i];
+      if (candidate.id == 0L || (candidate.retryAt == -1L && candidate.state == 0L) || candidate.state == 3L) {
+        slot = i; break;
+      }
+      busy = true;
+    }
+    if (slot < 0L) { return busy ? 8L : 10L; }
+  }
+  DrvInstance target = manager.slots[slot];
+  if (action == 3L && drvSame(target.current.path, meta.path) && drvSame(target.current.version, meta.version)
+      && !drvSamePackage(target.current, meta)) { return 9L; }
+  long generation = action == 1L ? deviceBusSlotGeneration(slot) : target.generation;
+  long status = drvStart(slot, generation, meta, action, level, deadline);
+  if (status != 0L) { return status; }
+  drvPut(buf, target.id); *used = 8L;
+  return 0L;
+}
+
+deRfun drvState(long pid, long buf, long input, long room, long* used): long {
+  if (procIsRestrictedDriver(pid) != 1L) { return 3L; }
+  if (input < 24L) { return 1L; }
+  long action = drvWord(buf); long version = drvWord(buf + 8L); long bytes = drvWord(buf + 16L);
+  if (action < 1L || action > 3L || bytes != input - 24L || bytes > DrvStateMax
+      || (action != 2L && bytes != 0L) || (action == 2L && version == 0L)
+      || (action != 2L && version != 0L)) { return 1L; }
+  DrvManager manager = drvManager();
+  for (long i = 0L; i < DeviceBusMaxSlots; i++) {
+    DrvInstance inst = manager.slots[i];
+    if (inst.pid != pid || inst.state != 1L || !drvLive(i, inst.generation)) { continue; }
+    if (deviceBusBindingValid(pid, i, inst.generation) != 1L) { return 3L; }
+    *used = 16L + (action == 1L ? inst.bytes : 0L);
+    if (room < *used) { return 11L; }
+    if (action == 1L) {
+      for (long j = 0L; j < inst.bytes; j++) {
+        memory::storeOctet((long)inst.blob[j] & 255L, (buf + 16L + j));
+      }
+    } else {
+      for (long j = 0L; j < bytes; j++) {
+        inst.blob[j] = (byte)memory::loadOctet((buf + 24L + j));
+      }
+      inst.version = version; inst.bytes = bytes;
+    }
+    drvPut(buf, inst.version); drvPut(buf + 8L, *used - 16L);
+    return 0L;
+  }
+  return 3L;
+}
+
+deRfun driverRequest(long pid, long op, long buf, long input, long room, long deadline, long* used): long {
+  *used = 0L;
+  if (op < 80L || op > 82L) { return 2L; }
+  if (pid <= 0L || procState(pid) != 1L) { return 3L; }
+  if (op != 82L && (procIsRestrictedDriver(pid) != 0L || procCap(pid, CapFsDrivers) != 1L)) { return 3L; }
+  if (input < 0L || input > 65536L || room < 0L || buf <= 0L) { return 1L; }
+  if (room > 65536L) { room = 65536L; }
+  if (drvManager().ready == 0L) { return 8L; }
+  if (op == 82L) { return drvState(pid, buf, input, room, used); }
+  long header = op == 80L ? 16L : 32L;
+  if (input < header || input - header > VfsPathMax || drvWord(buf + header - 8L) != input - header) { return 1L; }
+  string path = "";
+  if (input > header) {
+    long ok = 0L;
+    path = obr::text::decode((buf + header), input - header, &ok);
+    if (ok != 1L || obr::text::span(path) != input - header || !drvToken(path) || (long)path[0] != 47L) { return 1L; }
+  }
+  if (op == 80L) { return drvList(buf, room, drvWord(buf), path, used); }
+  return drvControl(buf, room, path, deadline, used);
 }

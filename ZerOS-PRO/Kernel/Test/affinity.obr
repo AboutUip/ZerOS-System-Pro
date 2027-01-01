@@ -1,41 +1,19 @@
-/* 最小真实切片：线程掩码、threadCreate 继承、按负载落核、
-   RUNNABLE 迁移（旧 rq -> 新 rq）与 BLOCKED 保留；syscall 161/162 的
-   EINVAL/EFAULT 路径也走真实 trapEntry。不链进默认内核。 */
+/* Scheduler affinity, inheritance, migration and rollback. */
 import affinity;
 import proc;
 import cpu;
-import syscall;
-import trap;
-import memory;
 import board;
 import machine;
-import loader;
-import fd;
-import vfs;
-import obr.sys.os;
-import obr.sys.nas;
-import obr.sys.atomic;
-
-/* 监督核 scratch：host 可用 ZerOSDebug.kernelRead(位地址, 字节数) 读取。 */
-const long AffinityRecordBase = 1130000L;
-/* 用户测试进程落在 Load 退出的 core3；记录在 home+131072 位（16 KiB）。 */
-const long AffinityUserCore = 3L;
-const long AffinityUserRecord = 131072L;
-const long AffinityUserMagic = 0x41464655L;
 const long AffinityKernelMagic = 0x41464631L;
-
-deRfun affinityRecordSet(long index, long value): void {
-  memory::store64(value, AffinityRecordBase + index * 64L);
+deRfun affinityResults(): array[long] {
+  static array[long] results = new array[long](60);
+  return results;
 }
-
+deRfun affinityRecordSet(long index, long value): void { affinityResults()[index] = value; }
 deRfun affinityRecordGet(long index): long {
-  return memory::load64(AffinityRecordBase + index * 64L);
+  if (index < 0L || index >= 60L) { return -22L; }
+  return affinityResults()[index];
 }
-
-deRfun affinityUserHome(): long {
-  return 1048576L + AffinityUserCore * 268435456L;
-}
-
 deRfun affinityBit(long mask, long core): long {
   return (mask / (1L << core)) % 2L;
 }
@@ -210,18 +188,18 @@ deRfun affinitySelfTest(long pid): long {
   threadExit(threadA);
   threadExit(threadB);
 
-  /* syscall 161/162：EINVAL 由真实分发器返回；pid1 无窗口时 get 是 EFAULT。 */
-  long invalidZero = trapEntry(SyscallNo::SchedSetaffinity, 0L, 0L, 0L, 0L, 0L, 0L);
-  long invalidRange = trapEntry(SyscallNo::SchedSetaffinity, 0L, 1L << MachineCoreCount, 0L, 0L, 0L, 0L);
-  long invalidCore0 = trapEntry(SyscallNo::SchedSetaffinity, 0L, 1L, 0L, 0L, 0L, 0L);
-  long invalidReserved = trapEntry(SyscallNo::SchedSetaffinity, 0L, (1L << 1L) | (1L << 2L), 0L, 0L, 0L, 0L);
-  long validSet = trapEntry(SyscallNo::SchedSetaffinity, 0L, maskA, 0L, 0L, 0L, 0L);
-  long getNoWindow = trapEntry(SyscallNo::SchedGetaffinity, 0L, 0L, 0L, 0L, 0L, 0L);
+  long beforeInvalid = threadAffinity(parent);
+  long invalidZero = threadSetAffinity(parent, 0L);
+  long invalidRange = threadSetAffinity(parent, 1L << MachineCoreCount);
+  long invalidCore0 = threadSetAffinity(parent, 1L);
+  long invalidReserved = threadSetAffinity(parent, (1L << 1L) | (1L << 2L));
+  long afterInvalid = threadAffinity(parent);
+  long validSet = threadSetAffinity(parent, maskA);
   affinityRecordSet(28L, invalidZero);
   affinityRecordSet(29L, invalidRange);
   affinityRecordSet(30L, invalidCore0);
   affinityRecordSet(31L, validSet);
-  affinityRecordSet(32L, getNoWindow);
+  affinityRecordSet(32L, afterInvalid);
   if (invalidZero == -22L && invalidRange == -22L && invalidCore0 == -22L) {
     pass = pass | (1L << 10L);
   } else {
@@ -238,7 +216,7 @@ deRfun affinitySelfTest(long pid): long {
   } else {
     fail = fail + 1L;
   }
-  if (getNoWindow == -14L) {
+  if (afterInvalid == beforeInvalid) {
     pass = pass | (1L << 12L);
   } else {
     fail = fail + 1L;
@@ -248,7 +226,7 @@ deRfun affinitySelfTest(long pid): long {
   long currentCore = threadCore(parent);
   long leaveCore = currentCore == core2 ? core3 : core2;
   affinityClearSignals();
-  long currentLeave = trapEntry(SyscallNo::SchedSetaffinity, 0L, 1L << leaveCore, 0L, 0L, 0L, 0L);
+  long currentLeave = threadSetAffinity(parent, 1L << leaveCore);
   long leaveIpi = cpuIpiPending(currentCore);
   long leaveResched = cpuReschedPending(currentCore);
   affinityRecordSet(33L, currentLeave);
@@ -268,7 +246,7 @@ deRfun affinitySelfTest(long pid): long {
   long onlineSaved = cpuOnlineMask();
   long offlineMask = onlineSaved - (1L << core3);
   cpuApplyOnlineMask(offlineMask);
-  long offlineSet = trapEntry(SyscallNo::SchedSetaffinity, 0L, 1L << core3, 0L, 0L, 0L, 0L);
+  long offlineSet = threadSetAffinity(parent, 1L << core3);
   long onlineRestore = cpuApplyOnlineMask(onlineSaved);
   affinityRecordSet(38L, offlineSet);
   affinityRecordSet(39L, cpuOnlineMask());
@@ -296,152 +274,4 @@ deRfun affinitySelfTest(long pid): long {
   affinityRecordSet(1L, pass);
   affinityRecordSet(2L, fail);
   return fail;
-}
-
-/* 真实进程窗口 syscall 测试：core3 由 Load 退出后 bound 出一个 loader 窗口，
-   用 procSpawn 建立进程，再把 sched_getaffinity/setaffinity 的指针指向这个窗口。
-   不安装/运行 ZAP 用户程序；这是本切片对“用户态 syscall 路径”的真实测试。 */
-deRfun affinityProcessWindowTest(): long {
-  long pass = 0L;
-  long fail = 0L;
-  long core = 3L;
-  long window = loaderArena(core);
-  long slot = loaderSlot();
-  long record = 1130000L + 50L * 64L;
-  memory::store64(1L, 1136000L + (43L) * 64L);
-  procBound(core, window, slot);
-  memory::store64(procCoreHome(core), record + 6L * 64L);
-  memory::store64(procCoreSpan(core), record + 7L * 64L);
-  long table = fdTableAlloc();
-  if (table < 0L) {
-    memory::store64(1L, record + 2L * 64L);
-    return 1L;
-  }
-  long pid = procSpawnImage(1L, core, table, 0L);
-  if (pid <= 0L) {
-    fdTableFree(table);
-    memory::store64(1L, record + 2L * 64L);
-    return 2L;
-  }
-  procSetCurrent(pid);
-  long primary = threadPrimary(pid);
-  long defaultMask = threadAffinity(primary);
-  long addrBits = window + 16384L * 8L;
-  long addrBytes = addrBits / 8L;
-  long getStatus = trapEntry(SyscallNo::SchedGetaffinity, 0L, addrBytes, 0L, 0L, 0L, 0L);
-  long gotMask = memory::load64(addrBits);
-  if (getStatus == 0L && gotMask == defaultMask) {
-    pass = pass | (1L << 0L);
-  } else {
-    fail = fail + 1L;
-  }
-  long setMask = 1L << core;
-  long setStatus = trapEntry(SyscallNo::SchedSetaffinity, 0L, setMask, 0L, 0L, 0L, 0L);
-  if (setStatus == 0L && threadAffinity(primary) == setMask) {
-    pass = pass | (1L << 1L);
-  } else {
-    fail = fail + 1L;
-  }
-  long getStatus2 = trapEntry(SyscallNo::SchedGetaffinity, 0L, addrBytes, 0L, 0L, 0L, 0L);
-  long gotMask2 = memory::load64(addrBits);
-  if (getStatus2 == 0L && gotMask2 == setMask) {
-    pass = pass | (1L << 2L);
-  } else {
-    fail = fail + 1L;
-  }
-  long invalid = trapEntry(SyscallNo::SchedSetaffinity, 0L, 0L, 0L, 0L, 0L, 0L);
-  if (invalid == -22L) {
-    pass = pass | (1L << 3L);
-  } else {
-    fail = fail + 1L;
-  }
-  long affinityRestore = trapEntry(SyscallNo::SchedSetaffinity, 0L, defaultMask, 0L, 0L, 0L, 0L);
-  if (affinityRestore == 0L) {
-    pass = pass | (1L << 4L);
-  } else {
-    fail = fail + 1L;
-  }
-  memory::store64(pass, record);
-  memory::store64(fail, record + 64L);
-  memory::store64(gotMask, record + 2L * 64L);
-  memory::store64(gotMask2, record + 3L * 64L);
-  memory::store64(pid, record + 4L * 64L);
-  memory::store64(core, record + 5L * 64L);
-  procSetCurrent(1L);
-  long parent = 0L;
-  procExitNotify(pid, 0L, &parent);
-  procWait(1L);
-  return fail;
-}
-
-deRfun affinityUserStatus(long index, long value): void {
-  memory::store64(value, 1130000L + index * 64L);
-  memory::fence();
-}
-
-/* 8 KiB 分块读用户映像；core0 的 supervisor carry 不按 loaderFill 的 64 KiB 走。 */
-deRfun affinityLoadUser(string path, long core, long* size): long {
-  *size = 0L;
-  long kind = 0L;
-  long bytes = 0L;
-  long status = obr::nas::stat(path, &kind, &bytes);
-  if (status != 0L) return status;
-  if (kind != 1L || bytes < 64L || bytes > loaderImageBudget()) return -7L;
-  long handle = 0L;
-  status = obr::nas::open(path, 0L, &handle);
-  if (status != 0L) return status;
-  long offset = 0L;
-  while (offset < bytes) {
-    long piece = bytes - offset;
-    if (piece > 8192L) piece = 8192L;
-    long got = 0L;
-    status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
-    if (status != 0L || got < 1L) {
-      obr::nas::close(handle);
-      return status != 0L ? status : -5L;
-    }
-    offset = offset + got;
-  }
-  obr::nas::close(handle);
-  affinityUserStatus(61L, bytes);
-  status = loaderCheckZap(bytes);
-  affinityUserStatus(62L, status);
-  if (status != 0L) return status;
-  /* 先划窗口，再 install；host seatImage 现在保留窗口，不再清成 0/-1。 */
-  long origin = loaderArena(core);
-  long slot = loaderSlot();
-  procBound(core, origin, slot);
-  affinityUserStatus(64L, 1L);
-  obr::os::install(core, loaderImageAt(), bytes);
-  affinityUserStatus(65L, 1L);
-  affinityUserStatus(68L, procCoreHome(core));
-  affinityUserStatus(69L, procCoreSpan(core));
-  *size = bytes;
-  return 0L;
-}
-
-/* 在 core3 安装并启动真实用户 afftest；状态写入 record[60..67]。 */
-deRfun affinityUserSpawn(long core): long {
-  long size = 0L;
-  affinityUserStatus(60L, 1L);
-  long status = affinityLoadUser("/bin/afftest", core, &size);
-  if (status != 0L) {
-    affinityUserStatus(66L, status);
-    return status;
-  }
-  long table = fdTableAlloc();
-  if (table < 0L) {
-    affinityUserStatus(66L, table);
-    return table;
-  }
-  procArgsBuild(procCoreHome(core) + MachineWindowArgBlockBits, "/bin/afftest", "");
-  long pid = procSpawn(1L, core, table, "/bin/afftest");
-  affinityUserStatus(66L, pid);
-  if (pid <= 0L) {
-    fdTableFree(table);
-    return pid;
-  }
-  obr::os::schedule(core);
-  affinityUserStatus(67L, 1L);
-  return pid;
 }

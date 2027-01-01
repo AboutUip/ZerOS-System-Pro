@@ -44,58 +44,24 @@
 #DYN
 import obr.env.env;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.text.text;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
 /* ---------- 1. 输出、诊断与退出 ---------- */
 
-deRfun writeErr(long home, string text): void {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + room;
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun sayText(long home, string text): long {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote < 0L) {
-      return 1L;
-    }
-    if (wrote > 0L) {
-      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
-        return 1L;
-      }
-    }
-    at = at + room;
-  }
-  return 0L;
+deRfun sayText(string text): long {
+  return obr::stdout::text(text) != 0L ? 1L : 0L;
 }
 
-/* GNU close_stdout 在退出前发现 stdout 还有写不掉的字节会报 write error 并退出 1。
-   print::flush 的返回值是我们能看到的唯一失败信号；拿不到 errno 文本。 */
-deRfun stop(long home, long code, string programName): int {
-  long flush = obr::print::flush(home);
+/* 退出前检查标准输出的收尾；写失败按现有文案报告。 */
+deRfun stop(long code, string programName): int {
+  long flush = obr::stdout::flush();
   if (flush != 0L) {
-    writeErr(home, programName + ": write error\n");
+    writeErr(programName + ": write error\n");
     code = 1L;
   }
   obr::exit::once(code);
@@ -106,15 +72,15 @@ deRfun stop(long home, long code, string programName): int {
 }
 
 /* 选项诊断：getopt 用 argv[0] 的短名，Try 行用完整 argv[0]（见文件头实测）。 */
-deRfun optionError(long home, string optionName, string programName, string text): int {
-  writeErr(home, optionName + ": " + text + "\nTry '" + programName + " --help' for more information.\n");
-  return stop(home, 1L, programName);
+deRfun optionError(string optionName, string programName, string text): int {
+  writeErr(optionName + ": " + text + "\nTry '" + programName + " --help' for more information.\n");
+  return stop(1L, programName);
 }
 
-/* 写失败：先打印失败路径；stdout 的缓冲由 stop 再冲刷一次。 */
-deRfun writeFailure(long home, string programName): int {
-  writeErr(home, programName + ": write error\n");
-  return stop(home, 1L, programName);
+/* 写失败：报告后统一收尾。 */
+deRfun writeFailure(string programName): int {
+  writeErr(programName + ": write error\n");
+  return stop(1L, programName);
 }
 
 /* 同名环境变量读取：get 失败按不存在处理；空值也是存在。 */
@@ -225,7 +191,6 @@ deRfun longMatch(string name): long {
 /* ---------- 5. 主流程 ---------- */
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   /* 无参 main 不会进来；defensive 地保留 GNU 的缺省名字。 */
   string programName = "dirname";
@@ -286,25 +251,25 @@ deRfun main(array[string] args): int {
       }
       long which = longMatch(typed);
       if (which < 0L) {
-        return optionError(home, optionName, programName, "ambiguous option -- " + typed);
+        return optionError(optionName, programName, "ambiguous option -- " + typed);
       }
       if (which == 0L) {
-        return optionError(home, optionName, programName, "unknown option -- " + raw);
+        return optionError(optionName, programName, "unknown option -- " + raw);
       }
       if (eq >= 0) {
-        return optionError(home, optionName, programName, "option doesn't take an argument -- " + typed);
+        return optionError(optionName, programName, "option doesn't take an argument -- " + typed);
       }
       if (which == 2L) {
-        if (sayText(home, helpText(programName)) != 0L) {
-          return writeFailure(home, programName);
+        if (sayText(helpText(programName)) != 0L) {
+          return writeFailure(programName);
         }
-        return stop(home, 0L, programName);
+        return stop(0L, programName);
       }
       if (which == 3L) {
-        if (sayText(home, versionText()) != 0L) {
-          return writeFailure(home, programName);
+        if (sayText(versionText()) != 0L) {
+          return writeFailure(programName);
         }
-        return stop(home, 0L, programName);
+        return stop(0L, programName);
       }
       zero = 1L;
       index = index + 1;
@@ -317,7 +282,7 @@ deRfun main(array[string] args): int {
       if (ch == 'z') {
         zero = 1L;
       } else {
-        return optionError(home, optionName, programName, "unknown option -- " + (char)ch);
+        return optionError(optionName, programName, "unknown option -- " + (char)ch);
       }
       pos = pos + 1;
     }
@@ -325,22 +290,22 @@ deRfun main(array[string] args): int {
   }
   int total = length(ops);
   if (total < 1) {
-    writeErr(home, programName + ": missing operand\nTry '" + programName + " --help' for more information.\n");
-    return stop(home, 1L, programName);
+    writeErr(programName + ": missing operand\nTry '" + programName + " --help' for more information.\n");
+    return stop(1L, programName);
   }
   int cursor = 0;
   while (cursor < total) {
-    if (sayText(home, dirOf(ops[cursor])) != 0L) {
-      return writeFailure(home, programName);
+    if (sayText(dirOf(ops[cursor])) != 0L) {
+      return writeFailure(programName);
     }
     if (zero == 1L) {
-      if (obr::print::byte(home, 0L) != 0L) {
-        return writeFailure(home, programName);
+      if (obr::stdout::byte(0L) != 0L) {
+        return writeFailure(programName);
       }
-    } else if (sayText(home, "\n") != 0L) {
-      return writeFailure(home, programName);
+    } else if (sayText("\n") != 0L) {
+      return writeFailure(programName);
     }
     cursor = cursor + 1;
   }
-  return stop(home, 0L, programName);
+  return stop(0L, programName);
 }

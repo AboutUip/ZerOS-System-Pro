@@ -1,19 +1,53 @@
-/* 初版网卡协议栈实现。只处理 Ethernet II、ARP、IPv4、ICMP echo。
-   帧缓冲在调用者窗口：+131072 发送，+163840 接收。
-   所有地址都是 ZMP2 位地址；帧内偏移按八位组计算后乘 8。 */
+/* Ethernet II、ARP、IPv4、UDP 和 ICMP echo。帧使用私有字节缓冲。 */
 import net;
 import nic;
 import memory;
-import obr.sys.os;
-import obr.proc.proc;
+import obr.abi.core;
+import obr.text.num;
 
-deRfun netNow(long home): long {
-  long status = obr::os::svc(30L);
-  if (status != 0L) {
-    return 0L;
-  }
-  return memory::load64(home + 128L);
+private deRfun netTx(): long {
+  static array[long] storage = new array[long](512L);
+  return (long)&storage[0];
 }
+
+private deRfun netRx(): long {
+  static array[long] storage = new array[long](512L);
+  return (long)&storage[0];
+}
+
+private deRfun netBatch(): long {
+  static array[long] storage = new array[long](8195L);
+  return (long)&storage[0];
+}
+
+private deRfun netNeighbor(): long {
+  static array[long] storage = new array[long](8L);
+  return (long)&storage[0];
+}
+
+private deRfun netUdpMap(): long {
+  static array[long] storage = new array[long](1024L);
+  return (long)&storage[0];
+}
+
+private deRfun netUdpState(): long {
+  static array[long] storage = new array[long](12L);
+  return (long)&storage[0];
+}
+
+deRfun net::udpData(): long {
+  static array[long] storage = new array[long](8192L);
+  return (long)&storage[0];
+}
+
+deRfun net::udpSourceIp(): long { return memory::load64(netUdpState() + 56L); }
+deRfun net::udpSourcePort(): long { return memory::load64(netUdpState() + 64L); }
+
+deRfun net::monotonicMs(): long {
+  return obr::abi::monotonicMs();
+}
+
+deRfun netNow(): long { return net::monotonicMs(); }
 
 deRfun netWaitMs(long deadline, long now): long {
   long wait = deadline - now;
@@ -32,7 +66,7 @@ deRfun u8(long address): long {
 }
 
 deRfun put8(long base, long offset, long value): void {
-  memory::storeOctet(value % 256L, base + offset * 8L);
+  memory::storeOctet(value % 256L, base + offset);
 }
 
 deRfun put16(long base, long offset, long value): void {
@@ -48,18 +82,18 @@ deRfun put32(long base, long offset, long value): void {
 }
 
 deRfun get16(long base, long offset): long {
-  return u8(base + offset * 8L) * 256L + u8(base + (offset + 1L) * 8L);
+  return u8(base + offset) * 256L + u8(base + (offset + 1L));
 }
 
 deRfun get32(long base, long offset): long {
-  return u8(base + offset * 8L) * 16777216L
-    + u8(base + (offset + 1L) * 8L) * 65536L
-    + u8(base + (offset + 2L) * 8L) * 256L
-    + u8(base + (offset + 3L) * 8L);
+  return u8(base + offset) * 16777216L
+    + u8(base + (offset + 1L)) * 65536L
+    + u8(base + (offset + 2L)) * 256L
+    + u8(base + (offset + 3L));
 }
 
 deRfun get8(long base, long offset): long {
-  return u8(base + offset * 8L);
+  return u8(base + offset);
 }
 
 deRfun putMac(long base, long offset, long mac): void {
@@ -75,7 +109,7 @@ deRfun getMac(long base, long offset): long {
   long value = 0L;
   long index = 0L;
   while (index < 6L) {
-    value = value * 256L + u8(base + (offset + index) * 8L);
+    value = value * 256L + u8(base + (offset + index));
     index = index + 1L;
   }
   return value;
@@ -90,7 +124,7 @@ deRfun isBroadcast(long mac): long {
 }
 
 deRfun checksum(long base, long offset, long count): long {
-  return 65535L - memory::sum16(base + offset * 8L, count, 0L);
+  return 65535L - memory::sum16(base + offset, count, 0L);
 }
 
 deRfun fold16(long sum): long {
@@ -109,7 +143,7 @@ deRfun udpAccum(long frame, long srcIp, long dstIp, long udpLen): long {
   sum = sum + (dstIp % 65536L);
   sum = sum + 17L;
   sum = sum + udpLen;
-  return memory::sum16(frame + 34L * 8L, udpLen, sum);
+  return memory::sum16(frame + 34L, udpLen, sum);
 }
 
 /* 先把校验和字段清零再求和。和为 0 时写成 0xFFFF，所以发出的字段不会是 0。
@@ -148,7 +182,7 @@ deRfun spanText(long base, long start, long end, string text): long {
   }
   long index = 0L;
   while (index < want) {
-    if (u8(base + (start + index) * 8L) != (long)text[index]) {
+    if (u8(base + (start + index)) != (long)text[index]) {
       return 0L;
     }
     index = index + 1L;
@@ -219,7 +253,7 @@ deRfun takeText(long base, long start, long end): string {
   string out = "";
   long index = start;
   while (index < end) {
-    out = out + (char)u8(base + index * 8L);
+    out = out + (char)u8(base + index);
     index = index + 1L;
   }
   return out;
@@ -232,7 +266,7 @@ deRfun startsText(long base, long start, long end, string text): long {
   }
   long index = 0L;
   while (index < want) {
-    if (u8(base + (start + index) * 8L) != (long)text[index]) {
+    if (u8(base + (start + index)) != (long)text[index]) {
       return 0L;
     }
     index = index + 1L;
@@ -247,7 +281,7 @@ deRfun parseNumber(long base, long start, long end, long* out): long {
   long value = 0L;
   long index = start;
   while (index < end) {
-    long ch = u8(base + index * 8L);
+    long ch = u8(base + index);
     if (ch < 48L || ch > 57L) {
       return 0L;
     }
@@ -270,7 +304,7 @@ deRfun parseMac(long base, long start, long end, long* out): long {
   long digits = 0L;
   long index = start;
   while (index < end) {
-    long ch = u8(base + index * 8L);
+    long ch = u8(base + index);
     if (ch == 58L) {
       index = index + 1L;
       continue;
@@ -297,11 +331,11 @@ deRfun parseIp(long base, long start, long end, long* out): long {
   long parts = 0L;
   long index = start;
   while (index < end) {
-    long ch = u8(base + index * 8L);
+    long ch = u8(base + index);
     if (ch >= 48L && ch <= 57L) {
       octet = octet * 10L + ch - 48L;
       digits = digits + 1L;
-      if (digits > 3L) {
+      if (digits > 3L || octet > 255L) {
         return 0L;
       }
     } else if (ch == 46L) {
@@ -324,7 +358,15 @@ deRfun parseIp(long base, long start, long end, long* out): long {
   return 1L;
 }
 
-deRfun net::load(long home, string path): NetConfig {
+deRfun net::load(string path): NetConfig {
+  long stage = 0L;
+  long status = 0L;
+  return net::loadChecked(path, &stage, &status);
+}
+
+deRfun net::loadChecked(string path, long* stage, long* status): NetConfig {
+  *stage = 0L;
+  *status = 0L;
   NetConfig cfg;
   cfg.ok = 1L;
   cfg.mac = 2199023255553L; /* 02:00:00:00:00:01 */
@@ -337,44 +379,55 @@ deRfun net::load(long home, string path): NetConfig {
   cfg.port = 0L;
   cfg.dhcp = 0L;
   cfg.dns = 0L;
-  if (home == 0L) {
+  memory::store64(0L, netNeighbor());
+  long fd = obr::abi::open(path, 1L);
+  if (fd == -2L) {
+    *stage = net::ConfigMissing;
+    *status = fd;
+    cfg.dhcp = 1L;
+    cfg.ip = 0L;
+    cfg.prefix = 0L;
+    cfg.gateway = 0L;
+    return cfg;
+  }
+  if (fd < 0L) {
+    *stage = net::ConfigOpen;
+    *status = fd;
+    cfg.ok = 0L;
+    return cfg;
+  }
+  array[long, 512] config;
+  long base = (long)&config[0];
+  long got = obr::abi::read(fd, base, 4096L);
+  long closed = obr::abi::close(fd);
+  if (got < 0L || got == 4096L) {
+    *stage = net::ConfigRead;
+    *status = got < 0L ? got : -7L;
+    cfg.ok = 0L;
+    return cfg;
+  }
+  if (closed != 0L) {
+    *stage = net::ConfigClose;
+    *status = closed;
     cfg.ok = 0L;
     return cfg;
   }
 
-  /* 每命令进程的邻居缓存：有效字、IPv4、MAC、来源。进程退出后窗口随之消失。 */
-  memory::store64(0L, home + net::NeighborCache);
-
-  long pathAt = home + 16384L;
-  memory::store64((long)length(path), pathAt);
-  long index = 0L;
-  while (index < (long)length(path)) {
-    memory::storeOctet((long)path[index], pathAt + 64L + index * 8L);
-    index = index + 1L;
-  }
-  if (obr::proc::open(home, 0L) != 0L) {
-    return cfg;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  obr::proc::read(home, fd, 0L, 4096L);
-  long got = obr::proc::slot(home, 320L);
-  obr::proc::close(home, fd);
-
-  long base = obr::proc::bytes(home);
   long at = 0L;
+  boolean explicitIp = false;
   while (at < got) {
     long lineStart = at;
-    while (at < got && u8(base + at * 8L) != 10L) {
+    while (at < got && u8(base + at) != 10L) {
       at = at + 1L;
     }
     long lineEnd = at;
-    if (lineEnd > lineStart && u8(base + (lineEnd - 1L) * 8L) == 13L) {
+    if (lineEnd > lineStart && u8(base + (lineEnd - 1L)) == 13L) {
       lineEnd = lineEnd - 1L;
     }
     long eq = -1L;
     long scan = lineStart;
     while (scan < lineEnd) {
-      if (u8(base + scan * 8L) == 61L) {
+      if (u8(base + scan) == 61L) {
         eq = scan;
         break;
       }
@@ -382,16 +435,17 @@ deRfun net::load(long home, string path): NetConfig {
     }
     if (eq > lineStart) {
       long keyStart = lineStart;
-      while (keyStart < eq && u8(base + keyStart * 8L) == 32L) keyStart = keyStart + 1L;
+      while (keyStart < eq && u8(base + keyStart) == 32L) keyStart = keyStart + 1L;
       long valStart = eq + 1L;
-      while (valStart < lineEnd && u8(base + valStart * 8L) == 32L) valStart = valStart + 1L;
+      while (valStart < lineEnd && u8(base + valStart) == 32L) valStart = valStart + 1L;
       long valEnd = lineEnd;
-      while (valEnd > valStart && u8(base + (valEnd - 1L) * 8L) == 32L) valEnd = valEnd - 1L;
+      while (valEnd > valStart && u8(base + (valEnd - 1L)) == 32L) valEnd = valEnd - 1L;
       if (spanText(base, keyStart, eq, "mac")) {
         long mac = 0L;
         if (parseMac(base, valStart, valEnd, &mac) == 0L) cfg.ok = 0L;
         else cfg.mac = mac;
       } else if (spanText(base, keyStart, eq, "ip")) {
+        explicitIp = true;
         if (spanText(base, valStart, valEnd, "dhcp")) {
           cfg.dhcp = 1L;
           cfg.ip = 0L;
@@ -440,7 +494,7 @@ deRfun net::load(long home, string path): NetConfig {
           long colon = -1L;
           scan = valStart + 4L;
           while (scan < valEnd) {
-            if (u8(base + scan * 8L) == 58L) {
+            if (u8(base + scan) == 58L) {
               colon = scan;
               break;
             }
@@ -463,6 +517,17 @@ deRfun net::load(long home, string path): NetConfig {
     at = at + 1L;
   }
 
+  if (cfg.wire == net::WireRadio && !explicitIp) {
+    cfg.dhcp = 1L;
+    cfg.ip = 0L;
+    cfg.prefix = 0L;
+    cfg.gateway = 0L;
+  }
+
+  if (cfg.ok == 0L) {
+    *stage = net::ConfigParse;
+    *status = -7L;
+  }
   return cfg;
 }
 
@@ -476,78 +541,54 @@ deRfun net::prefix(NetConfig cfg): long { return cfg.prefix; }
 deRfun net::gateway(NetConfig cfg): long { return cfg.gateway; }
 deRfun net::wireKind(NetConfig cfg): long { return cfg.wire; }
 
-deRfun nicKind(long kind): long {
-  /* nic 的能力字：0 loopback、1 udp、2 virtual、3 radio。
-     net 的配置枚举是 0 virtual、1 loopback、2 udp、3 radio。 */
-  if (kind == 0L) return net::WireLoopback;
-  if (kind == 1L) return net::WireUdp;
-  if (kind == 2L) return net::WireVirtual;
-  if (kind == 3L) return net::WireRadio;
-  return -1L;
-}
-
-deRfun applyWire(NetConfig cfg): long {
-  /* 显式切回配置的线：/app/nic 等自检程序可能刚把同一连接配成 loopback。
-     裸 virtual 仍是控制字 configure(2)。virtual:NAME 把原文送进已有的字符串配置。
-     名字不合法就返回 7，不退回裸 virtual，端口保持不动。 */
-  if (cfg.wire == net::WireLoopback) {
-    return nic::configure(0L, 0L, 0L);
-  }
-  if (cfg.wire == net::WireUdp) {
-    return nic::configure(1L, cfg.host, cfg.port);
-  }
-  if (cfg.wire == net::WireVirtual) {
-    if ((long)length(cfg.wireText) == 0L) {
-      return nic::configure(2L, 0L, 0L);
-    }
-    if (segmentOk(cfg.wireText) == 0L) {
-      return net::StatusBad;
-    }
-    return nic::configureText(cfg.wireText);
-  }
-  /* 已经关联的无线链路。radio:link 在链路开着时不会再扫描，也不会去连别的网络。 */
-  if (cfg.wire == net::WireRadio) {
-    return nic::configureText("radio:link");
-  }
-  return net::StatusBad;
-}
-
 deRfun net::receiveBatch(long enabled): long {
   static long batch = 0L;
   if (enabled == 0L || enabled == 1L) batch = enabled;
   return batch;
 }
 
-deRfun net::ready(long home, NetConfig cfg): long {
-  /* A sequential netlib client has already selected radio:link at startup.
-     Check the current wire before asking the host to reconfigure it. */
-  if (cfg.wire == net::WireRadio && net::receiveBatch(-1L) == 1L) {
-    long limit = 0L;
-    long queues = 0L;
-    long current = 0L;
-    if (nic::info(&limit, &queues, &current) == 0L && nicKind(current) == cfg.wire) return net::StatusOk;
-  }
-  long applied = applyWire(cfg);
-  if (applied != net::StatusOk) {
-    return applied;
-  }
-  long frameMax = 0L;
-  long queue = 0L;
-  long kind = 0L;
-  long status = nic::info(&frameMax, &queue, &kind);
-  if (status != net::StatusOk) {
-    return status;
-  }
-  if (nicKind(kind) != cfg.wire) {
-    return net::StatusUnsupported;
-  }
-  return net::StatusOk;
+deRfun net::ready(NetConfig cfg): long {
+  long mac = 0L;
+  long status = net::attach(cfg, 3000L, &mac);
+  return status < 0L ? 0L - status : status;
 }
 
-deRfun sendFrame(long home, long length): long {
+deRfun net::attach(NetConfig cfg, long timeoutMs, long* mac): long {
+  if (cfg.ok == 0L) return -7L;
+  string name = cfg.wireText;
+  long expected = 2L;
+  if (cfg.wire == net::WireLoopback) {
+    name = "loopback";
+    expected = 0L;
+  } else if (cfg.wire == net::WireRadio) {
+    name = "radio";
+    expected = 3L;
+  } else if (cfg.wire == net::WireVirtual) {
+    if ((long)length(name) == 0L) name = "virtual";
+  } else if (cfg.wire == net::WireUdp && cfg.host > 0L && cfg.host < 4294967295L && cfg.port > 0L && cfg.port <= 65535L) {
+    name = "udp:" + obr::num::text(cfg.host / 16777216L) + "."
+      + obr::num::text(cfg.host / 65536L % 256L) + "."
+      + obr::num::text(cfg.host / 256L % 256L) + "."
+      + obr::num::text(cfg.host % 256L) + ":" + obr::num::text(cfg.port);
+    expected = 1L;
+  } else {
+    return -5L;
+  }
+  NicChannelInfo info;
+  long status = nic::attach(name, 1L, 1L, timeoutMs > 60000L ? 60000L : timeoutMs, &info);
+  if (status != 0L) return status;
+  if (info.kind != expected || (expected == 3L && (info.wireless == 0L || info.mac == 0L))) {
+    nic::close();
+    return -5L;
+  }
+  *mac = expected == 3L ? info.mac : cfg.mac;
+  return 0L;
+}
+
+deRfun sendFrame(long length): long {
   /* 以太网最短 60 个八位组，不含 FCS。补在已写好的帧后面，不改地址和校验和覆盖范围。 */
   if (length > 0L && length < 60L) {
-    long tx = home + 131072L;
+    long tx = netTx();
     long pad = length;
     while (pad < 60L) {
       put8(tx, pad, 0L);
@@ -555,17 +596,17 @@ deRfun sendFrame(long home, long length): long {
     }
     length = 60L;
   }
-  return nic::send(home + 131072L, length);
+  return nic::send(netTx(), length);
 }
 
-deRfun waitFrame(long home, long timeoutMs): long {
+deRfun waitFrame(long timeoutMs): long {
   if (timeoutMs < 0L) {
     timeoutMs = 0L;
   }
-  long deadline = netNow(home) + timeoutMs;
-  long rx = home + 163840L;
+  long deadline = netNow() + timeoutMs;
+  long rx = netRx();
   while (true) {
-    long wait = netWaitMs(deadline, netNow(home));
+    long wait = netWaitMs(deadline, netNow());
     long got = nic::recvWait(rx, 512L, wait);
     if (got > 0L) {
       return got;
@@ -573,7 +614,7 @@ deRfun waitFrame(long home, long timeoutMs): long {
     if (got < 0L && got != -1L && got != -4L) {
       return got;
     }
-    if (wait == 0L || netNow(home) >= deadline) {
+    if (wait == 0L || netNow() >= deadline) {
       return 0L;
     }
   }
@@ -581,10 +622,10 @@ deRfun waitFrame(long home, long timeoutMs): long {
 }
 
 /* 一次解析内部的观察槽，相对邻居缓存。确认 ARP 或决定用数据帧之前，这些字不是邻居。 */
-const long ObservedIp = 256L;
-const long ObservedIpMac = 320L;
-const long ObservedFrame = 384L;
-const long ObservedFrameMac = 448L;
+const long ObservedIp = 32L;
+const long ObservedIpMac = 40L;
+const long ObservedFrame = 48L;
+const long ObservedFrameMac = 56L;
 
 deRfun clearObserved(long cache): void {
   memory::store64(0L, cache + ObservedIp);
@@ -624,9 +665,9 @@ deRfun noteIpv4Neighbor(long cache, long rx, long got, NetConfig cfg, long targe
 
 deRfun commitNeighbor(long cache, long targetIp, long mac, long kind): void {
   memory::store64(1L, cache);
-  memory::store64(targetIp, cache + 64L);
-  memory::store64(mac, cache + 128L);
-  memory::store64(kind, cache + 192L);
+  memory::store64(targetIp, cache + 8L);
+  memory::store64(mac, cache + 16L);
+  memory::store64(kind, cache + 24L);
 }
 
 /* 没有 ARP reply 时才调用。1 是源 IP 匹配，2 是其它发往本机的 IPv4，0 是没学到。 */
@@ -646,10 +687,10 @@ deRfun learnedNeighbor(long cache, long targetIp, long* mac): long {
 
 /* One batch per call. Only candidate frames enter the full protocol parser.
    Retain the cursor for fragments and for rejected candidates in this wait. */
-deRfun netCandidate(long home, long capacity, long wait, long port, long* cursor, long* end): long {
-  long dest = home + 163840L;
+deRfun netCandidate(long capacity, long wait, long port, long* cursor, long* end): long {
+  long dest = netRx();
   if (net::receiveBatch(-1L) == 0L) return nic::recvWait(dest, capacity, wait);
-  long base = home + net::BatchAt;
+  long base = netBatch();
   long pos = *cursor;
   long bytes = *end;
   if (pos >= bytes) {
@@ -661,19 +702,19 @@ deRfun netCandidate(long home, long capacity, long wait, long port, long* cursor
   }
   while (pos < bytes) {
     if (bytes - pos < 8L) return -5L;
-    long size = memory::load64(base + pos * 8L);
+    long size = memory::load64(base + pos);
     pos = pos + 8L;
     if (size < 1L || size > bytes - pos) return -5L;
-    long rx = base + pos * 8L;
+    long rx = base + pos;
     pos = pos + size;
     if (size < 34L || size > capacity) continue;
     if (port < 0L) {
-      if (size < 42L || (long)(memory::loadOctet(rx + 13L * 8L) & 255L) != 6L || get16(rx, 12L) != 2054L) continue;
+      if (size < 42L || (long)(memory::loadOctet(rx + 13L) & 255L) != 6L || get16(rx, 12L) != 2054L) continue;
     } else {
-      if ((long)(memory::loadOctet(rx + 23L * 8L) & 255L) != 17L || get16(rx, 12L) != 2048L) continue;
+      if ((long)(memory::loadOctet(rx + 23L) & 255L) != 17L || get16(rx, 12L) != 2048L) continue;
       if ((long)(get16(rx, 20L) & 8191L) == 0L && (size < 42L || get16(rx, 36L) != port)) continue;
     }
-    memory::move(dest, rx, size);
+    memory::moveBytes(dest, rx, size);
     *cursor = pos;
     return size;
   }
@@ -681,8 +722,8 @@ deRfun netCandidate(long home, long capacity, long wait, long port, long* cursor
   return -4L;
 }
 
-deRfun arpAttempt(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long {
-  long tx = home + 131072L;
+deRfun arpAttempt(NetConfig cfg, long targetIp, long timeoutMs, long* mac): long {
+  long tx = netTx();
   putMac(tx, 0L, 281474976710655L);
   putMac(tx, 6L, cfg.mac);
   put16(tx, 12L, 2054L); /* 0x0806 */
@@ -702,20 +743,20 @@ deRfun arpAttempt(long home, NetConfig cfg, long targetIp, long timeoutMs, long*
     put8(tx, pad, 0L);
     pad = pad + 1L;
   }
-  if (sendFrame(home, 60L) != 0L) {
+  if (sendFrame(60L) != 0L) {
     return net::StatusUnsupported;
   }
   /* 持续有无关帧时仍使用同一个截止时间。 */
-  long deadline = netNow(home) + timeoutMs;
-  long rx = home + 163840L;
+  long deadline = netNow() + timeoutMs;
+  long rx = netRx();
   long cursor = 0L;
   long end = 0L;
   while (true) {
-    long wait = netWaitMs(deadline, netNow(home));
+    long wait = netWaitMs(deadline, netNow());
     /* 单帧模式保留 ping 使用的邻居观测；顺序批量模式只接收 ARP 候选帧。 */
-    long got = netCandidate(home, 1600L, wait, -1L, &cursor, &end);
+    long got = netCandidate(1600L, wait, -1L, &cursor, &end);
     if (got > 0L) {
-      noteIpv4Neighbor(home + net::NeighborCache, rx, got, cfg, targetIp);
+      noteIpv4Neighbor(netNeighbor(), rx, got, cfg, targetIp);
     }
     if (arpReplyOk(rx, got, cfg, targetIp) == 1L) {
       *mac = getMac(rx, 22L);
@@ -725,7 +766,7 @@ deRfun arpAttempt(long home, NetConfig cfg, long targetIp, long timeoutMs, long*
       return net::StatusUnsupported;
     }
     if (got == -4L) {
-      if (netNow(home) >= deadline) {
+      if (netNow() >= deadline) {
         return net::StatusTimeout;
       }
       continue;
@@ -734,7 +775,7 @@ deRfun arpAttempt(long home, NetConfig cfg, long targetIp, long timeoutMs, long*
       if (wait == 0L) return net::StatusTimeout;
       continue;
     }
-    if (wait == 0L || netNow(home) >= deadline) {
+    if (wait == 0L || netNow() >= deadline) {
       return net::StatusTimeout;
     }
   }
@@ -759,19 +800,19 @@ deRfun arpReplyOk(long rx, long got, NetConfig cfg, long targetIp): long {
   return 1L;
 }
 
-deRfun net::arpRequest(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long {
-  clearObserved(home + net::NeighborCache);
-  return arpAttempt(home, cfg, targetIp, timeoutMs, mac);
+deRfun net::arpRequest(NetConfig cfg, long targetIp, long timeoutMs, long* mac): long {
+  clearObserved(netNeighbor());
+  return arpAttempt(cfg, targetIp, timeoutMs, mac);
 }
 
-deRfun net::arpResolve(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long {
-  long cache = home + net::NeighborCache;
-  if (memory::load64(cache) == 1L && memory::load64(cache + 64L) == targetIp) {
-    *mac = memory::load64(cache + 128L);
+deRfun net::arpResolve(NetConfig cfg, long targetIp, long timeoutMs, long* mac): long {
+  long cache = netNeighbor();
+  if (memory::load64(cache) == 1L && memory::load64(cache + 8L) == targetIp) {
+    *mac = memory::load64(cache + 16L);
     return net::StatusOk;
   }
   clearObserved(cache);
-  long now = netNow(home);
+  long now = netNow();
   long deadline = now + timeoutMs;
   long share = timeoutMs / 3L;
   if (share < 1L) {
@@ -790,7 +831,7 @@ deRfun net::arpResolve(long home, NetConfig cfg, long targetIp, long timeoutMs, 
     if (budget < 0L) {
       budget = 0L;
     }
-    long status = arpAttempt(home, cfg, targetIp, budget, mac);
+    long status = arpAttempt(cfg, targetIp, budget, mac);
     if (status == net::StatusOk) {
       commitNeighbor(cache, targetIp, *mac, net::NeighborArp);
       return net::StatusOk;
@@ -799,13 +840,13 @@ deRfun net::arpResolve(long home, NetConfig cfg, long targetIp, long timeoutMs, 
       return status;
     }
     attempt = attempt + 1L;
-    now = netNow(home);
+    now = netNow();
   }
   return net::StatusTimeout;
 }
 
-deRfun buildPing(long home, NetConfig cfg, long targetMac, long targetIp, long seq): long {
-  long tx = home + 131072L;
+deRfun buildPing(NetConfig cfg, long targetMac, long targetIp, long seq): long {
+  long tx = netTx();
   putMac(tx, 0L, targetMac);
   putMac(tx, 6L, cfg.mac);
   put16(tx, 12L, 2048L);
@@ -837,11 +878,11 @@ deRfun buildPing(long home, NetConfig cfg, long targetMac, long targetIp, long s
     put8(tx, pad, 0L);
     pad = pad + 1L;
   }
-  return sendFrame(home, 60L);
+  return sendFrame(60L);
 }
 
-deRfun pingReply(long home, NetConfig cfg, long targetIp, long seq, long got): long {
-  long rx = home + 163840L;
+deRfun pingReply(NetConfig cfg, long targetIp, long seq, long got): long {
+  long rx = netRx();
   if (get16(rx, 12L) != 2048L || get8(rx, 23L) != 1L) return 0L;
   /* 固定 20 字节 IPv4 头、无分片；长度和头校验和必须自洽。 */
   long total = get16(rx, 16L);
@@ -854,19 +895,17 @@ deRfun pingReply(long home, NetConfig cfg, long targetIp, long seq, long got): l
   return 1L;
 }
 
-/* 载荷整段搬走。from 和 to 都是第一个八位组的位地址，相邻八位组隔 8 位。 */
+/* 整段搬运载荷。from 和 to 都是首字节地址。 */
 deRfun copyBytes(long from, long to, long count): void {
   if (count < 1L) {
     return;
   }
-  memory::move(to, from, count);
+  memory::moveBytes(to, from, count);
 }
 
 /* UDP 载荷区与分片重组位图/状态区放在 HTTP/TLS 元数据之后、gather 区之前。
    UdpPayloadAt 由 net.mr 公布；位图按每 8 个载荷字节 1 字节标记，支持乱序与重复片。 */
 const long UdpPayloadMax = 65507L;
-const long UdpMapAt = net::UdpPayloadAt + 65536L * 8L;
-const long UdpStateAt = UdpMapAt + 8192L * 8L;
 const long UdpStateAt0 = 0L;
 const long UdpStateSrcIp = 1L;
 const long UdpStateSrcPort = 2L;
@@ -874,9 +913,12 @@ const long UdpStateLen = 3L;
 const long UdpStatePayload = 4L;
 const long UdpStateChecksum = 5L;
 const long UdpStateGot = 6L;
+const long UdpStateId = 9L;
+const long UdpStateFinal = 10L;
+const long UdpStateHigh = 11L;
 
-deRfun udpState(long home, long index): long {
-  return home + UdpStateAt + index * 64L;
+deRfun udpState(long index): long {
+  return netUdpState() + index * 8L;
 }
 
 deRfun udpIdent(): long {
@@ -913,8 +955,8 @@ deRfun udpChecksumFor(long srcIp, long dstIp, long srcPort, long dstPort, long u
   return value;
 }
 
-deRfun buildUdpFragment(long home, NetConfig cfg, long targetMac, long dstIp, long srcPort, long dstPort, long payload, long dataLen, long udpLen, long fragOff, long more, long ident, long udpChecksum, long first): long {
-  long tx = home + 131072L;
+deRfun buildUdpFragment(NetConfig cfg, long targetMac, long dstIp, long srcPort, long dstPort, long payload, long dataLen, long udpLen, long fragOff, long more, long ident, long udpChecksum, long first): long {
+  long tx = netTx();
   putMac(tx, 0L, targetMac);
   putMac(tx, 6L, cfg.mac);
   put16(tx, 12L, 2048L);
@@ -943,12 +985,12 @@ deRfun buildUdpFragment(long home, NetConfig cfg, long targetMac, long dstIp, lo
     put16(tx, 38L, udpLen);
     put16(tx, 40L, udpChecksum);
     if (dataLen > 0L) {
-      copyBytes(payload, tx + 42L * 8L, dataLen);
+      copyBytes(payload, tx + 42L, dataLen);
     }
   } else if (dataLen > 0L) {
-    copyBytes(payload, tx + 34L * 8L, dataLen);
+    copyBytes(payload, tx + 34L, dataLen);
   }
-  return sendFrame(home, 14L + ipLen);
+  return sendFrame(14L + ipLen);
 }
 
 deRfun sameSubnet(long left, long right, long prefix): long {
@@ -968,7 +1010,7 @@ deRfun sameSubnet(long left, long right, long prefix): long {
   return 0L;
 }
 
-deRfun udpSendWithin(long home, NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length, long timeoutMs): long {
+deRfun udpSendWithin(NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length, long timeoutMs): long {
   if (cfg.ok == 0L || dstIp < 0L || dstIp > 4294967295L
       || srcPort < 0L || srcPort > 65535L || dstPort < 0L || dstPort > 65535L
       || payload < 0L || length < 0L || timeoutMs < 0L) {
@@ -985,7 +1027,7 @@ deRfun udpSendWithin(long home, NetConfig cfg, long dstIp, long srcPort, long ds
     hop = cfg.gateway;
   }
   long mac = 0L;
-  long status = net::arpResolve(home, cfg, hop, timeoutMs, &mac);
+  long status = net::arpResolve(cfg, hop, timeoutMs, &mac);
   if (status != net::StatusOk) {
     return status;
   }
@@ -1008,7 +1050,7 @@ deRfun udpSendWithin(long home, NetConfig cfg, long dstIp, long srcPort, long ds
     if (first == 0L) {
       fragOff = offset + 8L;
     }
-    long sent = buildUdpFragment(home, cfg, mac, dstIp, srcPort, dstPort, payload + offset * 8L, chunk, udpLen, fragOff, more, ident, checksumValue, first);
+    long sent = buildUdpFragment(cfg, mac, dstIp, srcPort, dstPort, payload + offset, chunk, udpLen, fragOff, more, ident, checksumValue, first);
     if (sent != 0L) {
       return net::StatusUnsupported;
     }
@@ -1018,31 +1060,31 @@ deRfun udpSendWithin(long home, NetConfig cfg, long dstIp, long srcPort, long ds
   return net::StatusOk;
 }
 
-deRfun net::udpSend(long home, NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length): long {
-  return udpSendWithin(home, cfg, dstIp, srcPort, dstPort, payload, length, 1000L);
+deRfun net::udpSend(NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length): long {
+  return udpSendWithin(cfg, dstIp, srcPort, dstPort, payload, length, 1000L);
 }
 
-deRfun net::udpSendTimeout(long home, NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length, long timeoutMs): long {
-  return udpSendWithin(home, cfg, dstIp, srcPort, dstPort, payload, length, timeoutMs);
+deRfun net::udpSendTimeout(NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length, long timeoutMs): long {
+  return udpSendWithin(cfg, dstIp, srcPort, dstPort, payload, length, timeoutMs);
 }
 
-deRfun udpMapClear(long home, long payloadLen): void {
+deRfun udpMapClear(long payloadLen): void {
   long bytes = (payloadLen + 7L) / 8L;
   long index = 0L;
   while (index < bytes) {
-    memory::storeOctet(0L, home + UdpMapAt + index * 8L);
+    memory::storeOctet(0L, netUdpMap() + index);
     index = index + 1L;
   }
 }
 
-deRfun udpMapMark(long home, long start, long count): long {
+deRfun udpMapMark(long start, long count, long source): long {
   long added = 0L;
   long index = 0L;
   while (index < count) {
     long pos = start + index;
     long bytePos = pos / 8L;
     long bitPos = pos % 8L;
-    long addr = home + UdpMapAt + bytePos * 8L;
+    long addr = netUdpMap() + bytePos;
     long value = memory::loadOctet(addr) & 255L;
     long mask = 1L;
     long step = 0L;
@@ -1051,35 +1093,38 @@ deRfun udpMapMark(long home, long start, long count): long {
       step = step + 1L;
     }
     if ((value / mask) % 2L == 0L) {
+      memory::storeOctet(u8(source + index), net::udpData() + pos);
       memory::storeOctet((value + mask) % 256L, addr);
       added = added + 1L;
+    } else if (u8(source + index) != u8(net::udpData() + pos)) {
+      return -1L;
     }
     index = index + 1L;
   }
   return added;
 }
 
-deRfun udpFragmentFinish(long home, NetConfig cfg, long port): long {
-  long srcIp = memory::load64(udpState(home, UdpStateSrcIp));
-  long srcPort = memory::load64(udpState(home, UdpStateSrcPort));
-  long udpLen = memory::load64(udpState(home, UdpStateLen));
-  long payloadLen = memory::load64(udpState(home, UdpStatePayload));
-  long checksumField = memory::load64(udpState(home, UdpStateChecksum));
+deRfun udpFragmentFinish(NetConfig cfg, long port): long {
+  long srcIp = memory::load64(udpState(UdpStateSrcIp));
+  long srcPort = memory::load64(udpState(UdpStateSrcPort));
+  long udpLen = memory::load64(udpState(UdpStateLen));
+  long payloadLen = memory::load64(udpState(UdpStatePayload));
+  long checksumField = memory::load64(udpState(UdpStateChecksum));
   if (checksumField != 0L) {
-    long sum = udpChecksumSum(srcIp, cfg.ip, srcPort, port, udpLen, checksumField, home + net::UdpPayloadAt, payloadLen);
+    long sum = udpChecksumSum(srcIp, cfg.ip, srcPort, port, udpLen, checksumField, net::udpData(), payloadLen);
     if (sum != 65535L) {
-      memory::store64(0L, udpState(home, UdpStateAt0));
+      memory::store64(0L, udpState(UdpStateAt0));
       return 0L;
     }
   }
-  memory::store64(srcIp, home + 200832L);
-  memory::store64(srcPort, home + 200896L);
-  memory::store64(0L, udpState(home, UdpStateAt0));
+  memory::store64(srcIp, netUdpState() + 56L);
+  memory::store64(srcPort, netUdpState() + 64L);
+  memory::store64(0L, udpState(UdpStateAt0));
   return payloadLen + 1L;
 }
 
 /* -1 不是分片；0 是已处理/忽略的分片；n>0 表示完整重组出 n-1 字节载荷。 */
-deRfun udpFragmentTake(long home, NetConfig cfg, long port, long rx, long got): long {
+deRfun udpFragmentTake(NetConfig cfg, long port, long rx, long got): long {
   if (got < 34L || get16(rx, 12L) != 2048L || get8(rx, 14L) != 69L || get8(rx, 23L) != 17L) {
     return -1L;
   }
@@ -1094,75 +1139,69 @@ deRfun udpFragmentTake(long home, NetConfig cfg, long port, long rx, long got): 
   if (total < 20L || total > got - 14L || checksum(rx, 14L, 20L) != 0L) {
     return 0L;
   }
-  long offBytes = (long)(fragField & 8191L) * 8L;
+  long offBytes = (long)(fragField & 8191L) * 8L /* fragmentation unit */;
   long more = (long)(fragField & 8192L) != 0L ? 1L : 0L;
   long ipPayload = total - 20L;
+  long ipEnd = offBytes + ipPayload;
+  if (ipPayload <= 0L || ipEnd > UdpPayloadMax + 8L || (more != 0L && ipPayload % 8L != 0L)) return 0L;
+  long srcIp = get32(rx, 26L);
+  long id = get16(rx, 18L);
+  long declared = 0L;
   if (offBytes == 0L) {
-    if (ipPayload < 8L) {
+    if (ipPayload < 8L || get16(rx, 36L) != port) return 0L;
+    declared = get16(rx, 38L);
+    if (declared < ipEnd || declared > UdpPayloadMax + 8L) return 0L;
+  }
+  if (memory::load64(udpState(UdpStateAt0)) == 0L || memory::load64(udpState(UdpStateSrcIp)) != srcIp
+      || memory::load64(udpState(UdpStateId)) != id) {
+    if (offBytes != 0L && memory::load64(udpState(UdpStateAt0)) != 0L) return 0L;
+    memory::store64(1L, udpState(UdpStateAt0));
+    memory::store64(srcIp, udpState(UdpStateSrcIp));
+    memory::store64(id, udpState(UdpStateId));
+    memory::store64(0L, udpState(UdpStateLen));
+    memory::store64(0L, udpState(UdpStateGot));
+    memory::store64(0L, udpState(UdpStateFinal));
+    memory::store64(0L, udpState(UdpStateHigh));
+    udpMapClear(UdpPayloadMax);
+  }
+  long udpLen = memory::load64(udpState(UdpStateLen));
+  long last = memory::load64(udpState(UdpStateFinal));
+  long high = memory::load64(udpState(UdpStateHigh));
+  if (offBytes == 0L) {
+    if ((udpLen != 0L && udpLen != declared) || high > declared || (last != 0L && last != declared)) {
+      memory::store64(0L, udpState(UdpStateAt0));
       return 0L;
     }
-    long udpLen = get16(rx, 38L);
-    long dstPort = get16(rx, 36L);
-    if (udpLen < 8L || dstPort != port || offBytes + ipPayload > udpLen) {
-      return 0L;
-    }
-    long payloadLen = udpLen - 8L;
-    if (payloadLen > net::UdpPayloadBytes) {
-      return 0L;
-    }
-    memory::store64(1L, udpState(home, UdpStateAt0));
-    memory::store64(get32(rx, 26L), udpState(home, UdpStateSrcIp));
-    memory::store64(get16(rx, 34L), udpState(home, UdpStateSrcPort));
-    memory::store64(udpLen, udpState(home, UdpStateLen));
-    memory::store64(payloadLen, udpState(home, UdpStatePayload));
-    memory::store64(get16(rx, 40L), udpState(home, UdpStateChecksum));
-    memory::store64(0L, udpState(home, UdpStateGot));
-    udpMapClear(home, payloadLen);
-    long dataLen = ipPayload - 8L;
-    if (dataLen > payloadLen) {
-      dataLen = payloadLen;
-    }
-    if (dataLen > 0L) {
-      copyBytes(rx + 42L * 8L, home + net::UdpPayloadAt, dataLen);
-      long added = udpMapMark(home, 0L, dataLen);
-      memory::store64(added, udpState(home, UdpStateGot));
-    }
-    if (more == 0L && memory::load64(udpState(home, UdpStateGot)) == payloadLen) {
-      return udpFragmentFinish(home, cfg, port);
-    }
+    udpLen = declared;
+    memory::store64(get16(rx, 34L), udpState(UdpStateSrcPort));
+    memory::store64(udpLen, udpState(UdpStateLen));
+    memory::store64(udpLen - 8L, udpState(UdpStatePayload));
+    memory::store64(get16(rx, 40L), udpState(UdpStateChecksum));
+  }
+  if ((udpLen != 0L && ipEnd > udpLen) || (last != 0L && ipEnd > last)) return 0L;
+  if (more == 0L) {
+    if ((udpLen != 0L && ipEnd != udpLen) || (last != 0L && ipEnd != last) || high > ipEnd) return 0L;
+    last = ipEnd;
+    memory::store64(last, udpState(UdpStateFinal));
+  }
+  if (ipEnd > high) memory::store64(ipEnd, udpState(UdpStateHigh));
+  long skip = offBytes == 0L ? 8L : 0L;
+  long added = udpMapMark(offBytes + skip - 8L, ipPayload - skip, rx + 34L + skip);
+  if (added < 0L) {
+    memory::store64(0L, udpState(UdpStateAt0));
     return 0L;
   }
-  if (memory::load64(udpState(home, UdpStateAt0)) != 1L) {
-    return 0L;
-  }
-  long srcIp = memory::load64(udpState(home, UdpStateSrcIp));
-  if (get32(rx, 26L) != srcIp) {
-    return 0L;
-  }
-  long udpLen = memory::load64(udpState(home, UdpStateLen));
-  long payloadLen = memory::load64(udpState(home, UdpStatePayload));
-  if (offBytes < 8L || offBytes + ipPayload > udpLen) {
-    return 0L;
-  }
-  long payloadOff = offBytes - 8L;
-  if (payloadOff + ipPayload > payloadLen) {
-    return 0L;
-  }
-  if (ipPayload > 0L) {
-    copyBytes(rx + 34L * 8L, home + net::UdpPayloadAt + payloadOff * 8L, ipPayload);
-    long added = udpMapMark(home, payloadOff, ipPayload);
-    long oldGot = memory::load64(udpState(home, UdpStateGot));
-    memory::store64(oldGot + added, udpState(home, UdpStateGot));
-  }
-  if (more == 0L && memory::load64(udpState(home, UdpStateGot)) == payloadLen) {
-    return udpFragmentFinish(home, cfg, port);
+  long received = memory::load64(udpState(UdpStateGot)) + added;
+  memory::store64(received, udpState(UdpStateGot));
+  if (last != 0L && last == udpLen && received == udpLen - 8L) {
+    return udpFragmentFinish(cfg, port);
   }
   return 0L;
 }
 
 /* 0 是不匹配；n + 1 表示匹配且 payload 长 n。 */
-deRfun udpPayload(long home, NetConfig cfg, long port, long got): long {
-  long rx = home + 163840L;
+deRfun udpPayload(NetConfig cfg, long port, long got): long {
+  long rx = netRx();
   if (got < 42L || getMac(rx, 0L) != cfg.mac || get16(rx, 12L) != 2048L) {
     return 0L;
   }
@@ -1190,45 +1229,46 @@ deRfun udpPayload(long home, NetConfig cfg, long port, long got): long {
   return udpLen - 8L + 1L;
 }
 
-deRfun net::udpRecv(long home, NetConfig cfg, long port, long timeoutMs): long {
-  return net::udpReply(home, cfg, port, timeoutMs, 0L, 0L);
+deRfun net::udpRecv(NetConfig cfg, long port, long timeoutMs): long {
+  return net::udpReply(cfg, port, timeoutMs, 0L, 0L);
 }
 
-deRfun net::udpReply(long home, NetConfig cfg, long port, long timeoutMs, long peer, long peerPort): long {
+deRfun net::udpReply(NetConfig cfg, long port, long timeoutMs, long peer, long peerPort): long {
   if (cfg.ok == 0L || port < 0L || port > 65535L || timeoutMs < 0L) {
     return 0L - net::StatusBad;
   }
   /* 超过绝对截止时间返回超时；无关帧不消耗预算。 */
-  long deadline = netNow(home) + timeoutMs;
+  memory::store64(0L, udpState(UdpStateAt0));
+  long deadline = netNow() + timeoutMs;
   long cursor = 0L;
   long end = 0L;
   long first = 1L;
   while (true) {
-    long wait = netWaitMs(deadline, netNow(home));
+    long wait = netWaitMs(deadline, netNow());
     if (first == 0L && wait == 0L) return 0L - net::StatusTimeout;
     first = 0L;
     long got = 0L;
-    if (peer == 0L) got = nic::recvWait(home + 163840L, 4096L, wait);
-    else got = netCandidate(home, 4096L, wait, port, &cursor, &end);
+    if (peer == 0L) got = nic::recvWait(netRx(), 4096L, wait);
+    else got = netCandidate(4096L, wait, port, &cursor, &end);
     if (got > 0L) {
       if (peer != 0L) {
-        long rx = home + 163840L;
+        long rx = netRx();
         if (got < 34L || get32(rx, 26L) != peer) continue;
         if ((long)(get16(rx, 20L) & 8191L) == 0L && (got < 42L || get16(rx, 34L) != peerPort)) continue;
       }
-      long fragmented = udpFragmentTake(home, cfg, port, home + 163840L, got);
+      long fragmented = udpFragmentTake(cfg, port, netRx(), got);
       if (fragmented > 0L) {
         return fragmented - 1L;
       }
       if (fragmented == 0L) {
         continue;
       }
-      long matched = udpPayload(home, cfg, port, got);
+      long matched = udpPayload(cfg, port, got);
       if (matched > 0L) {
         long payloadLength = matched - 1L;
-        memory::store64(get32(home + 163840L, 26L), home + 200832L);
-        memory::store64(get16(home + 163840L, 34L), home + 200896L);
-        copyBytes(home + 163840L + 42L * 8L, home + net::UdpPayloadAt, payloadLength);
+        memory::store64(get32(netRx(), 26L), netUdpState() + 56L);
+        memory::store64(get16(netRx(), 34L), netUdpState() + 64L);
+        copyBytes(netRx() + 42L, net::udpData(), payloadLength);
         return payloadLength;
       }
       continue;
@@ -1237,45 +1277,45 @@ deRfun net::udpReply(long home, NetConfig cfg, long port, long timeoutMs, long p
       return got;
     }
     if (got == -4L) {
-      if (netNow(home) >= deadline) {
+      if (netNow() >= deadline) {
         return 0L - net::StatusTimeout;
       }
       continue;
     }
-    if (wait == 0L || netNow(home) >= deadline) {
+    if (wait == 0L || netNow() >= deadline) {
       return 0L - net::StatusTimeout;
     }
   }
   return 0L - net::StatusTimeout;
 }
 
-deRfun net::ping(long home, NetConfig cfg, long targetIp, long count, long timeoutMs): long {
+deRfun net::ping(NetConfig cfg, long targetIp, long count, long timeoutMs): long {
   long mac = 0L;
-  long status = net::arpResolve(home, cfg, targetIp, timeoutMs, &mac);
+  long status = net::arpResolve(cfg, targetIp, timeoutMs, &mac);
   if (status != net::StatusOk) {
     /* ARP 没应答。等待时已经见过发往本机的 IPv4，就用那一帧的源 MAC 当下一跳。 */
-    if (learnedNeighbor(home + net::NeighborCache, targetIp, &mac) == 0L) {
+    if (learnedNeighbor(netNeighbor(), targetIp, &mac) == 0L) {
       return 0L - status;
     }
   }
   long replies = 0L;
   long seq = 0L;
-  long rx = home + 163840L;
+  long rx = netRx();
   while (seq < count) {
-    if (buildPing(home, cfg, mac, targetIp, seq) != 0L) {
+    if (buildPing(cfg, mac, targetIp, seq) != 0L) {
       return 0L - net::StatusUnsupported;
     }
-    long deadline = netNow(home) + timeoutMs;
+    long deadline = netNow() + timeoutMs;
     while (true) {
-      long wait = netWaitMs(deadline, netNow(home));
+      long wait = netWaitMs(deadline, netNow());
       long got = nic::recvWait(rx, 1600L, wait);
       if (got >= 46L && getMac(rx, 0L) == cfg.mac && getMac(rx, 6L) == mac
-          && pingReply(home, cfg, targetIp, seq, got) == 1L) {
+          && pingReply(cfg, targetIp, seq, got) == 1L) {
         replies = replies + 1L;
         break;
       }
       if (got == -4L) {
-        if (netNow(home) >= deadline) {
+        if (netNow() >= deadline) {
           break;
         }
         continue;
@@ -1286,7 +1326,7 @@ deRfun net::ping(long home, NetConfig cfg, long targetIp, long count, long timeo
       if (got < 0L && got != -1L) {
         return 0L - net::StatusUnsupported;
       }
-      if (wait == 0L || netNow(home) >= deadline) {
+      if (wait == 0L || netNow() >= deadline) {
         break;
       }
     }
@@ -1296,9 +1336,9 @@ deRfun net::ping(long home, NetConfig cfg, long targetIp, long count, long timeo
 }
 
 /* 用收到的 ARP request 组 reply。调用方已经核对过硬件类型、协议和目标地址。 */
-deRfun replyArp(long home, NetConfig cfg): long {
-  long rx = home + 163840L;
-  long tx = home + 131072L;
+deRfun replyArp(NetConfig cfg): long {
+  long rx = netRx();
+  long tx = netTx();
   long senderMac = getMac(rx, 22L);
   long senderIp = get32(rx, 28L);
   putMac(tx, 0L, senderMac);
@@ -1313,12 +1353,12 @@ deRfun replyArp(long home, NetConfig cfg): long {
   put32(tx, 28L, cfg.ip);
   putMac(tx, 32L, senderMac);
   put32(tx, 38L, senderIp);
-  return sendFrame(home, 42L);
+  return sendFrame(42L);
 }
 
 /* 把 echo request 答成 echo reply。corrupt 为 1 时校验和低位取反，整帧仍然发出。 */
-deRfun replyIcmp(long home, NetConfig cfg, long corrupt): long {
-  long rx = home + 163840L;
+deRfun replyIcmp(NetConfig cfg, long corrupt): long {
+  long rx = netRx();
   long total = get16(rx, 16L);
   if (get8(rx, 14L) != 69L || total < 28L || get16(rx, 20L) != 0L) {
     return 0L;
@@ -1333,7 +1373,7 @@ deRfun replyIcmp(long home, NetConfig cfg, long corrupt): long {
   if (icmpLen < 8L || checksum(rx, 34L, icmpLen) != 0L) {
     return 0L;
   }
-  long tx = home + 131072L;
+  long tx = netTx();
   putMac(tx, 0L, getMac(rx, 6L));
   putMac(tx, 6L, cfg.mac);
   put16(tx, 12L, 2048L);
@@ -1348,7 +1388,7 @@ deRfun replyIcmp(long home, NetConfig cfg, long corrupt): long {
   put32(tx, 26L, cfg.ip);
   put32(tx, 30L, get32(rx, 26L));
   put16(tx, 24L, checksum(tx, 14L, 20L));
-  copyBytes(rx + 34L * 8L, tx + 34L * 8L, icmpLen);
+  copyBytes(rx + 34L, tx + 34L, icmpLen);
   put8(tx, 34L, 0L);
   put16(tx, 36L, 0L);
   long sum = checksum(tx, 34L, icmpLen);
@@ -1356,7 +1396,7 @@ deRfun replyIcmp(long home, NetConfig cfg, long corrupt): long {
     sum = sum ^ 1L;
   }
   put16(tx, 36L, sum);
-  if (sendFrame(home, 14L + total) != 0L) {
+  if (sendFrame(14L + total) != 0L) {
     return -5L;
   }
   return 2L;
@@ -1364,8 +1404,8 @@ deRfun replyIcmp(long home, NetConfig cfg, long corrupt): long {
 
 /* 按请求里的源 MAC 回显 UDP，不再发 ARP。回复的校验和按同一套计算。
    corrupt 为 1 时把这个校验和翻坏，调用方仍算已回答，但对方不能当投递成功。 */
-deRfun replyUdp(long home, NetConfig cfg, long udpPort, long corrupt): long {
-  long rx = home + 163840L;
+deRfun replyUdp(NetConfig cfg, long udpPort, long corrupt): long {
+  long rx = netRx();
   if (getMac(rx, 0L) != cfg.mac || get8(rx, 14L) != 69L || get8(rx, 23L) != 17L) {
     return 0L;
   }
@@ -1384,7 +1424,7 @@ deRfun replyUdp(long home, NetConfig cfg, long udpPort, long corrupt): long {
     return 0L;
   }
   long payload = udpLen - 8L;
-  long tx = home + 131072L;
+  long tx = netTx();
   long srcMac = getMac(rx, 6L);
   long srcIp = get32(rx, 26L);
   long srcPort = get16(rx, 34L);
@@ -1406,16 +1446,20 @@ deRfun replyUdp(long home, NetConfig cfg, long udpPort, long corrupt): long {
   put16(tx, 36L, srcPort);
   put16(tx, 38L, udpLen);
   put16(tx, 40L, 0L);
-  copyBytes(rx + 42L * 8L, tx + 42L * 8L, payload);
+  copyBytes(rx + 42L, tx + 42L, payload);
   udpPutChecksum(tx, cfg.ip, srcIp, udpLen, corrupt);
-  if (sendFrame(home, 34L + udpLen) != 0L) {
+  if (sendFrame(34L + udpLen) != 0L) {
     return -5L;
   }
   return 3L;
 }
 
-deRfun net::answer(long home, NetConfig cfg, long udpPort, long corruptIcmp, long corruptUdp): long {
-  if (home <= 0L || cfg.ok == 0L || udpPort < 0L || udpPort > 65535L) {
+deRfun net::answer(NetConfig cfg, long udpPort, long corruptIcmp, long corruptUdp): long {
+  return net::answerWait(cfg, udpPort, corruptIcmp, corruptUdp, 0L);
+}
+
+deRfun net::answerWait(NetConfig cfg, long udpPort, long corruptIcmp, long corruptUdp, long timeoutMs): long {
+  if (cfg.ok == 0L || udpPort < 0L || udpPort > 65535L || timeoutMs < 0L) {
     return -7L;
   }
   if (corruptIcmp != 0L && corruptIcmp != 1L) {
@@ -1424,14 +1468,14 @@ deRfun net::answer(long home, NetConfig cfg, long udpPort, long corruptIcmp, lon
   if (corruptUdp != 0L && corruptUdp != 1L) {
     return -7L;
   }
-  long got = nic::recv(home + 163840L, 2048L);
+  long got = nic::recvWait(netRx(), 4096L, timeoutMs);
   if (got == -1L || got == 0L) {
     return 0L;
   }
   if (got < 0L) {
     return got;
   }
-  long rx = home + 163840L;
+  long rx = netRx();
   if (got < 14L) {
     return 0L;
   }
@@ -1443,7 +1487,7 @@ deRfun net::answer(long home, NetConfig cfg, long udpPort, long corruptIcmp, lon
     if (get16(rx, 20L) != 1L || get32(rx, 38L) != cfg.ip) {
       return 0L;
     }
-    if (replyArp(home, cfg) != 0L) {
+    if (replyArp(cfg) != 0L) {
       return -5L;
     }
     return 1L;
@@ -1453,14 +1497,14 @@ deRfun net::answer(long home, NetConfig cfg, long udpPort, long corruptIcmp, lon
     if (total > got) {
       return 0L;
     }
-    return replyIcmp(home, cfg, corruptIcmp);
+    return replyIcmp(cfg, corruptIcmp);
   }
   if (eth == 2048L && got >= 42L && get8(rx, 23L) == 17L && udpPort > 0L) {
     long total = get16(rx, 16L);
     if (total > got) {
       return 0L;
     }
-    return replyUdp(home, cfg, udpPort, corruptUdp);
+    return replyUdp(cfg, udpPort, corruptUdp);
   }
   return 0L;
 }

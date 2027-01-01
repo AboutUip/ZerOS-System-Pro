@@ -7,7 +7,7 @@
  * ---------------------------------------------------------------------------
  * 承载 MemoryBlock：BlockIndex、ChildIndex、NestingDepth、BitLength、Children，
  * 以及块内位元端口 ReadBit / WriteBit 和加深方法 Deepen。
- * 位元跨度的除法在 Structure/BlockSpan。本文件不保存 Cells，也不生成颗粒序号。
+ * 根块和子块共享精确均分公式；实际位元访问由总控定位到颗粒。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -23,7 +23,6 @@
 /* -------------------------------------------------------------------------- */
 
 import { ZerOS as Uint32Root } from "../Structure/Uint32";
-import { ZerOS as BlockSpanRoot } from "../Structure/BlockSpan";
 import { ZerOS as OctetValueRoot } from "../Structure/OctetValue";
 import { ZerOS as IntegerWidthRoot } from "../Enum/IntegerWidth";
 import { ZerOS as LittleEndianRoot } from "../Structure/LittleEndian";
@@ -49,6 +48,17 @@ export namespace ZerOS {
           "ZerOS.Hardware.Memory.NestingDepthAtShallowCut",
         );
 
+      /** 将非负位长度均分；调用方已检查 index < count 且 count > 0。 */
+      export function cutBitRange(index: number, count: number, total: bigint): {
+        readonly Start: bigint;
+        readonly Length: bigint;
+      } {
+        const part = BigInt(index);
+        const divisor = BigInt(count);
+        const start = part * total / divisor;
+        return { Start: start, Length: (part + 1n) * total / divisor - start };
+      }
+
       /* -------------------------------------------------------------------- */
       /* 3. 构造参数：协议字段以外的绑定由总控注入                              */
       /* -------------------------------------------------------------------- */
@@ -66,7 +76,7 @@ export namespace ZerOS {
 
       /**
        * 建立一块所需的全部输入。
-       * StartLinear、CellCounts 与两个回调不是协议字段，只供本实现把偏移走回颗粒。
+        * StartLinear 和 locateBit 把块内偏移映射到总控的线性地址空间。
        */
       export interface MemoryBlockParams {
         readonly BlockIndex: Uint32Root.Hardware.Memory.Uint32;
@@ -76,15 +86,18 @@ export namespace ZerOS {
         readonly StartLinear: bigint;
         readonly ShallowDimension: Uint32Root.Hardware.Memory.Uint32;
         readonly DeepDimension: Uint32Root.Hardware.Memory.Uint32;
-        readonly CellCounts: readonly Uint32Root.Hardware.Memory.Uint32[];
-        unitAt(
-          unitOrdinal: Uint32Root.Hardware.Memory.Uint32,
-        ): MemoryUnitRoot.Hardware.Memory.MemoryUnit | null;
+        readonly locateBit: (linear: bigint) => BitCellLocation | null;
         fail(params: PortFailure): never;
         deepened(
           blockIndex: Uint32Root.Hardware.Memory.Uint32,
           childDepth: Uint32Root.Hardware.Memory.Uint32,
         ): void;
+      }
+
+      /** 经过总控定位的颗粒和颗粒内位下标。 */
+      export interface BitCellLocation {
+        readonly unit: MemoryUnitRoot.Hardware.Memory.MemoryUnit;
+        readonly cellIndex: Uint32Root.Hardware.Memory.Uint32;
       }
 
       /* -------------------------------------------------------------------- */
@@ -146,9 +159,7 @@ export namespace ZerOS {
 
         private readonly DeepDimension: Uint32Root.Hardware.Memory.Uint32;
 
-        private readonly CellCounts: readonly Uint32Root.Hardware.Memory.Uint32[];
-
-        private readonly unitAt: MemoryBlockParams["unitAt"];
+        private readonly locateBit: MemoryBlockParams["locateBit"];
 
         private readonly fail: MemoryBlockParams["fail"];
 
@@ -168,11 +179,7 @@ export namespace ZerOS {
           this.StartLinear = params.StartLinear;
           this.ShallowDimension = params.ShallowDimension;
           this.DeepDimension = params.DeepDimension;
-          this.CellCounts = params.CellCounts;
-          this.unitAt = (
-            unitOrdinal: Uint32Root.Hardware.Memory.Uint32,
-          ): MemoryUnitRoot.Hardware.Memory.MemoryUnit | null =>
-            params.unitAt(unitOrdinal);
+          this.locateBit = params.locateBit;
           this.fail = (failure: PortFailure): never => params.fail(failure);
           this.deepened = (
             blockIndex: Uint32Root.Hardware.Memory.Uint32,
@@ -189,25 +196,8 @@ export namespace ZerOS {
         public ReadBit(
           BlockBitOffset: Uint32Root.Hardware.Memory.Uint32,
         ): BitValueRoot.Hardware.Memory.BitValue {
-          const place: BlockSpanRoot.Hardware.Memory.LinearPlace =
-            this.locate(BlockBitOffset, "ZerOS.Hardware.Memory.MemoryBlock.ReadBit");
-          const unit: MemoryUnitRoot.Hardware.Memory.MemoryUnit | null =
-            this.unitAt(place.UnitOrdinal);
-          if (unit === null) {
-            this.fail({
-              ExceptionCode:
-                ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue.Unspecified,
-              ExceptionCategory:
-                ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode.Abort,
-              ExceptionSummary: `块内偏移落到序号 ${String(place.UnitOrdinal)}，但没有这颗颗粒`,
-              ExceptionChain: {
-                Source: "ZerOS.Hardware.Memory.MemoryBlock.ReadBit",
-                Field: "UnitOrdinal",
-                Value: place.UnitOrdinal,
-              },
-            });
-          }
-          return unit.ReadBit(place.CellIndex);
+          const place = this.locate(BlockBitOffset, "ZerOS.Hardware.Memory.MemoryBlock.ReadBit");
+          return place.unit.ReadBit(place.cellIndex);
         }
 
         /**
@@ -218,25 +208,8 @@ export namespace ZerOS {
           BlockBitOffset: Uint32Root.Hardware.Memory.Uint32,
           BitValue: number,
         ): void {
-          const place: BlockSpanRoot.Hardware.Memory.LinearPlace =
-            this.locate(BlockBitOffset, "ZerOS.Hardware.Memory.MemoryBlock.WriteBit");
-          const unit: MemoryUnitRoot.Hardware.Memory.MemoryUnit | null =
-            this.unitAt(place.UnitOrdinal);
-          if (unit === null) {
-            this.fail({
-              ExceptionCode:
-                ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue.Unspecified,
-              ExceptionCategory:
-                ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode.Abort,
-              ExceptionSummary: `块内偏移落到序号 ${String(place.UnitOrdinal)}，但没有这颗颗粒`,
-              ExceptionChain: {
-                Source: "ZerOS.Hardware.Memory.MemoryBlock.WriteBit",
-                Field: "UnitOrdinal",
-                Value: place.UnitOrdinal,
-              },
-            });
-          }
-          unit.WriteBit(place.CellIndex, BitValue);
+          const place = this.locate(BlockBitOffset, "ZerOS.Hardware.Memory.MemoryBlock.WriteBit");
+          place.unit.WriteBit(place.cellIndex, BitValue);
         }
 
         /**
@@ -307,13 +280,13 @@ export namespace ZerOS {
 
             // 父块长度当作这一刀的「总位元数」，块数仍是浅维度。公式与浅切相同。
             const range: { readonly Start: bigint; readonly Length: bigint } =
-              BlockSpanRoot.Hardware.Memory.rangeOfBlock(
+              cutBitRange(
                 childIndex,
                 this.ShallowDimension,
                 parentLength,
               );
             const bitLength: Uint32Root.Hardware.Memory.Uint32 | null =
-              BlockSpanRoot.Hardware.Memory.bitLengthAsUint32(range.Length);
+              Uint32Root.Hardware.Memory.toUint32(Number(range.Length));
             if (bitLength === null) {
               this.fail({
                 ExceptionCode:
@@ -340,8 +313,7 @@ export namespace ZerOS {
                 StartLinear: this.StartLinear + range.Start,
                 ShallowDimension: this.ShallowDimension,
                 DeepDimension: this.DeepDimension,
-                CellCounts: this.CellCounts,
-                unitAt: this.unitAt,
+                locateBit: this.locateBit,
                 fail: this.fail,
                 deepened: this.deepened,
               }),
@@ -679,7 +651,7 @@ export namespace ZerOS {
         private locate(
           blockBitOffset: Uint32Root.Hardware.Memory.Uint32,
           source: string,
-        ): BlockSpanRoot.Hardware.Memory.LinearPlace {
+        ): BitCellLocation {
           const offset: Uint32Root.Hardware.Memory.Uint32 | null =
             Uint32Root.Hardware.Memory.toUint32(blockBitOffset);
           if (offset === null || offset >= this.BitLength) {
@@ -699,11 +671,7 @@ export namespace ZerOS {
             });
           }
 
-          const place: BlockSpanRoot.Hardware.Memory.LinearPlace | null =
-            BlockSpanRoot.Hardware.Memory.locateLinear(
-              this.StartLinear + BigInt(offset),
-              this.CellCounts,
-            );
+          const place = this.locateBit(this.StartLinear + BigInt(offset));
           if (place === null) {
             this.fail({
               ExceptionCode:

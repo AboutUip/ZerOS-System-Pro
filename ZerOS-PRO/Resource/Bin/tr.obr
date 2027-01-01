@@ -15,10 +15,11 @@
    [:class:] 只按 ASCII，不看区域设置。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.proc.proc;
-import obr.proc.exit;
 import obr.env.args;
 import obr.text.text;
 
@@ -30,22 +31,12 @@ struct Atom {
   long err;
 }
 
-deRfun err(long home, string text): void {
-  int count = length(text);
-  int index = 0;
-  long base = obr::proc::bytes(home);
-  while (index < count) {
-    obr::oct::put(base, (long)index, (long)text[index]);
-    index = index + 1;
-  }
-  if (count > 0) {
-    obr::proc::write(home, 2L, 0L, (long)count);
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun halt(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
+deRfun halt(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
   return (int)code;
 }
 
@@ -53,19 +44,19 @@ deRfun usage(): string {
   return "usage: tr [-c] [-C] [-d] [-s] [-t] [--complement] [--delete] [--squeeze-repeats] [--truncate-set1] [-h] [--help] [--] string1 [string2]\n";
 }
 
-deRfun failCode(long home, long code): int {
+deRfun failCode(long code): int {
   if (code == 1L) {
-    err(home, "tr: invalid escape\n");
+    err("tr: invalid escape\n");
   } else if (code == 2L) {
-    err(home, "tr: invalid range\n");
+    err("tr: invalid range\n");
   } else if (code == 3L) {
-    err(home, "tr: invalid class\n");
+    err("tr: invalid class\n");
   } else if (code == 4L) {
-    err(home, "tr: invalid repeat\n");
+    err("tr: invalid repeat\n");
   } else {
-    err(home, "tr: string too long\n");
+    err("tr: string too long\n");
   }
-  return halt(home, 1L);
+  return halt(1L);
 }
 
 deRfun pushByte(array[long] buf, long* n, long value): long {
@@ -628,23 +619,13 @@ deRfun markSqueeze(array[long] seq, long n, array[long] sqz): void {
   }
 }
 
-deRfun emitOut(long home, array[long] produced, long count): long {
-  if (count < 1L) {
-    return 0L;
-  }
-  string text = obr::text::from(produced, count);
-  if (obr::print::text(home, text) != 0L) {
-    err(home, "tr: write error\n");
-    return 1L;
-  }
-  return 0L;
-}
 
-deRfun filter(array[long] map, array[long] sqz, long deleting, long* seen, long* last, array[long] input, long n, array[long] produced, long* count): void {
+
+deRfun filter(array[long] map, array[long] sqz, long deleting, long* seen, long* last, long buffer, long n, long* count): void {
   long index = 0L;
   *count = 0L;
   while (index < n) {
-    long bit = input[(int)index];
+    long bit = obr::oct::get(buffer + index);
     index = index + 1L;
     long skip = 0L;
     if (deleting == 1L && bit >= 0L && bit < 256L && map[(int)bit] == -1L) {
@@ -660,7 +641,7 @@ deRfun filter(array[long] map, array[long] sqz, long deleting, long* seen, long*
         crush = 1L;
       }
       if (crush == 0L) {
-        produced[(int)*count] = outB;
+        obr::oct::put(buffer, *count, outB);
         *count = *count + 1L;
         *seen = 1L;
         *last = outB;
@@ -669,48 +650,25 @@ deRfun filter(array[long] map, array[long] sqz, long deleting, long* seen, long*
   }
 }
 
-deRfun pour(long home, array[long] map, array[long] sqz, long deleting): long {
-  long offset = 0L;
-  long reading = 1L;
+deRfun pour(array[long] map, array[long] sqz, long deleting): long {
+  long capacity = obr::stream::chunkOctets();
+  long buffer = obr::mem::alloc(capacity);
+  if (buffer == 0L) { err("tr: out of memory\n"); return 1L; }
+  defer obr::mem::free(buffer, capacity);
   long seen = 0L;
   long last = 0L;
-  array[long] produced = new array[long]((int)obr::proc::ioOctets());
-  while (reading == 1L) {
-    if (obr::proc::read(home, 0L, offset, obr::proc::ioOctets()) != 0L) {
-      err(home, "tr: read error\n");
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 0L) {
-      err(home, "tr: read error\n");
-      return 1L;
-    }
-    if (n == 0L) {
-      reading = 0L;
-    } else {
-      if (n > obr::proc::ioOctets()) {
-        n = obr::proc::ioOctets();
-      }
-      array[long] input = new array[long]((int)n);
-      long index = 0L;
-      long base = obr::proc::bytes(home);
-      while (index < n) {
-        input[(int)index] = obr::oct::get(base + index * 8L);
-        index = index + 1L;
-      }
-      long count = 0L;
-      filter(map, sqz, deleting, &seen, &last, input, n, produced, &count);
-      if (emitOut(home, produced, count) != 0L) {
-        return 1L;
-      }
-      offset = offset + n;
-    }
+  while (true) {
+    long n = obr::stream::read(0L, buffer, capacity);
+    if (n < 0L) { err("tr: read error\n"); return 1L; }
+    if (n == 0L) { return 0L; }
+    long count = 0L;
+    filter(map, sqz, deleting, &seen, &last, buffer, n, &count);
+    if (obr::stdout::out(buffer, count) != 0L) { err("tr: write error\n"); return 1L; }
   }
-  return 0L;
+  return 1L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int index = 1;
   int count = length(args);
   long ended = 0L;
@@ -723,16 +681,16 @@ deRfun main(array[string] args): int {
     try {
       item = obr::args::at(args, (long)index)?;
     } catch (fail missed) {
-      err(home, "tr: invalid option\n");
-      return halt(home, 1L);
+      err("tr: invalid option\n");
+      return halt(1L);
     }
     if (item == "--") {
       index = index + 1;
       ended = 1L;
     } else if (length(item) >= 2 && item[0] == '-') {
       if (item == "-h" || item == "--help") {
-        obr::print::text(home, usage());
-        return halt(home, 0L);
+        obr::stdout::text(usage());
+        return halt(0L);
       }
       if (item == "-c" || item == "-C" || item == "--complement") {
         complement = 1L;
@@ -743,8 +701,8 @@ deRfun main(array[string] args): int {
       } else if (item == "-t" || item == "--truncate-set1") {
         truncate = 1L;
       } else {
-        err(home, "tr: invalid option\n");
-        return halt(home, 1L);
+        err("tr: invalid option\n");
+        return halt(1L);
       }
       index = index + 1;
     } else {
@@ -753,27 +711,27 @@ deRfun main(array[string] args): int {
   }
   int remain = count - index;
   if (remain < 1) {
-    err(home, "tr: missing operand\n");
-    return halt(home, 1L);
+    err("tr: missing operand\n");
+    return halt(1L);
   }
   if (deleting == 1L && squeezing == 0L) {
     if (remain > 1) {
-      err(home, "tr: too many arguments\n");
-      return halt(home, 1L);
+      err("tr: too many arguments\n");
+      return halt(1L);
     }
   } else if (deleting == 0L && squeezing == 1L) {
     if (remain > 2) {
-      err(home, "tr: too many arguments\n");
-      return halt(home, 1L);
+      err("tr: too many arguments\n");
+      return halt(1L);
     }
   } else {
     if (remain < 2) {
-      err(home, "tr: missing operand\n");
-      return halt(home, 1L);
+      err("tr: missing operand\n");
+      return halt(1L);
     }
     if (remain > 2) {
-      err(home, "tr: too many arguments\n");
-      return halt(home, 1L);
+      err("tr: too many arguments\n");
+      return halt(1L);
     }
   }
   long has2 = 0L;
@@ -792,13 +750,13 @@ deRfun main(array[string] args): int {
   try {
     left = obr::args::at(args, (long)index)?;
   } catch (fail missed) {
-    err(home, "tr: missing operand\n");
-    return halt(home, 1L);
+    err("tr: missing operand\n");
+    return halt(1L);
   }
   long len1 = 0L;
   long bad = expandString(left, seq1, &len1, 1L, 0L);
   if (bad != 0L) {
-    return failCode(home, bad);
+    return failCode(bad);
   }
   if (complement == 1L) {
     complementSet(seq1, &len1);
@@ -809,12 +767,12 @@ deRfun main(array[string] args): int {
     try {
       right = obr::args::at(args, (long)index + 1L)?;
     } catch (fail missed) {
-      err(home, "tr: missing operand\n");
-      return halt(home, 1L);
+      err("tr: missing operand\n");
+      return halt(1L);
     }
     bad = expandString(right, seq2, &len2, 2L, len1);
     if (bad != 0L) {
-      return failCode(home, bad);
+      return failCode(bad);
     }
   }
   if (truncate == 1L && deleting == 0L && len1 > len2) {
@@ -833,8 +791,8 @@ deRfun main(array[string] args): int {
       markSqueeze(seq1, len1, sqz);
     }
   }
-  if (pour(home, map, sqz, deleting) != 0L) {
-    return halt(home, 1L);
+  if (pour(map, sqz, deleting) != 0L) {
+    return halt(1L);
   }
-  return halt(home, 0L);
+  return halt(0L);
 }

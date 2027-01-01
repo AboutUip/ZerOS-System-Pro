@@ -1,8 +1,8 @@
 /* 只打开已经认出的 ZIOMMU2 窗口：向 CTRL 写入公布的使能位，再读回来。
-   先把调用方给的位址交给 iommuidIdentify。那个位址不是公布的窗口，或域数不是 16，就返回 Closed，一个寄存器都不写。
+   先把调用方给的字节地址交给 iommuidIdentify。那个字节地址不是公布的窗口，或域数不是 16，就返回 Closed，一个寄存器都不写。
    对上之后只写 CtrlBit.Enable。不写 FaultIrqEnable，不写 FAULT_IRQ，不建页表，不绑定域，不发起失效，也不登记 IRQ。
    读回的 32 位字必须使能位为 1 且故障中断使能位为 0，这才是 Ok。别的读回是 Rejected，不是 Ok。
-   窗口位址、八位组距和域数仍用 iommuid 公布的那一份，这里不另写一个基址。
+   窗口字节地址、八位组距和域数仍用 iommuid 公布的那一份，这里不另写一个基址。
    CTRL 的字节偏移是 IommuRegister.Ctrl，即 0x000。位值是 CtrlBit 已经公布的两个位，不另排位号。
    ziommu.obr 是软件域表，不驱动这一台设备。这一刀只做使能读回，驱动阶段还没有做完。
 
@@ -32,6 +32,6 @@ enum IommuenCtrl: long {
   FaultIrqEnable = 0x2
 }
 
-/* baseBit 交给 iommuidIdentify。不是公布的窗口就返回 Closed，并且不写设备。
+/* baseAddress 交给 iommuidIdentify。不是公布的窗口就返回 Closed，并且不写设备。
    ctrl 在读到 CTRL 之后写下这一 32 位字。没读到时写成 0。返回 IommuenResult。 */
-deRfun iommuenEnable(long baseBit, long* ctrl): long;
+deRfun iommuenEnable(long baseAddress, long* ctrl): long;

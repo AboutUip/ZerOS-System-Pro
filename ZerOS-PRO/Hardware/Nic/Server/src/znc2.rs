@@ -173,14 +173,14 @@ fn encode_batch(frames: &[Vec<u8>], total: u64) -> Vec<u8> {
     out
 }
 
-fn link_reply(config: &Config, mac: u64, up: bool) -> Vec<u8> {
-    let mtu = config.frame_bytes.saturating_sub(ETH_HEADER);
+fn link_reply(config: &Config, mac: u64, up: bool, internal: bool) -> Vec<u8> {
+    let mtu = if internal { config.frame_bytes } else { config.frame_bytes.saturating_sub(ETH_HEADER) };
     let mut out = Vec::with_capacity(40);
     push_u64(&mut out, STATUS_OK);
     push_u64(&mut out, if up { 1 } else { 0 });
     push_u64(&mut out, mtu);
     push_u64(&mut out, mac);
-    push_u64(&mut out, 0); // internal=false (Ethernet link)
+    push_u64(&mut out, u64::from(internal));
     out
 }
 
@@ -231,7 +231,7 @@ pub(crate) fn process_request(
         return error_reply(STATUS_INVALID);
     };
     backend.set_rx_queues(config.rx_queues);
-    if op == OP_RX_QUEUE {
+    if config.rx_queues > 1 {
         backend.enable_rx_hash();
     }
     match op {
@@ -243,6 +243,7 @@ pub(crate) fn process_request(
                 config,
                 backend.link_mac(config.endpoint),
                 backend.link_up(),
+                backend.kind() == 0,
             )
         }
         OP_TX | OP_TX_QUEUE => {
@@ -449,6 +450,9 @@ pub fn handle_session(
         }
     };
     backend.set_rx_queues(config.rx_queues);
+    if config.rx_queues > 1 {
+        backend.enable_rx_hash();
+    }
     let mut counters = Counters::default();
     let mut pool: Vec<Arc<Vec<u8>>> = Vec::new();
     loop {
@@ -553,7 +557,7 @@ mod tests {
             let mut guard = switch.lock().unwrap();
             (guard.register(), guard.register())
         };
-        let cfg = config();
+        let cfg = Config { rx_queues: 1, ..config() };
         let mut ca = Counters::default();
         let mut cb = Counters::default();
 
@@ -638,7 +642,7 @@ mod tests {
             let mut guard = switch.lock().unwrap();
             (guard.register(), guard.register())
         };
-        let cfg = config();
+        let cfg = Config { rx_queues: 1, ..config() };
         let ca = Counters::default();
         let mut cb = Counters::default();
 
@@ -983,6 +987,29 @@ mod tests {
     }
 
     #[test]
+    fn radio_data_session_link_reports_station_and_hides_control_frames() {
+        use crate::port::{RadioGate, SessionPort};
+        use crate::radio::{override_host, Script};
+
+        let script = Script::new();
+        *script.current_bssid.lock().unwrap() = Ok([0x10, 0x20, 0x30, 0x40, 0x50, 0x60]);
+        let _guard = override_host(Arc::clone(&script));
+        let cfg = config();
+        let switch = Arc::new(Mutex::new(VirtualSwitch::new()));
+        let gate = Arc::new(RadioGate::new());
+        let mut session = SessionPort::open(&switch, &gate, "radio:data", cfg.endpoint, Duration::ZERO).unwrap();
+        let backend = session.backend_mut();
+        let mut counters = Counters::default();
+        let link = process_request(&OP_LINK.to_le_bytes(), None, &cfg, backend, &mut counters);
+        assert_eq!(read_u64(&link, 8), Some(1));
+        assert_eq!(read_u64(&link, 24), Some(0x0200_5a52_4157));
+        assert_eq!(read_u64(&link, 32), Some(0));
+        let rx = process_request(&rx_request(4096, None), None, &cfg, backend, &mut counters);
+        assert_eq!(read_u64(&rx, 0), Some(STATUS_AGAIN));
+        assert!(script.connect_ssid.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn radio_scan_link_station_data_and_rx_wait_through_znc2() {
         use crate::port::StandalonePort;
         use crate::radio::{override_host, Bss, Script};
@@ -997,7 +1024,7 @@ mod tests {
         }]);
         *script.current_bssid.lock().unwrap() = Ok(bssid);
         let _guard = override_host(Arc::clone(&script));
-        let cfg = config();
+        let cfg = Config { rx_queues: 1, ..config() };
 
         let mut backend = StandalonePort::new(radio_wire("radio:scan"), cfg.endpoint);
         let mut counters = Counters::default();
@@ -1077,7 +1104,7 @@ mod tests {
 
         let script = Script::new();
         let _guard = override_host(Arc::clone(&script));
-        let cfg = config();
+        let cfg = Config { rx_queues: 1, ..config() };
         let mut backend = StandalonePort::new(radio_wire("radio"), cfg.endpoint);
         let mut counters = Counters::default();
         let join = vec![2, 0, 3, b'l', b'a', b'b'];
@@ -1129,7 +1156,7 @@ mod tests {
         let address = peer.local_addr().unwrap();
         let mut wire = Wire::loopback();
         wire.configure(&format!("udp:{address}")).unwrap();
-        let cfg = config();
+        let cfg = Config { rx_queues: 1, ..config() };
         let mut backend = StandalonePort::new(wire, cfg.endpoint);
         let mut counters = Counters::default();
 
@@ -1171,7 +1198,7 @@ mod tests {
 
         let script = Script::new();
         let _guard = override_host(Arc::clone(&script));
-        let cfg = config();
+        let cfg = Config { rx_queues: 1, ..config() };
 
         let mut backend = StandalonePort::new(radio_wire("radio"), cfg.endpoint);
         let mut counters = Counters::default();

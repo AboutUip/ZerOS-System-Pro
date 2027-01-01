@@ -3,8 +3,8 @@
    控制队列 poll + 数据队列 NAS stat/open/read/write/close。 */
 
 enum Zxd2Mmio: long {
-  BarBase = 77311508480L,
-  Octet = 8
+  BarBase = 9663938560L,
+  Octet = 1
 }
 
 enum Zxd2Reg: long {
@@ -72,6 +72,26 @@ enum Zxd2Magic: long {
   Abi = 1
 }
 
+enum Zxd2NasOp: long {
+  Open = 1,
+  Read = 2,
+  Write = 3,
+  Flush = 4,
+  Close = 5,
+  Stat = 6,
+  Mkdir = 9,
+  Remove = 10,
+  Setmeta = 12,
+  Statfd = 22
+}
+
+enum Zxd2NasOpenMode: long {
+  Read = 1,
+  Write = 2,
+  Create = 4,
+  Truncate = 16
+}
+
 enum Zxd2Irq: long {
   BaseLine = 22,
   Count = 9,
@@ -81,7 +101,7 @@ enum Zxd2Irq: long {
 
 /* 中断入口写，启动线程读。字是 64 位，不是设备寄存器。 */
 enum Zxd2Witness: long {
-  Base = 630040000,
+  Base = 78755000,
   Done = 0,
   Status = 1,
   Used = 2,

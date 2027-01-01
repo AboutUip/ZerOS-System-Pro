@@ -1,6 +1,8 @@
-/* Process/Thread 骨架：先落 pid 表、fork、exit、wait4 的对象语义；
-   真正的地址空间切换和调度随后接入。字段按 ADR-004/005。 */
+/* Process and thread lifecycle, scheduling contexts and immutable launch records. */
 import proc;
+import kabithread;
+import kabi;
+import entry;
 import fd;
 import memory;
 import arena;
@@ -12,7 +14,9 @@ import machine;
 import sched;
 import swaitq;
 import loader;
+import dynbind;
 import park;
+import dispatch;
 import service;
 import clk;
 import vm;
@@ -20,8 +24,13 @@ import charge;
 import terminals;
 import console;
 import ptty;
+import devicebus;
+import auth;
+import netchannel;
+import inputhub;
 import Share;
 import obr.sys.os;
+import obr.sys.nas;
 import obr.text.text;
 
 /* 一次分配：头后紧跟完整 UTF-8 路径；comm 是最后一个分量的切片。
@@ -31,11 +40,13 @@ struct ProcImage {
   long refs;
   long commOffset;
   long pathBytes;
-  long args;
-  long argBytes;
+  long argumentBytes;
+  long committed;
 }
 
-const long ProcTaskNameBytes = 32L;
+deRfun procImageOctet(long address): long {
+  return memory::loadOctet(address) & 255L;
+}
 
 /* counted 为内核已核准的计数串；终端、服务和驱动可直接传入装载时使用的 string。 */
 deRfun procImagePrepare(long counted, string path): long {
@@ -46,71 +57,41 @@ deRfun procImagePrepare(long counted, string path): long {
     size = obr::text::span(path);
   }
   if (size <= 0L || size > VfsPathMax) { return -22L; }
-  long bits = sizeof(ProcImage) + size * 8L;
-  long base = kernelArenaAlloc(bits);
+  long allocation = (sizeof(ProcImage) / 8L) + size;
+  long base = kernelArenaAlloc(allocation);
   if (base == 0L) { return -12L; }
-  long text = base + sizeof(ProcImage);
+  long text = base + (sizeof(ProcImage) / 8L);
   if (counted != 0L) {
-    if (memory::move(text, counted + 64L, size) != size) {
-      kernelArenaFree(base, bits);
+    if (memory::move(text, counted + 8L, size) != size) {
+      kernelArenaFree(base, allocation);
       return -5L;
     }
   } else if (obr::text::encode(text, size, path) != size) {
-    kernelArenaFree(base, bits);
+    kernelArenaFree(base, allocation);
     return -22L;
   }
   long start = size;
-  while (start > 0L && procArgOctet(text + (start - 1L) * 8L) != 47L) { start = start - 1L; }
-  if (start == size || size - start > VfsNameMax || procTextOkBits(text, size) == 0L) {
-    kernelArenaFree(base, bits);
+  while (start > 0L && procImageOctet(text + (start - 1L)) != 47L) { start = start - 1L; }
+  if (start == size || size - start > VfsNameMax || procEntryTextOk(text, size) == 0L) {
+    kernelArenaFree(base, allocation);
     return -22L;
   }
-  /* arena 返回主板位地址，按 memory 接口访问头和正文，避免混用映像内指针。 */
-  memory::store64(1L, base + offsetof(ProcImage, refs));
-  memory::store64(start, base + offsetof(ProcImage, commOffset));
-  memory::store64(size, base + offsetof(ProcImage, pathBytes));
-  memory::store64(0L, base + offsetof(ProcImage, args));
-  memory::store64(0L, base + offsetof(ProcImage, argBytes));
+  /* sizeof and offsetof are bit counts; arena and memory use byte addresses. */
+  memory::store64(1L, base + (offsetof(ProcImage, refs) / 8L));
+  memory::store64(start, base + (offsetof(ProcImage, commOffset) / 8L));
+  memory::store64(size, base + (offsetof(ProcImage, pathBytes) / 8L));
+  memory::store64(0L, base + (offsetof(ProcImage, argumentBytes) / 8L));
+  memory::store64(0L, base + (offsetof(ProcImage, committed) / 8L));
   return base;
 }
 
-/* 只在映像发布前读取校验过的子窗口。逐项复制 argv，保留空参数的分隔，绝不复制环境。 */
-deRfun procImageArguments(long image, long home): long {
-  if (image == 0L || home <= 0L) { return 0L; }
-  long block = home + MachineWindowArgBlockBits;
-  long count = memory::load64(block);
-  long bytes = memory::load64(block + 128L);
-  if (count < 1L || count > 128L || bytes < 0L || bytes > 8192L) { return -7L; }
-  long size = bytes + count - 1L;
-  if (size == 0L) { return 0L; }
-  long dest = kernelArenaAlloc(size * 8L);
-  if (dest == 0L) { return -12L; }
-  long i = 0L;
-  long at = 0L;
-  while (i < count) {
-    long n = memory::load64(block + 256L + i * 64L);
-    if (n < 0L || n > bytes - at) { kernelArenaFree(dest, size * 8L); return -7L; }
-    if (i > 0L) { memory::storeOctet(32L, dest + (at + i - 1L) * 8L); }
-    if (n > 0L && memory::move(dest + (at + i) * 8L, block + 16640L + at * 8L, n) != n) {
-      kernelArenaFree(dest, size * 8L);
-      return -5L;
-    }
-    at = at + n;
-    i = i + 1L;
-  }
-  if (at != bytes) { kernelArenaFree(dest, size * 8L); return -7L; }
-  memory::store64(dest, image + offsetof(ProcImage, args));
-  memory::store64(size, image + offsetof(ProcImage, argBytes));
-  return 0L;
-}
-
 deRfun procImageRefs(long base): long {
-  return memory::load64(base + offsetof(ProcImage, refs));
+  return memory::load64(base + (offsetof(ProcImage, refs) / 8L));
 }
 
 deRfun procImageRetain(long base): long {
   if (base > 0L) {
-    memory::store64(procImageRefs(base) + 1L, base + offsetof(ProcImage, refs));
+    memory::store64(procImageRefs(base) + 1L, base + (offsetof(ProcImage, refs) / 8L));
   }
   return base;
 }
@@ -118,26 +99,50 @@ deRfun procImageRetain(long base): long {
 deRfun procImageRelease(long base): void {
   if (base <= 0L) { return; }
   long refs = procImageRefs(base) - 1L;
-  memory::store64(refs, base + offsetof(ProcImage, refs));
+  memory::store64(refs, base + (offsetof(ProcImage, refs) / 8L));
   if (refs == 0L) {
-    long args = memory::load64(base + offsetof(ProcImage, args));
-    if (args != 0L) { kernelArenaFree(args, memory::load64(base + offsetof(ProcImage, argBytes)) * 8L); }
-    long size = memory::load64(base + offsetof(ProcImage, pathBytes));
-    kernelArenaFree(base, sizeof(ProcImage) + size * 8L);
+    long size = memory::load64(base + (offsetof(ProcImage, pathBytes) / 8L));
+    long args = memory::load64(base + (offsetof(ProcImage, argumentBytes) / 8L));
+    if (args > 0L) { memory::repeat(base + (sizeof(ProcImage) / 8L) + size, 0L, args); }
+    size += args;
+    kernelArenaFree(base, (sizeof(ProcImage) / 8L) + size);
   }
 }
 
 deRfun procImageWriteComm(long base, long dest): long {
   if (base <= 0L) { return 0L; }
-  long offset = memory::load64(base + offsetof(ProcImage, commOffset));
-  long from = base + sizeof(ProcImage) + offset * 8L;
-  long size = memory::load64(base + offsetof(ProcImage, pathBytes)) - offset;
-  if (size > ProcTaskNameBytes) {
-    size = ProcTaskNameBytes;
-    while (size > 0L && procArgOctet(from + size * 8L) / 64L == 2L) { size = size - 1L; }
+  long offset = memory::load64(base + (offsetof(ProcImage, commOffset) / 8L));
+  long from = base + (sizeof(ProcImage) / 8L) + offset;
+  long size = memory::load64(base + (offsetof(ProcImage, pathBytes) / 8L)) - offset;
+  if (size > 32L) {
+    size = 32L;
+    while (size > 0L && procImageOctet(from + size) / 64L == 2L) { size = size - 1L; }
   }
   if (memory::move(dest, from, size) != size) { return -5L; }
   return size;
+}
+
+/* Objects have their own namespace and an intrusive membership chain. The
+   process index, adoptive parent and foreground group are never authority. */
+class ManagedTree {
+  long object;
+  long owner;
+  long generation;
+  long uid;
+  long gid;
+  long head;
+  long rootGeneration;
+  long result;
+  boolean cancelled;
+  boolean published;
+  boolean lost;
+}
+
+/* Immutable after admission. Fork/spawn may share this record; chdir replaces it. */
+class ProcNasCwd {
+  string name;
+  long dev;
+  long ino;
 }
 
 class ProcEntry {
@@ -147,8 +152,6 @@ class ProcEntry {
   long exitCode;
   long fdTable;
   long core;
-  long waitStatusAt;
-  long waiting;
   long uid;
   long gid;
   long euid;
@@ -160,7 +163,19 @@ class ProcEntry {
   long handled;
   long pgid;
   long sid;
+  /* Numeric namespace, indexed by the group/session number. These fields
+     survive reaping the corresponding process until the final reference. */
+  long groupEpoch;
+  long groupSession;
+  long groupHolds;
+  long sessionGroups; /* Group identities, including those kept only by PTY holds. */
+  boolean staging;
+  boolean stageLinked;
+  ManagedTree tree;
+  long treePrev;
+  long treeNext;
   long cwd;
+  ProcNasCwd nasCwd;
   long ctty;
   long capsPermitted;
   long capsEffective;
@@ -180,51 +195,99 @@ class ProcEntry {
   long pgNext;
   long childPrev;
   long childNext;
-  /* 进程地址空间窗口（位地址）与可调度用户上下文标记。
+  /* 进程地址空间窗口（字节地址和字节跨度）与可调度用户上下文标记。
      loaderInstall 从任务池分配的窗口 owned=1；终端/旧测试窗口由调用方保留。 */
   long windowBase;
   long windowSpan;
   long windowOwned;
   long loaded;
-  /* D2 POSIX slice: orphan adoption, vfork-style fork+exec hold and window snapshot. */
   long adopted;
   boolean supervised;
+  boolean restrictedDriver;
+  boolean networkImage;
   long fileRules;
-  long forkHold;
-  long forkSnapBase;
-  long forkSnapSpan;
-  long forkHoldChild;
-  /* D2 real fork: process private memory snapshot window for shared-base group.
-     0 means the process owns its window directly. */
-  long memSnapBase;
-  long memSnapSpan;
-  /* Kernel-side program token used only to avoid host installedKey poisoning
-     when a different program is restored on a core. */
+  /* Single running thread per virtual space. Fork shares only the physical
+     reservation, never the active execution lease. */
+  long activeTid;
+  long activeCore;
+  /* Supervisor-issued image generation. Never derived from a program name. */
   long progToken;
   long image;
-  long bornMs;
-  long runMs;
-  long childMs;
+  long runNs;
+  long systemNs;
+  long childUserNs;
+  long childSystemNs;
+  long bornNs;
+  long lastCore;
+  long firstThread;
+  long stoppedTid;
+  long blockedNs;
+  long anonymousBytes;
+  boolean clockFailed;
+  boolean privateImage;
   long generation;
   long flags;
   array[long] groups;
   long groupCount;
 }
 
+/* Installation and publication are serialized. Use the validated stage
+   while it still holds the installed main and its dependency closure. Count
+   mapped section pages and the main stack, excluding gaps and guard pages. */
+deRfun procInstalledBytes(long plan): long {
+  long count = dynbindKept(0L, 0L);
+  if (count < 0L) { return -5L; }
+  long page = MachineVmPageBytes;
+  long total = procEntryBlockBytes(plan);
+  for (long i = -1L; i < count; i++) {
+    long base = i < 0L ? loaderImageAt() : dynbindImage(i);
+    if (base < loaderImageAt() || base > loaderScratchAt() - 64L) { return -5L; }
+    long sections = memory::load64(base + 32L);
+    if (sections < 1L || sections > 7L || sections > (loaderScratchAt() - base - 64L) / 48L) { return -5L; }
+    for (long section = 0L; section < sections; section++) {
+      long bytes = memory::load64(base + 64L + section * 48L + 24L);
+      if (bytes < 0L || bytes > MachineRamBytes) { return -5L; }
+      total += ((bytes + page - 1L) / page) * page;
+    }
+    if (i < 0L) {
+      long stack = memory::load64(base + 40L);
+      if (stack < 0L || stack > MachineRamBytes) { return -5L; }
+      total += ((stack + page - 1L) / page) * page;
+    }
+    if (total > MachineRamBytes) { return -12L; }
+  }
+  return total;
+}
+
+/* The caller retains the prepared image. Build a private immutable record
+   before publishing anything; a rejected entry cannot mutate the old one. */
+deRfun procLaunchImage(long image, long plan): long {
+  long args = procEntryArgBytes(plan);
+  if (image <= 0L || args < 0L) { return -22L; }
+  long committed = procInstalledBytes(plan);
+  if (committed < 0L) { return committed; }
+  long path = memory::load64(image + (offsetof(ProcImage, pathBytes) / 8L));
+  long allocation = (sizeof(ProcImage) / 8L) + (path + args);
+  long result = kernelArenaAlloc(allocation);
+  if (result == 0L) { return -12L; }
+  long at = result + (sizeof(ProcImage) / 8L);
+  if (memory::move(at, image + (sizeof(ProcImage) / 8L), path) != path
+      || procEntryCopyArgs(plan, at + path, args) != 0L) {
+    memory::repeat(at, 0L, path + args);
+    kernelArenaFree(result, allocation); return -5L;
+  }
+  memory::store64(1L, result + (offsetof(ProcImage, refs) / 8L));
+  memory::store64(memory::load64(image + (offsetof(ProcImage, commOffset) / 8L)), result + (offsetof(ProcImage, commOffset) / 8L));
+  memory::store64(path, result + (offsetof(ProcImage, pathBytes) / 8L));
+  memory::store64(args, result + (offsetof(ProcImage, argumentBytes) / 8L));
+  memory::store64(committed, result + (offsetof(ProcImage, committed) / 8L));
+  return result;
+}
+
 const long ProcLimitResources = 16L;
 const long ProcLimitWords = 32L;
 const long ProcInitialSlots = 64L;
 const long ThreadInitialSlots = 128L;
-const long FlagVm = 0x100L;
-const long FlagFs = 0x200L;
-const long FlagFiles = 0x400L;
-const long FlagSighand = 0x800L;
-const long FlagThread = 0x10000L;
-const long FlagSetTls = 0x80000L;
-const long FlagParentSetTid = 0x100000L;
-const long FlagChildSetTid = 0x1000000L;
-const long FlagChildClearTid = 0x2000000L;
-
 deRfun procLimitsCopy(long parent, long child): void {
   if (parent < 1L || parent > procCapacity() || child < 1L || child > procCapacity()) {
     return;
@@ -251,7 +314,7 @@ deRfun procLimitsCopy(long parent, long child): void {
   table[childIndex].limitMask = table[parentIndex].limitMask;
 }
 
-/* root.default：0..14 除 10、18..31、32..38、40..42；root 还得到平台桥能力 39。 */
+/* CAP_AUTH and DEV_NIC are file grants, not ambient root permissions. */
 deRfun procRootCaps(): long {
   long caps = 0L;
   long index = 0L;
@@ -271,7 +334,7 @@ deRfun procRootCaps(): long {
     caps = caps | (1L << index);
     index = index + 1L;
   }
-  index = 40L;
+  index = 41L;
   while (index <= 42L) {
     caps = caps | (1L << index);
     index = index + 1L;
@@ -283,43 +346,32 @@ deRfun procRootCaps(): long {
 /* 进程表按需倍增，pid = 槽号 + 1。初始 64 槽，扩容保留已有对象引用；
    原先的固定 512/4096 槽长度只作为机器布局标定，不再充当分配上限。 */
 deRfun procSlotsFor(long need): array[ProcEntry] {
-  static array[ProcEntry] table = new array[ProcEntry](ProcInitialSlots);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long initCap = (long)length(table);
-    long index = 0L;
-    while (index < initCap) {
-      table[index] = new ProcEntry();
-      index = index + 1L;
-    }
-    ready = 1L;
-  }
-  if (need <= 0L) {
-    return table;
-  }
-  long cap = (long)length(table);
-  if (need > cap) {
-    long nextCap = cap;
-    while (nextCap < need) {
-      long grown = nextCap * 2L;
-      if (grown <= nextCap) {
-        return table;
-      }
-      nextCap = grown;
-    }
-    array[ProcEntry] next = new array[ProcEntry](nextCap);
-    long index = 0L;
-    while (index < cap) {
-      next[index] = table[index];
-      index = index + 1L;
-    }
-    while (index < nextCap) {
-      next[index] = new ProcEntry();
-      index = index + 1L;
-    }
-    table = next;
-  }
+  static array[ProcEntry] table = procGrowSlots(null, ProcInitialSlots);
+  if (need > 0L && need > (long)length(table)) { table = procGrowSlots(table, need); }
   return table;
+}
+
+private deRfun procGrowSlots(array[ProcEntry] table, long need): array[ProcEntry] {
+  long cap = table == null ? 0L : (long)length(table);
+  long nextCap = cap == 0L ? ProcInitialSlots : cap;
+  while (nextCap < need) {
+    long grown = nextCap * 2L;
+    if (grown <= nextCap) { return table; }
+    nextCap = grown;
+  }
+  array[ProcEntry] next = new array[ProcEntry](nextCap);
+  for (long i = 0L; i < cap; i++) { next[i] = table[i]; }
+  for (long i = cap; i < nextCap; i++) { next[i] = new ProcEntry(); }
+  return next;
+}
+
+/* Supervisor-local lookup, never a stored PID/credential snapshot. Staged
+   slots may be inspected internally; enumeration still requires indexed. */
+private deRfun procEntryAt(array[ProcEntry] table, long pid): ProcEntry {
+  if (pid <= 0L || pid > (long)length(table)) { return null; }
+  ProcEntry task = table[pid - 1L];
+  if (task.pid != pid) { return null; }
+  return task;
 }
 
 deRfun procSlots(): array[ProcEntry] {
@@ -406,6 +458,51 @@ deRfun procAllUnlink(long pid): void {
   table[index].allNext = 0L;
 }
 
+private deRfun procIdBusy(ProcEntry slot): boolean {
+  return slot.pid != 0L || slot.groupEpoch != 0L || slot.sessionGroups != 0L;
+}
+
+/* A zombie reserves the number until reap but cannot authorize a transfer. */
+deRfun procGroupGeneration(long sid, long pgid): long {
+  if (sid <= 0L || pgid <= 0L || pgid > procCapacity()) { return 0L; }
+  array[ProcEntry] table = procSlotsFor(0L);
+  ProcEntry group = table[pgid - 1L];
+  if (group.groupSession != sid || group.groupEpoch <= 0L) { return 0L; }
+  for (long m = procGroupFirst(pgid); m > 0L; m = table[m - 1L].pgNext) {
+    ProcEntry task = table[m - 1L];
+    if (task.state == 1L && task.pgid == pgid && task.sid == sid) { return group.groupEpoch; }
+  }
+  return 0L;
+}
+
+private deRfun procGroupRetire(long pgid): void {
+  array[ProcEntry] table = procSlotsFor(0L);
+  ProcEntry group = table[pgid - 1L];
+  if (group.groupEpoch != 0L && group.groupHolds == 0L && procGroupFirst(pgid) == 0L) {
+    long sid = group.groupSession;
+    table[sid - 1L].sessionGroups--;
+    group.groupEpoch = 0L; group.groupSession = 0L;
+    if (!procIdBusy(group) && pgid - 1L < procCursor(0L, 0L)) { procCursor(1L, pgid - 1L); }
+    if (!procIdBusy(table[sid - 1L]) && sid - 1L < procCursor(0L, 0L)) { procCursor(1L, sid - 1L); }
+  }
+}
+
+deRfun procGroupHold(long sid, long pgid, long generation, long delta): long {
+  if (sid <= 0L || pgid <= 0L || pgid > procCapacity() || generation <= 0L || (delta != 1L && delta != -1L)) { return -22L; }
+  ProcEntry group = procSlotsFor(0L)[pgid - 1L];
+  if (group.groupSession != sid || group.groupEpoch != generation) { return -116L; }
+  if (delta == 1L) {
+    if (procGroupGeneration(sid, pgid) != generation) { return -116L; }
+    if (group.groupHolds == 0x7FFFFFFFFFFFFFFFL) { return -75L; }
+    group.groupHolds++;
+  } else {
+    if (group.groupHolds == 0L) { return -116L; }
+    group.groupHolds--;
+    procGroupRetire(pgid);
+  }
+  return 0L;
+}
+
 deRfun procGroupLink(long pid): void {
   array[ProcEntry] table = procSlotsFor(0L);
   long index = pid - 1L;
@@ -415,6 +512,12 @@ deRfun procGroupLink(long pid): void {
   }
   array[long] heads = procGroupHeadsFor(group + 1L);
   long oldHead = heads[group];
+  ProcEntry identity = table[group - 1L];
+  if (identity.groupEpoch == 0L) {
+    identity.groupEpoch = procNextGeneration();
+    identity.groupSession = table[index].sid;
+    table[identity.groupSession - 1L].sessionGroups++;
+  }
   table[index].pgPrev = 0L;
   table[index].pgNext = oldHead;
   if (oldHead > 0L) {
@@ -442,6 +545,7 @@ deRfun procGroupUnlinkAt(long pid, long group): void {
   }
   table[index].pgPrev = 0L;
   table[index].pgNext = 0L;
+  procGroupRetire(group);
 }
 
 deRfun procChildLink(long pid): void {
@@ -492,6 +596,7 @@ deRfun procIndexAdd(long pid): void {
     return;
   }
   table[index].indexed = 1L;
+  procCollectionChanged();
   table[index].allPrev = 0L;
   table[index].allNext = 0L;
   table[index].pgPrev = 0L;
@@ -518,6 +623,7 @@ deRfun procIndexRemove(long pid): void {
   procChildUnlinkAt(pid, parent);
   procAllUnlink(pid);
   table[index].indexed = 0L;
+  procCollectionChanged();
   table[index].pgPrev = 0L;
   table[index].pgNext = 0L;
   table[index].childPrev = 0L;
@@ -537,6 +643,7 @@ deRfun procRegroup(long pid, long newPgid): void {
   if (old == newPgid) {
     return;
   }
+  authRevokePid(pid);
   if (table[index].indexed == 1L) {
     procGroupUnlinkAt(pid, old);
     table[index].pgid = newPgid;
@@ -585,8 +692,6 @@ deRfun procAllNext(long pid): long {
 
 class ThreadEntry {
   long tid;
-  long runMs;
-  long bornMs;
   long generation;
   long pid;
   long state;
@@ -598,16 +703,19 @@ class ThreadEntry {
   long queued;
   long ctxSlot;
   long resident;
-  /* Real user thread launch value delivered once when its captured context is
-     first restored (fork/clone child sees 0 as the blocking syscall return). */
-  long launchPending;
-  long launchValue;
-  /* Per-thread clone attributes: TLS value and optional clear_child_tid bit address. */
-  long tls;
-  long clearChildTid;
-  /* 真实用户线程共享同一地址窗口，home 顶部 256B TrapFrame 在主板可见，
-     上下文切换时需要按线程保存/恢复，避免两线程的系统调用帧互相覆盖。 */
-  array[long] frameSave;
+  long memberPrev;
+  long memberNext;
+  long savedMode;
+  long waitSince;
+  long waitKind;
+  long bornNs;
+  long userNs;
+  long systemNs;
+  long blockedNs;
+  long lastCore;
+  long intervalCore;
+  boolean clockFailed;
+
 }
 
 deRfun threadSlotsFor(long need): array[ThreadEntry] {
@@ -897,7 +1005,7 @@ deRfun threadCreate(long pid): long {
   long found = -1L;
   long index = start;
   while (index < cap) {
-    if (table[index].tid == 0L) {
+    if (table[index].tid == 0L && !kabiThreadReserved(index + 1L)) {
       found = index;
       break;
     }
@@ -906,7 +1014,7 @@ deRfun threadCreate(long pid): long {
   if (found < 0L) {
     index = 0L;
     while (index < start) {
-      if (table[index].tid == 0L) {
+      if (table[index].tid == 0L && !kabiThreadReserved(index + 1L)) {
         found = index;
         break;
       }
@@ -956,17 +1064,10 @@ deRfun threadCreate(long pid): long {
     procQueuedSet(table, found, 0L);
     table[found].ctxSlot = 0L;
     table[found].resident = 0L;
-    table[found].launchPending = 0L;
-    table[found].launchValue = 0L;
-    table[found].tls = 0L;
-    table[found].clearChildTid = 0L;
-    table[found].frameSave = null;
     return -11L;
   }
   table[found].tid = found + 1L;
   table[found].pid = pid;
-  table[found].runMs = 0L;
-  table[found].bornMs = procNowMs();
   table[found].generation = procNextGeneration();
   table[found].state = 1L;
   table[found].core = core;
@@ -974,11 +1075,6 @@ deRfun threadCreate(long pid): long {
   procQueuedSet(table, found, 0L);
   table[found].ctxSlot = 0L;
   table[found].resident = 0L;
-  table[found].launchPending = 0L;
-  table[found].launchValue = 0L;
-  table[found].tls = 0L;
-  table[found].clearChildTid = 0L;
-  table[found].frameSave = null;
   if (cpuEnqueue(core, found + 1L) != 0L) {
     table[found].tid = 0L;
     table[found].pid = 0L;
@@ -988,14 +1084,17 @@ deRfun threadCreate(long pid): long {
     procQueuedSet(table, found, 0L);
     table[found].ctxSlot = 0L;
     table[found].resident = 0L;
-    table[found].launchPending = 0L;
-    table[found].launchValue = 0L;
-    table[found].tls = 0L;
-    table[found].clearChildTid = 0L;
-    table[found].frameSave = null;
     return -11L;
   }
   procQueuedSet(table, found, 1L);
+  ProcEntry task = procSlotsFor(0L)[pid - 1L];
+  ThreadEntry added = table[found];
+  added.memberPrev = 0L; added.memberNext = task.firstThread;
+  if (task.firstThread > 0L) { table[task.firstThread - 1L].memberPrev = added.tid; }
+  task.firstThread = added.tid;
+  added.savedMode = ProcOffCpu; added.waitSince = -1L; added.waitKind = 0L;
+  added.bornNs = procReadMono(); added.lastCore = -1L; added.intervalCore = -1L;
+  added.userNs = 0L; added.systemNs = 0L; added.blockedNs = 0L; added.clockFailed = false;
   threadTotalState(1L);
   threadCursor(1L, found + 1L);
   /* 单线程进程的主线程 tid 用于 procExit 快速清槽。 */
@@ -1016,32 +1115,20 @@ deRfun threadExit(long tid): long {
     return -3L;
   }
   long pid = table[index].pid;
-  if (table[index].queued == 1L && table[index].core >= 1L) {
-    cpuRemove(table[index].core, tid);
-  }
-  if (table[index].ctxSlot > 0L) {
-    procCtxSlotRelease(table[index].ctxSlot - 1L);
-  }
-  table[index].tid = 0L;
-  table[index].pid = 0L;
-  table[index].state = 0L;
-  table[index].core = -1L;
-  table[index].cpuMask = 0L;
-  procQueuedSet(table, index, 0L);
-  table[index].ctxSlot = 0L;
-  table[index].resident = 0L;
-  table[index].launchPending = 0L;
-  table[index].launchValue = 0L;
-  table[index].tls = 0L;
-  table[index].clearChildTid = 0L;
-  table[index].frameSave = null;
-  if (index < threadCursor(0L, 0L)) {
-    threadCursor(1L, index);
-  }
-  threadTotalState(-1L);
+  boolean primary = threadIndexState(0L, pid, 0L) == tid;
+  threadReleaseAt(index);
   threadIndexState(3L, pid, 0L);
-  threadIndexState(6L, pid, tid);
-  cpuForgetThread(tid);
+  if (primary) {
+    threadIndexState(6L, pid, tid);
+    if (threadCount(pid) > 0L) {
+      for (long i = 0L; i < (long)length(table); i++) {
+        if (table[i].pid == pid && table[i].tid > 0L) {
+          threadIndexState(1L, pid, table[i].tid);
+          break;
+        }
+      }
+    }
+  }
   return 0L;
 }
 
@@ -1187,6 +1274,7 @@ deRfun threadSetState(long tid, long state): long {
     procQueuedSet(table, index, 1L);
   }
   table[index].state = 1L;
+  procEndThreadWait(table[index]);
   return 0L;
 }
 
@@ -1314,11 +1402,24 @@ deRfun threadReleaseAt(long index): void {
     return;
   }
   long releasedTid = table[index].tid;
+  ThreadEntry removed = table[index];
+  ProcEntry task = procSlotsFor(0L)[removed.pid - 1L];
+  if (removed.intervalCore >= 0L && procIntervalThreads()[removed.intervalCore] == removed) {
+    procCoreOwnerSet(removed.intervalCore, 0L);
+  }
+  procEndThreadWait(removed);
+  if (task.stoppedTid == releasedTid) { task.stoppedTid = 0L; }
+  if (removed.memberPrev == 0L) { task.firstThread = removed.memberNext; }
+  else { table[removed.memberPrev - 1L].memberNext = removed.memberNext; }
+  if (removed.memberNext > 0L) { table[removed.memberNext - 1L].memberPrev = removed.memberPrev; }
   if (table[index].queued == 1L && table[index].core >= 1L) {
     cpuRemove(table[index].core, releasedTid);
   }
   if (table[index].ctxSlot > 0L) {
-    procCtxSlotRelease(table[index].ctxSlot - 1L);
+    if (kabiThreadDropSlot(releasedTid, table[index].ctxSlot - 1L) != 0L) {
+      ProcEntry owner = procSlotsFor(0L)[table[index].pid - 1L];
+      if (owner.tree != null) { owner.tree.lost = true; }
+    }
   }
   table[index].tid = 0L;
   table[index].pid = 0L;
@@ -1328,16 +1429,12 @@ deRfun threadReleaseAt(long index): void {
   procQueuedSet(table, index, 0L);
   table[index].ctxSlot = 0L;
   table[index].resident = 0L;
-  table[index].launchPending = 0L;
-  table[index].launchValue = 0L;
-  table[index].tls = 0L;
-  table[index].clearChildTid = 0L;
-  table[index].frameSave = null;
   if (index < threadCursor(0L, 0L)) {
     threadCursor(1L, index);
   }
   threadTotalState(-1L);
   cpuForgetThread(releasedTid);
+  if (schedPolicy(releasedTid) != 0L) { schedClearThread(releasedTid); }
 }
 
 deRfun threadCount(long pid): long {
@@ -1360,12 +1457,6 @@ deRfun procCursor(long mode, long value): long {
   return cursor;
 }
 
-deRfun procNowMs(): long {
-  long ns = 0L;
-  clkMonotonic(&ns);
-  return ns / 1000000L;
-}
-
 deRfun procNextGeneration(): long {
   static var[long] value = 0L;
   value = value + 1L;
@@ -1373,11 +1464,28 @@ deRfun procNextGeneration(): long {
 }
 
 deRfun procStartAccounting(ProcEntry entry): void {
-  entry.bornMs = procNowMs();
   entry.generation = procNextGeneration();
-  entry.runMs = 0L;
-  entry.childMs = 0L;
+  entry.activeTid = 0L; entry.activeCore = -1L;
+  entry.runNs = 0L;
+  entry.systemNs = 0L; entry.childUserNs = 0L; entry.childSystemNs = 0L;
+  entry.lastCore = -1L; entry.firstThread = 0L; entry.stoppedTid = 0L;
+  entry.bornNs = procReadMono();
+  if (entry.bornNs >= 0L) { procAccountingOrigin(entry.bornNs); }
+  entry.blockedNs = 0L;
+  entry.anonymousBytes = 0L;
+  entry.clockFailed = false;
+  entry.privateImage = false;
   entry.flags = 0L;
+  entry.restrictedDriver = false;
+  entry.networkImage = false;
+}
+
+deRfun procGeneration(long pid): long {
+  if (pid <= 0L) { return 0L; }
+  array[ProcEntry] table = procSlotsFor(0L);
+  if (pid > (long)length(table)) { return 0L; }
+  ProcEntry task = table[pid - 1L];
+  return task.pid == pid && task.state == 1L ? task.generation : 0L;
 }
 
 deRfun procAlloc(long ppid): long {
@@ -1389,7 +1497,7 @@ deRfun procAlloc(long ppid): long {
   }
   long index = start;
   long scanned = 0L;
-  while (scanned < cap && table[index].pid != 0L) {
+  while (scanned < cap && procIdBusy(table[index])) {
     index = index + 1L;
     if (index >= cap) {
       index = 0L;
@@ -1423,12 +1531,11 @@ deRfun procAlloc(long ppid): long {
       table[index].pgid = index + 1L;
       table[index].sid = index + 1L;
       table[index].cwd = 0L;
+      table[index].nasCwd = null;
       table[index].supervised = false;
       table[index].fileRules = 0L;
       table[index].ctty = -1L;
       table[index].core = -1L;
-      table[index].waitStatusAt = 0L;
-      table[index].waiting = 0L;
       table[index].uid = 0L;
       table[index].gid = 0L;
       table[index].euid = 0L;
@@ -1441,7 +1548,7 @@ deRfun procAlloc(long ppid): long {
       table[index].capsPermitted = 0L;
       table[index].capsEffective = 0L;
       table[index].capsInheritable = 0L;
-      table[index].capsBounding = procRootCaps();
+      table[index].capsBounding = procRootCaps() | (1L << CapDevGpu) | (1L << CapDevNic) | (1L << CapAuth);
       table[index].cpuMask = procUserCoresOnline();
       table[index].rlimits = null;
       table[index].limitMask = 0L;
@@ -1457,12 +1564,6 @@ deRfun procAlloc(long ppid): long {
       table[index].windowOwned = 0L;
       table[index].loaded = 0L;
       table[index].adopted = 0L;
-      table[index].forkHold = 0L;
-      table[index].forkSnapBase = 0L;
-      table[index].forkSnapSpan = 0L;
-      table[index].forkHoldChild = 0L;
-      table[index].memSnapBase = 0L;
-      table[index].memSnapSpan = 0L;
       table[index].progToken = 0L;
       table[index].groups = null;
       table[index].groupCount = 0L;
@@ -1487,9 +1588,9 @@ deRfun procAlloc(long ppid): long {
         procCursor(1L, index);
         return tid;
       }
-      /* procFork 和 procForkUser 都经此分配。无父槽的内核任务没有默认程序名。 */
       if (ppid > 0L && ppid <= cap && table[ppid - 1L].pid == ppid) {
         table[index].image = procImageRetain(table[ppid - 1L].image);
+        table[index].privateImage = table[ppid - 1L].privateImage;
         table[index].flags = 1L;
       }
       procIndexAdd(table[index].pid);
@@ -1499,6 +1600,8 @@ deRfun procAlloc(long ppid): long {
 }
 
 deRfun procFork(long parent): long {
+  if (procState(parent) != 1L || procIsRestrictedDriver(parent) != 0L) { return -13L; }
+  if (procSupervised(parent) && !procManagedActive(parent)) { return -13L; }
   long child = procAlloc(parent);
   if (child < 0L) {
     return child;
@@ -1532,14 +1635,16 @@ deRfun procFork(long parent): long {
   if (table[index].cpuMask == 0L) {
     table[index].cpuMask = procUserCoresOnline();
   }
-  procRegroup(child, table[parentIndex].pgid);
   table[index].sid = table[parentIndex].sid;
+  procRegroup(child, table[parentIndex].pgid);
   table[index].cwd = table[parentIndex].cwd;
+  table[index].nasCwd = table[parentIndex].nasCwd;
   table[index].supervised = table[parentIndex].supervised;
   procCopyFileRules(table[index], table[parentIndex]);
   table[index].ctty = table[parentIndex].ctty;
   table[index].state = 1L;
   procGroupsCopy(parent, child);
+  if (table[parentIndex].tree != null) { managedJoin(table[parentIndex].tree, table[index]); }
   return child;
 }
 
@@ -1552,46 +1657,30 @@ deRfun procExit(long pid, long code): long {
   if (table[index].state == 2L) {
     return 0L;
   }
+  managedOwnerGone(table[index]);
+  authRevokePid(pid);
+  table[index].networkImage = false;
+  deviceBusRevokePid(pid);
+  inputHubDropPid(pid);
   /* 僵尸保留进程身份、映像名和退出码；fd/OFD 在退出时释放（E2）。
      管道写端因此立即减 writers，阻塞读端能看到 EOF。 */
   if (table[index].core >= 0L) {
-    parkForkWake(table[index].core);
     if (table[index].core < MachineCoreCount && procCoreOwners()[table[index].core] == pid) {
+      parkForkWake(table[index].core);
       procCoreOwnerSet(table[index].core, 0L);
       schedClearRunning(table[index].core);
+      cpuSetCurrent(table[index].core, 0L);
     }
     table[index].core = -1L;
   }
-  /* 父进程在 fork shadow hold 中退出：别再释放与子进程共享的窗口。
-     快照没有活父可恢复，直接释放；共享窗口所有权转给子进程。 */
-  if (table[index].forkHoldChild > 0L) {
-    long heldChild = table[index].forkHoldChild;
-    long heldIndex = heldChild - 1L;
-    if (heldChild > 0L && heldIndex >= 0L && heldIndex < procCapacity()
-        && table[heldIndex].pid == heldChild && table[heldIndex].forkHold == 1L) {
-      if (table[heldIndex].forkSnapBase > 0L && table[heldIndex].forkSnapSpan > 0L) {
-        loaderWindowFree(table[heldIndex].forkSnapBase, table[heldIndex].forkSnapSpan);
-      }
-      table[heldIndex].forkHold = 0L;
-      table[heldIndex].forkSnapBase = 0L;
-      table[heldIndex].forkSnapSpan = 0L;
-      table[heldIndex].windowOwned = 1L;
-      if (table[index].windowBase == table[heldIndex].windowBase
-          && table[index].windowSpan == table[heldIndex].windowSpan) {
-        table[index].windowOwned = 0L;
-      }
-    }
-    table[index].forkHoldChild = 0L;
-    table[index].memSnapBase = 0L;
-    table[index].memSnapSpan = 0L;
-    table[index].progToken = 0L;
-  }
+  kabiThreadForget(pid);
+  if (table[index].anonymousBytes > 0L) { kabiForgetMemory(pid); }
   procLeaseRelease(pid, 0L, 0L, 0L);
-  procWindowDetach(pid);
   table = procSlotsFor(0L);
   table[index].state = 2L;
+  table[index].anonymousBytes = 0L;
+  procCollectionChanged();
   table[index].exitCode = code;
-  table[index].waiting = 0L;
   array[ThreadEntry] threads = threadSlots();
   long primaryTid = threadIndexState(0L, pid, 0L);
   long pidThreads = threadIndexState(5L, pid, 0L);
@@ -1609,6 +1698,7 @@ deRfun procExit(long pid, long code): long {
     }
   }
   threadIndexState(4L, pid, 0L);
+  procWindowDetach(pid);
   if (table[index].fdTable != 0L) {
     fdTableFree(table[index].fdTable);
     table[index].fdTable = 0L;
@@ -1633,9 +1723,9 @@ deRfun procExit(long pid, long code): long {
       table = procSlotsFor(0L);
       table[childIndex].ppid = 1L;
       table[childIndex].adopted = 1L;
-      /* Managed children cannot outlive their direct owner. Propagates down
-         pipelines even across exec, setsid, group changes and owner death. */
-      if (table[childIndex].supervised) { procSignal(childPid, 9L); }
+      /* A managed subtree keeps its object even across orphan adoption.
+         Legacy supervised children have only the direct parent lifetime. */
+      if (table[childIndex].supervised && table[childIndex].tree == null) { procSignal(childPid, 9L); }
       procChildLink(childPid);
     }
     heads = procChildHeadsFor(pid + 1L);
@@ -1660,12 +1750,10 @@ deRfun procExitReapSlot(long pid): void {
   }
   procIndexRemove(pid);
   table = procSlotsFor(0L);
-  long parent = table[index].ppid;
-  if (table[index].state == 2L && parent > 0L && parent <= (long)length(table) && table[parent - 1L].pid == parent) {
-    table[parent - 1L].childMs = table[parent - 1L].childMs + table[index].runMs + table[index].childMs;
-  }
   procImageRelease(table[index].image);
   procFileRuleRestore(pid, 0L);
+  procSignalPendingSet(table, index, 0L);
+  managedLeave(table[index]);
   table[index].image = 0L;
   table[index].pid = 0L;
   table[index].ppid = 0L;
@@ -1673,17 +1761,9 @@ deRfun procExitReapSlot(long pid): void {
   table[index].exitCode = 0L;
   table[index].fdTable = 0L;
   table[index].core = -1L;
-  table[index].waitStatusAt = 0L;
-  table[index].waiting = 0L;
   table[index].rlimits = null;
   table[index].limitMask = 0L;
   table[index].adopted = 0L;
-  table[index].forkHold = 0L;
-  table[index].forkSnapBase = 0L;
-  table[index].forkSnapSpan = 0L;
-  table[index].forkHoldChild = 0L;
-  table[index].memSnapBase = 0L;
-  table[index].memSnapSpan = 0L;
   table[index].progToken = 0L;
   table[index].windowBase = 0L;
   table[index].windowSpan = 0L;
@@ -1694,23 +1774,21 @@ deRfun procExitReapSlot(long pid): void {
   }
 }
 
-/* 退出后通知等待的父任务。父任务正在 wait4 时，返回其 pid，由用户态门把
-   子 pid 作为被阻塞 svc 的回复；父任务不在等待时返回 0。 */
+/* Wire waiters wake on the child event and reap by PID. No user pointer
+   survives a wait. The caller retains the exit completion until teardown. */
 deRfun procExitNotify(long pid, long code, long* parentPid): long {
   *parentPid = 0L;
+  /* Notify services once, after descriptor/session teardown and before any
+     waiter, orphan handling or service restart can recycle this PID. */
+  if (procState(pid) == 0L) { return -3L; }
+  if (procState(pid) == 2L) { return 0L; }
   long status = procExit(pid, code);
   if (status != 0L) {
     return status;
   }
   serviceProcessExit(pid, code);
   array[ProcEntry] table = procSlotsFor(0L);
-  long wasForkHold = table[pid - 1L].forkHold;
   long parent = table[pid - 1L].ppid;
-  /* fork shadow 子进程在 exec 前退出：恢复父窗口快照并让父 fork 返回子 pid。 */
-  if (wasForkHold == 1L) {
-    procForkShadowRelease(pid);
-    table = procSlotsFor(0L);
-  }
   if (parent < 1L || parent > procCapacity() || table[parent - 1L].pid != parent
       || table[parent - 1L].state != 1L) {
     procExitReapSlot(pid);
@@ -1726,18 +1804,6 @@ deRfun procExitNotify(long pid, long code, long* parentPid): long {
   /* 父进程按 pid 索引的等待队列立即收到子进程退出事件。没有等待者时
      swqEventWake 只查映射，不分配槽也不扫描 PID 表。 */
   swqEventWake(SwqEventProcWait, parent, 1000000L);
-  long parentIndex = parent - 1L;
-  if (table[parentIndex].pid != parent || table[parentIndex].waiting != 1L) {
-    return 0L;
-  }
-  table[parentIndex].waiting = 0L;
-  if (table[parentIndex].waitStatusAt != 0L) {
-    memory::store64(code * 256L, table[parentIndex].waitStatusAt * 8L);
-  }
-  /* 阻塞的 wait4 由 pass 直接回 pid，不会再走 procWait；这里释放槽位，
-     否则下一次 wait4 又取到同一个僵尸，父进程会误判新子进程已结束。 */
-  procExitReapSlot(pid);
-  *parentPid = parent;
   return 0L;
 }
 
@@ -1757,16 +1823,30 @@ deRfun procWait(long parent): long {
 deRfun procState(long pid): long {
   if (pid < 1L) { return 0L; }
   array[ProcEntry] table = procSlotsFor(0L);
-  if (pid > (long)length(table) || table[pid - 1L].pid != pid) { return 0L; }
-  return table[pid - 1L].state;
+  if (pid > (long)length(table)) { return 0L; }
+  ProcEntry task = table[pid - 1L];
+  return task.pid == pid ? task.state : 0L;
+}
+
+/* Charge exactly once at successful wait, including descendants the child
+   itself waited for. Rollbacks and automatic orphan disposal are excluded. */
+private deRfun procWaitCharge(ProcEntry child): void {
+  ProcEntry parent = procEntryAt(procSlotsFor(0L), child.ppid);
+  if (parent == null || parent.state != 1L || parent.childUserNs < 0L) { return; }
+  if (child.clockFailed || child.childUserNs < 0L) {
+    parent.childUserNs = -1L; parent.childSystemNs = -1L; return;
+  }
+  parent.childUserNs += child.runNs + child.childUserNs;
+  parent.childSystemNs += child.systemNs + child.childSystemNs;
 }
 
 deRfun procWaitFor(long parent, long target): long {
   array[ProcEntry] table = procSlotsFor(0L);
   if (target > 0L) {
-    if (target > procCapacity()) { return -10L; }
+    if (target > (long)length(table)) { return -10L; }
     long index = target - 1L;
-    if (table[index].pid == 0L || table[index].ppid != parent) {
+    if (table[index].pid == 0L || table[index].indexed == 0L || table[index].ppid != parent
+        || !managedWaitable(table[index], parent)) {
       return -10L;
     }
     if (table[index].state != 2L) {
@@ -1774,6 +1854,7 @@ deRfun procWaitFor(long parent, long target): long {
     }
     long pid = table[index].pid;
     procStatus(1L, table[index].exitCode);
+    procWaitCharge(table[index]);
     procExitReapSlot(pid);
     return pid;
   }
@@ -1789,10 +1870,11 @@ deRfun procWaitFor(long parent, long target): long {
   while (pid > 0L) {
     long index = pid - 1L;
     long next = table[index].childNext;
-    if (table[index].pid == pid && table[index].ppid == parent) {
+    if (table[index].pid == pid && table[index].ppid == parent && managedWaitable(table[index], parent)) {
       pending = 0L;
       if (table[index].state == 2L) {
         procStatus(1L, table[index].exitCode);
+        procWaitCharge(table[index]);
         procExitReapSlot(pid);
         return pid;
       }
@@ -1938,19 +2020,18 @@ deRfun procCoreSpan(long core): long {
 }
 
 deRfun procBound(long core, long origin, long span): void {
-  if (core >= 0L && core < MachineCoreCount) {
-    procCoreHomes()[core] = origin;
-    procCoreSpans()[core] = span;
-  }
+  if (core < 0L || core >= MachineCoreCount || origin < 0L || origin >= MachineRamBytes
+      || span <= 0L || span > MachineRamBytes - origin) { return; }
   obr::os::bound(core, origin, span);
+  procCoreHomes()[core] = origin;
+  procCoreSpans()[core] = span;
 }
 
 deRfun procUnbound(long core): void {
-  if (core >= 0L && core < MachineCoreCount) {
-    procCoreHomes()[core] = 0L;
-    procCoreSpans()[core] = 0L;
-  }
+  if (core < 0L || core >= MachineCoreCount) { return; }
   obr::os::release(core);
+  procCoreHomes()[core] = 0L;
+  procCoreSpans()[core] = 0L;
 }
 
 deRfun procCoreOwnerMask(long mode, long bits): long {
@@ -1991,11 +2072,35 @@ deRfun procCoreLow(long mask): long {
 }
 
 deRfun procCoreOwnerSet(long core, long pid): void {
+  long tid = pid > 0L ? procRuntimeTid(pid, core) : 0L;
+  procOwnerTransition(core, pid, ProcRunning, tid);
+}
+
+/* schedSchedule can install the incoming TID before the outgoing context
+   is captured. Keep the interval's actual owner until the handoff. Thread
+   objects survive table growth; release unlinks them before TID reuse. */
+private deRfun procIntervalThreads(): array[ThreadEntry] {
+  static array[ThreadEntry] active = new array[ThreadEntry](MachineCoreCount);
+  return active;
+}
+
+private deRfun procOwnerTransition(long core, long pid, long mode, long tid): void {
   if (core < 0L || core >= MachineCoreCount) { return; }
-  procCoreOwners()[core] = pid;
+  array[long] owners = procCoreOwners();
+  array[ThreadEntry] active = procIntervalThreads();
+  ThreadEntry incoming = null;
+  if (tid > 0L) { incoming = threadSlots()[tid - 1L]; }
+  long previous = owners[core];
+  if (previous == pid && active[core] == incoming) { return; }
+  if (previous > 0L) { procAccountCore(core, ProcOffCpu); }
+  if (active[core] != null) { active[core].intervalCore = -1L; }
+  active[core] = incoming;
+  if (incoming != null) { incoming.intervalCore = core; }
+  owners[core] = pid;
   long bit = 1L << core;
   if (pid > 0L) {
     procCoreOwnerMask(1L, bit);
+    procAccountCore(core, mode);
   } else {
     procCoreOwnerMask(2L, bit);
   }
@@ -2015,9 +2120,8 @@ deRfun procSetActive(long core, long pid): void {
   procCoreOwnerSet(core, pid);
 }
 
-/* 上下文槽分配：0..255 留给终端/作业控制 capture，256..511 保留旧 reap 变体；
-   调度器扩展槽从 512 起按需倍增，宿主 ContextSlotLimit=65536。
-   每个槽只登记一个主线程 tid，进程退出/上下文放回核心时归还。 */
+/* Scheduler slots live above the supervisor's reserved job-control slots.
+   Each slot belongs to exactly one TID until restore or OS 53 consumes it. */
 const long ProcCtxSlotBase = 512L;
 const long ProcCtxSlotInitialCapacity = 512L;
 const long ProcCtxSlotLimit = 65536L;
@@ -2064,7 +2168,7 @@ deRfun procCtxSlotRelease(long slot): void {
   if (slot < procCtxSlotBase() || slot >= (long)length(table)) {
     return;
   }
-  table[slot] = 0L;
+  if (table[slot] > 0L) { table[slot] = 0L; }
 }
 
 deRfun procCtxSlotAlloc(long tid): long {
@@ -2179,10 +2283,9 @@ deRfun procLoaded(long pid): long {
     return 0L;
   }
   array[ProcEntry] table = procSlotsFor(0L);
-  if (pid > (long)length(table) || table[pid - 1L].pid != pid) {
-    return 0L;
-  }
-  return table[pid - 1L].loaded;
+  if (pid > (long)length(table)) { return 0L; }
+  ProcEntry task = table[pid - 1L];
+  return task.pid == pid ? task.loaded : 0L;
 }
 
 deRfun procSetWindowOwned(long pid, long owned): long {
@@ -2242,6 +2345,43 @@ deRfun procQueueThread(long tid): long {
   }
   procQueuedSet(table, index, 1L);
   return 0L;
+}
+
+/* The branch transaction holds the slot until the run queue accepts the
+   thread. No scheduler handoff or CPU execution occurs during publication. */
+deRfun procBranchPublish(long pid, long tid, long slot): long {
+  if (pid <= 0L || tid <= 0L || procState(pid) != 1L || procThreadPid(tid) != pid
+      || procCtxSlotOwner(slot) != tid || procIsRestrictedDriver(pid) != 0L) { return -116L; }
+  ThreadEntry item = threadSlots()[tid - 1L];
+  if (item.ctxSlot != 0L || item.resident != 0L || item.queued != 0L || item.state != 1L) { return -16L; }
+  /* Timer dispatch visits occupied cores. A park or preemption on this CPU
+     must be able to find its producer even if the allocator chose an idle CPU. */
+  long caller = procCurrentPid();
+  long core = procCore(caller);
+  if (caller <= 0L || procCoreSchedulable(core) != 1L || procByCore(core) != caller
+      || (caller != pid && procPpid(pid) != caller)) { return -116L; }
+  long running = schedRunning(core);
+  if (procThreadPid(running) != caller || running == tid) { return -116L; }
+  long mask = threadAffinity(running);
+  if (mask <= 0L || (long)(mask & (1L << core)) == 0L) { return -16L; }
+  item.cpuMask = mask;
+  item.core = core;
+  long status = procQueueThread(tid);
+  if (status != 0L) { return status; }
+  item.ctxSlot = slot + 1L;
+  return 0L;
+}
+
+/* The current SQ has been completed by finish. The caller releases the CPU
+   binding after this function; no other thread's suspended SQ is consumed. */
+deRfun procBranchFinish(long pid, long tid, long core): void {
+  procLeaseRelease(pid, tid, core, 0L);
+  procCoreOwnerSet(core, 0L);
+  schedClearRunning(core);
+  cpuSetCurrent(core, 0L);
+  ProcEntry task = procSlotsFor(0L)[pid - 1L];
+  if (task.core == core) { task.core = -1L; }
+  threadExit(tid);
 }
 
 deRfun procDequeueThread(long tid): long {
@@ -2312,89 +2452,17 @@ deRfun procPublishPrimary(long pid, long tid, long core): void {
   if (table[pid - 1L].progToken == 0L) {
     table[pid - 1L].progToken = procNextProgToken();
   }
-  procTokens()[core] = table[pid - 1L].progToken;
   long mask = threads[index].cpuMask;
   if ((mask / (1L << core)) % 2L == 0L) {
     mask = mask | (1L << core);
     threads[index].cpuMask = mask;
   }
-  procCoreOwnerSet(core, pid);
+  procOwnerTransition(core, pid, ProcRunning, tid);
   cpuSetCurrent(core, tid);
   schedSetRunning(core, tid);
 }
 
-/* 真实用户线程共享同一地址窗口，home 起始处的 256B TrapFrame 直接落在
-   主板内存上（前 8 KiB 绕过核心私有缓存）。线程被定时器抢占或让出时，
-   系统调用参数帧必须按线程保存/恢复，否则另一线程写入的帧会覆盖当前线程
-   尚未完成的 obr::sys::invoke 参数，导致重复/丢失调用与错误 tid。 */
-deRfun procThreadFrameInit(long tid, long homeBits): void {
-  if (tid < 1L || tid > threadCapacity() || homeBits <= 0L) { return; }
-  array[ThreadEntry] threads = threadSlots();
-  long index = tid - 1L;
-  if (threads[index].tid != tid) { return; }
-  array[long] saved = threads[index].frameSave;
-  if (saved == null) {
-    saved = new array[long](32L);
-    long w = 0L;
-    while (w < 32L) {
-      saved[w] = 0L;
-      w = w + 1L;
-    }
-    threads[index].frameSave = saved;
-  }
-  long w = 0L;
-  while (w < 32L) {
-    saved[w] = memory::load64(homeBits + w * 64L);
-    w = w + 1L;
-  }
-}
-
-/* 定时器抢占不会经监督核取走真实调用，宿主不会按调用者窗口作废监督核的
-   页缓存；直接用 memory::move 把首页搬进同窗口高端未用草稿页，会走宿主
-   搬运行：先 flush 监督核脏字节，再 forget 两段页缓存，随后读到的是主板
-   上该线程刚写下的 TrapFrame。*/
-deRfun procThreadFrameSync(long homeBits, long spanBits): void {
-  if (homeBits <= 0L || spanBits < 34000000L) { return; }
-  memory::move(homeBits + 33554432L, homeBits, 65536L);
-}
-
-deRfun procThreadFrameCapture(long tid, long core, long syscallBoundary): void {
-  if (tid < 1L || tid > threadCapacity() || procCoreSchedulable(core) != 1L) { return; }
-  array[ThreadEntry] threads = threadSlots();
-  long index = tid - 1L;
-  if (threads[index].tid != tid) { return; }
-  array[long] saved = threads[index].frameSave;
-  if (saved == null) { return; }
-  long homeBits = procCoreHome(core);
-  if (homeBits <= 0L) { return; }
-  if (syscallBoundary == 0L) {
-    procThreadFrameSync(homeBits, procCoreSpan(core));
-  }
-  long w = 0L;
-  while (w < 32L) {
-    saved[w] = memory::load64(homeBits + w * 64L);
-    w = w + 1L;
-  }
-}
-
-deRfun procThreadFrameRestore(long tid, long core): void {
-  if (tid < 1L || tid > threadCapacity() || procCoreSchedulable(core) != 1L) { return; }
-  array[ThreadEntry] threads = threadSlots();
-  long index = tid - 1L;
-  if (threads[index].tid != tid) { return; }
-  array[long] saved = threads[index].frameSave;
-  if (saved == null) { return; }
-  long homeBits = procCoreHome(core);
-  if (homeBits <= 0L) { return; }
-  long w = 0L;
-  while (w < 32L) {
-    memory::store64(saved[w], homeBits + w * 64L);
-    w = w + 1L;
-  }
-}
-
-/* 把某一用户线程的当前上下文捕获到调度器宿主槽。成功后释放该进程在
-   窗口组上的 active 名额（共享窗口先写回快照），核心上的进程索引清空。 */
+/* Capture transfers registers and any pending request into the owned slot. */
 deRfun procThreadCtxCapture(long tid, long core, long allowSvc): long {
   if (tid < 1L || tid > threadCapacity() || procCoreSchedulable(core) != 1L) {
     return -22L;
@@ -2411,6 +2479,7 @@ deRfun procThreadCtxCapture(long tid, long core, long allowSvc): long {
   if (threads[index].ctxSlot > 0L) {
     return -17L;
   }
+  if (threads[index].resident != 1L || threads[index].core != core || procByCore(core) != pid) { return -116L; }
   long slot = procCtxSlotAlloc(tid);
   if (slot < 0L) {
     return slot;
@@ -2429,10 +2498,11 @@ deRfun procThreadCtxCapture(long tid, long core, long allowSvc): long {
     obr::os::schedule(core);
     return -16L;
   }
-  procThreadFrameCapture(tid, core, allowSvc);
   threads = threadSlots();
   index = tid - 1L;
   threads[index].ctxSlot = slot + 1L;
+  long mode = procIntervals()[core * 5L + 2L];
+  threads[index].savedMode = mode == ProcStopped ? ProcStopped : (mode == ProcBlocked || mode == ProcReady ? ProcReady : ProcOffCpu);
   threads[index].resident = 0L;
   if (procCoreOwners()[core] == pid) {
     procCoreOwnerSet(core, 0L);
@@ -2455,35 +2525,7 @@ deRfun procCtxCapture(long pid, long core, long allowSvc): long {
   return procThreadCtxCapture(tid, core, allowSvc);
 }
 
-/* 宿主 restoreContext 不清 core.installedKey：若旧键属于某程序，下一次恢复
-   或装入同图像时会复用被恢复步骤覆盖过的 worker 缓存。这里先在目标核心装
-   一条极小 ZZAP（无程序键），把 installedKey 清成 null，再由调用方恢复真实
-   上下文/装入真实映像。 */
-deRfun procClearCoreKey(long core): long {
-  long base = loaderImageAt();
-  long index = 0L;
-  while (index < 80L) {
-    memory::storeOctet(0L, base + index * 8L);
-    index = index + 1L;
-  }
-  memory::storeOctet(90L, base);
-  memory::storeOctet(90L, base + 8L);
-  memory::storeOctet(65L, base + 16L);
-  memory::storeOctet(80L, base + 24L);
-  memory::store16(1L, base + 32L);
-  memory::store16(64L, base + 48L);
-  memory::store32(1L, base + 64L);
-  memory::store32(5L, base + 96L);
-  memory::storeOctet(104L, base + 512L);
-  memory::storeOctet(97L, base + 520L);
-  memory::storeOctet(108L, base + 528L);
-  memory::storeOctet(116L, base + 536L);
-  memory::storeOctet(10L, base + 544L);
-  obr::os::install(core, base, 69L);
-  return 0L;
-}
-
-/* 把指定线程的上下文槽放回目标核心，装回共享组快照并占用窗口 active。 */
+/* Claim the process lease before consuming the CPU slot. */
 deRfun procThreadCtxRestore(long tid, long core): long {
   if (tid < 1L || tid > threadCapacity() || procCoreSchedulable(core) != 1L) {
     return -22L;
@@ -2494,25 +2536,18 @@ deRfun procThreadCtxRestore(long tid, long core): long {
     return -3L;
   }
   long pid = threads[index].pid;
-  if (pid < 1L || pid > procCapacity()) {
-    return -3L;
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid || table[pid - 1L].state != 1L) {
-    return -3L;
-  }
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null || task.state != 1L) { return -3L; }
   long slotEnc = threads[index].ctxSlot;
   if (slotEnc <= 0L) {
     return -22L;
   }
-  long base = table[pid - 1L].windowBase;
-  long span = table[pid - 1L].windowSpan;
+  long base = task.windowBase;
+  long span = task.windowSpan;
   if (base <= 0L || span <= 0L) {
     return -22L;
   }
-  if (procLeaseCanClaim(pid, tid) == 0L) {
-    return -16L;
-  }
+  if (task.activeTid != 0L && task.activeTid != tid) { return -16L; }
   long otherCap = (long)length(threads);
   long other = 0L;
   while (other < otherCap) {
@@ -2523,6 +2558,9 @@ deRfun procThreadCtxRestore(long tid, long core): long {
     other = other + 1L;
   }
   long slot = slotEnc - 1L;
+  if (procCtxSlotOwner(slot) != tid) { return -116L; }
+  long lease = procLeaseClaim(pid, tid, core);
+  if (lease != 0L) { return lease; }
   if (threads[index].queued == 1L) {
     long oldCore = threads[index].core;
     if (oldCore >= 1L && oldCore < MachineCoreCount && cpuRqContains(oldCore, tid) == 1L) {
@@ -2531,22 +2569,8 @@ deRfun procThreadCtxRestore(long tid, long core): long {
     procQueuedSet(threads, index, 0L);
   }
   procBound(core, base, span);
-  long token = table[pid - 1L].progToken;
-  if (token != procTokens()[core]) {
-    /* 换的是另一个程序：清掉宿主遗留 installedKey，避免恢复步骤以旧键
-       污染工作核缓存。清键后立即 release 摘掉无键 ZZAP，使异步 prefetch
-       因 installed 不匹配而放弃。 */
-    procClearCoreKey(core);
-    procUnbound(core);
-    procBound(core, base, span);
-    procTokens()[core] = token;
-  }
+  /* The captured ZCP3 context owns its image, binding and outstanding SQ. */
   obr::os::restore(core, slot);
-  long lease = procLeaseClaim(pid, tid, core);
-  if (lease != 0L) {
-    return lease;
-  }
-  procThreadFrameRestore(tid, core);
   procCtxSlotRelease(slot);
   threads = threadSlots();
   index = tid - 1L;
@@ -2555,11 +2579,12 @@ deRfun procThreadCtxRestore(long tid, long core): long {
   threads[index].state = 1L;
   threads[index].core = core;
   procQueuedSet(threads, index, 0L);
-  table = procSlotsFor(0L);
-  table[pid - 1L].core = core;
-  procCoreOwnerSet(core, pid);
+  procSlotsFor(0L)[pid - 1L].core = core;
   cpuSetCurrent(core, tid);
   schedSetRunning(core, tid);
+  long saved = threads[index].savedMode;
+  threads[index].savedMode = ProcOffCpu;
+  procOwnerTransition(core, pid, saved == ProcOffCpu ? ProcRunning : saved, tid);
   return 0L;
 }
 
@@ -2582,6 +2607,7 @@ deRfun procActivateThreadOnCore(long tid, long core): long {
   array[ThreadEntry] threads = threadSlots();
   long index = tid - 1L;
   if (threads[index].tid != tid) { return -3L; }
+  if (threads[index].ctxSlot != 0L) { return -16L; }
   long pid = threads[index].pid;
   if (pid < 1L || pid > procCapacity()) { return -3L; }
   array[ProcEntry] table = procSlotsFor(0L);
@@ -2601,13 +2627,12 @@ deRfun procActivateThreadOnCore(long tid, long core): long {
   threads[index].ctxSlot = 0L;
   threads[index].resident = 1L;
   table[pid - 1L].core = core;
-  procTokens()[core] = table[pid - 1L].progToken;
   long mask = threads[index].cpuMask;
   if ((mask / (1L << core)) % 2L == 0L) {
     mask = mask | (1L << core);
     threads[index].cpuMask = mask;
   }
-  procCoreOwnerSet(core, pid);
+  procOwnerTransition(core, pid, ProcRunning, tid);
   cpuSetCurrent(core, tid);
   schedSetRunning(core, tid);
   return 0L;
@@ -2631,7 +2656,7 @@ deRfun procPrepareInstall(long core): long {
   if (query(1L, 5L, core) != 1L || query(1L, 11L, core) != 0L) {
     return -16L;
   }
-  long tid = threadPrimary(active);
+  long tid = procRuntimeTid(active, core);
   if (tid <= 0L) {
     return -16L;
   }
@@ -2641,16 +2666,18 @@ deRfun procPrepareInstall(long core): long {
   }
   long queued = procQueueThread(tid);
   if (queued != 0L) {
+    if (procThreadCtxRestore(tid, core) == 0L) { obr::os::schedule(core); }
     return queued;
   }
-  return 0L;
+  return tid;
 }
 
-deRfun procAbortInstall(long core): void {
-  long base = procCoreHome(core);
-  long span = procCoreSpan(core);
+deRfun procAbortInstall(long core, long previous, long installed): void {
+  long base = installed == 1L ? procCoreHome(core) : 0L;
+  long span = installed == 1L ? procCoreSpan(core) : 0L;
   procUnbound(core);
-  loaderWindowFree(base, span);
+  if (base > 0L) { loaderWindowFree(base, span); }
+  if (previous > 0L && procThreadCtxRestore(previous, core) == 0L) { obr::os::schedule(core); }
 }
 
 deRfun procBindCore(long pid, long core): long {
@@ -2669,10 +2696,10 @@ deRfun procBindCore(long pid, long core): long {
     procCoreOwnerSet(previous, 0L);
   }
   table[pid - 1L].core = core;
-  if (core >= 0L) {
-    procCoreOwnerSet(core, pid);
-  }
   long primary = threadPrimary(pid);
+  if (core >= 0L) {
+    procOwnerTransition(core, pid, ProcRunning, primary);
+  }
   if (primary > 0L && core >= 1L) {
     long mask = threadAffinity(primary);
     if ((mask / (1L << core)) % 2L == 0L) {
@@ -2713,24 +2740,38 @@ deRfun procRelocate(long pid, long core): long {
   return 0L;
 }
 
-deRfun procSpawn(long ppid, long core, long fdTable, string execPath): long {
+deRfun procSpawnConfigured(long ppid, long core, long fdTable, string execPath, string lines): long {
+  long plan = procEntryFromLines(execPath, lines);
+  if (plan < 0L) { return plan; }
   long image = procImagePrepare(0L, execPath);
-  if (image < 0L) { return image; }
-  long child = procSpawnImage(ppid, core, fdTable, image);
+  long child = image;
+  if (image > 0L) { child = procSpawnImageWithEntry(ppid, core, fdTable, image, plan); }
   procImageRelease(image);
+  procEntryRelease(plan);
   return child;
 }
 
-deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long {
+deRfun procSpawnImageWithEntry(long ppid, long core, long fdTable, long image, long plan): long {
+  return procPrepareImage(ppid, core, fdTable, image, plan, -1L, 0L);
+}
+
+/* A job reserves its run-queue position with loaded=0. It owns no public
+   index and cannot be selected even if preparation spans many installs. */
+deRfun procJobStage(long parent, long core, long table, long image, long plan, long group, long token): long {
+  if (parent <= 0L || core < 0L || group < 0L || token <= 0L || image <= 0L || plan <= 0L) { return -22L; }
+  return procPrepareImage(parent, core, table, image, plan, group, token);
+}
+
+private deRfun procPrepareImage(long ppid, long core, long fdTable, long image, long plan, long group, long token): long {
   if (image < 0L) { return -22L; }
+  if (ppid > 0L && (procState(ppid) != 1L || procIsRestrictedDriver(ppid) != 0L)) { return -13L; }
+  if (ppid > 0L && procSupervised(ppid) && !procManagedActive(ppid)) { return -13L; }
   if (ppid < 0L || ppid > procCapacity() || core < -1L || core >= MachineCoreCount || fdTable < 0L) {
     return -3L;
   }
   if (core >= 0L && procCoreSchedulable(core) != 1L) {
     return -16L;
   }
-  long captured = procImageArguments(image, procCoreHome(core));
-  if (captured != 0L) { return captured; }
   array[ProcEntry] table = procSlotsFor(0L);
   long cap = (long)length(table);
   long start = procCursor(0L, 0L);
@@ -2739,7 +2780,7 @@ deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long {
   }
   long index = start;
   long scanned = 0L;
-  while (scanned < cap && table[index].pid != 0L) {
+  while (scanned < cap && procIdBusy(table[index])) {
     index = index + 1L;
     if (index >= cap) {
       index = 0L;
@@ -2757,6 +2798,13 @@ deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long {
   }
   if (index < cap) {
     if (table[index].pid == 0L) {
+      long prepared = 0L;
+      if (image > 0L) {
+        prepared = procLaunchImage(image, plan);
+        if (prepared < 0L) { return prepared; }
+        long published = procEntryPublish(plan, core, procCoreHome(core), procCoreSpan(core));
+        if (published != 0L) { procImageRelease(prepared); return published; }
+      }
       table[index].image = 0L;
       procStartAccounting(table[index]);
       table[index].pid = index + 1L;
@@ -2767,6 +2815,7 @@ deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long {
       table[index].pgid = index + 1L;
       table[index].sid = index + 1L;
       table[index].cwd = 0L;
+      table[index].nasCwd = null;
       table[index].supervised = false;
       table[index].fileRules = 0L;
       table[index].ctty = -1L;
@@ -2774,6 +2823,7 @@ deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long {
         table[index].pgid = table[ppid - 1L].pgid;
         table[index].sid = table[ppid - 1L].sid;
         table[index].cwd = table[ppid - 1L].cwd;
+        table[index].nasCwd = table[ppid - 1L].nasCwd;
         table[index].supervised = table[ppid - 1L].supervised;
         table[index].ctty = table[ppid - 1L].ctty;
       }
@@ -2788,8 +2838,6 @@ deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long {
       if (core >= 1L && core < MachineCoreCount) {
         table[index].cpuMask = table[index].cpuMask | (1L << core);
       }
-      table[index].waitStatusAt = 0L;
-      table[index].waiting = 0L;
       /* 无父进程时四个号保持 0，第一个壳仍是 root。
          父槽在时跟 procFork 一样抄父进程的 uid、gid、euid、egid。 */
       table[index].uid = 0L;
@@ -2804,7 +2852,7 @@ deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long {
       table[index].capsPermitted = 0L;
       table[index].capsEffective = 0L;
       table[index].capsInheritable = 0L;
-      table[index].capsBounding = procRootCaps();
+      table[index].capsBounding = procRootCaps() | (1L << CapDevGpu) | (1L << CapDevNic) | (1L << CapAuth);
       table[index].rlimits = null;
       table[index].limitMask = 0L;
       table[index].indexed = 0L;
@@ -2817,14 +2865,8 @@ deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long {
       table[index].windowBase = 0L;
       table[index].windowSpan = 0L;
       table[index].windowOwned = 0L;
-      table[index].loaded = 1L;
+      table[index].loaded = group == -1L ? 1L : 0L;
       table[index].adopted = 0L;
-      table[index].forkHold = 0L;
-      table[index].forkSnapBase = 0L;
-      table[index].forkSnapSpan = 0L;
-      table[index].forkHoldChild = 0L;
-      table[index].memSnapBase = 0L;
-      table[index].memSnapSpan = 0L;
       table[index].progToken = 0L;
       table[index].groups = null;
       table[index].groupCount = 0L;
@@ -2842,11 +2884,14 @@ deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long {
         table[index].gid = table[ppid - 1L].gid;
         table[index].euid = table[ppid - 1L].euid;
         table[index].egid = table[ppid - 1L].egid;
-        table[index].capsPermitted = table[ppid - 1L].capsPermitted;
-        table[index].capsEffective = table[ppid - 1L].capsEffective;
-        table[index].capsInheritable = table[ppid - 1L].capsInheritable;
+        /* A new image receives no ambient file capabilities. */
         table[index].capsBounding = table[ppid - 1L].capsBounding;
         procGroupsCopy(ppid, table[index].pid);
+      }
+      if (group >= 0L) {
+        table[index].pgid = group == 0L ? index + 1L : group;
+        table[index].progToken = token;
+        table[index].umask = table[ppid - 1L].umask;
       }
       long tid = threadCreate(table[index].pid);
       if (tid < 0L) {
@@ -2857,11 +2902,46 @@ deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long {
         table[index].core = -1L;
         table[index].rlimits = null;
         table[index].limitMask = 0L;
+        procImageRelease(prepared);
         return tid;
       }
-      table[index].image = procImageRetain(image);
+      table[index].image = prepared;
       if (ppid > 0L && ppid <= procCapacity() && table[ppid - 1L].pid == ppid) {
         procCopyFileRules(table[index], table[ppid - 1L]);
+        if (table[ppid - 1L].tree != null) { managedJoin(table[ppid - 1L].tree, table[index]); }
+      }
+      if (group == -2L) {
+        /* Initial managed admission: prepare the subject before resolving
+           cwd, the main image or any of its libraries. No guest exists yet. */
+        table[index].staging = true;
+        table[index].pgid = index + 1L;
+        table[index].umask = table[ppid - 1L].umask;
+        procGroupHeadsFor(index + 2L);
+        procChildHeadsFor(ppid + 1L);
+        procCursor(1L, index + 1L);
+        return index + 1L;
+      }
+      if (group >= 0L) {
+        long slot = procCtxSlotAlloc(tid);
+        long ref = slot;
+        if (slot >= 0L) { ref = procWindowAddRef(table[index].windowBase, table[index].windowSpan, 1L); }
+        if (ref < 0L) {
+          if (slot >= 0L) { procCtxSlotRelease(slot); }
+          threadExit(tid);
+          table[index].fdTable = 0L;
+          procExitReapSlot(index + 1L);
+          return ref;
+        }
+        procChildHeadsFor(ppid + 1L);
+        procGroupHeadsFor(table[index].pgid + 1L);
+        table[index].windowOwned = 1L;
+        table[index].staging = true;
+        table[index].state = 0L;
+        table[index].core = -1L;
+        obr::os::capture(core, slot);
+        threadSlots()[tid - 1L].ctxSlot = slot + 1L;
+        procCursor(1L, index + 1L);
+        return index + 1L;
       }
       if (core >= 0L) {
         long activated = procActivateOnCore(table[index].pid, core);
@@ -2881,25 +2961,43 @@ deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long {
   return -11L;
 }
 
-deRfun procSetWait(long pid, long statusAt): long {
-  if (pid < 1L || pid > procCapacity()) {
-    return -3L;
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) {
-    return -3L;
-  }
-  table[pid - 1L].waiting = 1L;
-  table[pid - 1L].waitStatusAt = statusAt;
-  return 0L;
+/* Only the PTY validator may observe tentative group membership. Global
+   enumeration, parent wait lists, the epoch and dispatch stay unchanged. */
+deRfun procJobLink(long pid): void {
+  ProcEntry item = procSlotsFor(0L)[pid - 1L];
+  item.state = 1L;
+  procGroupLink(pid);
+  item.stageLinked = true;
 }
 
-deRfun procWaiting(long pid): long {
-  if (pid < 1L || pid > procCapacity()) {
-    return 0L;
+deRfun procJobCommit(long pid): void {
+  ProcEntry item = procSlotsFor(0L)[pid - 1L];
+  procAllLink(pid);
+  procChildLink(pid);
+  item.indexed = 1L; item.staging = false; item.stageLinked = false;
+  if (item.tree != null) { item.tree.published = true; }
+  item.loaded = 1L;
+  procCollectionChanged();
+}
+
+deRfun procJobAbort(long pid): long {
+  if (pid <= 0L || pid > procCapacity()) { return -3L; }
+  ProcEntry item = procSlotsFor(0L)[pid - 1L];
+  if (item.pid != pid || !item.staging || item.indexed != 0L) { return -116L; }
+  if (item.stageLinked) {
+    procGroupUnlinkAt(pid, item.pgid);
+    terminalExit(pid);
+    item.stageLinked = false;
   }
-  array[ProcEntry] table = procSlotsFor(0L);
-  return table[pid - 1L].waiting;
+  long tid = threadPrimary(pid);
+  long slot = procThreadCtxSlot(tid) - 1L;
+  threadExit(tid);
+  /* A failed CPU drop leaves its slot and backing window quarantined. */
+  long status = slot < 0L || procCtxSlotOwner(slot) == 0L ? 0L : -5L;
+  if (status == 0L) { procWindowDetach(pid); }
+  item.staging = false;
+  procExitReapSlot(pid);
+  return status;
 }
 
 deRfun procFreeCore(long core): long {
@@ -2926,8 +3024,9 @@ deRfun procCount(): long {
   array[ProcEntry] table = procSlotsFor(0L);
   long count = 0L;
   long index = 0L;
-  while (index < procCapacity()) {
-    if (table[index].pid != 0L) {
+  long capacity = (long)length(table);
+  while (index < capacity) {
+    if (table[index].indexed != 0L) {
       count = count + 1L;
     }
     index = index + 1L;
@@ -2935,360 +3034,530 @@ deRfun procCount(): long {
   return count;
 }
 
-/* 两套 ABI 使用同一遍历顺序；监督核在一次调用内从同一条目取所有字段。
-   跨调用的序号是弱一致游标，不能当成 PID。 */
-deRfun procEntryAt(long index): ProcEntry {
-  if (index < 0L) { return null; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  long seen = 0L;
-  long slot = 0L;
-  long cap = (long)length(table);
-  while (slot < cap) {
-    if (table[slot].pid != 0L) {
-      if (seen == index) { return table[slot]; }
-      seen = seen + 1L;
-    }
-    slot = slot + 1L;
-  }
-  return null;
+/* The table epoch changes even if a process starts and is reaped entirely
+   between two pages. An exhausted epoch disables further continuations. */
+deRfun procEpoch(boolean changed): long {
+  static var[long] epoch = 1L;
+  if (changed && epoch != 0L) { epoch = epoch == 0x7FFFFFFFFFFFFFFFL ? 0L : epoch + 1L; }
+  return epoch;
+}
+deRfun procCollectionChanged(): void { procEpoch(true); }
+deRfun procKabiEpoch(): long { return procEpoch(false); }
+
+private deRfun procReadMono(): long {
+  long now = 0L;
+  if (clkMonotonic(&now) != 0L || now < 0L) { return -1L; }
+  return now;
 }
 
-deRfun procRead(long index, long address): long {
-  if (address < 0L) { return -22L; }
-  ProcEntry entry = procEntryAt(index);
-  if (entry == null) { return -22L; }
-  long base = address * 8L;
-  memory::store64(entry.pid, base);
-  memory::store64(entry.ppid, base + 64L);
-  memory::store64(entry.uid, base + 128L);
-  memory::store64(entry.state, base + 192L);
-  memory::store64(entry.core, base + 256L);
-  memory::store64(entry.exitCode, base + 320L);
+private deRfun procAccountingOrigin(long now): long {
+  static var[long] origin = -1L;
+  if (origin < 0L && now >= 0L) { origin = now; }
+  return origin;
+}
+
+/* Per user core: generation, interval start, mode, closed user and system
+   nanoseconds. Only SQ handling on behalf of this core is system time.
+   Idle is time since accounting began outside those two intervals (also
+   includes an unowned CPU or one holding a parked or stopped context). */
+deRfun procIntervals(): array[long] {
+  static array[long] intervals = new array[long](MachineCoreCount * 5L);
+  return intervals;
+}
+
+/* A blocked interval belongs to the thread. Capturing the core does not
+   end the wait; promotion to the run queue, retry, STOP or exit does. */
+private deRfun procCloseWait(ProcEntry task, ThreadEntry item, long now): void {
+  item.waitKind = 0L;
+  if (item.waitSince < 0L) { return; }
+  if (now < item.waitSince) { task.clockFailed = true; item.clockFailed = true; }
+  else {
+    long elapsed = now - item.waitSince;
+    task.blockedNs += elapsed; item.blockedNs += elapsed;
+  }
+  item.waitSince = -1L;
+}
+
+private deRfun procEndThreadWait(ThreadEntry item): void {
+  if (item.waitSince >= 0L) { procCloseWait(procSlotsFor(0L)[item.pid - 1L], item, procReadMono()); }
+  item.waitKind = 0L;
+}
+
+deRfun procAccountCore(long core, long next): void {
+  long pid = procByCore(core);
+  if (pid < 1L) { return; }
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null || task.state != 1L) { return; }
+  array[long] times = procIntervals();
+  long at = core * 5L;
+  long now = procReadMono();
+  long old = times[at] == task.generation ? times[at + 2L] : ProcOffCpu;
+  long elapsed = now - times[at + 1L];
+  ThreadEntry item = procIntervalThreads()[core];
+  if (now < 0L || elapsed < 0L) {
+    task.clockFailed = true; times[at + 3L] = -1L; times[at + 4L] = -1L;
+    if (item != null) { item.clockFailed = true; }
+  } else if (old == ProcRunning) {
+    task.runNs += elapsed;
+    if (item != null) { item.userNs += elapsed; }
+    if (times[at + 3L] >= 0L) { times[at + 3L] += elapsed; }
+  } else if (old == ProcSystem) {
+    task.systemNs += elapsed;
+    if (item != null) { item.systemNs += elapsed; }
+    if (times[at + 4L] >= 0L) { times[at + 4L] += elapsed; }
+  }
+  if (next == ProcRunning || next == ProcSystem) {
+    task.lastCore = core;
+    if (item != null) { item.lastCore = core; }
+  }
+  if (item != null && next != ProcOffCpu && (old == ProcBlocked || next == ProcBlocked || old == ProcStopped || next == ProcStopped)) {
+    if (next == ProcStopped) { task.stoppedTid = item.tid; }
+    else if (task.stoppedTid == item.tid) { task.stoppedTid = 0L; }
+    if (next == ProcBlocked) {
+      if (item.waitSince < 0L) { item.waitSince = now; }
+      item.waitKind = parkWaitKind(pid, core);
+    } else { procCloseWait(task, item, now); }
+  }
+  times[at] = task.generation;
+  times[at + 1L] = now;
+  times[at + 2L] = next;
+}
+
+deRfun procAccountMapping(long pid, long delta): void {
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null || task.state != 1L) { return; }
+  task.anonymousBytes += delta;
+}
+
+deRfun procCommitted(long pid): long {
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null || task.state == 0L) { return -3L; }
+  return procCommittedEntry(task);
+}
+
+private deRfun procCommittedEntry(ProcEntry task): long {
+  if (task.state == 2L) { return 0L; }
+  long bytes = task.anonymousBytes;
+  if (task.image > 0L) { bytes += memory::load64(task.image + (offsetof(ProcImage, committed) / 8L)); }
+  return bytes;
+}
+
+private deRfun procCpuSample(ProcEntry task, long now, long* userNs, long* systemNs, long* blockedNs): long {
+  if (task.clockFailed || now < 0L) { return -5L; }
+  long run = task.runNs; long system = task.systemNs; long blocked = task.blockedNs;
+  if (task.state == 1L) {
+    array[long] times = procIntervals();
+    array[long] owners = procCoreOwners();
+    for (long core = 0L; core < MachineCoreCount; core++) {
+      long at = core * 5L;
+      if (times[at] != task.generation || owners[core] != task.pid) { continue; }
+      long elapsed = now - times[at + 1L];
+      if (elapsed < 0L) { return -5L; }
+      if (times[at + 2L] == ProcRunning) { run += elapsed; }
+      if (times[at + 2L] == ProcSystem) { system += elapsed; }
+    }
+    array[ThreadEntry] threads = threadSlots();
+    long tid = task.firstThread;
+    while (tid > 0L) {
+      ThreadEntry item = threads[tid - 1L]; tid = item.memberNext;
+      if (item.waitSince > now) { return -5L; }
+      if (item.waitSince >= 0L) { blocked += now - item.waitSince; }
+    }
+  }
+  if (run < 0L || system < 0L || blocked < 0L) { return -75L; }
+  *userNs = run; *systemNs = system; *blockedNs = blocked;
   return 0L;
 }
 
-deRfun procTaskRead(long index, long dest): long {
-  ProcEntry entry = procEntryAt(index);
-  if (entry == null) { return 2L; }
-  memory::store64(entry.pid, dest);
-  memory::store64(entry.ppid, dest + 64L);
-  memory::store64(entry.state == 2L ? 5L : entry.state, dest + 128L);
-  memory::store64(entry.core, dest + 192L);
-  memory::store64(entry.uid, dest + 256L);
-  memory::store64(entry.gid, dest + 320L);
-  memory::store64(entry.euid, dest + 384L);
-  memory::store64(entry.egid, dest + 448L);
-  memory::store64(entry.ctty < 0L ? 11L : entry.ctty, dest + 512L);
-  memory::store64(0L, dest + 576L);
-  memory::store64(0L, dest + 640L);
-  long size = procImageWriteComm(entry.image, dest + 768L);
-  if (size < 0L) { return size; }
-  memory::store64(size, dest + 704L);
+deRfun procKabiUsage(long pid, long* runNs, long* blockedNs, long* committedBytes): long {
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null || task.state == 0L) { return -3L; }
+  long system = 0L;
+  long status = procCpuSample(task, task.state == 1L ? procReadMono() : 0L, runNs, &system, blockedNs);
+  if (status != 0L) { return status; }
+  long committed = procCommittedEntry(task);
+  if (committed < 0L) { return -75L; }
+  *committedBytes = committed;
   return 0L;
 }
 
-/* 利用已有调度时钟采样，累计未阻塞的驻核时间。计数器与 PID/TID 一起重置，
-   系统和每核的累计值保留已退出任务的用量。负载按 5 秒的 1/5/15 分钟指数衰减。 */
-deRfun procHostStats(): boolean {
-  static var[long] supported = 0L;
-  if (supported == 0L) { supported = query(1L, 21L, 1L) == -1L ? 1L : -1L; }
-  return supported == 1L;
-}
-
-/* 直接内存窗口没有交换区；取物理页目录中的已物化页，不能拿窗口容量当 RSS。
-   fork 未驻留成员的数据保存在自己的快照中。读取目录不会导致新页面驻留。 */
-deRfun procResidentKiB(long base, long span): long {
-  if (base <= 0L || span <= 0L) { return 0L; }
-  if (!procHostStats()) { return -1L; }
-  long pageBits = MachineVmPageBytes * 8L;
-  long first = base / pageBits;
-  long page = first;
-  long end = (base + span + pageBits - 1L) / pageBits;
-  if (end > 2097152L) { return -1L; }
-  long total = 0L;
-  while (page < end) {
-    long count = end - page;
-    if (count > 2048L) { count = 2048L; }
-    long used = query(1L, 23L, page * 2048L + count - 1L);
-    if (used < 0L) { return -1L; }
-    total = total + used;
-    page = page + count;
+/* A process has one execution lease. Multiple queued siblings contribute
+   once. A bare bookkeeping thread (including PID 1) has no executable
+   context. Parked SQs are interruptible, including device waits. */
+private deRfun procThreadState(ProcEntry task, ThreadEntry item): long {
+  if (item.tid == task.stoppedTid || item.savedMode == ProcStopped) { return 3L; }
+  if (item.waitSince >= 0L || item.waitKind > 0L) { return 4L; }
+  long core = item.intervalCore;
+  if (core >= 0L && procByCore(core) == task.pid && cpuOnline(core) == 1L) {
+    long mode = procIntervals()[core * 5L + 2L];
+    if (mode == ProcStopped) { return 3L; }
+    if (mode == ProcRunning || mode == ProcSystem || mode == ProcReady) { return 1L; }
   }
-  /* 窗口边界不一定页对齐。两端只计入各自属于该窗口的部分。 */
-  long bits = total * pageBits;
-  if (base % pageBits != 0L && query(1L, 23L, first * 2048L) == 1L) { bits = bits - base % pageBits; }
-  long tail = (base + span) % pageBits;
-  if (tail > 0L && query(1L, 23L, (end - 1L) * 2048L) == 1L) { bits = bits - (pageBits - tail); }
-  return bits / 8192L;
+  if (task.loaded != 0L && item.state == 1L && item.queued == 1L && item.ctxSlot > 0L && cpuOnline(item.core) == 1L
+      && procCtxSlotOwner(item.ctxSlot - 1L) == item.tid) { return 1L; }
+  return 4L;
 }
 
-deRfun procUsage(): array[long] {
-  static array[long] usage = new array[long](MachineCoreCount * 2L + 7L);
-  return usage;
-}
-
-deRfun procAccountTick(long millis): void {
-  array[long] usage = procUsage();
-  long elapsed = millis - usage[0L];
-  if (elapsed < 10L) { return; }
-  usage[0L] = millis;
-  if (usage[1L] == 0L) { usage[1L] = millis; return; }
-  array[ProcEntry] tasks = procSlotsFor(0L);
+private deRfun procResourceState(ProcEntry task, long* kind): long {
+  *kind = 0L;
+  if (task.state == 2L) { return 2L; }
   array[ThreadEntry] threads = threadSlots();
-  long remaining = procCoreOwnerMask(0L, 0L) & MachineUserCoreMask;
-  long busy = 0L;
-  while (remaining != 0L) {
-    long core = procCoreLow(remaining);
-    remaining = remaining & (remaining - 1L);
-    long pid = procByCore(core);
-    if (pid <= 0L || tasks[pid - 1L].loaded == 0L || parkWaitKind(pid, core) != 0L) { continue; }
-    long activity = 1L;
-    if (procHostStats()) { activity = query(1L, 22L, core); }
-    if (activity == 0L) { continue; }
-    long tid = procRuntimeTid(pid, core);
-    if (tid <= 0L || threads[tid - 1L].state != 1L) { continue; }
-    long delta = elapsed;
-    long age = millis - threads[tid - 1L].bornMs;
-    if (delta > age) { delta = age; }
-    if (delta < 0L) { delta = 0L; }
-    tasks[pid - 1L].runMs = tasks[pid - 1L].runMs + delta;
-    threads[tid - 1L].runMs = threads[tid - 1L].runMs + delta;
-    usage[6L + core] = usage[6L + core] + delta;
-    usage[2L] = usage[2L] + delta;
-    if (activity == 2L) {
-      usage[6L + MachineCoreCount + core] = usage[6L + MachineCoreCount + core] + delta;
-      usage[6L + MachineCoreCount * 2L] = usage[6L + MachineCoreCount * 2L] + delta;
-    }
-    busy = busy + 1L;
+  long tid = task.firstThread; boolean stopped = false;
+  while (tid > 0L) {
+    ThreadEntry item = threads[tid - 1L]; tid = item.memberNext;
+    long state = procThreadState(task, item);
+    if (state == 1L) { *kind = 0L; return 1L; }
+    if (state == 3L) { stopped = true; }
+    else if (*kind == 0L) { *kind = item.waitKind; }
   }
-  if (millis - usage[1L] < 5000L) { return; }
-  if (millis - usage[1L] > 9000000L) { usage[1L] = millis - 9000000L; }
-  long core = 0L;
-  while (core < MachineCoreCount) {
-    if (procCoreSchedulable(core) != 0L) { busy = busy + cpuRqCount(core); }
-    core = core + 1L;
-  }
-  long value = busy * 10000L;
-  while (millis - usage[1L] >= 5000L) {
-    usage[1L] = usage[1L] + 5000L;
-    usage[3L] = (usage[3L] * 92004L + value * 7996L + 50000L) / 100000L;
-    usage[4L] = (usage[4L] * 98347L + value * 1653L + 50000L) / 100000L;
-    usage[5L] = (usage[5L] * 99446L + value * 554L + 50000L) / 100000L;
-  }
+  if (stopped) { *kind = 0L; return 3L; }
+  return 4L;
 }
 
-/* 一个共享窗口只计一次；每个 fork 私有快照另占一块。 */
-deRfun procWindowPages(): long {
-  long bits = 0L;
-  array[ProcEntry] table = procSlotsFor(0L);
-  long i = 0L;
-  while (i < (long)length(table)) {
-    ProcEntry item = table[i];
-    if (item.pid > 0L && item.state == 1L) {
-      bits = bits + item.memSnapSpan;
-    }
-    i = i + 1L;
-  }
-  array[WindowGroup] groups = windowGroupsFor(0L);
-  i = 0L;
-  while (i < (long)length(groups)) {
-    if (groups[i].refs > 0L) { bits = bits + groups[i].span; }
-    i = i + 1L;
-  }
-  return bits / (MachineVmPageBytes * 8L);
+/* Dispatch maintenance uses its existing clock sample. Every five seconds
+   visit the live list, never the PID/TID high-water marks. EWMA in millionths
+   of a task, exp(-5 / tau) in billionths. After a delayed tick apply the
+   current observation for the missed periods by exponentiation by squaring;
+   no timer, wakeup, or catch-up loop per missed period. */
+private deRfun procLoadValues(): array[long] {
+  static array[long] values = new array[long](5L);
+  return values;
 }
 
-deRfun procViewSystem(long dest, long caller): void {
-  long now = procNowMs();
-  long wall = 0L;
-  clkRealtime(&wall);
-  long total = vmTotalPages() * (MachineVmPageBytes / 1024L);
-  long used = chargePages() * (MachineVmPageBytes / 1024L);
-  array[ProcEntry] table = procSlotsFor(0L);
-  array[long] usage = procUsage();
-  /* 高位是记录字数，低八位是版本。避免把不同布局的正文误认成整数列。 */
-  memory::store64(36L * 256L + 1L, dest);
-  memory::store64(now, dest + 64L);
-  memory::store64(wall / 1000000L, dest + 128L);
-  memory::store64(table[0L].bornMs, dest + 192L);
-  memory::store64(total, dest + 256L);
-  memory::store64(used, dest + 320L);
-  memory::store64(sessionCount(), dest + 384L);
-  memory::store64(MachineCoreCount, dest + 448L);
-  memory::store64(usage[2L], dest + 512L);
-  memory::store64(usage[3L], dest + 576L);
-  memory::store64(usage[4L], dest + 640L);
-  memory::store64(usage[5L], dest + 704L);
-  memory::store64(caller, dest + 768L);
-  memory::store64(procEuid(caller), dest + 832L);
-  long i = 0L;
-  while (i < MachineCoreCount * 2L + 1L) {
-    memory::store64(usage[6L + i], dest + (14L + i) * 64L);
-    i = i + 1L;
+private deRfun procDecay(long prior, long active, long factor, long periods): long {
+  long scale = 1000000000L; long remaining = scale;
+  while (periods > 0L) {
+    if (periods % 2L != 0L) { remaining = (remaining * factor + scale / 2L) / scale; }
+    factor = (factor * factor + scale / 2L) / scale; periods /= 2L;
   }
+  /* Split the product so even the maximum runnable count fits a long. */
+  long diff = prior - active;
+  return active + (diff / scale) * remaining + ((diff % scale) * remaining) / scale;
 }
 
-/* 服务 174 v1。按槽号推进，删除较早的进程不会导致跳过下一项。每行的整数、
-   文件名、命令行和路径在同一次内核调用返回；无跨进程用户内存读取。 */
-deRfun procView(long home, long caller): long {
-  long mode = memory::load64(home + 128L);
-  long cursor = memory::load64(home + 192L);
-  long dest = home + 131072L;
-  if (procUserAccessOk(caller, dest / 8L, 17408L) == 0L) { return -14L; }
-  if (mode == 0L) { procViewSystem(dest, caller); return 0L; }
-  if (cursor < 0L || (mode != 1L && mode != 2L)) { return -22L; }
+deRfun procLoadTick(long now): void {
+  array[long] values = procLoadValues();
+  if (now < 0L || now < values[1L]) { return; }
+  if (values[0L] == 0L) { values[0L] = 1L; values[1L] = now; return; }
+  long periods = (now - values[1L]) / 5000000000L;
+  if (periods == 0L) { return; }
+  values[1L] += periods * 5000000000L;
+  long active = 0L; long kind = 0L;
   array[ProcEntry] tasks = procSlotsFor(0L);
+  long pid = procAllFirst();
+  while (pid > 0L) {
+    ProcEntry task = tasks[pid - 1L]; pid = task.allNext;
+    if (task.state == 1L && !task.staging && procResourceState(task, &kind) == 1L) { active += 1000000L; }
+  }
+  values[2L] = procDecay(values[2L], active, 920044415L, periods);
+  values[3L] = procDecay(values[3L], active, 983471454L, periods);
+  values[4L] = procDecay(values[4L], active, 994459848L, periods);
+}
+
+private deRfun procCoreSnapshot(long dest, long room, long* used): long {
+  long mask = cpuOnlineMask() & MachineUserCoreMask; long count = 0L;
+  for (long bits = mask; bits != 0L; bits = bits & (bits - 1L)) { count++; }
+  *used = 64L + count * 32L;
+  if (room < *used) { return 11L; }
+  long now = procReadMono(); long origin = procAccountingOrigin(-1L);
+  memory::store64(now, dest); memory::store64(count, dest + 8L);
+  array[long] load = procLoadValues();
+  for (long i = 0L; i < 3L; i++) {
+    long value = load[0L] == 0L || now < load[1L] ? -1L : (load[2L + i] + 500L) / 1000L;
+    memory::store64(value, dest + 32L + i * 8L);
+  }
+  array[long] times = procIntervals();
+  long outAt = dest + 64L;
+  while (mask != 0L) {
+    long core = procCoreLow(mask); mask = mask & (mask - 1L);
+    long at = core * 5L;
+    long user = times[at + 3L]; long system = times[at + 4L]; long idle = -1L;
+    long elapsed = now - times[at + 1L];
+    if (origin < 0L || now < origin || elapsed < 0L || user < 0L || system < 0L) { user = -1L; system = -1L; }
+    else {
+      if (times[at + 2L] == ProcRunning) { user += elapsed; }
+      if (times[at + 2L] == ProcSystem) { system += elapsed; }
+      idle = now - origin - user - system;
+      if (idle < 0L) { user = -1L; system = -1L; idle = -1L; }
+    }
+    memory::store64(core, outAt); memory::store64(user, outAt + 8L);
+    memory::store64(system, outAt + 16L); memory::store64(idle, outAt + 24L); outAt += 32L;
+  }
+  return 0L;
+}
+
+/* OS 52 threads share a virtual space. Query one verified identity, even
+   when the primary has exited or every sibling is saved. ctxSlot is biased
+   by one, while the board expects the raw slot plus 2^32. */
+private deRfun procSpaceIndex(ProcEntry task): long {
+  array[ThreadEntry] threads = threadSlots(); long saved = -1L;
+  long tid = task.firstThread;
+  while (tid > 0L) {
+    ThreadEntry item = threads[tid - 1L]; tid = item.memberNext;
+    if (item.pid != task.pid || item.tid <= 0L) { continue; }
+    if (item.resident == 1L && procByCore(item.core) == task.pid) {
+      long slot = parkReservedSlot(item.core);
+      return slot < 0L ? item.core : 4294967296L + slot;
+    }
+    if (item.ctxSlot > 0L && procCtxSlotOwner(item.ctxSlot - 1L) == item.tid) { saved = item.ctxSlot - 1L; }
+  }
+  return saved < 0L ? -1L : 4294967296L + saved;
+}
+
+private deRfun procSpaceBytes(long field, long index): long {
+  if (index < 0L) { return -1L; }
+  long bytes = query(1L, field, index);
+  return bytes < 0L ? -1L : bytes;
+}
+
+/* Report the primary thread's normal scheduler weight rounded to the
+   nearest 1024 * 1.25^(-nice). FIFO/RR and zombies have no nice/PR pair. */
+private deRfun procNormalPriority(long tid): long {
+  if (tid <= 0L || schedPolicy(tid) != 0L) { return -1L; }
+  long weight = cpuWeightOf(tid) * 1000000L;
+  long center = 1024000000L; long priority = 20L;
+  while (priority > 0L && weight * 8L > center * 9L) { center = center * 5L / 4L; priority--; }
+  while (priority < 39L && weight * 10L < center * 9L) { center = center * 4L / 5L; priority++; }
+  return priority;
+}
+
+deRfun procResourceSnapshot(long caller, long member, long generation, long dest, long room, long* used): long {
+  if (member == 0L) { return procCoreSnapshot(dest, room, used); }
+  array[ProcEntry] tasks = procSlotsFor(0L);
+  ProcEntry task = procEntryAt(tasks, member);
+  if (!procRecordVisible(procEntryAt(tasks, caller), task)) { return 10L; }
+  if (task.generation != generation) { return 9L; }
+  *used = 128L;
+  if (room < *used) { return 11L; }
+  long now = procReadMono(); long user = -1L; long system = -1L; long blocked = -1L;
+  procCpuSample(task, now, &user, &system, &blocked);
+  long kind = 0L; long state = procResourceState(task, &kind);
+  long priority = procNormalPriority(threadPrimary(member));
+  long virt = 0L; long resident = 0L; long shared = 0L;
+  if (state != 2L && !(member == 1L && task.loaded == 0L && task.windowSpan == 0L)) {
+    long index = procSpaceIndex(task);
+    virt = procSpaceBytes(26L, index); resident = procSpaceBytes(24L, index); shared = procSpaceBytes(25L, index);
+  }
+  memory::store64(generation, dest); memory::store64(now, dest + 8L);
+  memory::store64(task.bornNs, dest + 16L); memory::store64(user, dest + 24L);
+  memory::store64(system, dest + 32L); memory::store64(blocked, dest + 40L);
+  memory::store64(virt, dest + 48L); memory::store64(resident, dest + 56L);
+  memory::store64(shared, dest + 64L); memory::store64(priority < 0L ? -1L : priority - 20L, dest + 72L);
+  memory::store64(priority, dest + 80L); memory::store64(task.lastCore, dest + 88L);
+  memory::store64(state, dest + 96L); memory::store64(kind, dest + 104L);
+  memory::store64(task.childUserNs, dest + 112L); memory::store64(task.childSystemNs, dest + 120L);
+  return 0L;
+}
+
+/* The next pair is a live identity, never an offset into a mutable table.
+   Check both links locally so one row stays O(1) even for a large process. */
+private deRfun procLiveMember(array[ThreadEntry] threads, long pid, long tid): boolean {
+  if (tid <= 0L || tid > (long)length(threads)) { return false; }
+  ThreadEntry item = threads[tid - 1L];
+  return item.tid == tid && item.pid == pid && item.generation > 0L && item.state != 0L;
+}
+
+private deRfun procThreadClocks(ProcEntry task, ThreadEntry item, long dest): void {
+  long now = procReadMono(); long user = item.userNs; long system = item.systemNs; long blocked = item.blockedNs;
+  boolean valid = !item.clockFailed && now >= 0L && now >= item.bornNs && now >= item.waitSince;
+  long core = item.intervalCore;
+  if (valid && core >= 0L) {
+    array[long] times = procIntervals(); long at = core * 5L;
+    long elapsed = now - times[at + 1L];
+    if (procIntervalThreads()[core] != item || procByCore(core) != task.pid || times[at] != task.generation || elapsed < 0L) {
+      valid = false;
+    } else if (times[at + 2L] == ProcRunning) { user += elapsed; }
+    else if (times[at + 2L] == ProcSystem) { system += elapsed; }
+  }
+  if (valid && item.waitSince >= 0L) { blocked += now - item.waitSince; }
+  memory::store64(now, dest + 32L); memory::store64(item.bornNs, dest + 40L);
+  memory::store64(valid && user >= 0L ? user : -1L, dest + 48L);
+  memory::store64(valid && system >= 0L ? system : -1L, dest + 56L);
+  memory::store64(valid && blocked >= 0L ? blocked : -1L, dest + 64L);
+}
+
+deRfun procThreadSnapshot(long caller, long member, long generation, long tid, long tidGeneration, long dest, long room, long* used): long {
+  *used = 0L;
+  array[ProcEntry] tasks = procSlotsFor(0L);
+  ProcEntry task = procEntryAt(tasks, member); ProcEntry viewer = procEntryAt(tasks, caller);
+  if (!procRecordVisible(viewer, task)) { return 10L; }
+  if (task.generation != generation) { return 9L; }
+  if (task.state != 1L || task.firstThread == 0L) { return 10L; }
   array[ThreadEntry] threads = threadSlots();
-  long pid = 0L;
-  long tid = 0L;
-  if (mode == 1L) {
-    while (cursor < (long)length(tasks) && tasks[cursor].pid == 0L) { cursor = cursor + 1L; }
-    if (cursor >= (long)length(tasks)) { return 2L; }
-    pid = tasks[cursor].pid;
-    tid = threadPrimary(pid);
-  } else {
-    while (cursor < (long)length(threads) && threads[cursor].tid == 0L) { cursor = cursor + 1L; }
-    if (cursor >= (long)length(threads)) { return 2L; }
-    pid = threads[cursor].pid;
-    tid = threads[cursor].tid;
+  long current = tid == 0L ? task.firstThread : tid;
+  if (!procLiveMember(threads, member, current)) { return 9L; }
+  ThreadEntry item = threads[current - 1L];
+  if (tid != 0L && item.generation != tidGeneration) { return 9L; }
+  long previous = item.memberPrev;
+  if (previous == 0L) {
+    if (current != task.firstThread) { return 9L; }
+  } else if (!procLiveMember(threads, member, previous) || threads[previous - 1L].memberNext != current) { return 9L; }
+  long next = item.memberNext; long nextGeneration = 0L;
+  if (next != 0L) {
+    if (!procLiveMember(threads, member, next) || threads[next - 1L].memberPrev != current) { return 9L; }
+    nextGeneration = threads[next - 1L].generation;
   }
-  ProcEntry entry = tasks[pid - 1L];
-  long core = entry.core;
-  long run = entry.runMs;
-  long born = entry.bornMs;
-  long generation = entry.generation;
-  if (mode == 2L) {
-    core = threads[cursor].core;
-    run = threads[cursor].runMs;
-    born = threads[cursor].bornMs;
-    generation = threads[cursor].generation;
+  *used = 152L;
+  if (room < *used) { return 11L; }
+  memory::store64(current, dest); memory::store64(item.generation, dest + 8L);
+  memory::store64(next, dest + 16L); memory::store64(nextGeneration, dest + 24L);
+  procThreadClocks(task, item, dest);
+  long state = procThreadState(task, item); long priority = procNormalPriority(current);
+  memory::store64(item.lastCore, dest + 72L); memory::store64(state, dest + 80L);
+  memory::store64(state == 4L || state == 5L ? item.waitKind : 0L, dest + 88L);
+  memory::store64(priority < 0L ? -1L : priority - 20L, dest + 96L);
+  memory::store64(priority, dest + 104L); memory::store64(schedPolicy(current), dest + 112L);
+  /* Signal delivery and dispositions are process-wide in this kernel. */
+  boolean disclose = caller == member || procDisclosureIdentity(viewer, task);
+  memory::store64(disclose ? task.pending : -1L, dest + 120L);
+  memory::store64(disclose ? task.blocked : -1L, dest + 128L);
+  memory::store64(disclose ? task.ignored : -1L, dest + 136L);
+  memory::store64(disclose ? task.handled : -1L, dest + 144L);
+  return 0L;
+}
+
+/* Enumeration can show a redacted row to a parent or root. Neither exception
+   grants access to another identity's command line or descriptors. */
+private deRfun procRecordVisible(ProcEntry viewer, ProcEntry task): boolean {
+  if (viewer == null || task == null || viewer.state != 1L || task.state == 0L
+      || viewer.restrictedDriver || task.indexed == 0L) { return false; }
+  if (viewer.supervised && !procManagedPeer(viewer.pid, task.pid)) { return false; }
+  return viewer.pid == task.pid || task.ppid == viewer.pid || viewer.euid == 0L
+      || (viewer.euid == task.uid && viewer.euid == task.euid);
+}
+
+deRfun procCanDisclose(long caller, long member): boolean {
+  array[ProcEntry] tasks = procSlotsFor(0L);
+  ProcEntry viewer = procEntryAt(tasks, caller); ProcEntry task = procEntryAt(tasks, member);
+  return procRecordVisible(viewer, task) && procDisclosureIdentity(viewer, task);
+}
+
+private deRfun procDisclosureIdentity(ProcEntry viewer, ProcEntry task): boolean {
+  return !task.restrictedDriver && !task.supervised && !task.privateImage
+      && viewer.uid == viewer.euid && viewer.gid == viewer.egid && task.uid == task.euid && task.gid == task.egid
+      && viewer.uid == task.uid && viewer.gid == task.gid;
+}
+
+private deRfun procSampleState(ProcEntry task): long {
+  if (task.state == 2L) { return 2L; }
+  if (task.stoppedTid != 0L) { return 3L; }
+  return parkWaitKind(task.pid, task.core) == -1L ? 3L : 1L;
+}
+
+/* The same PID ordering and visibility predicate as 52, with no image data. */
+deRfun procKabiSample(long caller, long index, long dest): long {
+  if (index < 0L) { return -2L; }
+  array[ProcEntry] table = procSlotsFor(0L);
+  ProcEntry viewer = procEntryAt(table, caller);
+  if (viewer == null || viewer.state != 1L || viewer.restrictedDriver || viewer.supervised) { return -1L; }
+  for (long i = 0L; i < (long)length(table); i++) {
+    ProcEntry task = table[i];
+    if (task.pid == 0L || !procRecordVisible(viewer, task)) { continue; }
+    if (index != 0L) { index--; continue; }
+    long state = procSampleState(task);
+    long core = -1L; long code = 0L;
+    if (procDisclosureIdentity(viewer, task)) {
+      if (state == 2L) { code = task.exitCode; }
+      else if (procByCore(task.core) == task.pid) { core = task.core; }
+    }
+    memory::store64(task.pid, dest);
+    memory::store64(task.ppid, dest + 8L);
+    memory::store64(task.uid, dest + 16L);
+    memory::store64(state, dest + 24L);
+    memory::store64(core, dest + 32L);
+    memory::store64(code, dest + 40L);
+    return 0L;
   }
-  long waiting = parkWaitKind(pid, core);
-  if (waiting == 0L && procByCore(core) == pid && procHostStats() && query(1L, 22L, core) == 0L) { waiting = 7L; }
-  if (mode == 2L && threads[cursor].resident == 0L) { waiting = 0L; }
-  long state = 1L;
-  if (entry.state == 2L) { state = 5L; }
-  else if (waiting < 0L) { state = 4L; }
-  else if (waiting > 0L || entry.loaded == 0L || (tid > 0L && threadState(tid) == 2L)) { state = 3L; }
-  long tty = entry.ctty;
-  long terminal = -1L;
-  long fg = -1L;
-  if (tty == 11L) {
-    terminal = terminalOf(pid) + 1L;
-    fg = consoleFgAt(terminal - 1L);
-  } else if (tty >= PtyFirstNode && tty < PtyNodeLimit) {
-    terminal = pttyNumber(tty - PtyFirstNode);
-    fg = pttyGetFg(tty - PtyFirstNode);
-  }
-  long comm = 0L;
-  long args = 0L;
-  long path = 0L;
-  long image = entry.image;
-  long text = dest + 2304L;
+  return -2L;
+}
+
+/* Both views are emitted under the supervisor's serialized process-table
+   access. A size-only failure never writes a partial record. */
+deRfun procKabiRecord(long caller, long member, boolean detail, long dest, long room, long* needed): long {
+  *needed = 0L;
+  array[ProcEntry] table = procSlotsFor(0L);
+  ProcEntry viewer = procEntryAt(table, caller); ProcEntry task = procEntryAt(table, member);
+  if (!procRecordVisible(viewer, task)) { return -2L; }
+  boolean disclose = detail && procDisclosureIdentity(viewer, task);
+  long image = task.image; long path = 0L; long args = 0L; long name = 0L; long start = 0L;
   if (image > 0L) {
-    long size = memory::load64(image + offsetof(ProcImage, pathBytes));
-    long start = memory::load64(image + offsetof(ProcImage, commOffset));
-    long file = image + sizeof(ProcImage);
-    comm = size - start;
-    if (memory::move(text, file + start * 8L, comm) != comm) { return -5L; }
-    long uid = procEuid(caller);
-    if (uid == 0L || (uid == entry.uid && uid == entry.euid && entry.gid == entry.egid)) {
-      args = memory::load64(image + offsetof(ProcImage, argBytes));
-      long argv = memory::load64(image + offsetof(ProcImage, args));
-      if (args > 0L && memory::move(text + comm * 8L, argv, args) != args) { return -5L; }
-      if (start > 0L) {
-        path = size;
-        if (memory::move(text + (comm + args) * 8L, file, path) != path) { return -5L; }
-      }
-    }
+    start = memory::load64(image + (offsetof(ProcImage, commOffset) / 8L));
+    path = memory::load64(image + (offsetof(ProcImage, pathBytes) / 8L));
+    name = path - start;
+    args = memory::load64(image + (offsetof(ProcImage, argumentBytes) / 8L));
   }
-  memory::store64(pid, dest);
-  memory::store64(entry.ppid, dest + 64L);
-  memory::store64(state, dest + 128L);
-  memory::store64(core, dest + 192L);
-  memory::store64(entry.uid, dest + 256L);
-  memory::store64(entry.gid, dest + 320L);
-  memory::store64(entry.euid, dest + 384L);
-  memory::store64(entry.egid, dest + 448L);
-  memory::store64(tty, dest + 512L);
-  memory::store64(entry.windowSpan / 8192L, dest + 576L);
-  memory::store64(terminal, dest + 640L);
-  memory::store64(comm, dest + 704L);
-  memory::store64(entry.pgid, dest + 768L);
-  memory::store64(entry.sid, dest + 832L);
-  memory::store64(fg, dest + 896L);
-  memory::store64(threadCount(pid), dest + 960L);
-  memory::store64(tid, dest + 1024L);
-  memory::store64(born, dest + 1088L);
-  memory::store64(run, dest + 1152L);
-  memory::store64(entry.childMs, dest + 1216L);
-  memory::store64(cpuWeightOf(tid), dest + 1280L);
-  memory::store64(args, dest + 1344L);
-  memory::store64(path, dest + 1408L);
-  memory::store64(waiting, dest + 1472L);
-  memory::store64(entry.pending, dest + 1536L);
-  memory::store64(entry.blocked, dest + 1600L);
-  memory::store64(entry.ignored, dest + 1664L);
-  memory::store64(entry.handled, dest + 1728L);
-  memory::store64(generation, dest + 1792L);
-  memory::store64(entry.exitCode, dest + 1856L);
-  memory::store64(0L, dest + 1920L);
-  memory::store64(0L, dest + 1984L);
-  long backing = entry.windowBase;
-  if (entry.memSnapBase != 0L) {
-    long group = windowGroupFind(backing);
-    if (group >= 0L && windowGroupsFor(0L)[group].activePid != pid) { backing = entry.memSnapBase; }
+  if (!disclose) { path = 0L; args = 0L; }
+  string tty = "";
+  if (disclose && task.ctty == 11L) { tty = vfsPathOf(task.ctty); }
+  else if (disclose && task.ctty >= PtyFirstNode) { tty = vfsPtyPath(task.ctty - PtyFirstNode); }
+  long ttyBytes = obr::text::span(tty);
+  if (ttyBytes < 0L || name < 0L || name > VfsNameMax || path > VfsPathMax || args < 0L) { return -5L; }
+  *needed = detail ? 136L + name + ttyBytes + path + args : 56L + name;
+  if (room < *needed) { return -105L; }
+  long threads = threadCount(member);
+  if (threads < 0L) { return -5L; }
+  long at = dest;
+  if (detail) {
+    long run = 0L; long blocked = 0L; long committed = 0L;
+    long rc = procKabiUsage(member, &run, &blocked, &committed);
+    if (rc != 0L) { return rc; }
+    long state = procSampleState(task);
+    memory::store64(task.generation, at); memory::store64(task.ppid, at + 8L);
+    memory::store64(task.uid, at + 16L); memory::store64(task.gid, at + 24L);
+    memory::store64(task.euid, at + 32L); memory::store64(task.egid, at + 40L);
+    memory::store64(task.pgid, at + 48L); memory::store64(task.sid, at + 56L);
+    memory::store64(state, at + 64L); memory::store64(threads, at + 72L);
+    memory::store64(run, at + 80L); memory::store64(blocked, at + 88L);
+    memory::store64(committed, at + 96L); at += 104L;
+  } else {
+    memory::store64(member, at); memory::store64(task.ppid, at + 8L);
+    memory::store64(task.uid, at + 16L); memory::store64(task.pgid, at + 24L);
+    memory::store64(task.sid, at + 32L); memory::store64(threads, at + 40L); at += 48L;
   }
-  memory::store64(procResidentKiB(backing, entry.windowSpan), dest + 2048L);
-  memory::store64(schedPolicy(tid), dest + 2112L);
-  memory::store64(entry.generation, dest + 2176L);
-  memory::store64(entry.flags, dest + 2240L);
-  memory::store64(cursor + 1L, home + 320L);
+  memory::store64(name, at); at += 8L;
+  if (name > 0L) { memory::move(at, image + (sizeof(ProcImage) / 8L) + start, name); }
+  if (!detail) { return 0L; }
+  at += name;
+  memory::store64(ttyBytes, at); at += 8L;
+  if (ttyBytes > 0L && obr::text::encode(at, ttyBytes, tty) != ttyBytes) { return -5L; }
+  at += ttyBytes;
+  memory::store64(path, at); at += 8L;
+  if (path > 0L) { memory::move(at, image + (sizeof(ProcImage) / 8L), path); at += path; }
+  memory::store64(args, at);
+  if (args > 0L) { memory::move(at + 8L, image + (sizeof(ProcImage) / 8L) + path, args); }
   return 0L;
+}
+
+/* Physical reservations count once, including COW descendants. */
+deRfun procWindowPages(): long {
+  long bytes = 0L;
+  long i = 0L;
+  array[WindowGroup] groups = windowGroupsFor(0L);
+  while (i < (long)length(groups)) {
+    if (groups[i].refs > 0L) { bytes = bytes + groups[i].span; }
+    i = i + 1L;
+  }
+  return bytes / MachineVmPageBytes;
 }
 
 deRfun procUid(long pid): long {
-  if (pid < 1L || pid > procCapacity()) {
-    return -3L;
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) {
-    return -3L;
-  }
-  return table[pid - 1L].uid;
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  return task == null ? -3L : task.uid;
 }
 
 deRfun procEuid(long pid): long {
-  if (pid < 1L || pid > procCapacity()) {
-    return -3L;
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) {
-    return -3L;
-  }
-  return table[pid - 1L].euid;
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  return task == null ? -3L : task.euid;
 }
 
 deRfun procGid(long pid): long {
-  if (pid < 1L || pid > procCapacity()) {
-    return -3L;
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) {
-    return -3L;
-  }
-  return table[pid - 1L].gid;
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  return task == null ? -3L : task.gid;
 }
 
 deRfun procEgid(long pid): long {
-  if (pid < 1L || pid > procCapacity()) {
-    return -3L;
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) {
-    return -3L;
-  }
-  return table[pid - 1L].egid;
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  return task == null ? -3L : task.egid;
 }
 
 deRfun procUmask(long pid, long mode, long set): long {
@@ -3365,21 +3634,7 @@ deRfun procSetUid(long pid, long uid, long gid): long {
   if ((table[index].capsEffective / (1L << 7L)) % 2L != 1L) {
     return -1L;
   }
-  table[index].uid = uid;
-  table[index].euid = uid;
-  table[index].gid = gid;
-  table[index].egid = gid;
-  table[index].groups = null;
-  table[index].groupCount = 0L;
-  if (uid == 0L) {
-    table[index].capsPermitted = procRootCaps();
-    table[index].capsEffective = procRootCaps();
-  } else {
-    table[index].capsPermitted = 0L;
-    table[index].capsEffective = 0L;
-    table[index].capsInheritable = 0L;
-  }
-  return 0L;
+  return procSetUidForced(pid, uid, gid);
 }
 
 deRfun procExecSetIds(long pid, long mode, long fileUid, long fileGid): long {
@@ -3390,6 +3645,16 @@ deRfun procExecSetIds(long pid, long mode, long fileUid, long fileGid): long {
   long index = pid - 1L;
   if (table[index].pid != pid) {
     return -3L;
+  }
+  if (table[index].restrictedDriver || table[index].state != 1L) { return -13L; }
+  if ((long)(mode & 3072L) != 0L) {
+    if (table[index].supervised) { return -13L; }
+    managedOwnerGone(table[index]);
+    procCollectionChanged();
+    table[index].privateImage = true;
+    authRevokePid(pid);
+    netChannelRevoke(pid);
+    table[index].networkImage = false;
   }
   if ((long)(mode & 2048L) != 0L) {
     table[index].euid = fileUid;
@@ -3404,6 +3669,7 @@ deRfun procExecSetIds(long pid, long mode, long fileUid, long fileGid): long {
 
 /* token 提交路径：内核已校验 token，不再要求 CAP_SETUID。 */
 deRfun procSetUidForced(long pid, long uid, long gid): long {
+  if (procSupervised(pid)) { return -13L; }
   if (pid < 1L || pid > procCapacity() || uid < 0L || gid < 0L) {
     return -22L;
   }
@@ -3412,21 +3678,71 @@ deRfun procSetUidForced(long pid, long uid, long gid): long {
   if (table[index].pid != pid) {
     return -3L;
   }
-  table[index].uid = uid;
-  table[index].euid = uid;
-  table[index].gid = gid;
-  table[index].egid = gid;
-  table[index].groups = null;
-  table[index].groupCount = 0L;
-  if (uid == 0L) {
-    table[index].capsPermitted = procRootCaps();
-    table[index].capsEffective = procRootCaps();
-  } else {
-    table[index].capsPermitted = 0L;
-    table[index].capsEffective = 0L;
-    table[index].capsInheritable = 0L;
+  if (table[index].state != 1L || table[index].restrictedDriver) { return -13L; }
+  procPublishIdentity(table[index], uid, gid, null, 0L);
+  return 0L;
+}
+
+/* This is the last fallible operation in a serialized credential commit. The
+   group array is private to the caller and ownership transfers on success. */
+deRfun procCommitIdentity(long pid, long uid, long gid, array[long] groups, long count): long {
+  if (procSupervised(pid)) { return -13L; }
+  if (procState(pid) != 1L || procIsRestrictedDriver(pid) != 0L) { return -13L; }
+  if (uid < 0L || gid < 0L || count < 0L || count > 32L || groups == null || count > (long)length(groups)) { return -22L; }
+  ProcEntry task = procSlotsFor(0L)[pid - 1L];
+  /* Only an image that already holds a verified, bounded network grant
+     may re-acquire its endpoint after the old identity is revoked. */
+  boolean network = task.networkImage && !task.supervised && task.image > 0L
+      && procCap(pid, CapDevNic) == 1L && (long)(task.capsBounding & (1L << CapDevNic)) != 0L;
+  long status = sessionSetUid(pid, uid);
+  if (status != 0L) { return status; }
+  procPublishIdentity(task, uid, gid, groups, count);
+  if (network) {
+    task.networkImage = true;
+    task.capsPermitted = task.capsPermitted | (1L << CapDevNic);
+    task.capsEffective = task.capsEffective | (1L << CapDevNic);
   }
   return 0L;
+}
+
+deRfun procPublishIdentity(ProcEntry task, long uid, long gid, array[long] groups, long count): void {
+  managedOwnerGone(task);
+  if (task.uid != uid || task.gid != gid || task.euid != uid || task.egid != gid) {
+    task.privateImage = true;
+    procCollectionChanged();
+  }
+  authRevokePid(task.pid);
+  netChannelRevoke(task.pid);
+  task.networkImage = false;
+  task.uid = uid; task.euid = uid;
+  task.gid = gid; task.egid = gid;
+  task.groups = groups; task.groupCount = count;
+  long caps = uid == 0L ? (long)(procRootCaps() & task.capsBounding & ~(1L << CapAuth)) : 0L;
+  task.capsPermitted = caps;
+  task.capsEffective = caps;
+  task.capsInheritable = 0L;
+}
+
+/* 65534 lies outside the allocatable account/group ranges. The lifetime
+   restriction survives device revocation, and PID reuse resets it. */
+deRfun procRestrictDriver(long pid): long {
+  long status = procSetUidForced(pid, 65534L, 65534L);
+  if (status != 0L) { return status; }
+  ProcEntry task = procSlotsFor(0L)[pid - 1L];
+  task.restrictedDriver = true;
+  task.capsPermitted = 0L;
+  task.capsEffective = 0L;
+  task.capsInheritable = 0L;
+  task.capsBounding = 0L;
+  return 0L;
+}
+
+deRfun procIsRestrictedDriver(long pid): long {
+  if (pid <= 0L) { return 0L; }
+  array[ProcEntry] table = procSlotsFor(0L);
+  if (pid > (long)length(table)) { return 0L; }
+  ProcEntry task = table[pid - 1L];
+  return task.pid == pid && task.restrictedDriver ? 1L : 0L;
 }
 
 deRfun procGroupsCopy(long parent, long child): void {
@@ -3458,6 +3774,8 @@ deRfun procSetGroups(long pid, array[long] groups, long count): long {
   array[ProcEntry] table = procSlotsFor(0L);
   long index = pid - 1L;
   if (table[index].pid != pid) { return -3L; }
+  if (table[index].supervised) { return -13L; }
+  managedOwnerGone(table[index]);
   if (count == 0L || groups == null) {
     table[index].groups = null;
     table[index].groupCount = 0L;
@@ -3505,38 +3823,22 @@ deRfun procInGroup(long pid, long gid): long {
 }
 
 deRfun procCapsPermitted(long pid): long {
-  if (pid < 1L || pid > procCapacity()) {
-    return 0L;
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) {
-    return 0L;
-  }
-  if (table[pid - 1L].supervised) { return table[pid - 1L].capsPermitted & ~(1L << CapPlatformBridge); }
-  return table[pid - 1L].capsPermitted;
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null) { return 0L; }
+  if (task.supervised) { return task.capsPermitted & ~(1L << CapPlatformBridge); }
+  return task.capsPermitted;
 }
 
 deRfun procCapsEffective(long pid): long {
-  if (pid < 1L || pid > procCapacity()) {
-    return 0L;
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) {
-    return 0L;
-  }
-  if (table[pid - 1L].supervised) { return table[pid - 1L].capsEffective & ~(1L << CapPlatformBridge); }
-  return table[pid - 1L].capsEffective;
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null) { return 0L; }
+  if (task.supervised) { return task.capsEffective & ~(1L << CapPlatformBridge); }
+  return task.capsEffective;
 }
 
 deRfun procCapsBounding(long pid): long {
-  if (pid < 1L || pid > procCapacity()) {
-    return 0L;
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) {
-    return 0L;
-  }
-  return table[pid - 1L].capsBounding;
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  return task == null ? 0L : task.capsBounding;
 }
 
 deRfun procSetCaps(long pid, long permitted, long effective): long {
@@ -3547,15 +3849,49 @@ deRfun procSetCaps(long pid, long permitted, long effective): long {
   if (table[pid - 1L].pid != pid) {
     return -3L;
   }
-  table[pid - 1L].capsPermitted = permitted;
-  table[pid - 1L].capsEffective = effective;
+  ProcEntry task = table[pid - 1L];
+  if (task.state != 1L || (long)(permitted & ~task.capsBounding) != 0L || (long)(effective & ~permitted) != 0L) { return -13L; }
+  if (task.capsEffective != effective || task.capsPermitted != permitted) {
+    managedOwnerGone(task);
+    authRevokePid(pid);
+    netChannelRevoke(pid);
+    task.networkImage = false;
+  }
+  task.capsPermitted = permitted;
+  task.capsEffective = effective;
   return 0L;
+}
+
+/* Only a verified executable's file policy admits a channel. A fork, a
+   credential change or a switch to a different image never copies the lease. */
+deRfun procRefreshNetwork(long pid): void {
+  if (pid <= 0L) { return; }
+  netChannelRevoke(pid);
+  if (procState(pid) != 1L) { return; }
+  ProcEntry task = procSlotsFor(0L)[pid - 1L];
+  if (!task.networkImage || task.restrictedDriver || task.supervised || task.image <= 0L) { return; }
+  if (procCap(pid, CapDevNic) == 1L) { netChannelGrant(pid); }
+}
+
+deRfun procInstallFileCaps(long pid, long fileCaps): void {
+  if (procState(pid) != 1L) { return; }
+  ProcEntry task = procSlotsFor(0L)[pid - 1L];
+  long granted = fileCaps;
+  if (task.euid == 0L) { granted = granted | (procRootCaps() & ~(1L << CapAuth)); }
+  granted = granted & task.capsBounding;
+  if (task.restrictedDriver) { granted = 0L; }
+  task.capsInheritable = 0L;
+  task.networkImage = false;
+  if (procSetCaps(pid, granted, granted) == 0L) {
+    task.networkImage = (long)(fileCaps & (1L << CapDevNic)) != 0L;
+  }
+  procRefreshNetwork(pid);
 }
 
 /* Immutable after launch. Share the board arena block across descendants;
    a nested protected launch clones its prefix before appending. The first
    two words are a supervisor-owned reference count and used byte count. */
-const long ProcRuleLimit = 33024L;
+const long ProcRuleLimit = 16L * (32L + 8192L);
 deRfun procCopyFileRules(ProcEntry child, ProcEntry parent): void {
   long rules = parent.fileRules;
   child.fileRules = rules;
@@ -3564,17 +3900,17 @@ deRfun procCopyFileRules(ProcEntry child, ProcEntry parent): void {
 deRfun procFileRuleSize(long pid): long {
   if (pid < 1L || pid > procCapacity()) { return 0L; }
   long rules = procSlotsFor(0L)[pid - 1L].fileRules;
-  return rules == 0L ? 0L : memory::load64(rules + 64L);
+  return rules == 0L ? 0L : memory::load64(rules + 8L);
 }
 deRfun procFileRuleBegin(long pid): long {
   ProcEntry entry = procSlotsFor(0L)[pid - 1L];
   long previous = entry.fileRules;
   long size = procFileRuleSize(pid);
-  long rules = kernelArenaAlloc(128L + ProcRuleLimit * 8L);
+  long rules = kernelArenaAlloc(16L + ProcRuleLimit);
   if (rules == 0L) { return -12L; }
   memory::store64(1L, rules);
-  memory::store64(size, rules + 64L);
-  if (size > 0L) { memory::move(rules + 128L, previous + 128L, size); }
+  memory::store64(size, rules + 8L);
+  if (size > 0L) { memory::move(rules + 16L, previous + 16L, size); }
   entry.fileRules = rules;
   return previous;
 }
@@ -3585,49 +3921,53 @@ deRfun procFileRuleRestore(long pid, long previous): void {
   if (rules != 0L) {
     long refs = memory::load64(rules) - 1L;
     memory::store64(refs, rules);
-    if (refs == 0L) { kernelArenaFree(rules, 128L + ProcRuleLimit * 8L); }
+    if (refs == 0L) {
+      memory::repeat(rules, 0L, 16L + ProcRuleLimit);
+      kernelArenaFree(rules, 16L + ProcRuleLimit);
+    }
   }
 }
 deRfun procFileRuleAppend(long pid, long path, long dev, long ino, long node): long {
   ProcEntry entry = procSlotsFor(0L)[pid - 1L];
   long used = procFileRuleSize(pid);
   long n = memory::load64(path);
+  if (entry.fileRules == 0L || n < 2L || n > 8192L || used < 0L) { return -7L; }
   long size = 32L + ((n + 7L) / 8L) * 8L;
-  if (n < 2L || n >= 8192L || used + size > ProcRuleLimit) { return -7L; }
-  long dest = entry.fileRules + 128L + used * 8L;
+  if (used > ProcRuleLimit - size) { return -7L; }
+  long dest = entry.fileRules + 16L + used;
   memory::store64(dev, dest);
-  memory::store64(ino, dest + 64L);
-  memory::store64(node, dest + 128L);
-  memory::move(dest + 192L, path, n + 8L);
-  memory::store64(used + size, entry.fileRules + 64L);
+  memory::store64(ino, dest + 8L);
+  memory::store64(node, dest + 16L);
+  memory::move(dest + 24L, path, n + 8L);
+  memory::store64(used + size, entry.fileRules + 8L);
   return 0L;
 }
 /* NAS metadata is keyed by guest spelling, while some backing volumes fold
    ASCII case and trim final spaces/dots. Compare complete components only. */
 deRfun procFileNameEqual(long left, long right): boolean {
   long a = memory::load64(left); long b = memory::load64(right);
-  left += 64L; right += 64L;
+  left += 8L; right += 8L;
   if (a == b && memory::compare(left, right, a) == 0L) { return true; }
   long i = 0L; long j = 0L;
   while (i < a && j < b) {
     long ai = i; long bj = j;
-    while (i < a && memory::loadOctet(left + i * 8L) != 47L) { i++; }
-    while (j < b && memory::loadOctet(right + j * 8L) != 47L) { j++; }
+    while (i < a && memory::loadOctet(left + i) != 47L) { i++; }
+    while (j < b && memory::loadOctet(right + j) != 47L) { j++; }
     long endA = i; long endB = j;
     while (endA > ai) {
-      long c = memory::loadOctet(left + (endA - 1L) * 8L);
+      long c = memory::loadOctet(left + (endA - 1L));
       if (c != 32L && c != 46L) { break; }
       endA--;
     }
     while (endB > bj) {
-      long c = memory::loadOctet(right + (endB - 1L) * 8L);
+      long c = memory::loadOctet(right + (endB - 1L));
       if (c != 32L && c != 46L) { break; }
       endB--;
     }
     if (endA - ai != endB - bj) { return false; }
     while (ai < endA) {
-      long x = memory::loadOctet(left + ai * 8L);
-      long y = memory::loadOctet(right + bj * 8L);
+      long x = memory::loadOctet(left + ai);
+      long y = memory::loadOctet(right + bj);
       if (x >= 65L && x <= 90L) { x += 32L; }
       if (y >= 65L && y <= 90L) { y += 32L; }
       if (x != y) { return false; }
@@ -3642,33 +3982,224 @@ deRfun procFileDenied(long pid, long path, long dev, long ino, long node): boole
   if (pid < 1L || pid > procCapacity()) { return false; }
   ProcEntry entry = procSlotsFor(0L)[pid - 1L];
   if (entry.fileRules == 0L) { return false; }
-  long at = entry.fileRules + 128L;
-  long end = at + memory::load64(entry.fileRules + 64L) * 8L;
+  long at = entry.fileRules + 16L;
+  long end = at + memory::load64(entry.fileRules + 8L);
   while (at < end) {
-    if (node >= 0L && node == memory::load64(at + 128L)) { return true; }
-    if (dev > 0L && ino > 0L && dev == memory::load64(at) && ino == memory::load64(at + 64L)) { return true; }
-    long n = memory::load64(at + 192L);
-    if (path != 0L && procFileNameEqual(path, at + 192L)) { return true; }
-    at += 256L + ((n + 7L) / 8L) * 64L;
+    if (node >= 0L && node == memory::load64(at + 16L)) { return true; }
+    if (dev > 0L && ino > 0L && dev == memory::load64(at) && ino == memory::load64(at + 8L)) { return true; }
+    long n = memory::load64(at + 24L);
+    if (path != 0L && procFileNameEqual(path, at + 24L)) { return true; }
+    at += 32L + ((n + 7L) / 8L) * 8L;
   }
   return false;
 }
 
+/* A bounded pool limits outstanding control objects, including completed
+   records not yet consumed. Reuse storage only, never an object number. */
+private deRfun managedPool(): array[ManagedTree] {
+  static array[ManagedTree] pool = new array[ManagedTree](128);
+  return pool;
+}
+
+deRfun procManagedEligible(long pid): boolean {
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  return task != null && task.state == 1L && task.generation > 0L && !task.restrictedDriver && !task.supervised
+      && task.uid >= 0L && task.uid == task.euid && task.gid >= 0L && task.gid == task.egid
+      && (task.fileRules == 0L || memory::load64(task.fileRules + 8L) == 0L);
+}
+
+private deRfun managedJoin(ManagedTree tree, ProcEntry task): void {
+  task.tree = tree;
+  task.treePrev = 0L; task.treeNext = tree.head;
+  if (tree.head != 0L) { procSlotsFor(0L)[tree.head - 1L].treePrev = task.pid; }
+  tree.head = task.pid;
+}
+
+private deRfun managedWaitable(ProcEntry task, long parent): boolean {
+  if (task.tree == null) { return true; }
+  return parent > 0L && task.generation != task.tree.rootGeneration && !task.staging
+      && procManagedObject(parent) == task.tree.object;
+}
+
+private deRfun managedLeave(ProcEntry task): void {
+  ManagedTree tree = task.tree;
+  if (tree == null) { return; }
+  if (task.generation == tree.rootGeneration) { tree.result = task.exitCode & 255L; }
+  array[ProcEntry] table = procSlotsFor(0L);
+  if (task.treePrev == 0L) { tree.head = task.treeNext; }
+  else { table[task.treePrev - 1L].treeNext = task.treeNext; }
+  if (task.treeNext != 0L) { table[task.treeNext - 1L].treePrev = task.treePrev; }
+  task.tree = null; task.treePrev = 0L; task.treeNext = 0L;
+  if (tree.head != 0L) { return; }
+  if (!tree.published || tree.owner == 0L) { tree.object = 0L; return; }
+  if (procGeneration(tree.owner) == tree.generation) {
+    swqEventWake(SwqEventProcWait, tree.owner, 1000000L);
+  } else { tree.object = 0L; }
+}
+
+private deRfun managedCancel(ManagedTree tree): void {
+  tree.cancelled = true;
+  array[ProcEntry] table = procSlotsFor(0L);
+  for (long member = tree.head; member != 0L; member = table[member - 1L].treeNext) {
+    ProcEntry task = table[member - 1L];
+    if (task.state != 1L) { continue; }
+    task.blocked = task.blocked & ~512L;
+    task.ignored = task.ignored & ~512L;
+    task.handled = task.handled & ~512L;
+    procSignal(member, 9L);
+  }
+}
+
+private deRfun managedOwnerGone(ProcEntry owner): void {
+  array[ManagedTree] pool = managedPool();
+  for (long i = 0L; i < (long)length(pool); i++) {
+    ManagedTree tree = pool[i];
+    if (tree == null || tree.object == 0L || tree.owner != owner.pid || tree.generation != owner.generation) { continue; }
+    tree.owner = 0L;
+    if (tree.head == 0L) { tree.object = 0L; }
+    else { managedCancel(tree); }
+    swqEventWake(SwqEventProcWait, owner.pid, 1000000L);
+  }
+}
+
+deRfun procManagedObject(long child): long {
+  ProcEntry task = procEntryAt(procSlotsFor(0L), child);
+  if (task == null || task.state == 0L) { return 0L; }
+  ManagedTree tree = task.tree;
+  return tree == null ? 0L : tree.object;
+}
+
+deRfun procManagedActive(long pid): boolean {
+  array[ProcEntry] table = procSlotsFor(0L);
+  return procManagedActiveEntry(table, procEntryAt(table, pid));
+}
+
+private deRfun procManagedActiveEntry(array[ProcEntry] table, ProcEntry task): boolean {
+  if (task == null || !task.supervised || task.state != 1L) { return false; }
+  ManagedTree tree = task.tree;
+  if (tree == null || !tree.published || tree.cancelled || tree.lost) { return false; }
+  ProcEntry owner = procEntryAt(table, tree.owner);
+  return owner != null && owner.state == 1L && owner.generation == tree.generation
+      && tree.uid == task.uid && tree.gid == task.gid
+      && task.uid == task.euid && task.gid == task.egid && task.capsBounding == 0L
+      && task.capsEffective == 0L && task.capsPermitted == 0L && task.capsInheritable == 0L
+      && task.fileRules != 0L && memory::load64(task.fileRules + 8L) > 0L;
+}
+
+deRfun procManagedPeer(long pid, long member): boolean {
+  array[ProcEntry] table = procSlotsFor(0L);
+  ProcEntry caller = procEntryAt(table, pid); ProcEntry target = procEntryAt(table, member);
+  return procManagedActiveEntry(table, caller) && procManagedActiveEntry(table, target)
+      && caller.tree.object == target.tree.object;
+}
+
+deRfun procManagedGroup(long pid, long group): boolean {
+  if (procGroupGeneration(procSid(pid), group) <= 0L) { return false; }
+  long object = procManagedObject(pid);
+  for (long m = procGroupFirst(group); m > 0L; m = procGroupNext(m)) {
+    if (procManagedObject(m) != object) { return false; }
+  }
+  return true;
+}
+
+deRfun procManagedControl(long pid, long action, long object, long* code): long {
+  *code = 0L;
+  if (!procManagedEligible(pid)) { return -13L; }
+  if (action == 0L) { return object == 0L ? 0L : -22L; }
+  if (object <= 0L || action < 1L || action > 3L) { return -22L; }
+  array[ManagedTree] pool = managedPool();
+  for (long i = 0L; i < (long)length(pool); i++) {
+    ManagedTree tree = pool[i];
+    if (tree == null || tree.object != object || !tree.published) { continue; }
+    if (tree.owner != pid || tree.generation != procGeneration(pid)
+        || tree.uid != procUid(pid) || tree.gid != procGid(pid)) { return -116L; }
+    if (action == 2L) { managedCancel(tree); }
+    if (tree.lost) { return -107L; }
+    if (tree.head != 0L) { return 1L; }
+    *code = tree.result;
+    if (action == 3L) { tree.object = 0L; }
+    return 2L;
+  }
+  return -116L;
+}
+
+deRfun procManagedPrepare(long owner, long table, long tty): long {
+  static var[long] serial = 0x4000000000000000L;
+  if (!procManagedEligible(owner) || table <= 0L || tty < PtyFirstNode || tty >= PtyNodeLimit) { return -13L; }
+  array[ManagedTree] pool = managedPool();
+  long i = 0L;
+  while (i < (long)length(pool) && pool[i] != null && pool[i].object != 0L) { i++; }
+  if (i == (long)length(pool) || serial == 0x7FFFFFFFFFFFFFFFL) { return -12L; }
+  if (pool[i] == null) { pool[i] = new ManagedTree(); }
+  long child = procPrepareImage(owner, -1L, table, 0L, 0L, -2L, 0L);
+  if (child <= 0L) { return child; }
+  ProcEntry task = procSlotsFor(0L)[child - 1L];
+  ManagedTree tree = pool[i];
+  serial++; tree.object = serial; tree.owner = owner; tree.generation = procGeneration(owner);
+  tree.uid = task.uid; tree.gid = task.gid; tree.rootGeneration = task.generation;
+  tree.cancelled = false; tree.published = false; tree.lost = false; tree.result = 0L;
+  task.ctty = tty;
+  /* The controller owns a waitable object, never an ordinary child or a
+     stop notice. Orphaned descendants keep their independent membership. */
+  task.ppid = 0L;
+  procSupervise(child);
+  managedJoin(tree, task);
+  return child;
+}
+
+deRfun procManagedInstall(long child, long core, long image, long plan, long token): long {
+  if (procState(child) != 1L || procFileRuleSize(child) <= 0L || token <= 0L) { return -13L; }
+  ProcEntry task = procSlotsFor(0L)[child - 1L];
+  if (!task.staging || task.tree == null || task.tree.published || task.image != 0L || task.capsBounding != 0L) { return -116L; }
+  long tid = threadPrimary(child);
+  /* Admission deliberately created an unbound task before validating its
+     image. Its provisional least-loaded CPU may be holding another task's
+     parked SQ indefinitely. Publish on the controller's issuing CPU, like
+     an ordinary job stage: its next wait or preemption can run this child.
+     Keep the inherited mask, and fail before taking ownership on error. */
+  if (procByCore(core) != task.tree.owner || procGeneration(task.tree.owner) != task.tree.generation) { return -116L; }
+  long moved = threadMigrate(tid, core);
+  if (moved != 0L) { return moved; }
+  long slot = procCtxSlotAlloc(tid);
+  if (slot < 0L) { return slot; }
+  long prepared = procLaunchImage(image, plan);
+  if (prepared <= 0L) { procCtxSlotRelease(slot); return prepared < 0L ? prepared : -5L; }
+  long base = procCoreHome(core); long span = procCoreSpan(core);
+  long status = procEntryPublish(plan, core, base, span);
+  if (status == 0L) { status = procWindowAddRef(base, span, 1L); }
+  if (status < 0L) { procImageRelease(prepared); procCtxSlotRelease(slot); return status; }
+  task.image = prepared; task.progToken = token;
+  task.windowBase = base; task.windowSpan = span; task.windowOwned = 1L;
+  obr::os::capture(core, slot);
+  threadSlots()[tid - 1L].ctxSlot = slot + 1L;
+  return 0L;
+}
+
 deRfun procSupervise(long pid): void {
   array[ProcEntry] table = procSlotsFor(0L);
+  authRevokePid(pid);
+  netChannelRevoke(pid);
+  table[pid - 1L].networkImage = false;
   table[pid - 1L].supervised = true;
-  table[pid - 1L].capsBounding = table[pid - 1L].capsBounding & ~(1L << CapPlatformBridge);
+  table[pid - 1L].capsBounding = 0L;
+  table[pid - 1L].capsEffective = 0L;
+  table[pid - 1L].capsPermitted = 0L;
+  table[pid - 1L].capsInheritable = 0L;
 }
 
 deRfun procSupervised(long pid): boolean {
-  if (procState(pid) == 0L) { return false; }
-  return procSlotsFor(0L)[pid - 1L].supervised;
+  if (pid <= 0L) { return false; }
+  array[ProcEntry] table = procSlotsFor(0L);
+  if (pid > (long)length(table)) { return false; }
+  ProcEntry task = table[pid - 1L];
+  return task.pid == pid && task.state != 0L && task.supervised;
 }
 
 /* The owner is giving up its wait right after a bounded cancellation.
    Keep the slot until actual exit; never recycle a running task's pid. */
 deRfun procAbandonManaged(long parent, long pid): long {
   if (!procSupervised(pid) || procPpid(pid) != parent || procState(pid) != 1L) { return -10L; }
+  if (procSlotsFor(0L)[pid - 1L].tree != null) { return -13L; }
   procSlotsFor(0L)[pid - 1L].adopted = 1L;
   return procSignal(pid, 9L);
 }
@@ -3692,6 +4223,12 @@ deRfun procSignal(long pid, long sig): long {
     return 0L;
   }
   procSignalPendingSet(table, pid - 1L, table[pid - 1L].pending | (1L << sig));
+  /* No teardown during managedCancel's membership walk or an owner identity
+     transaction. The signal pump rechecks this exact lifetime after commit. */
+  if (sig == 9L && table[pid - 1L].supervised && table[pid - 1L].tree != null
+      && table[pid - 1L].tree.cancelled && table[pid - 1L].state == 1L && table[pid - 1L].indexed != 0L) {
+    dispatchQueueCancellation(pid, table[pid - 1L].generation);
+  }
   return 0L;
 }
 
@@ -3916,23 +4453,29 @@ deRfun procSetPgid(long pid, long pgid): long {
     return -22L;
   }
   array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) {
+  if (table[pid - 1L].pid != pid || table[pid - 1L].state != 1L) {
     return -3L;
   }
   long group = pgid;
+  if (table[pid - 1L].supervised && !procManagedActive(pid)) { return -13L; }
+  if (group > 0L && group != pid && !procManagedGroup(pid, group)
+      && (table[pid - 1L].supervised || procGroupGeneration(table[pid - 1L].sid, group) > 0L)) { return -1L; }
   if (group == 0L) {
     group = pid;
   }
   if (group == pid) {
+    if (table[pid - 1L].pgid != pid && table[pid - 1L].groupEpoch != 0L
+        && procGroupGeneration(table[pid - 1L].sid, pid) <= 0L) { return -16L; }
     procRegroup(pid, pid);
     return 0L;
   }
-  if (group < 1L || group > procCapacity() || table[group - 1L].pid != group) {
+  if (group < 1L || group > procCapacity() || table[group - 1L].groupEpoch == 0L) {
     return -3L;
   }
-  if (table[group - 1L].sid != table[pid - 1L].sid) {
+  if (table[group - 1L].groupSession != table[pid - 1L].sid) {
     return -1L;
   }
+  if (procGroupGeneration(table[pid - 1L].sid, group) <= 0L) { return -3L; }
   procRegroup(pid, group);
   return 0L;
 }
@@ -3949,6 +4492,7 @@ deRfun procSid(long pid): long {
 }
 
 deRfun procSetSid(long pid): long {
+  if (procSupervised(pid)) { return -13L; }
   if (pid < 1L || pid > procCapacity()) {
     return -3L;
   }
@@ -3956,6 +4500,10 @@ deRfun procSetSid(long pid): long {
   if (table[pid - 1L].pid != pid) {
     return -3L;
   }
+  if (table[pid - 1L].sid == pid && table[pid - 1L].pgid == pid) { return pid; }
+  if (table[pid - 1L].groupEpoch != 0L || table[pid - 1L].sessionGroups != 0L) { return -1L; }
+  authRevokePid(pid);
+  managedOwnerGone(table[pid - 1L]);
   table[pid - 1L].sid = pid;
   procRegroup(pid, pid);
   return pid;
@@ -3972,6 +4520,39 @@ deRfun procCwd(long pid): long {
   return table[pid - 1L].cwd;
 }
 
+/* scratch holds a counted path. Never reinterpret a missing or replaced NAS
+   directory as the root or as a same-name local node. */
+deRfun procCwdPath(long pid, long scratch): string {
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null) { return ""; }
+  ProcNasCwd dir = task.nasCwd;
+  if (dir == null) { return task.cwd >= 0L && vfsKind(task.cwd) == 1L ? vfsPathOf(task.cwd) : ""; }
+  if (obr::text::put(scratch, dir.name) != 0L) { return ""; }
+  long kind = 0L; long size = 0L; long mode = 0L; long uid = 0L; long gid = 0L;
+  long d = 0L; long i = 0L; long links = 0L; long ctx = 0L;
+  long st = obr::nas::statxAt(scratch, &kind, &size, &mode, &uid, &gid, &d, &i, &links, 0L, 0L, &ctx);
+  if (st != 0L || kind != 2L || d != dir.dev || i != dir.ino) { return ""; }
+  return dir.name;
+}
+
+deRfun procNasCwdMatches(long pid, string name, long dev, long ino): boolean {
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null || task.nasCwd == null) { return false; }
+  ProcNasCwd dir = task.nasCwd;
+  return dir.dev == dev && dir.ino == ino && obr::text::same(dir.name, name) == 1L;
+}
+
+deRfun procSetNasCwd(long pid, string name, long dev, long ino): long {
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null) { return -3L; }
+  if (dev <= 0L || ino <= 0L || length(name) < 1 || (long)name[0] != 47L || obr::text::span(name) > VfsPathMax) { return -22L; }
+  ProcNasCwd dir = new ProcNasCwd();
+  dir.name = name; dir.dev = dev; dir.ino = ino;
+  task.cwd = -1L;
+  task.nasCwd = dir;
+  return 0L;
+}
+
 deRfun procSetCwd(long pid, long node): long {
   if (pid < 1L || pid > procCapacity() || node < 0L) {
     return -22L;
@@ -3981,10 +4562,12 @@ deRfun procSetCwd(long pid, long node): long {
     return -3L;
   }
   table[pid - 1L].cwd = node;
+  table[pid - 1L].nasCwd = null;
   return 0L;
 }
 
-/* 用户 ABI 的指针是 64-bit 字节地址；bound 窗口以位地址表示。 */
+/* A saved or migrated task's previous core may now belong to another task.
+   Validate both the current owner and the process's own bound byte span. */
 deRfun procUserAccessOk(long pid, long address, long count): long {
   if (pid < 1L || address < 0L || count < 0L) {
     return 0L;
@@ -3994,23 +4577,12 @@ deRfun procUserAccessOk(long pid, long address, long count): long {
     return 0L;
   }
   long core = table[pid - 1L].core;
-  if (core < 0L) {
-    return 0L;
-  }
-  long homeBits = procCoreHome(core);
-  long lengthBits = procCoreSpan(core);
-  if (homeBits <= 0L || lengthBits <= 0L) {
-    return 0L;
-  }
-  long home = homeBits / 8L;
-  long length = lengthBits / 8L;
-  if (address < home) {
-    return 0L;
-  }
-  long end = address + count;
-  if (end < address || end > home + length || end > 0xC0000000L) {
-    return 0L;
-  }
+  if (core < 0L || procByCore(core) != pid || table[pid - 1L].state != 1L) { return 0L; }
+  long base = table[pid - 1L].windowBase;
+  long span = table[pid - 1L].windowSpan;
+  if (base <= 0L || base >= MachineRamBytes || span <= 0L || span > MachineRamBytes - base
+      || procCoreHome(core) != base || procCoreSpan(core) != span) { return 0L; }
+  if (address < base || address - base > span || count > span - (address - base)) { return 0L; }
   return 1L;
 }
 
@@ -4018,33 +4590,11 @@ deRfun procUserCStringOk(long pid, long address, long max): long {
   if (max < 1L || max > 8192L || pid < 1L || address < 0L) {
     return 0L;
   }
-  long core = procCore(pid);
-  if (core < 0L) {
-    return 0L;
-  }
-  long homeBits = procCoreHome(core);
-  long lengthBits = procCoreSpan(core);
-  if (homeBits <= 0L || lengthBits <= 0L) {
-    return 0L;
-  }
-  long home = homeBits / 8L;
-  long limit = home + lengthBits / 8L;
-  if (limit < home || limit > 0xC0000000L) {
-    limit = 0xC0000000L;
-  }
-  if (address < home || address >= limit) {
-    return 0L;
-  }
-  long index = 0L;
-  while (index < max) {
-    long at = address + index;
-    if (at < address || at >= limit) {
-      return 0L;
-    }
-    if (memory::loadOctet(at * 8L) == 0L) {
-      return 1L;
-    }
-    index = index + 1L;
+  if (procUserAccessOk(pid, address, 1L) == 0L) { return 0L; }
+  long available = procWindowSpan(pid) - (address - procWindowBase(pid));
+  if (max > available) { max = available; }
+  for (long index = 0L; index < max; index++) {
+    if (memory::loadOctet(address + index) == 0L) { return 1L; }
   }
   return 0L;
 }
@@ -4061,12 +4611,18 @@ deRfun procCtty(long pid): long {
 }
 
 deRfun procSetCtty(long pid, long node): long {
+  if (procSupervised(pid) && procCtty(pid) != node) { return -13L; }
   if (pid < 1L || pid > procCapacity() || node < -1L) {
     return -22L;
   }
   array[ProcEntry] table = procSlotsFor(0L);
   if (table[pid - 1L].pid != pid) {
     return -3L;
+  }
+  if (table[pid - 1L].ctty != node) {
+    managedOwnerGone(table[pid - 1L]);
+    authRevokePid(pid);
+    if (table[pid - 1L].ctty >= 0L) { netChannelRevoke(pid); }
   }
   table[pid - 1L].ctty = node;
   return 0L;
@@ -4214,19 +4770,13 @@ deRfun procInit(): long {
   return 0L;
 }
 
-/* ---- D2 shared-window groups, per-process memory snapshots and leases ---- */
-/* 同一窗口基址可被 fork 出的多个进程或同一进程的多个用户线程共享。宿主没有
-   MMU/COW，捕获的步骤地址是绝对的，因此一个基址在任一时刻只能有一个执行者。
-   groups 表按 base 记录引用者、载体窗口归属、当前 active 进程/线程/核心；
-   fork 成员各自拥有一个 8 MiB 内存快照窗口，切换时由本核搬运。 */
+/* Fork shares a loader reservation. CPU memory mappings and execution leases
+   belong to the individual processes, so either may run while the other waits. */
 class WindowGroup {
   long base;
   long span;
   long refs;
   long carrierOwned;
-  long activePid;
-  long activeTid;
-  long activeCore;
 }
 
 const long WindowGroupInitial = 16L;
@@ -4284,7 +4834,7 @@ deRfun windowGroupFind(long base): long {
 }
 
 deRfun procWindowAddRef(long base, long span, long owned): long {
-  if (base <= 0L || span <= 0L || span % 8L != 0L) {
+  if (base <= 0L || base >= MachineRamBytes || span <= 0L || span > MachineRamBytes - base) {
     return -22L;
   }
   array[WindowGroup] groups = windowGroupsFor(0L);
@@ -4303,29 +4853,18 @@ deRfun procWindowAddRef(long base, long span, long owned): long {
     groups[slot].span = span;
     groups[slot].refs = 0L;
     groups[slot].carrierOwned = owned != 0L ? 1L : 0L;
-    groups[slot].activePid = 0L;
-    groups[slot].activeTid = 0L;
-    groups[slot].activeCore = 0L;
     index = slot;
-  } else if (owned != 0L) {
-    groups[index].carrierOwned = 1L;
   }
-  if (groups[index].span != span) {
-    groups[index].span = span;
-  }
+  if (groups[index].span != span) { return -22L; }
+  if (owned != 0L) { groups[index].carrierOwned = 1L; }
   groups[index].refs = groups[index].refs + 1L;
   return index;
 }
 
-deRfun procTokens(): array[long] {
-  static array[long] tokens = new array[long](MachineCoreCount);
-  return tokens;
-}
-
 deRfun procNextProgToken(): long {
   static var[long] next = 0L;
+  if (next == 0x7FFFFFFFFFFFFFFFL) { return -75L; }
   next = next + 1L;
-  if (next <= 0L) { next = 1L; }
   return next;
 }
 
@@ -4336,31 +4875,19 @@ deRfun procProgToken(long pid): long {
   return table[pid - 1L].progToken;
 }
 
-/* 从共享组退出一条进程：释放它的私有快照；组引用归零时按载体归属释放
-   基础窗口。调用前若进程仍 active 会同步清空 active 记录。 */
+/* The CPU owns COW mappings; free the physical reservation at its last ref. */
 deRfun procWindowDetach(long pid): long {
   if (pid < 1L || pid > procCapacity()) { return -3L; }
   array[ProcEntry] table = procSlotsFor(0L);
   if (table[pid - 1L].pid != pid) { return -3L; }
   long base = table[pid - 1L].windowBase;
   long span = table[pid - 1L].windowSpan;
-  long snap = table[pid - 1L].memSnapBase;
-  long snapSpan = table[pid - 1L].memSnapSpan;
-  if (snap > 0L && snapSpan > 0L) {
-    loaderWindowFree(snap, snapSpan);
-  }
-  table[pid - 1L].memSnapBase = 0L;
-  table[pid - 1L].memSnapSpan = 0L;
+  table[pid - 1L].activeTid = 0L; table[pid - 1L].activeCore = -1L;
   table[pid - 1L].progToken = 0L;
   if (base > 0L && span > 0L) {
     long g = windowGroupFind(base);
     if (g >= 0L) {
       array[WindowGroup] groups = windowGroupsFor(0L);
-      if (groups[g].activePid == pid) {
-        groups[g].activePid = 0L;
-        groups[g].activeTid = 0L;
-        groups[g].activeCore = 0L;
-      }
       if (groups[g].refs > 0L) {
         groups[g].refs = groups[g].refs - 1L;
       }
@@ -4372,9 +4899,6 @@ deRfun procWindowDetach(long pid): long {
         groups[g].base = 0L;
         groups[g].span = 0L;
         groups[g].carrierOwned = 0L;
-        groups[g].activePid = 0L;
-        groups[g].activeTid = 0L;
-        groups[g].activeCore = 0L;
       }
     } else if (table[pid - 1L].windowOwned != 0L) {
       loaderWindowFree(base, span);
@@ -4384,39 +4908,7 @@ deRfun procWindowDetach(long pid): long {
   table[pid - 1L].windowSpan = 0L;
   table[pid - 1L].windowOwned = 0L;
   table[pid - 1L].loaded = 0L;
-  table[pid - 1L].forkHold = 0L;
-  table[pid - 1L].forkSnapBase = 0L;
-  table[pid - 1L].forkSnapSpan = 0L;
-  table[pid - 1L].forkHoldChild = 0L;
   return 0L;
-}
-
-/* 共享组只剩最后一个进程且它已 active 在基础窗口上时，基础窗口里的内容就是
-   它的当前状态，释放其私有快照并回到独占窗口模式（窗口计数随之回落）。 */
-deRfun windowCollapseIfSole(long pid): void {
-  if (pid < 1L || pid > procCapacity()) { return; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) { return; }
-  long snap = table[pid - 1L].memSnapBase;
-  long snapSpan = table[pid - 1L].memSnapSpan;
-  if (snap <= 0L || snapSpan <= 0L) { return; }
-  long base = table[pid - 1L].windowBase;
-  long g = windowGroupFind(base);
-  if (g < 0L) {
-    loaderWindowFree(snap, snapSpan);
-    table[pid - 1L].memSnapBase = 0L;
-    table[pid - 1L].memSnapSpan = 0L;
-    table[pid - 1L].progToken = 0L;
-    return;
-  }
-  array[WindowGroup] groups = windowGroupsFor(0L);
-  if (groups[g].refs != 1L || groups[g].activePid != pid) {
-    return;
-  }
-  loaderWindowFree(snap, snapSpan);
-  table[pid - 1L].memSnapBase = 0L;
-  table[pid - 1L].memSnapSpan = 0L;
-  table[pid - 1L].progToken = 0L;
 }
 
 deRfun procRuntimeTid(long pid, long core): long {
@@ -4445,137 +4937,47 @@ deRfun procRuntimeTid(long pid, long core): long {
 }
 
 deRfun procLeaseCanClaim(long pid, long tid): long {
-  if (pid < 1L || pid > procCapacity()) { return 0L; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) { return 0L; }
-  long base = table[pid - 1L].windowBase;
-  long g = windowGroupFind(base);
-  if (g < 0L) { return 1L; }
-  array[WindowGroup] groups = windowGroupsFor(0L);
-  if (groups[g].activePid == 0L) { return 1L; }
-  if (groups[g].activePid != pid) { return 0L; }
-  if (groups[g].activeTid != 0L && groups[g].activeTid != tid) { return 0L; }
-  return 1L;
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null || tid <= 0L || task.state != 1L || procThreadPid(tid) != pid) { return 0L; }
+  return task.activeTid == 0L || task.activeTid == tid ? 1L : 0L;
 }
 
 deRfun procLeaseRunnable(long pid, long tid, long core): long {
-  if (procLeaseCanClaim(pid, tid) != 0L) {
-    return 1L;
-  }
-  /* 同核换人时当前上下文会在恢复候选前先 capture 并释放 active；允许调度器
-     在本核 rq 上看到同窗口的同进程线程或 fork 子进程并完成切换。 */
-  if (pid < 1L || pid > procCapacity()) { return 0L; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) { return 0L; }
-  long g = windowGroupFind(table[pid - 1L].windowBase);
-  if (g < 0L) { return 1L; }
-  array[WindowGroup] groups = windowGroupsFor(0L);
-  if (groups[g].activeCore == core) {
-    return 1L;
-  }
-  return 0L;
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null || task.state != 1L || procThreadPid(tid) != pid) { return 0L; }
+  /* The outgoing thread will be captured before an on-core handoff. */
+  return task.activeTid == 0L || task.activeTid == tid || task.activeCore == core ? 1L : 0L;
 }
 
-deRfun procLeaseWakeCan(long pid, long tid): long {
-  return procLeaseCanClaim(pid, tid);
-}
+deRfun procLeaseWakeCan(long pid, long tid): long { return procLeaseCanClaim(pid, tid); }
 
-/* 从快照装回基础窗口并占用该窗口的 active 名额。调用者已确认
-   procLeaseCanClaim(pid,tid)!=0；若快照搬运失败返回 -5 且不改 active。 */
 deRfun procLeaseClaim(long pid, long tid, long core): long {
-  if (pid < 1L || pid > procCapacity()) { return -3L; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid || table[pid - 1L].windowBase <= 0L) { return -3L; }
-  long base = table[pid - 1L].windowBase;
-  long span = table[pid - 1L].windowSpan;
-  long snap = table[pid - 1L].memSnapBase;
-  long snapSpan = table[pid - 1L].memSnapSpan;
-  long g = windowGroupFind(base);
-  if (g < 0L) {
-    procWindowAddRef(base, span, table[pid - 1L].windowOwned);
-    g = windowGroupFind(base);
-    if (g < 0L) { return -12L; }
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null || tid <= 0L || task.state != 1L || procThreadPid(tid) != pid
+      || (task.activeTid != 0L && task.activeTid != tid)) { return -16L; }
+  if (task.windowBase <= 0L || task.windowSpan <= 0L) { return -3L; }
+  if (task.activeTid != 0L && task.activeCore != core) { return -16L; }
+  if (windowGroupFind(task.windowBase) < 0L) {
+    long group = procWindowAddRef(task.windowBase, task.windowSpan, task.windowOwned);
+    if (group < 0L) { return group; }
   }
-  array[WindowGroup] groups = windowGroupsFor(0L);
-  if (groups[g].activePid != 0L) {
-    if (groups[g].activePid != pid) { return -16L; }
-    if (groups[g].activeTid != 0L && groups[g].activeTid != tid) { return -16L; }
-  }
-  if (groups[g].activePid == 0L) {
-    if (snap > 0L && snapSpan > 0L) {
-      long words = snapSpan / 8L;
-      long moved = memory::move(base, snap, words);
-      if (moved != words) {
-        return -5L;
-      }
-    }
-    groups[g].activePid = pid;
-    groups[g].activeTid = tid;
-    groups[g].activeCore = core;
-    windowCollapseIfSole(pid);
-    return 0L;
-  }
-  groups[g].activeTid = tid;
-  groups[g].activeCore = core;
+  task.activeTid = tid; task.activeCore = core;
   return 0L;
 }
 
-/* 释放 active 名额；若进程有私有快照，先把基础窗口当前内容写回快照。 */
 deRfun procLeaseRelease(long pid, long tid, long core, long save): long {
-  if (pid < 1L || pid > procCapacity()) { return 0L; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) { return 0L; }
-  long base = table[pid - 1L].windowBase;
-  long g = windowGroupFind(base);
-  if (g < 0L) { return 0L; }
-  array[WindowGroup] groups = windowGroupsFor(0L);
-  if (groups[g].activePid != pid) { return 0L; }
-  if (groups[g].activeTid != 0L && groups[g].activeTid != tid && tid > 0L) { return 0L; }
-  if (save != 0L) {
-    long snap = table[pid - 1L].memSnapBase;
-    long snapSpan = table[pid - 1L].memSnapSpan;
-    if (snap > 0L && snapSpan > 0L) {
-      long words = snapSpan / 8L;
-      long moved = memory::move(snap, base, words);
-      if (moved != words) {
-        return -5L;
-      }
-    }
-  }
-  groups[g].activePid = 0L;
-  groups[g].activeTid = 0L;
-  groups[g].activeCore = 0L;
+  ProcEntry task = procEntryAt(procSlotsFor(0L), pid);
+  if (task == null || task.state == 0L) { return 0L; }
+  if (tid > 0L && (task.activeTid != tid || task.activeCore != core)) { return 0L; }
+  task.activeTid = 0L; task.activeCore = -1L;
   return 0L;
 }
 
-/* park 唤醒路径：确认窗口空闲后装入快照并占用 active；其他同窗进程/线程
-   还在 running 时返回 0，交回 park 队列稍后重试。 */
 deRfun procLeaseWakeReady(long pid, long tid, long core): long {
-  if (procLeaseCanClaim(pid, tid) == 0L) {
-    return 0L;
-  }
   return procLeaseClaim(pid, tid, core) == 0L ? 1L : 0L;
 }
 
-deRfun procIdleCoreAny(long exclude): long {
-  long found = procIdleCore(exclude);
-  if (found > 0L) {
-    return found;
-  }
-  long core = 3L;
-  while (core < MachineCoreCount) {
-    if (core != exclude && procCoreSchedulable(core) == 1L && cpuOnline(core) == 1L
-        && procByCore(core) == 0L && query(1L, 5L, core) == 0L && query(1L, 13L, core) == 0L) {
-      return core;
-    }
-    core = core + 1L;
-  }
-  return 0L;
-}
-
-/* 当前线程即将阻塞/停放：先把该核上其它可运行线程迁到空闲核心，再保存快照并
-   释放 active。返回实际迁移的线程数。同核的 fork 子进程 exec 后可能已换到另一
-   窗口；阻塞核会被等待门占住，这些线程若不迁走就再也没有核可跑。 */
+/* A blocked core may lend queued work only to CPUs in its affinity set. */
 deRfun procBlockMigrate(long pid, long tid, long core): long {
   if (pid < 1L || procCoreSchedulable(core) != 1L) { return 0L; }
   array[ProcEntry] table = procSlotsFor(0L);
@@ -4594,15 +4996,10 @@ deRfun procBlockMigrate(long pid, long tid, long core): long {
     if (otherTid > 0L && otherTid != tid && otherPid > 0L && threads[index].state == 1L
         && threads[index].queued == 1L && threads[index].resident == 0L
         && threads[index].core == core) {
-      long target = procIdleCoreAny(core);
-      if (target > 0L) {
+      long target = procIdleCore(core);
+      if (target > 0L && (long)(threads[index].cpuMask & (1L << target)) != 0L) {
         if (cpuRemove(core, otherTid) == 0L) {
           threads[index].core = target;
-          long mask = threads[index].cpuMask;
-          if ((mask / (1L << target)) % 2L == 0L) {
-            mask = mask | (1L << target);
-            threads[index].cpuMask = mask;
-          }
           if (cpuEnqueue(target, otherTid) == 0L) {
             procQueuedSet(threads, index, 1L);
             if (threadPrimary(otherPid) == otherTid) {
@@ -4628,6 +5025,7 @@ deRfun procCoreHasRunnable(long core): long {
   if (cpuRqCount(core) <= 0L) { return 0L; }
   if (procQueuedState(0L, 0L) <= 0L) { return 0L; }
   array[ThreadEntry] threads = threadSlots();
+  array[ProcEntry] table = procSlotsFor(0L);
   long cap = (long)length(threads);
   long index = 0L;
   while (index < cap) {
@@ -4635,11 +5033,13 @@ deRfun procCoreHasRunnable(long core): long {
     if (tid > 0L && threads[index].state == 1L && threads[index].queued == 1L
         && threads[index].core == core && threads[index].resident == 0L
         && threads[index].ctxSlot > 0L) {
-      long pid = threads[index].pid;
-      if (procState(pid) == 1L && procLoaded(pid) != 0L
-          && threadCore(tid) == core
-          && (threadAffinity(tid) / (1L << core)) % 2L != 0L
-          && procLeaseRunnable(pid, tid, core) != 0L) {
+      ThreadEntry thread = threads[index];
+      ProcEntry task = procEntryAt(table, thread.pid);
+      /* tid comes from this live slot; no calls here can alter its queue,
+         owner or affinity between validation and the lease check. */
+      if (task != null && task.state == 1L && task.loaded != 0L
+          && (thread.cpuMask / (1L << core)) % 2L != 0L
+          && (task.activeTid == 0L || task.activeTid == tid || task.activeCore == core)) {
         return 1L;
       }
     }
@@ -4648,91 +5048,16 @@ deRfun procCoreHasRunnable(long core): long {
   return 0L;
 }
 
-/* 一次性把 fork 子线程的上下文槽登记到线程表；launchPending=1/0 让它第一次
-   被恢复时经 pass 看到 Fork 返回 0。 */
-deRfun procForkChildArm(long child, long tid, long slot): long {
-  if (child < 1L || child > procCapacity() || tid < 1L || tid > threadCapacity() || slot < 0L) {
-    return -22L;
-  }
-  array[ThreadEntry] threads = threadSlots();
-  long index = tid - 1L;
-  if (threads[index].tid != tid || threads[index].pid != child) { return -3L; }
-  threads[index].ctxSlot = slot + 1L;
-  threads[index].resident = 0L;
-  threads[index].launchPending = 0L;
-  threads[index].launchValue = 0L;
-  threads[index].tls = 0L;
-  threads[index].clearChildTid = 0L;
-  threads[index].state = 1L;
-  threads[index].launchPending = 1L;
-  threads[index].launchValue = 0L;
-  threads[index].tls = 0L;
-  threads[index].clearChildTid = 0L;
-  return 0L;
-}
-
-deRfun procThreadTakeLaunch(long tid, long* value): long {
-  if (tid < 1L || tid > threadCapacity()) { return 0L; }
-  array[ThreadEntry] threads = threadSlots();
-  long index = tid - 1L;
-  if (threads[index].tid != tid) { return 0L; }
-  if (threads[index].launchPending != 1L) { return 0L; }
-  threads[index].launchPending = 0L;
-  if (value != null) {
-    *value = threads[index].launchValue;
-  }
-  return 1L;
-}
-
+/* Roll back only an unpublished fork candidate. No service exit or SIGCHLD. */
 deRfun procForkAbortNew(long child): long {
-  if (child < 1L || child > procCapacity()) { return -3L; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  long ci = child - 1L;
-  if (table[ci].pid != child) { return -3L; }
-  array[ThreadEntry] threads = threadSlots();
-  long cap = (long)length(threads);
-  long index = 0L;
-  while (index < cap) {
-    if (threads[index].tid > 0L && threads[index].pid == child) {
-      long tid = threads[index].tid;
-      if (threads[index].queued == 1L && threads[index].core >= 1L) {
-        cpuRemove(threads[index].core, tid);
-      }
-      if (threads[index].ctxSlot > 0L) {
-        procCtxSlotRelease(threads[index].ctxSlot - 1L);
-      }
-      threads[index].tid = 0L;
-      threads[index].pid = 0L;
-      threads[index].state = 0L;
-      threads[index].core = -1L;
-      threads[index].cpuMask = 0L;
-      procQueuedSet(threads, index, 0L);
-      threads[index].ctxSlot = 0L;
-      threads[index].resident = 0L;
-      threads[index].launchPending = 0L;
-      threads[index].launchValue = 0L;
-      threads[index].tls = 0L;
-      threads[index].clearChildTid = 0L;
-      threads[index].frameSave = null;
-      threads[index].launchPending = 0L;
-      threads[index].launchValue = 0L;
-      threads[index].tls = 0L;
-      threads[index].clearChildTid = 0L;
-      threads[index].frameSave = null;
-      threadTotalState(-1L);
-      threadIndexState(3L, child, 0L);
-      threadIndexState(6L, child, tid);
-      cpuForgetThread(tid);
-    }
-    index = index + 1L;
-  }
-  threadIndexState(4L, child, 0L);
+  if (procState(child) != 1L) { return -3L; }
+  long tid = threadPrimary(child);
+  if (threadCount(child) != 1L || tid <= 0L || procThreadResident(tid) != 0L) { return -16L; }
+  threadExit(tid);
   procWindowDetach(child);
   procExitReapSlot(child);
   return 0L;
 }
-
-/* ---- D2 fork shadow, exec switch, guest heap state and user thread lifecycle ---- */
 
 deRfun procWindowOwned(long pid): long {
   if (pid < 1L || pid > procCapacity()) { return 0L; }
@@ -4749,16 +5074,14 @@ deRfun procSetProgramToken(long pid, long token, long core): long {
   if (table[pid - 1L].pid != pid) {
     return -3L;
   }
-  long value = token == 0L ? 1L : token;
-  table[pid - 1L].progToken = value;
-  if (core >= 1L && core < MachineCoreCount && procCoreOwners()[core] == pid) {
-    procTokens()[core] = value;
-  }
+  if (token <= 0L || table[pid - 1L].state != 1L || procByCore(core) != pid) { return -22L; }
+  table[pid - 1L].progToken = token;
   return 0L;
 }
 
 deRfun procSetWindow(long pid, long base, long span, long owned, long loaded): long {
   if (pid < 1L || pid > procCapacity()) { return -3L; }
+  if (base < 0L || base > MachineRamBytes || span < 0L || span > MachineRamBytes - base) { return -22L; }
   array[ProcEntry] table = procSlotsFor(0L);
   if (table[pid - 1L].pid != pid) { return -3L; }
   table[pid - 1L].windowBase = base;
@@ -4768,304 +5091,8 @@ deRfun procSetWindow(long pid, long base, long span, long owned, long loaded): l
   return 0L;
 }
 
-deRfun procForkHold(long pid): long {
-  if (pid < 1L || pid > procCapacity()) { return 0L; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) { return 0L; }
-  return table[pid - 1L].forkHold;
-}
-
-deRfun procAbortChild(long child): void {
-  if (child < 1L || child > procCapacity()) { return; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  long ci = child - 1L;
-  if (table[ci].pid != child) { return; }
-  procLeaseRelease(child, 0L, 0L, 0L);
-  procWindowDetach(child);
-  long tid = threadPrimary(child);
-  if (tid > 0L) {
-    threadExit(tid);
-  }
-  procExitReapSlot(child);
-}
-
-/* 真实 fork：父子共享同一 8 MiB 基窗口（捕获步骤的地址是绝对的，宿主机没有
-   地址翻译/COW），但各自持有独立的内存快照窗口与宿主上下文槽。父进程不再停等
-   子进程 exec/exit；父立即返回子 pid，子上下文首次恢复时从 Fork 返回 0。
-   同基窗口通过 activePid/activeTid 串行化，切换时由内核搬运快照。 */
-deRfun procForkUser(long parent, long childCore): long {
-  if (parent < 1L || parent > procCapacity() || procCoreSchedulable(childCore) != 1L) {
-    return -22L;
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[parent - 1L].pid != parent || table[parent - 1L].state != 1L) {
-    return -3L;
-  }
-  long base = table[parent - 1L].windowBase;
-  long span = table[parent - 1L].windowSpan;
-  if (base <= 0L || span <= 0L || span % 8L != 0L) {
-    return -22L;
-  }
-  long parentOwnedOriginal = table[parent - 1L].windowOwned;
-  long parentSnapNew = 0L;
-  long parentSnap = table[parent - 1L].memSnapBase;
-  long parentSnapSpan = table[parent - 1L].memSnapSpan;
-  if (parentSnap <= 0L || parentSnapSpan <= 0L) {
-    parentSnap = loaderWindowAlloc(span);
-    if (parentSnap <= 0L) {
-      return -12L;
-    }
-    long words = span / 8L;
-    long moved = memory::move(parentSnap, base, words);
-    if (moved != words) {
-      loaderWindowFree(parentSnap, span);
-      return -12L;
-    }
-    table[parent - 1L].memSnapBase = parentSnap;
-    table[parent - 1L].memSnapSpan = span;
-    parentSnapNew = 1L;
-    if (windowGroupFind(base) < 0L) {
-      procWindowAddRef(base, span, parentOwnedOriginal);
-    }
-    table[parent - 1L].windowOwned = 0L;
-  }
-  long child = procAlloc(parent);
-  if (child < 0L) {
-    if (parentSnapNew == 1L) {
-      loaderWindowFree(parentSnap, span);
-      table = procSlotsFor(0L);
-      table[parent - 1L].memSnapBase = 0L;
-      table[parent - 1L].memSnapSpan = 0L;
-      table[parent - 1L].progToken = 0L;
-      table[parent - 1L].windowOwned = parentOwnedOriginal;
-    }
-    return child;
-  }
-  table = procSlotsFor(0L);
-  long ci = child - 1L;
-  long pi = parent - 1L;
-  if (fdFork(table[pi].fdTable, table[ci].fdTable) != 0L) {
-    procForkAbortNew(child);
-    if (parentSnapNew == 1L) {
-      loaderWindowFree(parentSnap, span);
-      table = procSlotsFor(0L);
-      table[parent - 1L].memSnapBase = 0L;
-      table[parent - 1L].memSnapSpan = 0L;
-      table[parent - 1L].progToken = 0L;
-      table[parent - 1L].windowOwned = parentOwnedOriginal;
-    }
-    return -23L;
-  }
-  table = procSlotsFor(0L);
-  table[ci].uid = table[pi].uid;
-  table[ci].gid = table[pi].gid;
-  table[ci].euid = table[pi].euid;
-  table[ci].egid = table[pi].egid;
-  table[ci].umask = table[pi].umask;
-  procSignalPendingSet(table, ci, 0L);
-  table[ci].blocked = table[pi].blocked;
-  table[ci].ignored = table[pi].ignored;
-  table[ci].handled = table[pi].handled;
-  table[ci].capsPermitted = table[pi].capsPermitted;
-  table[ci].capsEffective = table[pi].capsEffective;
-  table[ci].capsInheritable = table[pi].capsInheritable;
-  table[ci].capsBounding = table[pi].capsBounding;
-  procLimitsCopy(parent, child);
-  table = procSlotsFor(0L);
-  table[ci].cpuMask = table[pi].cpuMask;
-  if (table[ci].cpuMask == 0L) {
-    table[ci].cpuMask = procUserCoresOnline();
-  }
-  table[ci].progToken = table[pi].progToken;
-  if (table[ci].progToken == 0L) {
-    table[ci].progToken = procNextProgToken();
-    table[pi].progToken = table[ci].progToken;
-  }
-  procRegroup(child, table[pi].pgid);
-  table = procSlotsFor(0L);
-  table[ci].sid = table[pi].sid;
-  table[ci].cwd = table[pi].cwd;
-  table[ci].supervised = table[pi].supervised;
-  procCopyFileRules(table[ci], table[pi]);
-  table[ci].ctty = table[pi].ctty;
-  table[ci].state = 1L;
-  procGroupsCopy(parent, child);
-  long childSnap = loaderWindowAlloc(span);
-  if (childSnap <= 0L) {
-    procForkAbortNew(child);
-    if (parentSnapNew == 1L) {
-      loaderWindowFree(parentSnap, span);
-      table = procSlotsFor(0L);
-      table[parent - 1L].memSnapBase = 0L;
-      table[parent - 1L].memSnapSpan = 0L;
-      table[parent - 1L].progToken = 0L;
-      table[parent - 1L].windowOwned = parentOwnedOriginal;
-    }
-    return -12L;
-  }
-  long words = span / 8L;
-  long moved = memory::move(childSnap, base, words);
-  if (moved != words) {
-    loaderWindowFree(childSnap, span);
-    procForkAbortNew(child);
-    if (parentSnapNew == 1L) {
-      loaderWindowFree(parentSnap, span);
-      table = procSlotsFor(0L);
-      table[parent - 1L].memSnapBase = 0L;
-      table[parent - 1L].memSnapSpan = 0L;
-      table[parent - 1L].progToken = 0L;
-      table[parent - 1L].windowOwned = parentOwnedOriginal;
-    }
-    return -12L;
-  }
-  table = procSlotsFor(0L);
-  table[ci].windowBase = base;
-  table[ci].windowSpan = span;
-  table[ci].windowOwned = 0L;
-  table[ci].loaded = 1L;
-  table[ci].adopted = 0L;
-  table[ci].forkHold = 0L;
-  table[ci].forkSnapBase = 0L;
-  table[ci].forkSnapSpan = 0L;
-  table[ci].forkHoldChild = 0L;
-  table[ci].memSnapBase = childSnap;
-  table[ci].memSnapSpan = span;
-  procWindowAddRef(base, span, 0L);
-  long tid = threadPrimary(child);
-  if (tid < 1L || tid > threadCapacity()) {
-    loaderWindowFree(childSnap, span);
-    table = procSlotsFor(0L);
-    table[ci].memSnapBase = 0L;
-    table[ci].memSnapSpan = 0L;
-    table[ci].progToken = 0L;
-    procForkAbortNew(child);
-    if (parentSnapNew == 1L) {
-      loaderWindowFree(parentSnap, span);
-      table = procSlotsFor(0L);
-      table[parent - 1L].memSnapBase = 0L;
-      table[parent - 1L].memSnapSpan = 0L;
-      table[parent - 1L].progToken = 0L;
-      table[parent - 1L].windowOwned = parentOwnedOriginal;
-    }
-    return -3L;
-  }
-  procDequeueThread(tid);
-  array[ThreadEntry] threads = threadSlots();
-  long ti = tid - 1L;
-  threads[ti].core = childCore;
-  threads[ti].state = 1L;
-  procQueuedSet(threads, ti, 0L);
-  threads[ti].ctxSlot = 0L;
-  threads[ti].resident = 0L;
-  threads[ti].launchPending = 0L;
-  threads[ti].launchValue = 0L;
-  threads[ti].tls = 0L;
-  threads[ti].clearChildTid = 0L;
-  threads[ti].frameSave = null;
-  long mask = threads[ti].cpuMask;
-  if ((mask / (1L << childCore)) % 2L == 0L) {
-    mask = mask | (1L << childCore);
-    threads[ti].cpuMask = mask;
-  }
-  if (cpuEnqueue(childCore, tid) == 0L) {
-    procQueuedSet(threads, ti, 1L);
-  } else {
-    loaderWindowFree(childSnap, span);
-    table = procSlotsFor(0L);
-    table[ci].memSnapBase = 0L;
-    table[ci].memSnapSpan = 0L;
-    table[ci].progToken = 0L;
-    procForkAbortNew(child);
-    if (parentSnapNew == 1L) {
-      loaderWindowFree(parentSnap, span);
-      table = procSlotsFor(0L);
-      table[parent - 1L].memSnapBase = 0L;
-      table[parent - 1L].memSnapSpan = 0L;
-      table[parent - 1L].progToken = 0L;
-      table[parent - 1L].windowOwned = parentOwnedOriginal;
-    }
-    return -11L;
-  }
-  table = procSlotsFor(0L);
-  table[ci].core = childCore;
-  table[pi].forkHoldChild = 0L;
-  return child;
-}
-
-deRfun procForkShadowAbort(long child): long {
-  if (child < 1L || child > procCapacity()) { return -3L; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  long ci = child - 1L;
-  if (table[ci].pid != child) { return -3L; }
-  if (table[ci].forkHold == 1L) {
-    long snap = table[ci].forkSnapBase;
-    long snapSpan = table[ci].forkSnapSpan;
-    if (snap > 0L && snapSpan > 0L) {
-      loaderWindowFree(snap, snapSpan);
-    }
-    long parent = table[ci].ppid;
-    if (parent >= 1L && parent <= procCapacity() && table[parent - 1L].pid == parent
-        && table[parent - 1L].forkHoldChild == child) {
-      table[parent - 1L].forkHoldChild = 0L;
-      table[parent - 1L].memSnapBase = 0L;
-      table[parent - 1L].memSnapSpan = 0L;
-      table[parent - 1L].progToken = 0L;
-    }
-    table[ci].forkHold = 0L;
-    table[ci].forkSnapBase = 0L;
-    table[ci].forkSnapSpan = 0L;
-  }
-  procAbortChild(child);
-  return 0L;
-}
-
-/* 子进程 exec 成功或退出时释放 shadow：从快照恢复父窗口，释放快照，并让
-   父进程的 fork syscall 返回子 pid。父进程已死时把共享窗口所有权交给子进程。 */
-deRfun procForkShadowRelease(long child): long {
-  if (child < 1L || child > procCapacity()) { return -3L; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  long ci = child - 1L;
-  if (table[ci].pid != child) { return -3L; }
-  if (table[ci].forkHold != 1L) { return 0L; }
-  long parent = table[ci].ppid;
-  long snap = table[ci].forkSnapBase;
-  long snapSpan = table[ci].forkSnapSpan;
-  table[ci].forkHold = 0L;
-  table[ci].forkSnapBase = 0L;
-  table[ci].forkSnapSpan = 0L;
-  if (parent >= 1L && parent <= procCapacity() && table[parent - 1L].pid == parent
-      && table[parent - 1L].state == 1L) {
-    table[parent - 1L].forkHoldChild = 0L;
-    table[parent - 1L].memSnapBase = 0L;
-    table[parent - 1L].memSnapSpan = 0L;
-    table[parent - 1L].progToken = 0L;
-    /* 子进程退出路径会先清自己的窗口字段，父窗口起点要从父进程表项取。 */
-    long base = table[parent - 1L].windowBase;
-    long span = table[parent - 1L].windowSpan;
-    if (snap > 0L && base > 0L && span > 0L) {
-      memory::move(base, snap, span / 8L);
-    }
-    if (snap > 0L && snapSpan > 0L) {
-      loaderWindowFree(snap, snapSpan);
-    }
-    long parentCore = table[parent - 1L].core;
-    if (procCoreSchedulable(parentCore) == 1L) {
-      parkForkWake(parentCore);
-      obr::os::pass(parentCore, child);
-      obr::os::schedule(parentCore);
-    }
-    return 0L;
-  }
-  if (snap > 0L && snapSpan > 0L) {
-    loaderWindowFree(snap, snapSpan);
-  }
-  if (table[ci].windowOwned == 0L) {
-    table[ci].windowOwned = 1L;
-  }
-  return 0L;
-}
-
-deRfun procExecSwitch(long pid, long oldCore, long newCore, long base, long span, long image, long token): long {
+deRfun procExecSwitch(long pid, long oldCore, long newCore, long base, long span, long image, long token, long plan,
+                    long discardSlot): long {
   if (pid < 1L || pid > procCapacity() || procCoreSchedulable(newCore) != 1L) {
     return -22L;
   }
@@ -5078,12 +5105,17 @@ deRfun procExecSwitch(long pid, long oldCore, long newCore, long base, long span
      exec 的新窗口必须是独占的新分配，不能抢占 fork 组或挂到现有窗口。 */
   long tid = threadPrimary(pid);
   if (tid < 1L || tid > threadCapacity() || procThreadPid(tid) != pid) { return -3L; }
+  long snapshotOwner = procCtxSlotOwner(discardSlot);
+  if (snapshotOwner != 0L && snapshotOwner != tid) { return -116L; }
+  if (threadCount(pid) != 1L || procThreadCtxSlot(tid) != 0L) { return -16L; }
   if (windowGroupFind(base) >= 0L) { return -16L; }
   if (image <= 0L) { return -22L; }
-  long captured = procImageArguments(image, base);
-  if (captured != 0L) { return captured; }
+  long prepared = procLaunchImage(image, plan);
+  if (prepared < 0L) { return prepared; }
+  long published = procEntryPublish(plan, newCore, base, span);
+  if (published != 0L) { procImageRelease(prepared); return published; }
   long group = procWindowAddRef(base, span, 1L);
-  if (group < 0L) { return group; }
+  if (group < 0L) { procImageRelease(prepared); return group; }
   array[WindowGroup] groups = windowGroupsFor(0L);
   long status = fdCloseExec(table[ci].fdTable);
   if (status != 0L) {
@@ -5092,8 +5124,28 @@ deRfun procExecSwitch(long pid, long oldCore, long newCore, long base, long span
     groups[group].span = 0L;
     groups[group].refs = 0L;
     groups[group].carrierOwned = 0L;
+    procImageRelease(prepared);
     return status;
   }
+  /* The replacement is already installed. An exec transaction still owns
+     the outgoing CPU snapshot; a direct installation has no snapshot. Never
+     capture over a populated slot or restore the old SQ after commitment. */
+  if (snapshotOwner == tid) {
+    if (obr::os::dropContext(discardSlot) != 0L) {
+      /* Do not let the caller recycle a slot the CPU may still hold. */
+      procCtxSlotTable()[discardSlot] = -1L;
+      if (table[ci].tree != null) {
+        table[ci].tree.lost = true;
+        managedCancel(table[ci].tree);
+      }
+    }
+  }
+  managedOwnerGone(table[ci]);
+  authRevokePid(pid);
+  table[ci].networkImage = false;
+  deviceBusRevokePid(pid);
+  inputHubDropPid(pid);
+  if (table[ci].anonymousBytes > 0L) { kabiForgetMemory(pid); }
   procWindowDetach(pid);
   procExecCleanThreads(pid);
   if (oldCore >= 0L && oldCore < MachineCoreCount && procCoreOwners()[oldCore] == pid) {
@@ -5109,18 +5161,19 @@ deRfun procExecSwitch(long pid, long oldCore, long newCore, long base, long span
   /* exec keeps the parent and its reaping policy. */
   table[ci].progToken = token;
   long previousImage = table[ci].image;
-  table[ci].image = procImageRetain(image);
+  table[ci].image = prepared;
+  table[ci].anonymousBytes = 0L;
+  table[ci].privateImage = false;
+  procCollectionChanged();
   table[ci].flags = 0L;
   procImageRelease(previousImage);
-  groups[group].activePid = pid;
-  groups[group].activeTid = tid;
-  groups[group].activeCore = newCore;
+  table[ci].activeTid = tid; table[ci].activeCore = newCore;
   procPublishPrimary(pid, tid, newCore);
   return 0L;
 }
 
 deRfun procIdleCore(long exclude): long {
-  long core = 4L;
+  long core = 1L;
   while (core < MachineCoreCount) {
     if (core != exclude && procCoreSchedulable(core) == 1L && cpuOnline(core) == 1L && procByCore(core) == 0L
         && query(1L, 5L, core) == 0L && query(1L, 13L, core) == 0L) {
@@ -5131,466 +5184,14 @@ deRfun procIdleCore(long exclude): long {
   return 0L;
 }
 
-const long ProcGuestHeapInitial = 64L;
-
-deRfun procGuestTables(long needPids): array[long] {
-  static array[long] table = new array[long](ProcGuestHeapInitial * 2L);
-  long cap = (long)length(table) / 2L;
-  if (needPids > cap) {
-    long nextCap = cap;
-    while (nextCap < needPids) {
-      long grown = nextCap * 2L;
-      if (grown <= nextCap) {
-        return table;
-      }
-      nextCap = grown;
-    }
-    array[long] next = new array[long](nextCap * 2L);
-    long index = 0L;
-    while (index < cap * 2L) {
-      next[index] = table[index];
-      index = index + 1L;
-    }
-    table = next;
-  }
-  return table;
-}
-
-deRfun procGuestHeapGet(long pid, long slot): long {
-  if (pid < 0L || slot < 0L || slot > 1L) { return 0L; }
-  array[long] tables = procGuestTables(pid + 1L);
-  return tables[pid * 2L + slot];
-}
-
-deRfun procGuestHeapSet(long pid, long slot, long value): void {
-  if (pid < 0L || slot < 0L || slot > 1L) { return; }
-  array[long] tables = procGuestTables(pid + 1L);
-  tables[pid * 2L + slot] = value;
-}
-
-deRfun procGuestHeapReset(long pid): void {
-  if (pid < 0L) { return; }
-  array[long] tables = procGuestTables(pid + 1L);
-  tables[pid * 2L] = 0L;
-  tables[pid * 2L + 1L] = 0L;
-}
-
-/* 参数块校验/搬运，布局同 spawn：+0 argc、+64 envc、+128 argv 字节数、
-   +192 env 字节数、+256 argv 长度表、+8448 env 长度表、+16640 argv 正文、
-   +82176 env 正文；全部是位偏移。 */
-deRfun procArgOctet(long bit): long {
-  return memory::loadOctet(bit) & 255L;
-}
-
-deRfun procTextOkBits(long bit, long bytes): long {
-  long index = 0L;
-  while (index < bytes) {
-    long lead = procArgOctet(bit + index * 8L);
-    if (lead == 0L) { return 0L; }
-    if (lead < 128L) {
-      index = index + 1L;
-    } else if (lead >= 194L && lead <= 223L) {
-      if (index + 1L >= bytes) { return 0L; }
-      long c1 = procArgOctet(bit + (index + 1L) * 8L);
-      if (c1 < 128L || c1 > 191L) { return 0L; }
-      index = index + 2L;
-    } else if (lead >= 224L && lead <= 239L) {
-      if (index + 2L >= bytes) { return 0L; }
-      long c1 = procArgOctet(bit + (index + 1L) * 8L);
-      long c2 = procArgOctet(bit + (index + 2L) * 8L);
-      if (c1 < 128L || c1 > 191L || c2 < 128L || c2 > 191L) { return 0L; }
-      if (lead == 224L && c1 < 160L) { return 0L; }
-      if (lead == 237L && c1 > 159L) { return 0L; }
-      index = index + 3L;
-    } else if (lead >= 240L && lead <= 244L) {
-      if (index + 3L >= bytes) { return 0L; }
-      long c1 = procArgOctet(bit + (index + 1L) * 8L);
-      long c2 = procArgOctet(bit + (index + 2L) * 8L);
-      long c3 = procArgOctet(bit + (index + 3L) * 8L);
-      if (c1 < 128L || c1 > 191L || c2 < 128L || c2 > 191L || c3 < 128L || c3 > 191L) { return 0L; }
-      if (lead == 240L && c1 < 144L) { return 0L; }
-      if (lead == 244L && c1 > 143L) { return 0L; }
-      index = index + 4L;
-    } else {
-      return 0L;
-    }
-  }
-  return 1L;
-}
-
-deRfun procEnvKeySeenAt(long textBase, long lenBase, long upto, long keyBit, long keyLen): long {
-  long at = textBase;
-  long item = 0L;
-  while (item < upto) {
-    long len = memory::load64(lenBase + item * 64L);
-    long eq = 0L;
-    while (eq < len && procArgOctet(at + eq * 8L) != 61L) {
-      eq = eq + 1L;
-    }
-    if (eq == keyLen) {
-      long index = 0L;
-      long same = 1L;
-      while (index < keyLen) {
-        if (procArgOctet(at + index * 8L) != procArgOctet(keyBit + index * 8L)) {
-          same = 0L;
-          index = keyLen;
-        } else {
-          index = index + 1L;
-        }
-      }
-      if (same == 1L) { return 1L; }
-    }
-    at = at + len * 8L;
-    item = item + 1L;
-  }
-  return 0L;
-}
-
-deRfun procArgsOkAt(long base): long {
-  if (base <= 0L) { return 0L; }
-  long argc = memory::load64(base);
-  long envc = memory::load64(base + 64L);
-  long argBytes = memory::load64(base + 128L);
-  long envBytes = memory::load64(base + 192L);
-  if (argc < 0L || argc > 128L || envc < 0L || envc > 128L) { return 0L; }
-  if (argBytes < 0L || argBytes > 8192L || envBytes < 0L || envBytes > 16384L) { return 0L; }
-  long sum = 0L;
-  long index = 0L;
-  while (index < argc) {
-    long len = memory::load64(base + 256L + index * 64L);
-    if (len < 0L || len > 8192L || len > 8192L - sum) { return 0L; }
-    sum = sum + len;
-    index = index + 1L;
-  }
-  if (sum != argBytes) { return 0L; }
-  sum = 0L;
-  index = 0L;
-  while (index < envc) {
-    long len = memory::load64(base + 8448L + index * 64L);
-    if (len < 0L || len > 16384L || len > 16384L - sum) { return 0L; }
-    sum = sum + len;
-    index = index + 1L;
-  }
-  if (sum != envBytes) { return 0L; }
-  if (argc < 1L) { return 0L; }
-  long argText = base + 16640L;
-  sum = 0L;
-  index = 0L;
-  while (index < argc) {
-    long len = memory::load64(base + 256L + index * 64L);
-    if (procTextOkBits(argText + sum * 8L, len) == 0L) { return 0L; }
-    sum = sum + len;
-    index = index + 1L;
-  }
-  long envText = base + 82176L;
-  sum = 0L;
-  index = 0L;
-  while (index < envc) {
-    long len = memory::load64(base + 8448L + index * 64L);
-    long itemBit = envText + sum * 8L;
-    if (procTextOkBits(itemBit, len) == 0L) { return 0L; }
-    long eq = 0L;
-    while (eq < len && procArgOctet(itemBit + eq * 8L) != 61L) {
-      eq = eq + 1L;
-    }
-    if (eq < 1L || eq >= len) { return 0L; }
-    if (procEnvKeySeenAt(envText, base + 8448L, index, itemBit, eq) == 1L) { return 0L; }
-    sum = sum + len;
-    index = index + 1L;
-  }
-  return 1L;
-}
-
-deRfun procArgsCopyBlocks(long fromBase, long toBase): void {
-  long argBytes = memory::load64(fromBase + 128L);
-  long envBytes = memory::load64(fromBase + 192L);
-  memory::move(toBase, fromBase, 16640L / 8L);
-  if (argBytes > 0L) {
-    memory::move(toBase + 16640L, fromBase + 16640L, argBytes);
-  }
-  if (envBytes > 0L) {
-    memory::move(toBase + 82176L, fromBase + 82176L, envBytes);
-  }
-}
-
-deRfun procArgsBuildPath(long toBase, long pathBits, long pathLen): void {
-  memory::repeat(toBase, 0L, 2080L);
-  memory::store64(1L, toBase);
-  memory::store64(0L, toBase + 64L);
-  memory::store64(pathLen, toBase + 128L);
-  memory::store64(0L, toBase + 192L);
-  memory::store64(pathLen, toBase + 256L);
-  if (pathLen > 0L) {
-    memory::move(toBase + 16640L, pathBits, pathLen);
-  }
-}
-
-/* Build argv block shared by service manager and terminal services: argv[0] is execPath;
-   each newline-terminated line in argLines is one additional argv item. Validate the full
-   budget before touching the target block so a rejected request leaves it unused. */
-deRfun procArgsBuild(long toBase, string execPath, string argLines): long {
-  if (toBase <= 0L) { return -22L; }
-  long pathBytes = obr::text::span(execPath);
-  if (pathBytes < 1L) { return -22L; }
-  if (pathBytes > 8192L) { return -7L; }
-  long total = (long)length(argLines);
-  long extraCount = 0L;
-  long extraBytes = 0L;
-  long at = 0L;
-  while (at < total) {
-    long stop = at;
-    while (stop < total && (long)argLines[(int)stop] != 10L) {
-      stop = stop + 1L;
-    }
-    string one = argLines.sub((int)at, (int)(stop - at));
-    long oneBytes = obr::text::span(one);
-    if (oneBytes < 0L) { return -7L; }
-    if (extraCount + 2L > 128L || extraBytes + oneBytes > 8192L - pathBytes) {
-      return -7L;
-    }
-    extraBytes = extraBytes + oneBytes;
-    extraCount = extraCount + 1L;
-    at = stop + 1L;
-  }
-  long argc = extraCount + 1L;
-  long argBytes = pathBytes + extraBytes;
-  memory::repeat(toBase, 0L, 2080L);
-  memory::store64(argc, toBase);
-  memory::store64(0L, toBase + 64L);
-  memory::store64(argBytes, toBase + 128L);
-  memory::store64(0L, toBase + 192L);
-  long textBase = toBase + 16640L;
-  memory::store64(pathBytes, toBase + 256L);
-  long wrote = obr::text::encode(textBase, 8192L, execPath);
-  if (wrote != pathBytes) { return -7L; }
-  long offset = pathBytes;
-  long slot = 1L;
-  at = 0L;
-  while (at < total) {
-    long stop = at;
-    while (stop < total && (long)argLines[(int)stop] != 10L) {
-      stop = stop + 1L;
-    }
-    string one = argLines.sub((int)at, (int)(stop - at));
-    long oneBytes = obr::text::span(one);
-    memory::store64(oneBytes, toBase + 256L + slot * 64L);
-    if (oneBytes > 0L) {
-      long piece = obr::text::encode(textBase + offset * 8L, 8192L - offset, one);
-      if (piece != oneBytes) { return -7L; }
-      offset = offset + oneBytes;
-    }
-    slot = slot + 1L;
-    at = stop + 1L;
-  }
-  return 0L;
-}
-
-/* 用户可见线程对象：没有独立可调度上下文，故只创建/注销生命周期记录；
-   pending 用户线程不进入 rq，tid 槽回收后可复用。 */
-deRfun procUserThreadCreate(long pid): long {
-  if (pid < 1L || pid > procCapacity()) { return -3L; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid || table[pid - 1L].state != 1L) { return -3L; }
-  long tid = threadCreate(pid);
-  if (tid < 0L) { return tid; }
-  procDequeueThread(tid);
-  array[ThreadEntry] threads = threadSlots();
-  long ti = tid - 1L;
-  if (ti >= 0L && ti < threadCapacity() && threads[ti].tid == tid) {
-    threads[ti].state = 2L;
-    threads[ti].core = -1L;
-    procQueuedSet(threads, ti, 0L);
-    threads[ti].ctxSlot = 0L;
-    threads[ti].resident = 0L;
-    threads[ti].launchPending = 0L;
-    threads[ti].launchValue = 0L;
-    threads[ti].tls = 0L;
-    threads[ti].clearChildTid = 0L;
-  threads[ti].frameSave = null;
-  }
-  return tid;
-}
-
-deRfun procUserThreadExit(long pid, long tid): long {
-  if (pid < 1L || pid > procCapacity() || tid <= 0L) { return -22L; }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid) { return -3L; }
-  long primary = threadPrimary(pid);
-  if (tid == primary) { return -22L; }
-  if (tid > threadCapacity()) { return -3L; }
-  array[ThreadEntry] threads = threadSlots();
-  if (threads[tid - 1L].tid != tid || threads[tid - 1L].pid != pid) { return -3L; }
-  return threadExit(tid);
-}
-
-/* 真实用户线程创建：沿用 ADR-004 的 clone 线程标志集合。全零保留 W25 的
-   生命周期记录兼容路径；真实线程捕获当前线程在 Clone 服务边界的上下文，
-   放入 rq 等待调度，首次恢复时从 Clone 返回 0。 */
-deRfun procUserClone(long pid, long callerCore, long flags, long stack, long ptid, long ctid, long tls, long reserved): long {
-  if (flags == 0L && stack == 0L && ptid == 0L && ctid == 0L && tls == 0L && reserved == 0L) {
-    return procUserThreadCreate(pid);
-  }
-  if (pid < 1L || pid > procCapacity() || procCoreSchedulable(callerCore) != 1L) {
-    return -22L;
-  }
-  if (reserved != 0L) { return -22L; }
-  long required = FlagVm | FlagFs | FlagFiles | FlagSighand | FlagThread;
-  long allowed = required | FlagSetTls | FlagParentSetTid | FlagChildSetTid | FlagChildClearTid;
-  long bit = 1L;
-  while (bit <= FlagChildClearTid) {
-    if ((flags / bit) % 2L != 0L && (allowed / bit) % 2L == 0L) {
-      return -22L;
-    }
-    if ((required / bit) % 2L != 0L && (flags / bit) % 2L == 0L) {
-      return -22L;
-    }
-    bit = bit * 2L;
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid != pid || table[pid - 1L].state != 1L) {
-    return -3L;
-  }
-  if (procLoaded(pid) == 0L) { return -3L; }
-  if ((flags / FlagParentSetTid) % 2L != 0L) {
-    if (ptid <= 0L || procUserAccessOk(pid, ptid, 8L) == 0L) { return -14L; }
-  }
-  if ((flags / FlagChildSetTid) % 2L != 0L || (flags / FlagChildClearTid) % 2L != 0L) {
-    if (ctid <= 0L || procUserAccessOk(pid, ctid, 8L) == 0L) { return -14L; }
-  }
-  long tid = threadCreate(pid);
-  if (tid < 0L) { return tid; }
-  procDequeueThread(tid);
-  array[ThreadEntry] threads = threadSlots();
-  long ti = tid - 1L;
-  if (threads[ti].tid != tid || threads[ti].pid != pid) {
-    threadExit(tid);
-    return -3L;
-  }
-  threads[ti].core = callerCore;
-  threads[ti].state = 1L;
-  procQueuedSet(threads, ti, 0L);
-  threads[ti].ctxSlot = 0L;
-  threads[ti].resident = 0L;
-  threads[ti].launchPending = 0L;
-  threads[ti].launchValue = 0L;
-  threads[ti].tls = tls;
-  threads[ti].clearChildTid = 0L;
-  threads[ti].frameSave = null;
-  long mask = threads[ti].cpuMask;
-  if ((mask / (1L << callerCore)) % 2L == 0L) {
-    mask = mask | (1L << callerCore);
-    threads[ti].cpuMask = mask;
-  }
-  if (cpuEnqueue(callerCore, tid) != 0L) {
-    threadExit(tid);
-    return -11L;
-  }
-  procQueuedSet(threads, ti, 1L);
-  long slot = procCtxSlotAlloc(tid);
-  if (slot < 0L) {
-    threadExit(tid);
-    return slot;
-  }
-  if ((flags / FlagParentSetTid) % 2L != 0L) {
-    memory::store64(tid, ptid * 8L);
-  }
-  if ((flags / FlagChildSetTid) % 2L != 0L) {
-    memory::store64(tid, ctid * 8L);
-  }
-  obr::os::capture(callerCore, slot);
-  if (procForkChildArm(pid, tid, slot) != 0L) {
-    procCtxSlotRelease(slot);
-    threadExit(tid);
-    return -3L;
-  }
-  threads = threadSlots();
-  ti = tid - 1L;
-  if (threads[ti].tid == tid) {
-    threads[ti].tls = tls;
-    if ((flags / FlagChildClearTid) % 2L != 0L) {
-      threads[ti].clearChildTid = ctid * 8L;
-    }
-  }
-  long homeBits = procCoreHome(callerCore);
-  long parentTid = procRuntimeTid(pid, callerCore);
-  if (parentTid <= 0L) { parentTid = threadPrimary(pid); }
-  procThreadFrameInit(parentTid, homeBits);
-  procThreadFrameInit(tid, homeBits);
-  return tid;
-}
-
-/* 当前用户线程通过 ThreadExit 退出：清理 clear_child_tid、释放窗口 active
-   （共享快照进程先写回快照）与线程槽；核心下一上下文由 dispatch 选定。 */
-deRfun procUserThreadExitCurrent(long pid, long tid, long core): long {
-  if (pid < 1L || pid > procCapacity() || tid <= 0L || tid > threadCapacity()) {
-    return -22L;
-  }
-  array[ThreadEntry] threads = threadSlots();
-  long ti = tid - 1L;
-  if (threads[ti].tid != tid || threads[ti].pid != pid) { return -3L; }
-  long primary = threadPrimary(pid);
-  if (tid == primary) { return -22L; }
-  if (threads[ti].resident != 1L) { return -3L; }
-  long clearAddr = threads[ti].clearChildTid;
-  if (clearAddr > 0L && procUserAccessOk(pid, clearAddr / 8L, 8L) != 0L) {
-    memory::store64(0L, clearAddr);
-  }
-  procLeaseRelease(pid, tid, core, 1L);
-  threadExit(tid);
-  if (procCoreOwners()[core] == pid) {
-    procCoreOwnerSet(core, 0L);
-  }
-  if (schedRunning(core) == tid) {
-    schedClearRunning(core);
-  }
-  array[ProcEntry] table = procSlotsFor(0L);
-  if (table[pid - 1L].pid == pid && table[pid - 1L].core == core) {
-    table[pid - 1L].core = -1L;
-  }
-  return 0L;
-}
-
-/* exec 成功提交时终止进程内除主线程外的全部线程：释放上下文槽、rq 与
-   resident 记录，保证新映像只有主线程。失败路径在提交前已返回，不进入此处。 */
+/* Only a committed image replacement can retire other paused threads. */
 deRfun procExecCleanThreads(long pid): void {
-  if (pid < 1L || pid > procCapacity()) { return; }
+  if (procState(pid) != 1L) { return; }
   long primary = threadPrimary(pid);
   array[ThreadEntry] threads = threadSlots();
-  long cap = (long)length(threads);
-  long index = 0L;
-  while (index < cap) {
+  for (long index = 0L; index < (long)length(threads); index++) {
     long tid = threads[index].tid;
-    if (tid > 0L && tid != primary && threads[index].pid == pid) {
-      if (threads[index].queued == 1L && threads[index].core >= 1L) {
-        cpuRemove(threads[index].core, tid);
-      }
-      if (threads[index].ctxSlot > 0L) {
-        procCtxSlotRelease(threads[index].ctxSlot - 1L);
-      }
-      threads[index].tid = 0L;
-      threads[index].pid = 0L;
-      threads[index].state = 0L;
-      threads[index].core = -1L;
-      threads[index].cpuMask = 0L;
-      procQueuedSet(threads, index, 0L);
-      threads[index].ctxSlot = 0L;
-      threads[index].resident = 0L;
-      threads[index].launchPending = 0L;
-      threads[index].launchValue = 0L;
-      threads[index].tls = 0L;
-      threads[index].clearChildTid = 0L;
-      threads[index].frameSave = null;
-      threadTotalState(-1L);
-      threadIndexState(3L, pid, 0L);
-      threadIndexState(6L, pid, tid);
-      cpuForgetThread(tid);
-    }
-    index = index + 1L;
+    if (tid > 0L && tid != primary && threads[index].pid == pid) { threadExit(tid); }
   }
-  if (primary > 0L && primary <= threadCapacity()) {
-    threads = threadSlots();
-    if (threads[primary - 1L].tid == primary) {
-      threads[primary - 1L].frameSave = null;
-    }
-  }
+  kabiThreadForget(pid);
 }

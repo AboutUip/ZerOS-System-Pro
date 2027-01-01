@@ -28,12 +28,14 @@
    -j 并行。一次只跑一条命令。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.sys.status;
+import obr.abi.core;
+import obr.mem.heap;
+import obr.fs.stream;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.text.text;
-import obr.time.clock;
 import memory;
 
 class MakeBox {
@@ -136,7 +138,7 @@ deRfun u8(long addr): long {
 }
 
 /* 把客机堆块扩到至少 need 个八位组，保留旧内容并释放旧块。 */
-deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+deRfun growBytes(long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
   *outCap = oldCap;
   if (need < 0L) {
     return 0L;
@@ -161,79 +163,62 @@ deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long
   if (next > 1152921504606846975L) {
     return 0L;
   }
-  long block = obr::proc::alloc(home, next * 8L);
-  if (block == 0L || block < home) {
+  long block = obr::mem::alloc(next);
+  if (block == 0L) {
     return 0L;
   }
-  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+  if (oldUsed > 0L && ptr != 0L) {
     if (oldUsed <= 64L) {
       long copyIndex = 0L;
       while (copyIndex < oldUsed) {
-        memory::storeOctet(u8(ptr + copyIndex * 8L), block + copyIndex * 8L);
+        memory::storeOctet(u8(ptr + copyIndex), block + copyIndex);
         copyIndex = copyIndex + 1L;
       }
     } else {
       memory::move(block, ptr, oldUsed);
     }
   }
-  if (ptr != 0L && ptr >= home && oldCap > 0L) {
-    obr::proc::free(home, ptr, oldCap * 8L);
+  if (ptr != 0L && oldCap > 0L) {
+    obr::mem::free(ptr, oldCap);
   }
   *outCap = next;
   return block;
 }
 
-deRfun growLongs(long home, long ptr, long oldCap, long oldUsed, long need, long* outCapLongs): long {
+deRfun growLongs(long ptr, long oldCap, long oldUsed, long need, long* outCapLongs): long {
   long nextBytes = oldCap * 8L;
-  long grown = growBytes(home, ptr, oldCap * 8L, oldUsed * 8L, need * 8L, &nextBytes);
+  long grown = growBytes(ptr, oldCap * 8L, oldUsed * 8L, need * 8L, &nextBytes);
   *outCapLongs = nextBytes / 8L;
   return grown;
 }
 
-deRfun makeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    long chunk = count - index;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    long cursor = 0L;
-    while (cursor < chunk) {
-      memory::storeOctet(text[index + cursor], obr::proc::bytes(home) + cursor * 8L);
-      cursor = cursor + 1L;
-    }
-    if (obr::proc::write(home, 2L, 0L, chunk) != 0L) {
-      return;
-    }
-    index = index + chunk;
-  }
+deRfun makeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun makeStop(long home, long code): int {
-  obr::print::flush(home);
+deRfun makeStop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun makeHelp(long home): int {
-  obr::print::text(home, "usage: make [-h|--help] [-i] [-k] [-n] [-p] [-q] [-r] [-s] [-S] [-t] [-f makefile] [-C directory] [--] [macro=value...] [target...]\n");
-  return makeStop(home, 0L);
+deRfun makeHelp(): int {
+  obr::stdout::text("usage: make [-h|--help] [-i] [-k] [-n] [-p] [-q] [-r] [-s] [-S] [-t] [-f makefile] [-C directory] [--] [macro=value...] [target...]\n");
+  return makeStop(0L);
 }
 
-deRfun printSpan(long home, long addr, long count): void {
+deRfun printSpan(long addr, long count): void {
   if (count > 0L) {
-    obr::print::out(home, addr, count);
+    obr::stdout::out(addr, count);
   }
 }
 
-deRfun printLiteral(long home, string text): void {
-  obr::print::text(home, text);
+deRfun printLiteral(string text): void {
+  obr::stdout::text(text);
 }
 
 /* 客机堆字节缓冲区：行、展开结果、新依赖、路径与全部 make 文本。 */
-deRfun arenaEnsure(long home, MakeBox box, long extra): long {
+deRfun arenaEnsure(MakeBox box, long extra): long {
   long need = box.arenaLen + extra;
   if (need < box.arenaLen) {
     return 0L;
@@ -242,7 +227,7 @@ deRfun arenaEnsure(long home, MakeBox box, long extra): long {
     return 1L;
   }
   long nextCap = box.arenaCap;
-  long grown = growBytes(home, box.arena, box.arenaCap, box.arenaLen, need, &nextCap);
+  long grown = growBytes(box.arena, box.arenaCap, box.arenaLen, need, &nextCap);
   if (grown == 0L) {
     return 0L;
   }
@@ -251,31 +236,31 @@ deRfun arenaEnsure(long home, MakeBox box, long extra): long {
   return 1L;
 }
 
-deRfun arenaAppendPacked(long home, MakeBox box, long srcAddr, long srcLen): long {
+deRfun arenaAppendPacked(MakeBox box, long srcAddr, long srcLen): long {
   if (srcLen < 0L) {
     return -1L;
   }
-  if (arenaEnsure(home, box, srcLen) == 0L) {
+  if (arenaEnsure(box, srcLen) == 0L) {
     return -1L;
   }
   long at = box.arenaLen;
   if (srcLen > 0L) {
-    memory::move(box.arena + at * 8L, srcAddr, srcLen);
+    memory::move(box.arena + at, srcAddr, srcLen);
   }
   box.arenaLen = at + srcLen;
   return at;
 }
 
-deRfun arenaAppendString(long home, MakeBox box, string text, long* outLen): long {
+deRfun arenaAppendString(MakeBox box, string text, long* outLen): long {
   long span = obr::text::span(text);
   if (span < 0L) {
     return -1L;
   }
-  if (arenaEnsure(home, box, span) == 0L) {
+  if (arenaEnsure(box, span) == 0L) {
     return -1L;
   }
   long at = box.arenaLen;
-  if (obr::text::encode(box.arena + at * 8L, span, text) != span) {
+  if (obr::text::encode(box.arena + at, span, text) != span) {
     return -1L;
   }
   box.arenaLen = at + span;
@@ -284,10 +269,10 @@ deRfun arenaAppendString(long home, MakeBox box, string text, long* outLen): lon
 }
 
 deRfun arenaU8(MakeBox box, long off): long {
-  return u8(box.arena + off * 8L);
+  return u8(box.arena + off);
 }
 
-deRfun exEnsure(long home, MakeBox box, long extra): long {
+deRfun exEnsure(MakeBox box, long extra): long {
   long need = box.exLen + extra;
   if (need < box.exLen) {
     return 0L;
@@ -296,7 +281,7 @@ deRfun exEnsure(long home, MakeBox box, long extra): long {
     return 1L;
   }
   long nextCap = box.exCap;
-  long grown = growBytes(home, box.exBuf, box.exCap, box.exLen, need, &nextCap);
+  long grown = growBytes(box.exBuf, box.exCap, box.exLen, need, &nextCap);
   if (grown == 0L) {
     return 0L;
   }
@@ -309,28 +294,28 @@ deRfun exClear(MakeBox box): void {
   box.exLen = 0L;
 }
 
-deRfun exAppend(long home, MakeBox box, long srcAddr, long count): long {
+deRfun exAppend(MakeBox box, long srcAddr, long count): long {
   if (count <= 0L) {
     return 1L;
   }
-  if (exEnsure(home, box, count) == 0L) {
+  if (exEnsure(box, count) == 0L) {
     return 0L;
   }
-  memory::move(box.exBuf + box.exLen * 8L, srcAddr, count);
+  memory::move(box.exBuf + box.exLen, srcAddr, count);
   box.exLen = box.exLen + count;
   return 1L;
 }
 
-deRfun exAppendByte(long home, MakeBox box, long value): long {
-  if (exEnsure(home, box, 1L) == 0L) {
+deRfun exAppendByte(MakeBox box, long value): long {
+  if (exEnsure(box, 1L) == 0L) {
     return 0L;
   }
-  memory::storeOctet(value & 255L, box.exBuf + box.exLen * 8L);
+  memory::storeOctet(value & 255L, box.exBuf + box.exLen);
   box.exLen = box.exLen + 1L;
   return 1L;
 }
 
-deRfun lineEnsure(long home, MakeBox box, long extra): long {
+deRfun lineEnsure(MakeBox box, long extra): long {
   long need = box.lineLen + extra;
   if (need < box.lineLen) {
     return 0L;
@@ -339,7 +324,7 @@ deRfun lineEnsure(long home, MakeBox box, long extra): long {
     return 1L;
   }
   long nextCap = box.lineCap;
-  long grown = growBytes(home, box.lineBuf, box.lineCap, box.lineLen, need, &nextCap);
+  long grown = growBytes(box.lineBuf, box.lineCap, box.lineLen, need, &nextCap);
   if (grown == 0L) {
     return 0L;
   }
@@ -348,54 +333,54 @@ deRfun lineEnsure(long home, MakeBox box, long extra): long {
   return 1L;
 }
 
-deRfun lineAppend(long home, MakeBox box, long srcAddr, long count): long {
+deRfun lineAppend(MakeBox box, long srcAddr, long count): long {
   if (count <= 0L) {
     return 1L;
   }
-  if (lineEnsure(home, box, count) == 0L) {
+  if (lineEnsure(box, count) == 0L) {
     return 0L;
   }
-  memory::move(box.lineBuf + box.lineLen * 8L, srcAddr, count);
+  memory::move(box.lineBuf + box.lineLen, srcAddr, count);
   box.lineLen = box.lineLen + count;
   return 1L;
 }
 
-deRfun lineAppendByte(long home, MakeBox box, long value): long {
-  if (lineEnsure(home, box, 1L) == 0L) {
+deRfun lineAppendByte(MakeBox box, long value): long {
+  if (lineEnsure(box, 1L) == 0L) {
     return 0L;
   }
-  memory::storeOctet(value & 255L, box.lineBuf + box.lineLen * 8L);
+  memory::storeOctet(value & 255L, box.lineBuf + box.lineLen);
   box.lineLen = box.lineLen + 1L;
   return 1L;
 }
 
 /* 六张偏移/长度表：0 -f、1 -C、2 目标、3 命令行宏、4 已做目标、5 include 栈。 */
 deRfun tableOffAt(MakeBox box, long id, long index): long {
-  return memory::load64(box.tOff[(int)id] + index * 64L);
+  return memory::load64(box.tOff[(int)id] + index * 8L);
 }
 
 deRfun tableLenAt(MakeBox box, long id, long index): long {
-  return memory::load64(box.tLen[(int)id] + index * 64L);
+  return memory::load64(box.tLen[(int)id] + index * 8L);
 }
 
 deRfun tableSetSpan(MakeBox box, long id, long index, long off, long len): void {
-  memory::store64(off, box.tOff[(int)id] + index * 64L);
-  memory::store64(len, box.tLen[(int)id] + index * 64L);
+  memory::store64(off, box.tOff[(int)id] + index * 8L);
+  memory::store64(len, box.tLen[(int)id] + index * 8L);
 }
 
-deRfun tableEnsure(long home, MakeBox box, long id, long need): long {
+deRfun tableEnsure(MakeBox box, long id, long need): long {
   long cap = box.tCap[(int)id];
   if (need <= cap) {
     return 1L;
   }
   long used = box.tCount[(int)id];
   long nextOffCap = cap;
-  long offPtr = growLongs(home, box.tOff[(int)id], cap, used, need, &nextOffCap);
+  long offPtr = growLongs(box.tOff[(int)id], cap, used, need, &nextOffCap);
   if (offPtr == 0L) {
     return 0L;
   }
   long nextLenCap = cap;
-  long lenPtr = growLongs(home, box.tLen[(int)id], cap, used, need, &nextLenCap);
+  long lenPtr = growLongs(box.tLen[(int)id], cap, used, need, &nextLenCap);
   if (lenPtr == 0L) {
     return 0L;
   }
@@ -405,9 +390,9 @@ deRfun tableEnsure(long home, MakeBox box, long id, long need): long {
   return 1L;
 }
 
-deRfun tablePushSpan(long home, MakeBox box, long id, long off, long len): long {
+deRfun tablePushSpan(MakeBox box, long id, long off, long len): long {
   long count = box.tCount[(int)id];
-  if (tableEnsure(home, box, id, count + 1L) == 0L) {
+  if (tableEnsure(box, id, count + 1L) == 0L) {
     return 0L;
   }
   tableSetSpan(box, id, count, off, len);
@@ -415,21 +400,21 @@ deRfun tablePushSpan(long home, MakeBox box, long id, long off, long len): long 
   return 1L;
 }
 
-deRfun tablePushCopy(long home, MakeBox box, long id, long srcAddr, long srcLen): long {
-  long at = arenaAppendPacked(home, box, srcAddr, srcLen);
+deRfun tablePushCopy(MakeBox box, long id, long srcAddr, long srcLen): long {
+  long at = arenaAppendPacked(box, srcAddr, srcLen);
   if (at < 0L) {
     return 0L;
   }
-  return tablePushSpan(home, box, id, at, srcLen);
+  return tablePushSpan(box, id, at, srcLen);
 }
 
-deRfun tablePushString(long home, MakeBox box, long id, string text): long {
+deRfun tablePushString(MakeBox box, long id, string text): long {
   long wlen = 0L;
-  long at = arenaAppendString(home, box, text, &wlen);
+  long at = arenaAppendString(box, text, &wlen);
   if (at < 0L) {
     return 0L;
   }
-  return tablePushSpan(home, box, id, at, wlen);
+  return tablePushSpan(box, id, at, wlen);
 }
 
 deRfun spanSame(long a, long alen, long b, long blen): long {
@@ -438,7 +423,7 @@ deRfun spanSame(long a, long alen, long b, long blen): long {
   }
   long index = 0L;
   while (index < alen) {
-    if (u8(a + index * 8L) != u8(b + index * 8L)) {
+    if (u8(a + index) != u8(b + index)) {
       return 0L;
     }
     index = index + 1L;
@@ -457,7 +442,7 @@ deRfun spanSameString(long addr, long len, string text): long {
     if (want < 0L) {
       want = want + 256L;
     }
-    if (u8(addr + (long)index * 8L) != want) {
+    if (u8(addr + (long)index) != want) {
       return 0L;
     }
     index = index + 1;
@@ -469,14 +454,14 @@ deRfun spanTrim(long addr, long len, long* outStart, long* outLen): void {
   long start = 0L;
   long end = len;
   while (start < end) {
-    long ch = u8(addr + start * 8L);
+    long ch = u8(addr + start);
     if (ch != 32L && ch != 9L) {
       break;
     }
     start = start + 1L;
   }
   while (end > start) {
-    long ch = u8(addr + (end - 1L) * 8L);
+    long ch = u8(addr + (end - 1L));
     if (ch != 32L && ch != 9L) {
       break;
     }
@@ -489,7 +474,7 @@ deRfun spanTrim(long addr, long len, long* outStart, long* outLen): void {
 deRfun spanFirst(long addr, long len, long* outStart, long* outLen): void {
   long index = 0L;
   while (index < len) {
-    long ch = u8(addr + index * 8L);
+    long ch = u8(addr + index);
     if (ch != 32L && ch != 9L) {
       break;
     }
@@ -497,7 +482,7 @@ deRfun spanFirst(long addr, long len, long* outStart, long* outLen): void {
   }
   long start = index;
   while (index < len) {
-    long ch = u8(addr + index * 8L);
+    long ch = u8(addr + index);
     if (ch == 32L || ch == 9L) {
       break;
     }
@@ -511,7 +496,7 @@ deRfun spanHasWord(long addr, long len, long wordAddr, long wordLen): long {
   long index = 0L;
   while (index < len) {
     while (index < len) {
-      long ch = u8(addr + index * 8L);
+      long ch = u8(addr + index);
       if (ch != 32L && ch != 9L) {
         break;
       }
@@ -519,13 +504,13 @@ deRfun spanHasWord(long addr, long len, long wordAddr, long wordLen): long {
     }
     long start = index;
     while (index < len) {
-      long ch = u8(addr + index * 8L);
+      long ch = u8(addr + index);
       if (ch == 32L || ch == 9L) {
         break;
       }
       index = index + 1L;
     }
-    if (index > start && spanSame(addr + start * 8L, index - start, wordAddr, wordLen) == 1L) {
+    if (index > start && spanSame(addr + start, index - start, wordAddr, wordLen) == 1L) {
       return 1L;
     }
   }
@@ -535,7 +520,7 @@ deRfun spanHasWord(long addr, long len, long wordAddr, long wordLen): long {
 deRfun findByte(long addr, long len, long wanted): long {
   long index = 0L;
   while (index < len) {
-    if (u8(addr + index * 8L) == wanted) {
+    if (u8(addr + index) == wanted) {
       return index;
     }
     index = index + 1L;
@@ -543,7 +528,7 @@ deRfun findByte(long addr, long len, long wanted): long {
   return -1L;
 }
 
-deRfun appendLiteral(long home, MakeBox box, string text): long {
+deRfun appendLiteral(MakeBox box, string text): long {
   int raw = length(text);
   long index = 0L;
   while (index < (long)raw) {
@@ -551,7 +536,7 @@ deRfun appendLiteral(long home, MakeBox box, string text): long {
     if (value < 0L) {
       value = value + 256L;
     }
-    if (exAppendByte(home, box, value) == 0L) {
+    if (exAppendByte(box, value) == 0L) {
       return 0L;
     }
     index = index + 1L;
@@ -559,45 +544,45 @@ deRfun appendLiteral(long home, MakeBox box, string text): long {
   return 1L;
 }
 
-deRfun appendDir(long home, MakeBox box, long addr, long len): long {
+deRfun appendDir(MakeBox box, long addr, long len): long {
   long slash = -1L;
   long index = 0L;
   while (index < len) {
-    if (u8(addr + index * 8L) == 47L) {
+    if (u8(addr + index) == 47L) {
       slash = index;
     }
     index = index + 1L;
   }
   if (slash < 0L) {
-    return appendLiteral(home, box, ".");
+    return appendLiteral(box, ".");
   }
   if (slash == 0L) {
-    return appendLiteral(home, box, "/");
+    return appendLiteral(box, "/");
   }
-  return exAppend(home, box, addr, slash);
+  return exAppend(box, addr, slash);
 }
 
-deRfun appendBase(long home, MakeBox box, long addr, long len): long {
+deRfun appendBase(MakeBox box, long addr, long len): long {
   long slash = -1L;
   long index = 0L;
   while (index < len) {
-    if (u8(addr + index * 8L) == 47L) {
+    if (u8(addr + index) == 47L) {
       slash = index;
     }
     index = index + 1L;
   }
   if (slash < 0L) {
-    return exAppend(home, box, addr, len);
+    return exAppend(box, addr, len);
   }
-  return exAppend(home, box, addr + (slash + 1L) * 8L, len - slash - 1L);
+  return exAppend(box, addr + (slash + 1L), len - slash - 1L);
 }
 
-deRfun macroIndex(long home, MakeBox box, long nameAddr, long nameLen): long {
+deRfun macroIndex(MakeBox box, long nameAddr, long nameLen): long {
   long index = 0L;
   while (index < box.macros) {
-    long off = memory::load64(box.mNameOff + index * 64L);
-    long len = memory::load64(box.mNameLen + index * 64L);
-    if (spanSame(box.arena + off * 8L, len, nameAddr, nameLen) == 1L) {
+    long off = memory::load64(box.mNameOff + index * 8L);
+    long len = memory::load64(box.mNameLen + index * 8L);
+    if (spanSame(box.arena + off, len, nameAddr, nameLen) == 1L) {
       return index;
     }
     index = index + 1L;
@@ -605,27 +590,27 @@ deRfun macroIndex(long home, MakeBox box, long nameAddr, long nameLen): long {
   return -1L;
 }
 
-deRfun macroPut(long home, MakeBox box, long nameAddr, long nameLen, long valAddr, long valLen, long onlyNew): long {
+deRfun macroPut(MakeBox box, long nameAddr, long nameLen, long valAddr, long valLen, long onlyNew): long {
   if (nameLen < 1L) {
     return 1L;
   }
-  long found = macroIndex(home, box, nameAddr, nameLen);
+  long found = macroIndex(box, nameAddr, nameLen);
   if (found >= 0L) {
     if (onlyNew == 0L) {
-      long voff = arenaAppendPacked(home, box, valAddr, valLen);
+      long voff = arenaAppendPacked(box, valAddr, valLen);
       if (voff < 0L) {
         return 1L;
       }
-      memory::store64(voff, box.mValOff + found * 64L);
-      memory::store64(valLen, box.mValLen + found * 64L);
+      memory::store64(voff, box.mValOff + found * 8L);
+      memory::store64(valLen, box.mValLen + found * 8L);
     }
     return 0L;
   }
-  long noff = arenaAppendPacked(home, box, nameAddr, nameLen);
+  long noff = arenaAppendPacked(box, nameAddr, nameLen);
   if (noff < 0L) {
     return 1L;
   }
-  long voff = arenaAppendPacked(home, box, valAddr, valLen);
+  long voff = arenaAppendPacked(box, valAddr, valLen);
   if (voff < 0L) {
     return 1L;
   }
@@ -633,16 +618,16 @@ deRfun macroPut(long home, MakeBox box, long nameAddr, long nameLen, long valAdd
   long count = box.macros;
   if (cap <= count) {
     long cap4 = cap;
-    long p1 = growLongs(home, box.mNameOff, cap, count, count + 1L, &cap4);
+    long p1 = growLongs(box.mNameOff, cap, count, count + 1L, &cap4);
     if (p1 == 0L) { return 1L; }
     long cap3 = cap4;
-    long p2 = growLongs(home, box.mNameLen, cap, count, count + 1L, &cap3);
+    long p2 = growLongs(box.mNameLen, cap, count, count + 1L, &cap3);
     if (p2 == 0L) { return 1L; }
     long cap2 = cap4;
-    long p3 = growLongs(home, box.mValOff, cap, count, count + 1L, &cap2);
+    long p3 = growLongs(box.mValOff, cap, count, count + 1L, &cap2);
     if (p3 == 0L) { return 1L; }
     long cap1 = cap4;
-    long p4 = growLongs(home, box.mValLen, cap, count, count + 1L, &cap1);
+    long p4 = growLongs(box.mValLen, cap, count, count + 1L, &cap1);
     if (p4 == 0L) { return 1L; }
     box.mNameOff = p1;
     box.mNameLen = p2;
@@ -651,34 +636,34 @@ deRfun macroPut(long home, MakeBox box, long nameAddr, long nameLen, long valAdd
     box.mCap = cap4;
   }
   long at = count;
-  memory::store64(noff, box.mNameOff + at * 64L);
-  memory::store64(nameLen, box.mNameLen + at * 64L);
-  memory::store64(voff, box.mValOff + at * 64L);
-  memory::store64(valLen, box.mValLen + at * 64L);
+  memory::store64(noff, box.mNameOff + at * 8L);
+  memory::store64(nameLen, box.mNameLen + at * 8L);
+  memory::store64(voff, box.mValOff + at * 8L);
+  memory::store64(valLen, box.mValLen + at * 8L);
   box.macros = count + 1L;
   return 0L;
 }
 
-deRfun macroPutStrings(long home, MakeBox box, string name, string value, long onlyNew): long {
+deRfun macroPutStrings(MakeBox box, string name, string value, long onlyNew): long {
   exClear(box);
   long nlen = obr::text::span(name);
   long vlen = obr::text::span(value);
-  if (nlen < 0L || vlen < 0L || exEnsure(home, box, nlen + vlen) == 0L) {
+  if (nlen < 0L || vlen < 0L || exEnsure(box, nlen + vlen) == 0L) {
     return 1L;
   }
   if (obr::text::encode(box.exBuf, nlen, name) != nlen) {
     return 1L;
   }
-  if (obr::text::encode(box.exBuf + nlen * 8L, vlen, value) != vlen) {
+  if (obr::text::encode(box.exBuf + nlen, vlen, value) != vlen) {
     return 1L;
   }
-  return macroPut(home, box, box.exBuf, nlen, box.exBuf + nlen * 8L, vlen, onlyNew);
+  return macroPut(box, box.exBuf, nlen, box.exBuf + nlen, vlen, onlyNew);
 }
 
 deRfun exStackHas(MakeBox box, long macro): long {
   long index = 0L;
   while (index < box.exStackLen) {
-    if (memory::load64(box.exStack + index * 64L) == macro) {
+    if (memory::load64(box.exStack + index * 8L) == macro) {
       return 1L;
     }
     index = index + 1L;
@@ -686,24 +671,24 @@ deRfun exStackHas(MakeBox box, long macro): long {
   return 0L;
 }
 
-deRfun exStackPush(long home, MakeBox box, long macro): long {
+deRfun exStackPush(MakeBox box, long macro): long {
   long count = box.exStackLen;
   if (count >= box.exStackCap) {
     long nextCap = box.exStackCap;
-    long grown = growLongs(home, box.exStack, box.exStackCap, count, count + 1L, &nextCap);
+    long grown = growLongs(box.exStack, box.exStackCap, count, count + 1L, &nextCap);
     if (grown == 0L) {
       return 0L;
     }
     box.exStack = grown;
     box.exStackCap = nextCap;
   }
-  memory::store64(macro, box.exStack + count * 64L);
+  memory::store64(macro, box.exStack + count * 8L);
   box.exStackLen = count + 1L;
   return 1L;
 }
 
 /* 展开 $(NAME)、${NAME}、$$、$@ $< $* $? $% 与 D/F；按当前激活宏栈检环。 */
-deRfun makeExpand(long home, MakeBox box, long srcAddr, long srcLen, long targetAddr, long targetLen,
+deRfun makeExpand(MakeBox box, long srcAddr, long srcLen, long targetAddr, long targetLen,
   long stemAddr, long stemLen, long firstAddr, long firstLen, long newerAddr, long newerLen, long* err): long {
   if (*err != 0L) {
     return 0L;
@@ -716,13 +701,13 @@ deRfun makeExpand(long home, MakeBox box, long srcAddr, long srcLen, long target
     /*
       快速跳过普通字节段，避免逐字节调用 append；一段里没有 '$' 就整块搬。
     */
-    long byte = u8(srcAddr + index * 8L);
+    long byte = u8(srcAddr + index);
     if (byte != 36L) {
       long run = index + 1L;
-      while (run < srcLen && u8(srcAddr + run * 8L) != 36L) {
+      while (run < srcLen && u8(srcAddr + run) != 36L) {
         run = run + 1L;
       }
-      if (exAppend(home, box, srcAddr + index * 8L, run - index) == 0L) {
+      if (exAppend(box, srcAddr + index, run - index) == 0L) {
         *err = 1L;
         return 0L;
       }
@@ -733,9 +718,9 @@ deRfun makeExpand(long home, MakeBox box, long srcAddr, long srcLen, long target
         *err = 1L;
         return 0L;
       }
-      long next = u8(srcAddr + index * 8L);
+      long next = u8(srcAddr + index);
       if (next == 36L) {
-        if (exAppendByte(home, box, 36L) == 0L) {
+        if (exAppendByte(box, 36L) == 0L) {
           *err = 1L;
           return 0L;
         }
@@ -747,7 +732,7 @@ deRfun makeExpand(long home, MakeBox box, long srcAddr, long srcLen, long target
         }
         index = index + 1L;
         long start = index;
-        while (index < srcLen && u8(srcAddr + index * 8L) != close) {
+        while (index < srcLen && u8(srcAddr + index) != close) {
           index = index + 1L;
         }
         if (index >= srcLen) {
@@ -755,7 +740,7 @@ deRfun makeExpand(long home, MakeBox box, long srcAddr, long srcLen, long target
           return 0L;
         }
         long nameLen = index - start;
-        long nameAddr = srcAddr + start * 8L;
+        long nameAddr = srcAddr + start;
         index = index + 1L;
         long special = 0L;
         long mark = 0L;
@@ -766,7 +751,7 @@ deRfun makeExpand(long home, MakeBox box, long srcAddr, long srcLen, long target
           }
         } else if (nameLen == 2L) {
           long firstMark = u8(nameAddr);
-          long secondMark = u8(nameAddr + 8L);
+          long secondMark = u8(nameAddr + 1L);
           if ((firstMark == 64L || firstMark == 60L || firstMark == 42L || firstMark == 63L || firstMark == 37L)
               && (secondMark == 68L || secondMark == 70L)) {
             special = 1L;
@@ -791,34 +776,34 @@ deRfun makeExpand(long home, MakeBox box, long srcAddr, long srcLen, long target
           }
           long ok = 1L;
           if (nameLen == 2L) {
-            if (u8(nameAddr + 8L) == 68L) {
-              ok = appendDir(home, box, baseAddr, baseLen);
+            if (u8(nameAddr + 1L) == 68L) {
+              ok = appendDir(box, baseAddr, baseLen);
             } else {
-              ok = appendBase(home, box, baseAddr, baseLen);
+              ok = appendBase(box, baseAddr, baseLen);
             }
           } else if (mark == 37L) {
             ok = 1L;
           } else {
-            ok = exAppend(home, box, baseAddr, baseLen);
+            ok = exAppend(box, baseAddr, baseLen);
           }
           if (ok == 0L) {
             *err = 1L;
             return 0L;
           }
         } else {
-          long macro = macroIndex(home, box, nameAddr, nameLen);
+          long macro = macroIndex(box, nameAddr, nameLen);
           if (macro >= 0L) {
             if (exStackHas(box, macro) == 1L) {
               *err = 1L;
               return 0L;
             }
-            if (exStackPush(home, box, macro) == 0L) {
+            if (exStackPush(box, macro) == 0L) {
               *err = 1L;
               return 0L;
             }
-            long vOff = memory::load64(box.mValOff + macro * 64L);
-            long vLen = memory::load64(box.mValLen + macro * 64L);
-            makeExpand(home, box, box.arena + vOff * 8L, vLen, targetAddr, targetLen,
+            long vOff = memory::load64(box.mValOff + macro * 8L);
+            long vLen = memory::load64(box.mValLen + macro * 8L);
+            makeExpand(box, box.arena + vOff, vLen, targetAddr, targetLen,
               stemAddr, stemLen, firstAddr, firstLen, newerAddr, newerLen, err);
             box.exStackLen = box.exStackLen - 1L;
             if (*err != 0L) {
@@ -848,12 +833,12 @@ deRfun makeExpand(long home, MakeBox box, long srcAddr, long srcLen, long target
             baseAddr = newerAddr;
             baseLen = newerLen;
           }
-          if (exAppend(home, box, baseAddr, baseLen) == 0L) {
+          if (exAppend(box, baseAddr, baseLen) == 0L) {
             *err = 1L;
             return 0L;
           }
         } else {
-          if (exAppendByte(home, box, 36L) == 0L || exAppendByte(home, box, next) == 0L) {
+          if (exAppendByte(box, 36L) == 0L || exAppendByte(box, next) == 0L) {
             *err = 1L;
             return 0L;
           }
@@ -864,11 +849,11 @@ deRfun makeExpand(long home, MakeBox box, long srcAddr, long srcLen, long target
   return 0L;
 }
 
-deRfun parseAssignSpan(long home, MakeBox box, long addr, long len, long onlyNew): long {
+deRfun parseAssignSpan(MakeBox box, long addr, long len, long onlyNew): long {
   long eq = -1L;
   long index = 0L;
   while (index < len) {
-    if (eq < 0L && u8(addr + index * 8L) == 61L) {
+    if (eq < 0L && u8(addr + index) == 61L) {
       eq = index;
     }
     index = index + 1L;
@@ -882,26 +867,26 @@ deRfun parseAssignSpan(long home, MakeBox box, long addr, long len, long onlyNew
   long vs = 0L;
   long vl = 0L;
   if (eq + 1L < len) {
-    spanTrim(addr + (eq + 1L) * 8L, len - eq - 1L, &vs, &vl);
+    spanTrim(addr + (eq + 1L), len - eq - 1L, &vs, &vl);
   }
-  return macroPut(home, box, addr + ns * 8L, nl, addr + (eq + 1L + vs) * 8L, vl, onlyNew);
+  return macroPut(box, addr + ns, nl, addr + (eq + 1L + vs), vl, onlyNew);
 }
 
-deRfun addRule(long home, MakeBox box, long targetAddr, long targetLen, long prereqAddr, long prereqLen): long {
+deRfun addRule(MakeBox box, long targetAddr, long targetLen, long prereqAddr, long prereqLen): long {
   long fs = 0L;
   long fl = 0L;
   spanFirst(targetAddr, targetLen, &fs, &fl);
-  if (spanSameString(targetAddr + fs * 8L, fl, ".SILENT") == 1L) {
+  if (spanSameString(targetAddr + fs, fl, ".SILENT") == 1L) {
     box.optS = 1L;
   }
-  if (spanSameString(targetAddr + fs * 8L, fl, ".IGNORE") == 1L) {
+  if (spanSameString(targetAddr + fs, fl, ".IGNORE") == 1L) {
     box.optI = 1L;
   }
-  long toff = arenaAppendPacked(home, box, targetAddr, targetLen);
+  long toff = arenaAppendPacked(box, targetAddr, targetLen);
   if (toff < 0L) {
     return -1L;
   }
-  long poff = arenaAppendPacked(home, box, prereqAddr, prereqLen);
+  long poff = arenaAppendPacked(box, prereqAddr, prereqLen);
   if (poff < 0L) {
     return -1L;
   }
@@ -910,22 +895,22 @@ deRfun addRule(long home, MakeBox box, long targetAddr, long targetLen, long pre
   long count = box.rules;
   if (cap <= count) {
     long nextCap = cap;
-    long p1 = growLongs(home, box.rTOff, cap, count, count + 1L, &nextCap);
+    long p1 = growLongs(box.rTOff, cap, count, count + 1L, &nextCap);
     if (p1 == 0L) { return -1L; }
     long c2 = nextCap;
-    long p2 = growLongs(home, box.rTLen, cap, count, count + 1L, &c2);
+    long p2 = growLongs(box.rTLen, cap, count, count + 1L, &c2);
     if (p2 == 0L) { return -1L; }
     long c3 = nextCap;
-    long p3 = growLongs(home, box.rPOff, cap, count, count + 1L, &c3);
+    long p3 = growLongs(box.rPOff, cap, count, count + 1L, &c3);
     if (p3 == 0L) { return -1L; }
     long c4 = nextCap;
-    long p4 = growLongs(home, box.rPLen, cap, count, count + 1L, &c4);
+    long p4 = growLongs(box.rPLen, cap, count, count + 1L, &c4);
     if (p4 == 0L) { return -1L; }
     long c5 = nextCap;
-    long p5 = growLongs(home, box.rCOff, cap, count, count + 1L, &c5);
+    long p5 = growLongs(box.rCOff, cap, count, count + 1L, &c5);
     if (p5 == 0L) { return -1L; }
     long c6 = nextCap;
-    long p6 = growLongs(home, box.rCLen, cap, count, count + 1L, &c6);
+    long p6 = growLongs(box.rCLen, cap, count, count + 1L, &c6);
     if (p6 == 0L) { return -1L; }
     box.rTOff = p1;
     box.rTLen = p2;
@@ -936,73 +921,71 @@ deRfun addRule(long home, MakeBox box, long targetAddr, long targetLen, long pre
     box.rCap = nextCap;
   }
   long at = count;
-  memory::store64(toff, box.rTOff + at * 64L);
-  memory::store64(targetLen, box.rTLen + at * 64L);
-  memory::store64(poff, box.rPOff + at * 64L);
-  memory::store64(prereqLen, box.rPLen + at * 64L);
-  memory::store64(coff, box.rCOff + at * 64L);
-  memory::store64(0L, box.rCLen + at * 64L);
+  memory::store64(toff, box.rTOff + at * 8L);
+  memory::store64(targetLen, box.rTLen + at * 8L);
+  memory::store64(poff, box.rPOff + at * 8L);
+  memory::store64(prereqLen, box.rPLen + at * 8L);
+  memory::store64(coff, box.rCOff + at * 8L);
+  memory::store64(0L, box.rCLen + at * 8L);
   box.rules = count + 1L;
   return at;
 }
 
-deRfun addRuleCmd(long home, MakeBox box, long rule, long srcAddr, long srcLen): long {
+deRfun addRuleCmd(MakeBox box, long rule, long srcAddr, long srcLen): long {
   if (rule < 0L || rule >= box.rules) {
     return 1L;
   }
-  if (arenaEnsure(home, box, srcLen + 1L) == 0L) {
+  if (arenaEnsure(box, srcLen + 1L) == 0L) {
     return 1L;
   }
   long at = box.arenaLen;
   if (srcLen > 0L) {
-    memory::move(box.arena + at * 8L, srcAddr, srcLen);
+    memory::move(box.arena + at, srcAddr, srcLen);
   }
-  memory::storeOctet(10L, box.arena + (at + srcLen) * 8L);
+  memory::storeOctet(10L, box.arena + (at + srcLen));
   box.arenaLen = at + srcLen + 1L;
-  long oldLen = memory::load64(box.rCLen + rule * 64L);
-  memory::store64(oldLen + srcLen + 1L, box.rCLen + rule * 64L);
+  long oldLen = memory::load64(box.rCLen + rule * 8L);
+  memory::store64(oldLen + srcLen + 1L, box.rCLen + rule * 8L);
   return 0L;
 }
 
-deRfun plantSpan(long home, MakeBox box, long off, long len): long {
-  if (len < 1L || len > 8192L) {
-    return 1L;
-  }
-  long path = obr::proc::path(home);
-  memory::store64(len, path);
-  memory::move(path + 64L, box.arena + off * 8L, len);
-  return 0L;
+deRfun spanPath(MakeBox box, long off, long len): string {
+  if (len < 1L || len > 8192L) { return ""; }
+  long valid = 0L;
+  string path = obr::text::decode(box.arena + off, len, &valid);
+  return valid == 1L ? path : "";
 }
 
-deRfun makeFileSpan(long home, MakeBox box, long off, long len): long {
-  if (plantSpan(home, box, off, len) != 0L) {
-    return -1L;
-  }
-  if (obr::proc::stat(home) != 0L) {
-    return -1L;
-  }
-  long raw = obr::proc::slot(home, 128L);
-  if (raw == 1L || raw == 2L || raw == 4L || raw == 5L || raw == 6L) {
-    return obr::proc::slot(home, 576L);
-  }
-  return -1L;
+deRfun makeFileSpan(MakeBox box, long off, long len): long {
+  string path = spanPath(box, off, len);
+  obr::abi::Meta meta;
+  if (path == "" || obr::abi::statPath(path, &meta) != 0L) { return -1L; }
+  return meta.kind == 1L || meta.kind == 2L ? meta.modified : -1L;
 }
 
-deRfun makeTouchSpan(long home, MakeBox box, long off, long len): void {
-  if (plantSpan(home, box, off, len) != 0L) {
-    return;
-  }
-  long now = obr::clock::now();
-  obr::proc::utime(home, 1L, 1L, now, now);
+deRfun makeTouchSpan(MakeBox box, long off, long len): long {
+  string path = spanPath(box, off, len);
+  if (path == "") { return (long)obr::status::Status::Invalid; }
+  long monotonic = 0L;
+  long now = 0L;
+  long status = obr::abi::clock(&monotonic, &now);
+  if (status != 0L) { return status; }
+  status = obr::abi::updateMetadata(-1L, 16L, 0L, 0L, 0L, 0L, now, path);
+  if (status != (long)obr::status::Status::Missing) { return status; }
+  long fd = obr::stream::open(path, obr::stream::OpenAppend);
+  if (fd < 0L) { return fd; }
+  status = obr::abi::updateMetadata(fd, 16L, 0L, 0L, 0L, 0L, now, "");
+  long closed = obr::stream::close(fd);
+  return status == 0L ? closed : status;
 }
 
-deRfun isBuilt(long home, MakeBox box, long off, long len): long {
+deRfun isBuilt(MakeBox box, long off, long len): long {
   long count = box.tCount[4];
   long index = 0L;
   while (index < count) {
     long boff = tableOffAt(box, 4L, index);
     long blen = tableLenAt(box, 4L, index);
-    if (spanSame(box.arena + off * 8L, len, box.arena + boff * 8L, blen) == 1L) {
+    if (spanSame(box.arena + off, len, box.arena + boff, blen) == 1L) {
       return 1L;
     }
     index = index + 1L;
@@ -1010,20 +993,20 @@ deRfun isBuilt(long home, MakeBox box, long off, long len): long {
   return 0L;
 }
 
-deRfun makeMark(long home, MakeBox box, long off, long len): long {
-  if (isBuilt(home, box, off, len) == 1L) {
+deRfun makeMark(MakeBox box, long off, long len): long {
+  if (isBuilt(box, off, len) == 1L) {
     return 1L;
   }
-  return tablePushSpan(home, box, 4L, off, len);
+  return tablePushSpan(box, 4L, off, len);
 }
 
-deRfun ruleFind(long home, MakeBox box, long nameOff, long nameLen): long {
+deRfun ruleFind(MakeBox box, long nameOff, long nameLen): long {
   long index = 0L;
-  long nameAddr = box.arena + nameOff * 8L;
+  long nameAddr = box.arena + nameOff;
   while (index < box.rules) {
-    long toff = memory::load64(box.rTOff + index * 64L);
-    long tlen = memory::load64(box.rTLen + index * 64L);
-    if (spanHasWord(box.arena + toff * 8L, tlen, nameAddr, nameLen) == 1L) {
+    long toff = memory::load64(box.rTOff + index * 8L);
+    long tlen = memory::load64(box.rTLen + index * 8L);
+    if (spanHasWord(box.arena + toff, tlen, nameAddr, nameLen) == 1L) {
       return index;
     }
     index = index + 1L;
@@ -1031,19 +1014,19 @@ deRfun ruleFind(long home, MakeBox box, long nameOff, long nameLen): long {
   return -1L;
 }
 
-deRfun rulePhony(long home, MakeBox box, long nameOff, long nameLen): long {
+deRfun rulePhony(MakeBox box, long nameOff, long nameLen): long {
   long index = 0L;
-  long nameAddr = box.arena + nameOff * 8L;
+  long nameAddr = box.arena + nameOff;
   while (index < box.rules) {
-    long toff = memory::load64(box.rTOff + index * 64L);
-    long tlen = memory::load64(box.rTLen + index * 64L);
+    long toff = memory::load64(box.rTOff + index * 8L);
+    long tlen = memory::load64(box.rTLen + index * 8L);
     long fs = 0L;
     long fl = 0L;
-    spanFirst(box.arena + toff * 8L, tlen, &fs, &fl);
-    if (spanSameString(box.arena + (toff + fs) * 8L, fl, ".PHONY") == 1L) {
-      long poff = memory::load64(box.rPOff + index * 64L);
-      long plen = memory::load64(box.rPLen + index * 64L);
-      if (spanHasWord(box.arena + poff * 8L, plen, nameAddr, nameLen) == 1L) {
+    spanFirst(box.arena + toff, tlen, &fs, &fl);
+    if (spanSameString(box.arena + (toff + fs), fl, ".PHONY") == 1L) {
+      long poff = memory::load64(box.rPOff + index * 8L);
+      long plen = memory::load64(box.rPLen + index * 8L);
+      if (spanHasWord(box.arena + poff, plen, nameAddr, nameLen) == 1L) {
         return 1L;
       }
     }
@@ -1053,115 +1036,64 @@ deRfun rulePhony(long home, MakeBox box, long nameOff, long nameLen): long {
 }
 
 /* 向局部的动态字节缓冲追加；用于 makeUpdate 的 $? 新依赖表。 */
-deRfun bufAppend(long home, long* ptrPtr, long* capPtr, long* lenPtr, long srcAddr, long count): long {
+deRfun bufAppend(long* ptrPtr, long* capPtr, long* lenPtr, long srcAddr, long count): long {
   if (count <= 0L) {
     return 1L;
   }
   long need = *lenPtr + count;
   if (need > *capPtr) {
     long nextCap = *capPtr;
-    long grown = growBytes(home, *ptrPtr, *capPtr, *lenPtr, need, &nextCap);
+    long grown = growBytes(*ptrPtr, *capPtr, *lenPtr, need, &nextCap);
     if (grown == 0L) {
       return 0L;
     }
     *ptrPtr = grown;
     *capPtr = nextCap;
   }
-  memory::move(*ptrPtr + (*lenPtr) * 8L, srcAddr, count);
+  memory::move(*ptrPtr + (*lenPtr), srcAddr, count);
   *lenPtr = need;
   return 1L;
 }
 
-deRfun freeLocal(long home, long ptr, long cap): void {
-  if (ptr != 0L && ptr >= home && cap > 0L) {
-    obr::proc::free(home, ptr, cap * 8L);
+deRfun freeLocal(long ptr, long cap): void {
+  if (ptr != 0L && cap > 0L) {
+    obr::mem::free(ptr, cap);
   }
 }
 
-deRfun makeWrite(long home, long fd, long srcAddr, long count): long {
-  long index = 0L;
-  while (index < count) {
-    long chunk = count - index;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    memory::move(obr::proc::bytes(home), srcAddr + index * 8L, chunk);
-    if (obr::proc::write(home, fd, 0L, chunk) != 0L) {
-      return 1L;
-    }
-    index = index + chunk;
+deRfun makeShell(long cmdAddr, long cmdLen): long {
+  long readEnd = 0L;
+  long writeEnd = 0L;
+  long status = obr::abi::pipePair(&readEnd, &writeEnd);
+  if (status != 0L) { return 1L; }
+  array[string] args = new array[string](1);
+  args[0] = "/os/sh";
+  long pid = obr::abi::spawn("/os/sh", args, null, readEnd, -1L, 0L);
+  obr::stream::close(readEnd);
+  if (pid < 0L) {
+    obr::stream::close(writeEnd);
+    return 1L;
   }
-  return 0L;
+  long wrote = obr::stream::writeAll(writeEnd, cmdAddr, cmdLen);
+  long tail = wrote == cmdLen ? obr::stream::writeText(writeEnd, "\nexit\n") : -1L;
+  long closed = obr::stream::close(writeEnd);
+  long code = 0L;
+  long waited = obr::abi::wait(pid, &code);
+  if (wrote != cmdLen || tail != 6L || closed != 0L || waited < 0L) { return 1L; }
+  return code;
 }
 
-deRfun makeShell(long home, long cmdAddr, long cmdLen): long {
-  if (obr::proc::pipe(home) != 0L) {
-    return 2L;
-  }
-  long readEnd = obr::proc::slot(home, 128L);
-  long writeEnd = obr::proc::slot(home, 192L);
-  long saved = obr::proc::dup(home, 0L);
-  if (saved < 0L) {
-    obr::proc::close(home, readEnd);
-    obr::proc::close(home, writeEnd);
-    return 2L;
-  }
-  if (obr::proc::dup2(home, readEnd, 0L) != 0L) {
-    obr::proc::close(home, readEnd);
-    obr::proc::close(home, writeEnd);
-    obr::proc::close(home, saved);
-    return 2L;
-  }
-  obr::proc::close(home, readEnd);
-  if (obr::text::put(obr::proc::path(home), "/os/sh") != 0L) {
-    obr::proc::dup2(home, saved, 0L);
-    obr::proc::close(home, saved);
-    obr::proc::close(home, writeEnd);
-    return 2L;
-  }
-  if (obr::proc::spawn(home, 0L) != 0L) {
-    obr::proc::dup2(home, saved, 0L);
-    obr::proc::close(home, saved);
-    obr::proc::close(home, writeEnd);
-    return 2L;
-  }
-  long pid = obr::proc::slot(home, 192L);
-  obr::proc::dup2(home, saved, 0L);
-  obr::proc::close(home, saved);
-  if (makeWrite(home, writeEnd, cmdAddr, cmdLen) != 0L) {
-    obr::proc::close(home, writeEnd);
-    obr::proc::wait(home, pid);
-    return 2L;
-  }
-  long tail = (long)obr::text::encode(obr::proc::bytes(home), 8L, "\nexit\n");
-  if (tail > 0L) {
-    obr::proc::write(home, writeEnd, 0L, tail);
-  }
-  obr::proc::close(home, writeEnd);
-  if (obr::proc::wait(home, pid) < 1L) {
-    return 2L;
-  }
-  long status = obr::proc::slot(home, 192L);
-  if (status < 0L) {
-    status = 0L;
-  }
-  if (status > 255L) {
-    status = status % 256L;
-  }
-  return status;
-}
-
-deRfun makeRecipe(long home, MakeBox box, long lineOff, long lineLen, long targetOff, long targetLen,
+deRfun makeRecipe(MakeBox box, long lineOff, long lineLen, long targetOff, long targetLen,
   long stemOff, long stemLen, long firstOff, long firstLen, long newerPtr, long newerLen, long touch): long {
   exClear(box);
   long err = 0L;
-  makeExpand(home, box, box.arena + lineOff * 8L, lineLen,
-    box.arena + targetOff * 8L, targetLen,
-    box.arena + stemOff * 8L, stemLen,
-    box.arena + firstOff * 8L, firstLen,
+  makeExpand(box, box.arena + lineOff, lineLen,
+    box.arena + targetOff, targetLen,
+    box.arena + stemOff, stemLen,
+    box.arena + firstOff, firstLen,
     newerPtr, newerLen, &err);
   if (err != 0L) {
-    makeErr(home, "make: expansion too long\n");
+    makeErr("make: expansion too long\n");
     return 2L;
   }
   long count = box.exLen;
@@ -1170,7 +1102,7 @@ deRfun makeRecipe(long home, MakeBox box, long lineOff, long lineLen, long targe
   long silent = 0L;
   long plus = 0L;
   while (start < count) {
-    long mark = u8(box.exBuf + start * 8L);
+    long mark = u8(box.exBuf + start);
     if (mark == 45L) {
       ignore = 1L;
       start = start + 1L;
@@ -1184,7 +1116,7 @@ deRfun makeRecipe(long home, MakeBox box, long lineOff, long lineLen, long targe
       break;
     }
   }
-  while (start < count && u8(box.exBuf + start * 8L) == 32L) {
+  while (start < count && u8(box.exBuf + start) == 32L) {
     start = start + 1L;
   }
   long cmdLen = count - start;
@@ -1210,41 +1142,41 @@ deRfun makeRecipe(long home, MakeBox box, long lineOff, long lineLen, long targe
     show = 1L;
   }
   if (show == 1L) {
-    printSpan(home, box.exBuf + start * 8L, cmdLen);
-    printLiteral(home, "\n");
-    obr::print::flush(home);
+    printSpan(box.exBuf + start, cmdLen);
+    printLiteral("\n");
+    obr::stdout::flush();
   }
   if (quiet == 1L && plus == 0L) {
     return 0L;
   }
-  long status = makeShell(home, box.exBuf + start * 8L, cmdLen);
+  long status = makeShell(box.exBuf + start, cmdLen);
   if (status != 0L && ignore == 0L) {
-    makeErr(home, "make: command failed\n");
+    makeErr("make: command failed\n");
     return 2L;
   }
   return 0L;
 }
 
-deRfun makeUpdate(long home, MakeBox box, long nameOff, long nameLen, long depth): long {
+deRfun makeUpdate(MakeBox box, long nameOff, long nameLen, long depth): long {
   if (depth > 32L) {
-    makeErr(home, "make: circular dependency\n");
+    makeErr("make: circular dependency\n");
     return 2L;
   }
-  if (isBuilt(home, box, nameOff, nameLen) == 1L) {
+  if (isBuilt(box, nameOff, nameLen) == 1L) {
     return 0L;
   }
-  long rule = ruleFind(home, box, nameOff, nameLen);
-  long phony = rulePhony(home, box, nameOff, nameLen);
-  long targetTime = makeFileSpan(home, box, nameOff, nameLen);
+  long rule = ruleFind(box, nameOff, nameLen);
+  long phony = rulePhony(box, nameOff, nameLen);
+  long targetTime = makeFileSpan(box, nameOff, nameLen);
   if (rule < 0L) {
     if (targetTime >= 0L && phony == 0L) {
       return 0L;
     }
-    makeErr(home, "make: no rule to make target\n");
+    makeErr("make: no rule to make target\n");
     return 2L;
   }
-  long allOff = memory::load64(box.rPOff + rule * 64L);
-  long allLen = memory::load64(box.rPLen + rule * 64L);
+  long allOff = memory::load64(box.rPOff + rule * 8L);
+  long allLen = memory::load64(box.rPLen + rule * 8L);
   long newBuf = 0L;
   long newCap = 0L;
   long newLen = 0L;
@@ -1268,33 +1200,34 @@ deRfun makeUpdate(long home, MakeBox box, long nameOff, long nameLen, long depth
     if (pos > start) {
       long depOff = allOff + start;
       long depLen = pos - start;
-      long sub = makeUpdate(home, box, depOff, depLen, depth + 1L);
+      long sub = makeUpdate(box, depOff, depLen, depth + 1L);
       if (sub == 2L) {
-        freeLocal(home, newBuf, newCap);
+        freeLocal(newBuf, newCap);
         return 2L;
       }
-      long depTime = makeFileSpan(home, box, depOff, depLen);
+      long depTime = makeFileSpan(box, depOff, depLen);
       long fresh = 0L;
-      if (targetTime < 0L || phony == 1L || depTime > targetTime || isBuilt(home, box, depOff, depLen) == 1L) {
+      if (targetTime < 0L || phony == 1L || depTime > targetTime || isBuilt(box, depOff, depLen) == 1L) {
         fresh = 1L;
       }
       if (fresh == 1L) {
         if (newLen > 0L) {
-          memory::storeOctet(32L, obr::proc::bytes(home));
-          if (bufAppend(home, &newBuf, &newCap, &newLen, obr::proc::bytes(home), 1L) == 0L) {
-            freeLocal(home, newBuf, newCap);
+          long separator = 0L;
+          memory::storeOctet(32L, (long)&separator);
+          if (bufAppend(&newBuf, &newCap, &newLen, (long)&separator, 1L) == 0L) {
+            freeLocal(newBuf, newCap);
             return 2L;
           }
         }
-        if (bufAppend(home, &newBuf, &newCap, &newLen, box.arena + depOff * 8L, depLen) == 0L) {
-          freeLocal(home, newBuf, newCap);
+        if (bufAppend(&newBuf, &newCap, &newLen, box.arena + depOff, depLen) == 0L) {
+          freeLocal(newBuf, newCap);
           return 2L;
         }
       }
     }
   }
   if (targetTime >= 0L && newLen == 0L && phony == 0L) {
-    freeLocal(home, newBuf, newCap);
+    freeLocal(newBuf, newCap);
     return 0L;
   }
   long stemOff = nameOff;
@@ -1314,29 +1247,34 @@ deRfun makeUpdate(long home, MakeBox box, long nameOff, long nameLen, long depth
   long firstLen = 0L;
   long fs = 0L;
   long fl = 0L;
-  spanFirst(box.arena + allOff * 8L, allLen, &fs, &fl);
+  spanFirst(box.arena + allOff, allLen, &fs, &fl);
   firstOff = allOff + fs;
   firstLen = fl;
   long touch = 0L;
   if (box.optT == 1L) {
-    printLiteral(home, "make: touched ");
-    printSpan(home, box.arena + nameOff * 8L, nameLen);
-    printLiteral(home, "\n");
-    makeTouchSpan(home, box, nameOff, nameLen);
+    long touched = makeTouchSpan(box, nameOff, nameLen);
+    if (touched != 0L) {
+      makeErr("make: cannot touch " + spanPath(box, nameOff, nameLen) + ": " + obr::status::reason(touched) + "\n");
+      freeLocal(newBuf, newCap);
+      return 2L;
+    }
+    printLiteral("make: touched ");
+    printSpan(box.arena + nameOff, nameLen);
+    printLiteral("\n");
     touch = 1L;
   }
-  long cmdOff = memory::load64(box.rCOff + rule * 64L);
-  long cmdLen = memory::load64(box.rCLen + rule * 64L);
+  long cmdOff = memory::load64(box.rCOff + rule * 8L);
+  long cmdLen = memory::load64(box.rCLen + rule * 8L);
   long cpos = 0L;
   while (cpos < cmdLen) {
     long end = cpos;
     while (end < cmdLen && arenaU8(box, cmdOff + end) != 10L) {
       end = end + 1L;
     }
-    long status = makeRecipe(home, box, cmdOff + cpos, end - cpos, nameOff, nameLen,
+    long status = makeRecipe(box, cmdOff + cpos, end - cpos, nameOff, nameLen,
       stemOff, stemLen, firstOff, firstLen, newBuf, newLen, touch);
     if (status == 2L) {
-      freeLocal(home, newBuf, newCap);
+      freeLocal(newBuf, newCap);
       return 2L;
     }
     if (end < cmdLen) {
@@ -1345,9 +1283,9 @@ deRfun makeUpdate(long home, MakeBox box, long nameOff, long nameLen, long depth
       cpos = end;
     }
   }
-  freeLocal(home, newBuf, newCap);
-  if (makeMark(home, box, nameOff, nameLen) == 0L) {
-    makeErr(home, "make: out of memory\n");
+  freeLocal(newBuf, newCap);
+  if (makeMark(box, nameOff, nameLen) == 0L) {
+    makeErr("make: out of memory\n");
     return 2L;
   }
   if (box.optQ == 1L) {
@@ -1356,41 +1294,41 @@ deRfun makeUpdate(long home, MakeBox box, long nameOff, long nameLen, long depth
   return 0L;
 }
 
-deRfun makePrint(long home, MakeBox box): void {
+deRfun makePrint(MakeBox box): void {
   long index = 0L;
   while (index < box.macros) {
-    long noff = memory::load64(box.mNameOff + index * 64L);
-    long nlen = memory::load64(box.mNameLen + index * 64L);
-    long voff = memory::load64(box.mValOff + index * 64L);
-    long vlen = memory::load64(box.mValLen + index * 64L);
-    printSpan(home, box.arena + noff * 8L, nlen);
-    printLiteral(home, "=");
-    printSpan(home, box.arena + voff * 8L, vlen);
-    printLiteral(home, "\n");
+    long noff = memory::load64(box.mNameOff + index * 8L);
+    long nlen = memory::load64(box.mNameLen + index * 8L);
+    long voff = memory::load64(box.mValOff + index * 8L);
+    long vlen = memory::load64(box.mValLen + index * 8L);
+    printSpan(box.arena + noff, nlen);
+    printLiteral("=");
+    printSpan(box.arena + voff, vlen);
+    printLiteral("\n");
     index = index + 1L;
   }
   index = 0L;
   while (index < box.rules) {
-    long toff = memory::load64(box.rTOff + index * 64L);
-    long tlen = memory::load64(box.rTLen + index * 64L);
-    long poff = memory::load64(box.rPOff + index * 64L);
-    long plen = memory::load64(box.rPLen + index * 64L);
-    long coff = memory::load64(box.rCOff + index * 64L);
-    long clen = memory::load64(box.rCLen + index * 64L);
-    printLiteral(home, "\n");
-    printSpan(home, box.arena + toff * 8L, tlen);
-    printLiteral(home, ": ");
-    printSpan(home, box.arena + poff * 8L, plen);
-    printLiteral(home, "\n");
+    long toff = memory::load64(box.rTOff + index * 8L);
+    long tlen = memory::load64(box.rTLen + index * 8L);
+    long poff = memory::load64(box.rPOff + index * 8L);
+    long plen = memory::load64(box.rPLen + index * 8L);
+    long coff = memory::load64(box.rCOff + index * 8L);
+    long clen = memory::load64(box.rCLen + index * 8L);
+    printLiteral("\n");
+    printSpan(box.arena + toff, tlen);
+    printLiteral(": ");
+    printSpan(box.arena + poff, plen);
+    printLiteral("\n");
     long pos = 0L;
     while (pos < clen) {
       long end = pos;
       while (end < clen && arenaU8(box, coff + end) != 10L) {
         end = end + 1L;
       }
-      printLiteral(home, "\t");
-      printSpan(home, box.arena + (coff + pos) * 8L, end - pos);
-      printLiteral(home, "\n");
+      printLiteral("\t");
+      printSpan(box.arena + (coff + pos), end - pos);
+      printLiteral("\n");
       if (end < clen) {
         pos = end + 1L;
       } else {
@@ -1399,26 +1337,26 @@ deRfun makePrint(long home, MakeBox box): void {
     }
     index = index + 1L;
   }
-  obr::print::flush(home);
+  obr::stdout::flush();
 }
 
-deRfun makeBuiltin(long home, MakeBox box): void {
-  macroPutStrings(home, box, "MAKE", "make", 1L);
-  macroPutStrings(home, box, "AR", "ar", 1L);
-  macroPutStrings(home, box, "ARFLAGS", "-rv", 1L);
-  macroPutStrings(home, box, "YACC", "yacc", 1L);
-  macroPutStrings(home, box, "YFLAGS", "", 1L);
-  macroPutStrings(home, box, "LEX", "lex", 1L);
-  macroPutStrings(home, box, "LFLAGS", "", 1L);
-  macroPutStrings(home, box, "LDFLAGS", "", 1L);
-  macroPutStrings(home, box, "CC", "c99", 1L);
-  macroPutStrings(home, box, "CFLAGS", "-O 1", 1L);
-  macroPutStrings(home, box, "FC", "fort77", 1L);
-  macroPutStrings(home, box, "FFLAGS", "-O 1", 1L);
-  macroPutStrings(home, box, "GET", "get", 1L);
-  macroPutStrings(home, box, "GFLAGS", "", 1L);
-  macroPutStrings(home, box, "SCCSFLAGS", "", 1L);
-  macroPutStrings(home, box, "SCCSGETFLAGS", "-s", 1L);
+deRfun makeBuiltin(MakeBox box): void {
+  macroPutStrings(box, "MAKE", "make", 1L);
+  macroPutStrings(box, "AR", "ar", 1L);
+  macroPutStrings(box, "ARFLAGS", "-rv", 1L);
+  macroPutStrings(box, "YACC", "yacc", 1L);
+  macroPutStrings(box, "YFLAGS", "", 1L);
+  macroPutStrings(box, "LEX", "lex", 1L);
+  macroPutStrings(box, "LFLAGS", "", 1L);
+  macroPutStrings(box, "LDFLAGS", "", 1L);
+  macroPutStrings(box, "CC", "c99", 1L);
+  macroPutStrings(box, "CFLAGS", "-O 1", 1L);
+  macroPutStrings(box, "FC", "fort77", 1L);
+  macroPutStrings(box, "FFLAGS", "-O 1", 1L);
+  macroPutStrings(box, "GET", "get", 1L);
+  macroPutStrings(box, "GFLAGS", "", 1L);
+  macroPutStrings(box, "SCCSFLAGS", "", 1L);
+  macroPutStrings(box, "SCCSGETFLAGS", "-s", 1L);
 }
 
 deRfun findNewline(long addr, long count): long {
@@ -1432,7 +1370,7 @@ deRfun findNewline(long addr, long count): long {
   }
   long index = 0L;
   while (index < count) {
-    if (u8(addr + index * 8L) == 10L) {
+    if (u8(addr + index) == 10L) {
       return index;
     }
     index = index + 1L;
@@ -1440,14 +1378,14 @@ deRfun findNewline(long addr, long count): long {
   return -1L;
 }
 
-deRfun makeLine(long home, MakeBox box, long isCmd, long addr, long len, long depth, long* cur): long {
+deRfun makeLine(MakeBox box, long isCmd, long addr, long len, long depth, long* cur): long {
   if (isCmd == 1L) {
     if (*cur < 0L) {
-      makeErr(home, "make: command before rule\n");
+      makeErr("make: command before rule\n");
       return 1L;
     }
-    if (addRuleCmd(home, box, *cur, addr, len) != 0L) {
-      makeErr(home, "make: out of memory\n");
+    if (addRuleCmd(box, *cur, addr, len) != 0L) {
+      makeErr("make: out of memory\n");
       return 1L;
     }
     return 0L;
@@ -1458,16 +1396,16 @@ deRfun makeLine(long home, MakeBox box, long isCmd, long addr, long len, long de
   if (len > 8L && spanSameString(addr, 8L, "include ") == 1L) {
     long rs = 0L;
     long rl = 0L;
-    spanTrim(addr + 8L * 8L, len - 8L, &rs, &rl);
+    spanTrim(addr + 8L, len - 8L, &rs, &rl);
     exClear(box);
     long err = 0L;
-    makeExpand(home, box, addr + (8L + rs) * 8L, rl, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, &err);
+    makeExpand(box, addr + (8L + rs), rl, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, &err);
     if (err != 0L) {
-      makeErr(home, "make: expansion too long\n");
+      makeErr("make: expansion too long\n");
       return 1L;
     }
     if (box.exLen > 0L) {
-      if (makeReadPacked(home, box, box.exBuf, box.exLen, depth + 1L) != 0L) {
+      if (makeReadPacked(box, box.exBuf, box.exLen, depth + 1L) != 0L) {
         return 1L;
       }
     }
@@ -1477,7 +1415,7 @@ deRfun makeLine(long home, MakeBox box, long isCmd, long addr, long len, long de
   long colon = -1L;
   long index = 0L;
   while (index < len) {
-    long ch = u8(addr + index * 8L);
+    long ch = u8(addr + index);
     if (ch == 61L && eq < 0L) {
       eq = index;
     }
@@ -1487,27 +1425,27 @@ deRfun makeLine(long home, MakeBox box, long isCmd, long addr, long len, long de
     index = index + 1L;
   }
   if (eq >= 1L && (colon < 0L || eq < colon)) {
-    if (parseAssignSpan(home, box, addr, len, 1L) != 0L) {
-      makeErr(home, "make: bad macro definition\n");
+    if (parseAssignSpan(box, addr, len, 1L) != 0L) {
+      makeErr("make: bad macro definition\n");
       return 1L;
     }
     return 0L;
   }
   if (colon < 1L) {
-    makeErr(home, "make: missing separator\n");
+    makeErr("make: missing separator\n");
     return 1L;
   }
   exClear(box);
   long err = 0L;
-  makeExpand(home, box, addr, len, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, &err);
+  makeExpand(box, addr, len, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, &err);
   if (err != 0L) {
-    makeErr(home, "make: expansion too long\n");
+    makeErr("make: expansion too long\n");
     return 1L;
   }
   long madeLen = box.exLen;
   long cut = findByte(box.exBuf, madeLen, 58L);
   if (cut < 0L) {
-    makeErr(home, "make: missing separator\n");
+    makeErr("make: missing separator\n");
     return 1L;
   }
   long ts = 0L;
@@ -1519,7 +1457,7 @@ deRfun makeLine(long home, MakeBox box, long isCmd, long addr, long len, long de
   long hash = -1L;
   long scan = 0L;
   while (scan < restLen) {
-    long ch = u8(box.exBuf + (restStart + scan) * 8L);
+    long ch = u8(box.exBuf + (restStart + scan));
     if (ch == 59L && semi < 0L) {
       semi = scan;
     }
@@ -1536,10 +1474,10 @@ deRfun makeLine(long home, MakeBox box, long isCmd, long addr, long len, long de
   }
   long ps = 0L;
   long pl = 0L;
-  spanTrim(box.exBuf + restStart * 8L, prEnd, &ps, &pl);
-  long rule = addRule(home, box, box.exBuf + ts * 8L, tl, box.exBuf + (restStart + ps) * 8L, pl);
+  spanTrim(box.exBuf + restStart, prEnd, &ps, &pl);
+  long rule = addRule(box, box.exBuf + ts, tl, box.exBuf + (restStart + ps), pl);
   if (rule < 0L) {
-    makeErr(home, "make: out of memory\n");
+    makeErr("make: out of memory\n");
     return 1L;
   }
   *cur = rule;
@@ -1547,19 +1485,19 @@ deRfun makeLine(long home, MakeBox box, long isCmd, long addr, long len, long de
     long is = 0L;
     long il = 0L;
     if (semi + 1L < restLen) {
-      spanTrim(box.exBuf + (restStart + semi + 1L) * 8L, restLen - semi - 1L, &is, &il);
+      spanTrim(box.exBuf + (restStart + semi + 1L), restLen - semi - 1L, &is, &il);
     }
-    if (il > 0L && addRuleCmd(home, box, rule, box.exBuf + (restStart + semi + 1L + is) * 8L, il) != 0L) {
-      makeErr(home, "make: out of memory\n");
+    if (il > 0L && addRuleCmd(box, rule, box.exBuf + (restStart + semi + 1L + is), il) != 0L) {
+      makeErr("make: out of memory\n");
       return 1L;
     }
   }
   return 0L;
 }
 
-deRfun makeReadPacked(long home, MakeBox box, long pathSrc, long pathLen, long depth): long {
+deRfun makeReadPacked(MakeBox box, long pathSrc, long pathLen, long depth): long {
   if (pathLen == 1L && u8(pathSrc) == 45L) {
-    makeErr(home, "make: makefile from standard input is not supported on this platform\n");
+    makeErr("make: makefile from standard input is not supported on this platform\n");
     return 1L;
   }
   /* 按路径栈检测循环；只比较活跃路径。 */
@@ -1567,41 +1505,39 @@ deRfun makeReadPacked(long home, MakeBox box, long pathSrc, long pathLen, long d
   while (active < box.tCount[5]) {
     long aoff = tableOffAt(box, 5L, active);
     long alen = tableLenAt(box, 5L, active);
-    if (spanSame(box.arena + aoff * 8L, alen, pathSrc, pathLen) == 1L) {
-      makeErr(home, "make: include nesting too deep\n");
+    if (spanSame(box.arena + aoff, alen, pathSrc, pathLen) == 1L) {
+      makeErr("make: include nesting too deep\n");
       return 1L;
     }
     active = active + 1L;
   }
-  long poff = arenaAppendPacked(home, box, pathSrc, pathLen);
+  long poff = arenaAppendPacked(box, pathSrc, pathLen);
   if (poff < 0L) {
-    makeErr(home, "make: out of memory\n");
+    makeErr("make: out of memory\n");
     return 1L;
   }
-  if (tablePushSpan(home, box, 5L, poff, pathLen) == 0L) {
-    makeErr(home, "make: out of memory\n");
+  if (tablePushSpan(box, 5L, poff, pathLen) == 0L) {
+    makeErr("make: out of memory\n");
     return 1L;
   }
   if (pathLen < 1L || pathLen > 8192L) {
     box.tCount[5] = box.tCount[5] - 1L;
-    makeErr(home, "make: cannot open makefile\n");
+    makeErr("make: cannot open makefile\n");
     return 1L;
   }
-  long path = obr::proc::path(home);
-  memory::store64(pathLen, path);
-  memory::move(path + 64L, box.arena + poff * 8L, pathLen);
-  if (obr::proc::open(home, 0L) != 0L) {
+  string path = spanPath(box, poff, pathLen);
+  long fd = path == "" ? (long)obr::status::Status::Invalid : obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
     box.tCount[5] = box.tCount[5] - 1L;
-    makeErr(home, "make: cannot open makefile\n");
+    makeErr("make: cannot open makefile: " + obr::status::reason(fd) + "\n");
     return 1L;
   }
-  long fd = obr::proc::slot(home, 192L);
   long body = 0L;
   long bodyCap = 0L;
   long bodyLen = 0L;
   long readBad = 0L;
   while (1L) {
-    long ask = obr::proc::ioOctets();
+    long ask = obr::stream::MaxBytes;
     long need = bodyLen + ask;
     if (need < bodyLen) {
       readBad = 1L;
@@ -1609,7 +1545,7 @@ deRfun makeReadPacked(long home, MakeBox box, long pathSrc, long pathLen, long d
     }
     if (need > bodyCap) {
       long nextCap = bodyCap;
-      long grown = growBytes(home, body, bodyCap, bodyLen, need, &nextCap);
+      long grown = growBytes(body, bodyCap, bodyLen, need, &nextCap);
       if (grown == 0L) {
         readBad = 1L;
         break;
@@ -1617,27 +1553,16 @@ deRfun makeReadPacked(long home, MakeBox box, long pathSrc, long pathLen, long d
       body = grown;
       bodyCap = nextCap;
     }
-    if (obr::proc::readInto(home, fd, bodyLen, body + bodyLen * 8L, ask) != 0L) {
-      readBad = 1L;
-      break;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got <= 0L) {
-      break;
-    }
-    if (got > ask) {
-      got = ask;
-    }
+    long got = obr::stream::read(fd, body + bodyLen, ask);
+    if (got < 0L) { readBad = 1L; break; }
+    if (got == 0L) { break; }
     bodyLen = bodyLen + got;
-    if (got < ask) {
-      break;
-    }
   }
-  obr::proc::close(home, fd);
+  obr::stream::close(fd);
   if (readBad != 0L) {
-    freeLocal(home, body, bodyCap);
+    freeLocal(body, bodyCap);
     box.tCount[5] = box.tCount[5] - 1L;
-    makeErr(home, "make: cannot open makefile\n");
+    makeErr("make: cannot open makefile\n");
     return 1L;
   }
   long status = 0L;
@@ -1650,7 +1575,7 @@ deRfun makeReadPacked(long home, MakeBox box, long pathSrc, long pathLen, long d
     long stop = 0L;
     long skipLine = 0L;
     while (stop == 0L) {
-      long nl = findNewline(body + pos * 8L, bodyLen - pos);
+      long nl = findNewline(body + pos, bodyLen - pos);
       long segLen = 0L;
       long nextPos = 0L;
       if (nl >= 0L) {
@@ -1663,18 +1588,18 @@ deRfun makeReadPacked(long home, MakeBox box, long pathSrc, long pathLen, long d
       long segStart = pos;
       long cont = 0L;
       long effective = segLen;
-      if (effective > 0L && u8(body + (segStart + effective - 1L) * 8L) == 92L) {
+      if (effective > 0L && u8(body + (segStart + effective - 1L)) == 92L) {
         cont = 1L;
         effective = effective - 1L;
       }
       if (firstSeg == 1L) {
         isCmd = 0L;
-        if (effective > 0L && u8(body + segStart * 8L) == 9L) {
+        if (effective > 0L && u8(body + segStart) == 9L) {
           isCmd = 1L;
           segStart = segStart + 1L;
           effective = effective - 1L;
         }
-        if (isCmd == 0L && cont == 0L && effective > 0L && u8(body + segStart * 8L) == 35L) {
+        if (isCmd == 0L && cont == 0L && effective > 0L && u8(body + segStart) == 35L) {
           skipLine = 1L;
           stop = 1L;
           pos = nextPos;
@@ -1683,9 +1608,9 @@ deRfun makeReadPacked(long home, MakeBox box, long pathSrc, long pathLen, long d
         firstSeg = 0L;
       }
       if (skipLine == 0L && effective > 0L) {
-        if (lineAppend(home, box, body + segStart * 8L, effective) == 0L) {
+        if (lineAppend(box, body + segStart, effective) == 0L) {
           status = 1L;
-          makeErr(home, "make: out of memory\n");
+          makeErr("make: out of memory\n");
           stop = 1L;
           pos = bodyLen;
           break;
@@ -1695,9 +1620,9 @@ deRfun makeReadPacked(long home, MakeBox box, long pathSrc, long pathLen, long d
       if (cont == 0L) {
         stop = 1L;
       } else if (isCmd == 0L) {
-        if (lineAppendByte(home, box, 32L) == 0L) {
+        if (lineAppendByte(box, 32L) == 0L) {
           status = 1L;
-          makeErr(home, "make: out of memory\n");
+          makeErr("make: out of memory\n");
           stop = 1L;
           pos = bodyLen;
           break;
@@ -1716,47 +1641,38 @@ deRfun makeReadPacked(long home, MakeBox box, long pathSrc, long pathLen, long d
     if (ll < 1L) {
       continue;
     }
-    if (makeLine(home, box, isCmd, box.lineBuf + ls * 8L, ll, depth, &cur) != 0L) {
+    if (makeLine(box, isCmd, box.lineBuf + ls, ll, depth, &cur) != 0L) {
       status = 1L;
       break;
     }
   }
-  freeLocal(home, body, bodyCap);
+  freeLocal(body, bodyCap);
   box.tCount[5] = box.tCount[5] - 1L;
   return status;
 }
 
-deRfun readLiteral(long home, MakeBox box, string path, long depth): long {
+deRfun readLiteral(MakeBox box, string path, long depth): long {
   exClear(box);
   long span = obr::text::span(path);
-  if (span < 0L || exEnsure(home, box, span) == 0L) {
-    makeErr(home, "make: out of memory\n");
+  if (span < 0L || exEnsure(box, span) == 0L) {
+    makeErr("make: out of memory\n");
     return 1L;
   }
   if (obr::text::encode(box.exBuf, span, path) != span) {
-    makeErr(home, "make: cannot open makefile\n");
+    makeErr("make: cannot open makefile\n");
     return 1L;
   }
   box.exLen = span;
-  return makeReadPacked(home, box, box.exBuf, span, depth);
+  return makeReadPacked(box, box.exBuf, span, depth);
 }
 
-deRfun literalExists(long home, string path): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 0L;
-  }
-  if (obr::proc::stat(home) != 0L) {
-    return 0L;
-  }
-  long raw = obr::proc::slot(home, 128L);
-  if (raw == 1L || raw == 2L || raw == 4L || raw == 5L || raw == 6L) {
-    return 1L;
-  }
-  return 0L;
+deRfun literalExists(string path): long {
+  obr::abi::Meta meta;
+  if (obr::abi::statPath(path, &meta) != 0L) { return 0L; }
+  return meta.kind == 1L ? 1L : 0L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   MakeBox box = new MakeBox();
   long count = (long)length(args);
   long index = 1L;
@@ -1767,7 +1683,7 @@ deRfun main(array[string] args): int {
       ended = 1L;
     } else if (ended == 0L && length(word) >= 2 && word[0] == '-') {
       if (word == "-h" || word == "--help") {
-        return makeHelp(home);
+        return makeHelp();
       } else if (word == "-i") {
         box.optI = 1L;
       } else if (word == "-k") {
@@ -1789,24 +1705,24 @@ deRfun main(array[string] args): int {
       } else if (word == "-f" || word == "--file" || word == "-C" || word == "--directory") {
         index = index + 1L;
         if (index >= count) {
-          makeErr(home, "make: option requires an argument\n");
-          return makeStop(home, 2L);
+          makeErr("make: option requires an argument\n");
+          return makeStop(2L);
         }
         string value = args[(int)index];
         if (word == "-f" || word == "--file") {
-          if (tablePushString(home, box, 0L, value) == 0L) {
-            makeErr(home, "make: out of memory\n");
-            return makeStop(home, 2L);
+          if (tablePushString(box, 0L, value) == 0L) {
+            makeErr("make: out of memory\n");
+            return makeStop(2L);
           }
         } else {
-          if (tablePushString(home, box, 1L, value) == 0L) {
-            makeErr(home, "make: out of memory\n");
-            return makeStop(home, 2L);
+          if (tablePushString(box, 1L, value) == 0L) {
+            makeErr("make: out of memory\n");
+            return makeStop(2L);
           }
         }
       } else {
-        makeErr(home, "make: invalid option\n");
-        return makeStop(home, 1L);
+        makeErr("make: invalid option\n");
+        return makeStop(1L);
       }
     } else {
       long eq = -1L;
@@ -1819,14 +1735,14 @@ deRfun main(array[string] args): int {
         scan = scan + 1L;
       }
       if (eq >= 1L) {
-        if (tablePushString(home, box, 3L, word) == 0L) {
-          makeErr(home, "make: out of memory\n");
-          return makeStop(home, 2L);
+        if (tablePushString(box, 3L, word) == 0L) {
+          makeErr("make: out of memory\n");
+          return makeStop(2L);
         }
       } else {
-        if (tablePushString(home, box, 2L, word) == 0L) {
-          makeErr(home, "make: out of memory\n");
-          return makeStop(home, 2L);
+        if (tablePushString(box, 2L, word) == 0L) {
+          makeErr("make: out of memory\n");
+          return makeStop(2L);
         }
       }
     }
@@ -1836,9 +1752,10 @@ deRfun main(array[string] args): int {
   while (d < box.tCount[1]) {
     long off = tableOffAt(box, 1L, d);
     long len = tableLenAt(box, 1L, d);
-    if (plantSpan(home, box, off, len) != 0L || obr::proc::chdir(home) != 0L) {
-      makeErr(home, "make: cannot change directory\n");
-      return makeStop(home, 2L);
+    string directory = spanPath(box, off, len);
+    if (directory == "" || obr::abi::chdir(directory) != 0L) {
+      makeErr("make: cannot change directory\n");
+      return makeStop(2L);
     }
     d = d + 1L;
   }
@@ -1846,9 +1763,9 @@ deRfun main(array[string] args): int {
   while (a < box.tCount[3]) {
     long off = tableOffAt(box, 3L, a);
     long len = tableLenAt(box, 3L, a);
-    if (parseAssignSpan(home, box, box.arena + off * 8L, len, 0L) != 0L) {
-      makeErr(home, "make: bad macro definition\n");
-      return makeStop(home, 2L);
+    if (parseAssignSpan(box, box.arena + off, len, 0L) != 0L) {
+      makeErr("make: bad macro definition\n");
+      return makeStop(2L);
     }
     a = a + 1L;
   }
@@ -1858,54 +1775,54 @@ deRfun main(array[string] args): int {
       long off = tableOffAt(box, 0L, f);
       long len = tableLenAt(box, 0L, f);
       exClear(box);
-      if (exAppend(home, box, box.arena + off * 8L, len) == 0L) {
-        makeErr(home, "make: out of memory\n");
-        return makeStop(home, 2L);
+      if (exAppend(box, box.arena + off, len) == 0L) {
+        makeErr("make: out of memory\n");
+        return makeStop(2L);
       }
-      if (makeReadPacked(home, box, box.exBuf, box.exLen, 0L) != 0L) {
-        return makeStop(home, 2L);
+      if (makeReadPacked(box, box.exBuf, box.exLen, 0L) != 0L) {
+        return makeStop(2L);
       }
       f = f + 1L;
     }
   } else {
-    if (literalExists(home, "makefile") == 1L) {
-      if (readLiteral(home, box, "makefile", 0L) != 0L) {
-        return makeStop(home, 2L);
+    if (literalExists("makefile") == 1L) {
+      if (readLiteral(box, "makefile", 0L) != 0L) {
+        return makeStop(2L);
       }
-    } else if (literalExists(home, "Makefile") == 1L) {
-      if (readLiteral(home, box, "Makefile", 0L) != 0L) {
-        return makeStop(home, 2L);
+    } else if (literalExists("Makefile") == 1L) {
+      if (readLiteral(box, "Makefile", 0L) != 0L) {
+        return makeStop(2L);
       }
     } else {
-      makeErr(home, "make: no makefile found\n");
-      return makeStop(home, 2L);
+      makeErr("make: no makefile found\n");
+      return makeStop(2L);
     }
   }
-  makeBuiltin(home, box);
+  makeBuiltin(box);
   if (box.optP == 1L) {
-    makePrint(home, box);
+    makePrint(box);
   }
   if (box.tCount[2] == 0L) {
     long rule = 0L;
     long found = 0L;
     while (rule < box.rules && found == 0L) {
-      long toff = memory::load64(box.rTOff + rule * 64L);
-      long tlen = memory::load64(box.rTLen + rule * 64L);
+      long toff = memory::load64(box.rTOff + rule * 8L);
+      long tlen = memory::load64(box.rTLen + rule * 8L);
       long fs = 0L;
       long fl = 0L;
-      spanFirst(box.arena + toff * 8L, tlen, &fs, &fl);
+      spanFirst(box.arena + toff, tlen, &fs, &fl);
       if (fl > 0L && arenaU8(box, toff + fs) != 46L) {
-        if (tablePushSpan(home, box, 2L, toff + fs, fl) == 0L) {
-          makeErr(home, "make: out of memory\n");
-          return makeStop(home, 2L);
+        if (tablePushSpan(box, 2L, toff + fs, fl) == 0L) {
+          makeErr("make: out of memory\n");
+          return makeStop(2L);
         }
         found = 1L;
       }
       rule = rule + 1L;
     }
     if (found == 0L) {
-      printLiteral(home, "make: nothing to be done\n");
-      return makeStop(home, 0L);
+      printLiteral("make: nothing to be done\n");
+      return makeStop(0L);
     }
   }
   long result = 0L;
@@ -1913,16 +1830,16 @@ deRfun main(array[string] args): int {
   while (goal < box.tCount[2]) {
     long off = tableOffAt(box, 2L, goal);
     long len = tableLenAt(box, 2L, goal);
-    long sub = makeUpdate(home, box, off, len, 0L);
+    long sub = makeUpdate(box, off, len, 0L);
     if (sub == 2L) {
       result = 2L;
     } else if (sub == 1L && result == 0L) {
       result = 1L;
     }
     if (sub == 2L && box.optK == 0L && box.optQ == 0L) {
-      return makeStop(home, 2L);
+      return makeStop(2L);
     }
     goal = goal + 1L;
   }
-  return makeStop(home, result);
+  return makeStop(result);
 }

@@ -5,7 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 把一份已经编译好的 ZNB1 装到 1 号核。映像导出 zirqTrapEntry，宿主按现有
+ * 把一份已经编译好的 ZBIN 装到 1 号核。映像导出 zirqTrapEntry，宿主按现有
  * TVBR 规则把它填进 0x20 到 0x3F。线 18 为高时，取指边界上的那条外部中断路径
  * 进入这个入口一次。入口只把「看见了」写成 1，再按进来的那一帧返回。
  * 不取消期限，不读计数，不改偏移，也不空等单调时间。
@@ -37,10 +37,11 @@ import { ZerOS as SeatRoot } from "../../Motherboard/Seat/ClockSeat";
 import { ZerOS as LineRoot } from "../../Motherboard/Seat/ClockLine";
 import { ZerOS as IrqRoot } from "../Bootstrap/CpuIrq";
 import { ZerOS as RuntimeRoot } from "../Bootstrap/CpuRuntime";
-import { ZerOS as HeaderRoot } from "../Native/NativeHeader";
-import { ZerOS as NativeCoreRoot } from "../Native/NativeCore";
+import { ZerOS as HeaderRoot } from "../Native/ImageContract";
 import { ZerOS as ApBootRoot } from "../../Machine/ApBoot.cores.generated";
 import { ZIRQ2_MAGIC_U32, zirqVectorForLine } from "../../Irq/Model/Zirq1.ts";
+
+import { irqBus } from "./IrqBus";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -68,24 +69,22 @@ export namespace ZerOS {
       const declareCoreCount = RuntimeRoot.Hardware.Cpu.declareCoreCount;
       const acceptMountedCore = RuntimeRoot.Hardware.Cpu.acceptMountedCore;
       const dropCore = RuntimeRoot.Hardware.Cpu.dropCore;
-      const nativeInstallTestImage = RuntimeRoot.Hardware.Cpu.nativeInstallTestImage;
+      const nativeInstallTestZbinImage = RuntimeRoot.Hardware.Cpu.nativeInstallTestZbinImage;
       const nativeZirqEntry = RuntimeRoot.Hardware.Cpu.nativeZirqEntry;
       const nativeTvbrSet = RuntimeRoot.Hardware.Cpu.nativeTvbrSet;
       const nativeTestSetTvbrEntry = RuntimeRoot.Hardware.Cpu.nativeTestSetTvbrEntry;
       const schedule = RuntimeRoot.Hardware.Cpu.schedule;
       const startedRun = RuntimeRoot.Hardware.Cpu.startedRun;
-      const readNativeFrame = RuntimeRoot.Hardware.Cpu.readNativeFrame;
-      const nativeSymbols = HeaderRoot.Hardware.Cpu.nativeSymbols;
+      const zcp3CoreReport = RuntimeRoot.Hardware.Cpu.zcp3CoreReport;
       const CoreApBoot = ApBootRoot.Hardware.Machine.CoreApBoot;
       /* 装入原生映像时才会接上取指。这里持有导出名，避免打包把这一模块摇掉。 */
-      const keepNativeImage = NativeCoreRoot.Hardware.Cpu.runNativeOnCore;
       const checkPrefix = "[ZerOS.Hardware.Cpu.ClkGuestIrqCheck]";
       const GuestCore = 1;
       const CallerCore = 0;
       /** 控制器向量。线 18 按现有 ZIRQ2 规则从 0x20 起编，得到 50。 */
       const ControllerVector = 50;
-      /** 1 号核 KCPU 基址再加 4096 位。和客程序里的 SeenBits 是同一个数。 */
-      const SeenBits = 536875008n;
+      /** 1 号核 KCPU 基址再加 512 字节。和客程序里的 SeenBytes 是同一个数。 */
+      const SeenBytes = 67109376n;
       const ZirqMagicBits = 0xffff0000n;
       /**
        * 和期限自检同一档距离。六十秒足够这次核对跑完，一小时的偏移会先越过它。
@@ -193,8 +192,8 @@ export namespace ZerOS {
         });
       }
 
-      function readStoredWord(ram: ReadonlyMap<number, number>, bit: bigint): bigint {
-        const start = Number(bit / 8n);
+      function readStoredWord(ram: ReadonlyMap<number, number>, address: bigint): bigint {
+        const start = Number(address);
         let value = 0n;
         for (let index = 0; index < 8; index += 1) {
           value |= BigInt(ram.get(start + index) ?? 0) << BigInt(index * 8);
@@ -431,12 +430,11 @@ export namespace ZerOS {
        * 入口返回后期限仍是 0、状态仍是 5。取消放在这次返回之后，不在入口里做。
        */
       export async function runClkGuestIrqCheck(image: Uint8Array): Promise<ClkGuestIrqReport> {
-        void keepNativeImage;
-        if (CoreApBoot.KcpuBaseBits(GuestCore) + 4096n !== SeenBits) {
+        if (RuntimeRoot.Hardware.Cpu.busByteAddress(CoreApBoot.KcpuBaseBits(GuestCore)) + 512n !== SeenBytes) {
           fail("guest seen address does not match KCPU");
         }
-        const symbols = nativeSymbols(image);
-        const entry = symbols?.find((item) => item.name === "zirqTrapEntry") ?? null;
+        const symbols = HeaderRoot.Hardware.Cpu.inspectImage(image, { role: "exec" }).zbin.symbols;
+        const entry = symbols.find((item) => item.name === "zirqTrapEntry") ?? null;
         if (entry === null) {
           fail("guest image has no zirqTrapEntry");
         }
@@ -517,12 +515,16 @@ export namespace ZerOS {
             fail("clock line was delivered before the guest entry was published");
           }
           /* (3) 现有入口填进 0x20..0x3F。标志沿用现有的 K-only 与每核 IRQ 栈。 */
-          await nativeInstallTestImage(CallerCore, BigInt(GuestCore), image);
+          const busRam = guestRam;
+          await nativeInstallTestZbinImage(CallerCore, BigInt(GuestCore), image, irqBus(
+            (bit, length) => readVisible(busRam, bit, length),
+            (bit, bytes) => writeVisible(busRam, bit, bytes),
+          ));
           const entryPc = nativeZirqEntry(GuestCore);
           if (entryPc === 0n || entryPc % 8n !== 0n) {
             fail("zirqTrapEntry was not published from the image");
           }
-          const tvbr = CoreApBoot.TvbrBaseBits(GuestCore);
+          const tvbr = RuntimeRoot.Hardware.Cpu.busByteAddress(CoreApBoot.TvbrBaseBits(GuestCore));
           if (nativeTvbrSet(GuestCore, tvbr) !== 0) {
             fail("TVBR base was rejected");
           }
@@ -547,12 +549,12 @@ export namespace ZerOS {
           } catch (error: unknown) {
             const message = error instanceof Error ? error.message : "guest failed";
             if (message.includes("timed out")) {
-              const frame = readNativeFrame(GuestCore);
-              fail(`guest interrupt entry timed out at rip ${String(frame?.rip ?? 0n)}`);
+              const frame = zcp3CoreReport(GuestCore);
+              fail(`guest interrupt entry timed out at pc ${frame?.pc ?? "unknown"}`);
             }
             throw error;
           }
-          const seen = readStoredWord(guestRam, SeenBits);
+          const seen = readStoredWord(guestRam, SeenBytes);
           if (seen === 2n) {
             fail("guest interrupt entry did not run");
           }

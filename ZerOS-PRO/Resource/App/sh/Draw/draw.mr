@@ -1,17 +1,18 @@
 /* 壳的屏幕和标准输出。调用方给哪一块工作区就画哪一块。
    不切换窗口，不读键盘。正文在行编辑状态里，画面由 EditSurface 持有。
    命令数据和诊断分别经 1/2，交互回显独立经前台终端。 */
-deRfun say(long home, long work, string text): void;
-deRfun saySpan(long home, long work, long addr, long count): void;
-deRfun sayByte(long home, long work, long value): void;
-deRfun sayMissing(long home, long work, string lead, long addr, long count, string tail): void;
-deRfun sayErr(long home, string text): void;
-deRfun sayErrSpan(long home, long addr, long count): void;
-deRfun sayErrByte(long home, long value): void;
-deRfun sayErrMissing(long home, string lead, long addr, long count, string tail): void;
-deRfun paintEdit(long home, long state, long work): void;
-deRfun echoSpan(long home, long addr, long count): void;
-deRfun echoText(long home, long work, string text): void;
+deRfun say(long streams, long work, string text): void;
+deRfun saySpan(long streams, long work, long addr, long count): void;
+deRfun sayByte(long streams, long work, long value): void;
+deRfun sayMissing(long streams, long work, string lead, long addr, long count, string tail): void;
+deRfun sayErr(long streams, string text): void;
+deRfun sayErrSpan(long streams, long addr, long count): void;
+deRfun sayErrByte(long streams, long value): void;
+deRfun sayErrMissing(long streams, string lead, long addr, long count, string tail): void;
+deRfun paintEdit(long streams, long state, long work): void;
+deRfun paintEditorLine(long streams, long state, long work, boolean submit): void;
+deRfun echoSpan(long streams, long addr, long count): void;
+deRfun echoText(long streams, long work, string text): void;
 deRfun columnCount(long addr, long count): long;
-deRfun paintMark(long home, long work): void;
-deRfun paintPrompt(long home, long work, long code): void;
+deRfun paintMark(long streams, long work): void;
+deRfun paintPrompt(long streams, long work, long code): void;

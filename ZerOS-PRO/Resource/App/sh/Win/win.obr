@@ -1,63 +1,65 @@
-/* 只经用户态派生门请求下一块终端；壳不接触固件环，不保存其它进程的屏幕。
-   这一文件自己填用户帧。不把整份 obr.sys 链进壳，也不把函数指针送进 PIE。 */
+#DYN
+/* Job control operates on the inherited PTY slave. */
 import Win.win;
-import memory;
-import obr.sys.os;
-import obr.proc.proc;
-import obr.text.text;
+import obr.abi.core;
+import Input.input;
+import work;
 
-deRfun winInvoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
-  long h = obr::proc::home();
-  memory::store64(nr, h);
-  memory::store64(a2, h + 128L);
-  memory::store64(a1, h + 384L);
-  memory::store64(a0, h + 448L);
-  memory::store64(a4, h + 512L);
-  memory::store64(a5, h + 576L);
-  memory::store64(a3, h + 640L);
-  memory::store64(nr, h + 1024L);
-  memory::store64(nr, h + 1088L);
-  memory::store64(0L, h + 1152L);
-  return obr::os::svc(16L);
+deRfun winPty(long streams, long fd): boolean {
+  long cols = 0L; long rows = 0L; long mode = 0L; long group = 0L;
+  return fd >= 0L && obr::abi::terminal(fd, &cols, &rows, &mode, &group) == 0L;
 }
 
-/* Query the stream itself: a redirection must not be mistaken for /dev/con. */
-deRfun winPty(long home, long fd): boolean {
-  long path = obr::proc::bytes(home);
-  if (winInvoke(159L, path / 8L, fd, fd < 0L ? 0L : 1L, 0L, 0L, 0L) != 0L) { return false; }
-  string prefix = "/dev/pts/";
-  for (int i = 0; i < length(prefix); i++) {
-    if (memory::loadOctet(path + (long)i * 8L) != (long)prefix[i]) { return false; }
-  }
+deRfun winPtyEnter(long streams, long work): boolean {
+  EditSurface* ui = surface(work);
+  long cols = 0L; long rows = 0L; long mode = 0L; long foreground = 0L;
+  if (obr::abi::terminal(0L, &cols, &rows, &mode, &foreground) != 0L) { return false; }
+  long pid = obr::abi::pid();
+  long group = obr::abi::getpgid(pid);
+  if (group <= 0L || foreground != group) { return false; }
+  ui.shellGroup = group;
+  ui.shellModes = mode;
+  ui.width = cols; ui.height = rows;
   return true;
 }
 
-deRfun winPtyEnter(long home): boolean {
-  long group = winInvoke(141L, 0L, 0L, 0L, 0L, 0L, 0L);
-  if (group <= 0L || winInvoke(145L, 0L, 0L, 0L, 0L, 0L, 0L) != group) { return false; }
-  long pid = winInvoke(3L, 0L, 0L, 0L, 0L, 0L, 0L);
-  if (pid != group && winInvoke(140L, 0L, 0L, 0L, 0L, 0L, 0L) != 0L) { return false; }
-  if (winInvoke(137L, 2L, 2L, 0L, 0L, 0L, 0L) != 0L) { return false; }
-  if (winInvoke(144L, 0L, pid, 0L, 0L, 0L, 0L) != 0L) { return false; }
-  long mode = 7L;
-  return winInvoke(111L, 0L, 0x5402L, (long)&mode / 8L, 0L, 0L, 0L) >= 0L;
+deRfun winPtyReadBegin(long work): boolean {
+  EditSurface* ui = surface(work);
+  if (ui.editing) { return true; }
+  long mode = 0L; long foreground = 0L;
+  if (obr::abi::terminal(0L, &ui.width, &ui.height, &mode, &foreground) != 0L
+      || foreground != ui.shellGroup) { return false; }
+  if (mode != 0L && obr::abi::setTerminal(0L, ui.width, ui.height, 0L, ui.shellGroup) != 0L) { return false; }
+  ui.editing = true;
+  if (shEditStart(work)) { return true; }
+  winPtyLeave(work);
+  return false;
 }
 
-deRfun winNext(long home): long {
-  long path = obr::proc::path(home);
-  if (obr::text::put(path, "/os/sh") != 0L) { return -22L; }
-  return winInvoke(110L, path, 0L, 0L, 1L, -1L, 1L);
+deRfun winPtyLeave(long work): void {
+  EditSurface* ui = surface(work);
+  if (!ui.editing) { return; }
+  ui.editing = false;
+  shEditStop(work);
+  winForeground(work, ui.shellGroup);
 }
 
-/* 作业完成或停止后恢复本壳原始按键模式。使用 fd 2 时即便 stdin 已重定向也能归还。 */
-deRfun winForeground(long home, long group): void {
-  long pgid = group > 0L ? group : winInvoke(141L, 0L, 0L, 0L, 0L, 0L, 0L);
-  if (pgid < 1L) { return; }
-  long fd = 0L;
-  while (fd <= 2L && winInvoke(144L, fd, pgid, 0L, 0L, 0L, 0L) != 0L) { fd++; }
-  if (fd <= 2L) {
-    long mode = group > 0L ? 4L : 0L;
-    if (winPty(home, fd)) { mode = 7L; }
-    winInvoke(111L, fd, 0x5402L, (long)&mode / 8L, 0L, 0L, 0L);
-  }
+deRfun winForeground(long work, long group): boolean {
+  return winJobMode(work, group, surface(work).shellModes);
+}
+
+deRfun winJobMode(long work, long group, long flags): boolean {
+  EditSurface* ui = surface(work);
+  long cols = 0L; long rows = 0L; long mode = 0L; long foreground = 0L;
+  if (group <= 0L) { group = ui.shellGroup; }
+  if (group <= 0L || obr::abi::terminal(0L, &cols, &rows, &mode, &foreground) != 0L) { return false; }
+  // Only fg transfers to an existing job. Initial transfers belong to op 100.
+  if (group != ui.shellGroup && foreground != ui.shellGroup) { return false; }
+  if (group == foreground && mode == flags) { return true; }
+  return obr::abi::setTerminal(0L, cols, rows, flags, group) == 0L;
+}
+
+deRfun winCurrentMode(long work): long {
+  long cols = 0L; long rows = 0L; long mode = 0L; long group = 0L;
+  return obr::abi::terminal(0L, &cols, &rows, &mode, &group) == 0L ? mode : surface(work).shellModes;
 }

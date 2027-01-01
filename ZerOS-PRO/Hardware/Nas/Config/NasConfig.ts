@@ -44,6 +44,7 @@ export namespace ZerOS {
         StageMax: 65535,
         /** 同时打开的句柄上界。句柄从 1 起。 */
         HandleMax: 4096,
+        HandleIdMax: 65535,
         /** 官方参考实现 Bind 的扩展口。协议不强制这个编号。 */
         OfficialPort: 2,
         /**

@@ -1,5 +1,5 @@
 /* 初版网卡协议栈：Ethernet II、ARP、IPv4、ICMP echo。
-   函数体在 net.obr；本文件只放公开面。地址都是 ZMP2 位地址。 */
+   函数体在 net.obr；本文件只放公开面。地址都是字节地址。 */
 
 struct NetConfig {
   long ok;
@@ -19,8 +19,12 @@ struct NetConfig {
 }
 
 namespace net {
-/* Sequential client only. The receive workspace is shared with TCP. */
-const long BatchAt = 7340032L;
+/* Millisecond clock from the ZKABI2 clock operation. */
+deRfun monotonicMs(): long;
+deRfun udpData(): long;
+deRfun udpSourceIp(): long;
+deRfun udpSourcePort(): long;
+/* Batch delivery limit, including frame length words. */
 const long BatchBytes = 65557L;
 deRfun receiveBatch(long enabled): long;
 const long WireVirtual = 0L;
@@ -32,34 +36,40 @@ const long StatusTimeout = 4L;
 const long StatusUnsupported = 5L;
 const long StatusBad = 7L;
 
-/* 读取 /etc/network.conf 并选择线。缺省文件不存在时用内置 10.0.0.2/24 和 radio。
-   ok=0 表示配置格式/值不合法。支持 ip=dhcp（置 dhcp=1 并清空静态地址）、
+/* 读取 /etc/network.conf。文件不存在时默认 radio + DHCP。
+   ok=0 表示读取或解析失败。支持 ip=dhcp（置 dhcp=1 并清空静态地址）、
    dns=dhcp（自动）与 dns=IPv4（显式域名服务器）。 */
-deRfun load(long home, string path): NetConfig;
+deRfun load(string path): NetConfig;
+const long ConfigOpen = 1L;
+const long ConfigRead = 2L;
+const long ConfigClose = 3L;
+const long ConfigParse = 4L;
+const long ConfigMissing = 5L;
+/* Like load, with the failing phase and original I/O status. ConfigMissing
+   reports -2 with ok=1 because the radio + DHCP fallback is still valid. */
+deRfun loadChecked(string path, long* stage, long* status): NetConfig;
 
 /* 当前配置。MAC 是低 48 位有效。 */
 deRfun localMac(NetConfig cfg): long;
 deRfun localIp(NetConfig cfg): long;
 deRfun prefix(NetConfig cfg): long;
 deRfun gateway(NetConfig cfg): long;
-/* 0 virtual、1 loopback、2 udp、3 radio。产品默认 radio。
-   wireText 空串是裸 virtual，走控制字 configure(2)。
-   virtual:NAME 时 wireText 是配置原文，经已有的字符串配置送到 configureWire。
-   radio 只再次打开已经关联的链路，不扫描，也不去连接别的网络。
-   loopback/udp/virtual/virtual:NAME 只能由配置文件显式选择。 */
+/* 0 virtual、1 loopback、2 udp、3 radio。产品默认 radio。 */
 deRfun wireKind(NetConfig cfg): long;
 
 /* 探测 NIC 是否按 cfg 选定的线就绪。0 成功；2 服务未就绪；5 线不匹配。
    这条检查只用于 arp/ping 等真正收发帧的命令；ip 只显示配置，不探测。 */
-deRfun ready(long home, NetConfig cfg): long;
+deRfun ready(NetConfig cfg): long;
+/* Select the lease-local wire; radio returns the associated station's MAC. */
+deRfun attach(NetConfig cfg, long timeoutMs, long* mac): long;
 
-/* 解析点分 IPv4；address 是位地址，count 是八位组数。 */
+/* 解析点分 IPv4；address 是字节地址，count 是八位组数。 */
 deRfun parseIpText(long address, long count, long* out): long;
 
 /* 发 ARP request 并等 reply。成功写入 MAC，返回 0；超时 4；格式/参数 5/7。 */
-deRfun arpRequest(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long;
+deRfun arpRequest(NetConfig cfg, long targetIp, long timeoutMs, long* mac): long;
 /* 当前没有持久邻居缓存，等价于 arpRequest。 */
-deRfun arpResolve(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long;
+deRfun arpResolve(NetConfig cfg, long targetIp, long timeoutMs, long* mac): long;
 
 /* 先做 ARP。没有 reply 时，用这次等待里已经收到的、目的 MAC 是本机的 IPv4 学习下一跳：
    源 IP 等于目标的那一帧优先；否则用其中一帧的源 MAC。
@@ -67,36 +77,33 @@ deRfun arpResolve(long home, NetConfig cfg, long targetIp, long timeoutMs, long*
    返回收到的 reply 数（0..count）。两种下一跳都没有时返回负状态。
    发出的以太网帧短于 60 个八位组时在末尾补 0 到 60，不改地址，校验和仍只覆盖原来的首部和载荷。
    收到的帧短于 60 时仍按协议长度接受。
-   邻居缓存在 home + NeighborCache：+0 有效，+64 IPv4，+128 MAC，+192 来源。
+   邻居缓存由协议栈持有。
    来源 0 是 ARP reply，1 是源 IP 匹配，2 是其它发往本机的 IPv4。 */
-const long NeighborCache = 196608L;
 const long NeighborArp = 0L;
 const long NeighborFromIp = 1L;
 const long NeighborFromFrame = 2L;
-/* UDP 载荷区放在 HTTP/TLS 元数据之后、gather 区之前，可容纳 IPv4 最大 UDP
-   载荷 65507 字节；接收分片按 16 位 IP 载荷长度重组到这里。 */
-const long UdpPayloadAt = 2491648L;
+/* UDP 接收区可重组最大 16 位 IPv4 载荷。 */
 const long UdpPayloadBytes = 65535L;
-deRfun ping(long home, NetConfig cfg, long targetIp, long count, long timeoutMs): long;
+deRfun ping(NetConfig cfg, long targetIp, long count, long timeoutMs): long;
 
-/* 发一个 UDP 数据报。payload 是位地址，length 是八位组数（<=65507，IPv4 协议上限）。
+/* 发一个 UDP 数据报。payload 是字节地址，length 是八位组数（<=65507，IPv4 协议上限）。
    超过单帧 1472 字节时按标准 IPv4 分片（首片 1472，后续 1480，最后一片可短），
    UDP 校验和覆盖整个数据报。目的地址按本机前缀选下一跳：同网段直接 ARP 目的，
    跨网段只有配置了有效网关时才 ARP 网关，以太网目的为网关 MAC、IPv4 目的仍为
    dstIp；网关缺失返回 7。返回 0 成功；4 ARP 超时；5 不支持/过长；7 参数不合法。 */
-deRfun udpSend(long home, NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length): long;
+deRfun udpSend(NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length): long;
 
 /* 同上，但下一跳 ARP 解析与发送共用 timeoutMs 的绝对预算；0 成功，4 解析超时。 */
-deRfun udpSendTimeout(long home, NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length, long timeoutMs): long;
+deRfun udpSendTimeout(NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length, long timeoutMs): long;
 
-/* 收一个目的端口为 port 的 UDP 数据报。payload 复制到 home + UdpPayloadAt，返回长度；
-   源 IPv4 写到 home + 200832，源端口写到 home + 200896。
+/* 收一个目的端口为 port 的 UDP 数据报并返回长度。
+   udpData / udpSourceIp / udpSourcePort 的结果借用到下一次 UDP 接收。
    支持标准 IPv4 分片重组（可乱序/重复，按 8 字节偏移拼接）；超时返回 -4；
    其它负状态与 nic 相同。可接受 DF-only 或分片；校验和字段为 0 视为未计算，
    非零时在完整重组后核对，失败丢弃。 */
-deRfun udpRecv(long home, NetConfig cfg, long port, long timeoutMs): long;
+deRfun udpRecv(NetConfig cfg, long port, long timeoutMs): long;
 /* Sequential query: discard unrelated datagrams and optionally batch RX. */
-deRfun udpReply(long home, NetConfig cfg, long port, long timeoutMs, long peer, long peerPort): long;
+deRfun udpReply(NetConfig cfg, long port, long timeoutMs, long peer, long peerPort): long;
 
 /* 作为同一虚拟段上的对端，处理当前队列里的一帧（UDP 回显为单帧请求）。
    0 没有帧，或这帧不该由本机回答。1 已回 ARP reply。2 已回 ICMP echo reply。
@@ -104,5 +111,6 @@ deRfun udpReply(long home, NetConfig cfg, long port, long timeoutMs, long peer, 
    udpPort 为 0 时不回 UDP。corruptIcmp、corruptUdp 只能是 0 或 1。
    为 1 时这一次回复的校验和被翻掉低位，对方不能把它当成成功。
    请求自己的 IPv4、ICMP 或 UDP 校验和已经不对时不回答。参数不合法返回 -7。 */
-deRfun answer(long home, NetConfig cfg, long udpPort, long corruptIcmp, long corruptUdp): long;
+deRfun answer(NetConfig cfg, long udpPort, long corruptIcmp, long corruptUdp): long;
+deRfun answerWait(NetConfig cfg, long udpPort, long corruptIcmp, long corruptUdp, long timeoutMs): long;
 }

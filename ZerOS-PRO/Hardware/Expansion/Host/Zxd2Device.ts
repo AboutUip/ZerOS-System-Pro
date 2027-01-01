@@ -393,11 +393,14 @@ export namespace ZerOS {
             const inCount = small(inCountRaw);
             const outPtr = small(outPtrRaw);
             const outCount = small(outCountRaw);
+            // ZNP2 volumeUsage has an empty request. An empty vector table
+            // has no backing address and must not be read from the BAR.
+            const volumeQuery = queue !== 0 && op === 30;
             const badCommon = endpoint !== BigInt(Endpoint) || generation !== BigInt(Generation)
               || queue === null || queue !== queueIndex || queue < 0 || queue > QueueCount
               || tag < 1n || op === null || object === null
               || inPtr === null || inCount === null || outPtr === null || outCount === null
-              || inPtr < Reg.InputRing;
+              || (volumeQuery ? object !== 0 || inCount !== 0 || inPtr !== 0 : inPtr < Reg.InputRing);
             if (badCommon) {
               setError(1);
               putCq(queueIndex, tag, 1, 0, empty());
@@ -444,8 +447,7 @@ export namespace ZerOS {
                 putCq(queueIndex, tag, 0, 0, empty(), false, BigBytes);
                 return;
               }
-              if (op < 1 || op > 14
-                || inCount < 1 || inCount > InputBytes
+              if ((!volumeQuery && inCount < 1) || inCount > InputBytes
                 || inPtr + inCount > Reg.InputRing + InputBytes
                 || (outPtr !== 0 && outPtr !== 1)) {
                 setError(1);
@@ -464,7 +466,7 @@ export namespace ZerOS {
                 putCq(queueIndex, tag, 1, 0, empty());
                 return;
               }
-              inputs.push(bar.slice(inPtr, inPtr + inCount));
+              if (inCount > 0) inputs.push(bar.slice(inPtr, inPtr + inCount));
               outputs = outCount > 0 ? [outCount] : [];
             }
             const backend = options.queue;

@@ -24,32 +24,18 @@
 #DYN
 import obr.fs.file;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.text.cut;
 import obr.text.lead;
 import obr.text.num;
-import obr.text.text;
 
-deRfun writeErr(long home, string text): void {
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int count = total - at;
-    if (count > 512) {
-      count = 512;
-    }
-    string chunk = text.sub(at, count);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + count;
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
@@ -145,7 +131,6 @@ deRfun userHit(string owner, list[string] users): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int total = length(args);
   long index = 1L;
   long ended = 0L;
@@ -158,8 +143,8 @@ deRfun main(array[string] args): int {
     if (ended == 0L && item == "--") {
       ended = 1L;
     } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      obr::print::text(home, "usage: atq [-q letter] [-v] [-h] [--help] [--] [user...]\n");
-      obr::print::flush(home);
+      obr::stdout::text("usage: atq [-q letter] [-v] [-h] [--help] [--] [user...]\n");
+      obr::stdout::flush();
       obr::exit::once(0L);
       return 0;
     } else if (ended == 0L && item == "-v") {
@@ -167,19 +152,19 @@ deRfun main(array[string] args): int {
     } else if (ended == 0L && item == "-q") {
       index = index + 1L;
       if (index >= (long)total) {
-        writeErr(home, "atq: option requires an argument\n");
-        return stop(home, 1L);
+        writeErr("atq: option requires an argument\n");
+        return stop(1L);
       }
       string letter = argOf(args, index);
       if (length(letter) != 1) {
-        writeErr(home, "atq: invalid queue\n");
-        return stop(home, 1L);
+        writeErr("atq: invalid queue\n");
+        return stop(1L);
       }
       queue = letter;
       haveQueue = 1L;
     } else if (ended == 0L && isFlag(item) == 1L) {
-      writeErr(home, "atq: invalid option\n");
-      return stop(home, 1L);
+      writeErr("atq: invalid option\n");
+      return stop(1L);
     } else {
       users.push(item);
     }
@@ -207,9 +192,9 @@ deRfun main(array[string] args): int {
           line = line + " queue " + letter;
           line = line + " user " + owner;
         }
-        if (obr::print::text(home, line + "\n") != 0L) {
-          writeErr(home, "atq: write error\n");
-          return stop(home, 1L);
+        if (obr::stdout::text(line + "\n") != 0L) {
+          writeErr("atq: write error\n");
+          return stop(1L);
         }
       }
     } catch (fail miss) {
@@ -219,5 +204,5 @@ deRfun main(array[string] args): int {
     }
     job = job + 1L;
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

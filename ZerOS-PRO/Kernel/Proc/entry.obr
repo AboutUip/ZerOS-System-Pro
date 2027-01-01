@@ -1,0 +1,319 @@
+import entry;
+import arena;
+import machine;
+import memory;
+import obr.sys.os;
+import obr.text.text;
+
+const long EntryMaxItems = 128L;
+const long EntryArgBudget = 8192L;
+const long EntryEnvBudget = 16384L;
+
+/* Private snapshot: two (count, payload bytes, item lengths, packed payload)
+   lists. Only the published block contains absolute addresses. */
+const long EntryListHeader = 16L;
+const long EntryListText = EntryListHeader + EntryMaxItems * 8L;
+const long EntryEnvList = EntryListText + EntryArgBudget;
+const long EntryPlanBytes = EntryEnvList + EntryListText + EntryEnvBudget;
+
+/* Supervisor-private placement in the reserved span below the ZBIN image. */
+const long EntryHeader = 40L;
+const long EntryBinding = 24L;
+
+const long EntryInheritPairs = 256L;
+
+/* Physical entry records are bounded by the guest RAM byte range. */
+deRfun entryRange(long address, long bytes): long {
+  if (address <= 0L || address > MachineRamBytes || bytes < 0L || bytes > MachineRamBytes - address) { return 0L; }
+  return 1L;
+}
+
+deRfun entryByte(long address): long {
+  return memory::loadOctet(address) & 255L;
+}
+
+deRfun entryWord(long address): long {
+  return memory::load64(address);
+}
+
+deRfun entryStore(long value, long address): void {
+  memory::store64(value, address);
+}
+
+deRfun entryCopy(long to, long from, long bytes): long {
+  if (bytes == 0L || to == from) { return bytes; }
+  return memory::move(to, from, bytes);
+}
+
+deRfun procEntryTextOk(long address, long bytes): long {
+  if (entryRange(address, bytes) == 0L) { return 0L; }
+  long index = 0L;
+  while (index < bytes) {
+    long lead = entryByte(address + index);
+    long width = 1L;
+    if (lead == 0L) { return 0L; }
+    if (lead >= 194L && lead <= 223L) {
+      width = 2L;
+    } else if (lead >= 224L && lead <= 239L) {
+      width = 3L;
+    } else if (lead >= 240L && lead <= 244L) {
+      width = 4L;
+    } else if (lead >= 128L) {
+      return 0L;
+    }
+    if (width > bytes - index) { return 0L; }
+    long step = 1L;
+    while (step < width) {
+      long next = entryByte(address + index + step);
+      if (next < 128L || next > 191L) { return 0L; }
+      if (step == 1L && ((lead == 224L && next < 160L) || (lead == 237L && next > 159L)
+          || (lead == 240L && next < 144L) || (lead == 244L && next > 143L))) { return 0L; }
+      step = step + 1L;
+    }
+    index = index + width;
+  }
+  return 1L;
+}
+
+deRfun entryPlan(): long {
+  long base = kernelArenaAlloc(EntryPlanBytes);
+  if (base == 0L) { return -12L; }
+  entryStore(0L, base);
+  entryStore(0L, base + 8L);
+  entryStore(0L, base + EntryEnvList);
+  entryStore(0L, base + EntryEnvList + 8L);
+  return base;
+}
+
+deRfun procEntryRelease(long plan): void {
+  if (plan > 0L) {
+    memory::repeat(plan, 0L, EntryPlanBytes);
+    kernelArenaFree(plan, EntryPlanBytes);
+  }
+}
+
+deRfun entryFinish(long plan, long status): long {
+  if (status == 0L && entryWord(plan) > 0L) { return plan; }
+  procEntryRelease(plan);
+  return status == 0L ? -22L : status;
+}
+
+deRfun entrySameKey(long old, long bytes, long item, long key): long {
+  if (bytes <= key || entryByte(old + key) != 61L) { return 0L; }
+  long at = 0L;
+  while (at < key) {
+    if (entryByte(old + at) != entryByte(item + at)) { return 0L; }
+    at = at + 1L;
+  }
+  return 1L;
+}
+
+/* Single semantic validation path, regardless of where the argument came from. */
+deRfun entryAppend(long list, long budget, long address, long bytes, long environment): long {
+  long count = entryWord(list);
+  long used = entryWord(list + 8L);
+  if (count >= EntryMaxItems || bytes < 0L || bytes > budget - used - (count + 1L) * 8L) { return -7L; }
+  long body = list + EntryListText;
+  long item = body + used;
+  if (entryRange(address, bytes) == 0L) { return -14L; }
+  if (entryCopy(item, address, bytes) != bytes) { return -5L; }
+  if (procEntryTextOk(item, bytes) == 0L) { return -22L; }
+  if (environment == 1L) {
+    long key = 0L;
+    while (key < bytes && entryByte(item + key) != 61L) { key = key + 1L; }
+    if (key == 0L || key == bytes) { return -22L; }
+    long index = 0L;
+    long previous = body;
+    while (index < count) {
+      long size = entryWord(list + EntryListHeader + index * 8L);
+      if (entrySameKey(previous, size, item, key) == 1L) { return -22L; }
+      previous = previous + size;
+      index = index + 1L;
+    }
+  } else if (count == 0L && bytes == 0L) {
+    return -22L;
+  }
+  entryStore(bytes, list + EntryListHeader + count * 8L);
+  entryStore(count + 1L, list);
+  entryStore(used + bytes, list + 8L);
+  return 0L;
+}
+
+/* A wire text length may be unaligned (a previous payload can have any size).
+   Lengths larger than the local budget cannot fit; reject any high six bytes. */
+deRfun entryWireList(long list, long budget, long address, long bytes, long environment): long {
+  long offset = 0L;
+  while (offset < bytes) {
+    if (bytes - offset < 8L) { return -22L; }
+    long at = address + offset;
+    long size = entryByte(at) + entryByte(at + 1L) * 256L;
+    long index = 2L;
+    while (index < 8L) {
+      if (entryByte(at + index) != 0L) { return -22L; }
+      index = index + 1L;
+    }
+    offset = offset + 8L;
+    if (size > bytes - offset) { return -22L; }
+    long status = entryAppend(list, budget, address + offset, size, environment);
+    if (status != 0L) { return status; }
+    offset = offset + size;
+  }
+  return 0L;
+}
+
+deRfun procEntryFromWire(long args, long argBytes, long env, long envBytes): long {
+  if (argBytes > EntryArgBudget || envBytes > EntryEnvBudget) { return -7L; }
+  if (argBytes < 0L || envBytes < 0L || (argBytes > 0L && entryRange(args, argBytes) == 0L)
+      || (envBytes > 0L && entryRange(env, envBytes) == 0L)) { return -14L; }
+  long plan = entryPlan();
+  if (plan < 0L) { return plan; }
+  long status = entryWireList(plan, EntryArgBudget, args, argBytes, 0L);
+  if (status == 0L) { status = entryWireList(plan + EntryEnvList, EntryEnvBudget, env, envBytes, 1L); }
+  return entryFinish(plan, status);
+}
+
+deRfun entryWireField(long buffer, long bytes, long* cursor, long* body): long {
+  long at = *cursor;
+  if (bytes - at < 8L) { return -22L; }
+  long size = entryWord(buffer + at);
+  at = at + 8L;
+  if (size < 0L || size > bytes - at) { return -22L; }
+  *body = buffer + at;
+  *cursor = at + size;
+  return size;
+}
+
+deRfun procLaunchInput(long op, long buffer, long bytes, ProcLaunchInput* result): long {
+  if (op != 2L && op != 39L) { return -38L; }
+  if (entryRange(buffer, bytes) == 0L) { return -14L; }
+  long cursor = 0L;
+  long path = 0L;
+  long args = 0L;
+  long env = 0L;
+  long inherit = 0L;
+  long pathBytes = entryWireField(buffer, bytes, &cursor, &path);
+  if (pathBytes < 0L) { return pathBytes; }
+  long argBytes = entryWireField(buffer, bytes, &cursor, &args);
+  if (argBytes < 0L) { return argBytes; }
+  long envBytes = entryWireField(buffer, bytes, &cursor, &env);
+  if (envBytes < 0L) { return envBytes; }
+  long inheritBytes = 0L;
+  if (op == 2L) {
+    inheritBytes = entryWireField(buffer, bytes, &cursor, &inherit);
+    if (inheritBytes < 0L) { return inheritBytes; }
+  }
+  if (cursor != bytes || inheritBytes % 16L != 0L) { return -22L; }
+  if (inheritBytes > EntryInheritPairs * 16L || argBytes > EntryArgBudget || envBytes > EntryEnvBudget) { return -7L; }
+  (*result).path = path;
+  (*result).pathBytes = pathBytes;
+  (*result).args = args;
+  (*result).argBytes = argBytes;
+  (*result).env = env;
+  (*result).envBytes = envBytes;
+  (*result).inherit = inherit;
+  (*result).inheritBytes = inheritBytes;
+  return 0L;
+}
+
+deRfun entryAppendLine(long plan, string text): long {
+  long bytes = obr::text::span(text);
+  long used = entryWord(plan + 8L);
+  if (bytes < 0L || bytes > EntryArgBudget - used || entryWord(plan) >= EntryMaxItems) { return -7L; }
+  long item = plan + EntryListText + used;
+  if (bytes > 0L && obr::text::encode(item, bytes, text) != bytes) { return -22L; }
+  return entryAppend(plan, EntryArgBudget, item, bytes, 0L);
+}
+
+deRfun procEntryFromLines(string path, string lines): long {
+  long plan = entryPlan();
+  if (plan < 0L) { return plan; }
+  long status = entryAppendLine(plan, path);
+  long start = 0L;
+  long total = (long)length(lines);
+  while (status == 0L && start < total) {
+    long end = start;
+    while (end < total && (long)lines[(int)end] != 10L) { end = end + 1L; }
+    status = entryAppendLine(plan, lines.sub((int)start, (int)(end - start)));
+    start = end + 1L;
+  }
+  return entryFinish(plan, status);
+}
+
+deRfun procEntryCommandBytes(long plan): long {
+  return entryWord(plan + 8L) + entryWord(plan) - 1L;
+}
+
+/* Preserve the actual launch list, including empty items and argv[0].
+   Neither the environment nor any process address enters this snapshot. */
+deRfun procEntryArgBytes(long plan): long {
+  if (plan <= 0L) { return -22L; }
+  long count = entryWord(plan); long bytes = entryWord(plan + 8L);
+  if (count < 1L || count > EntryMaxItems || bytes < 1L || bytes > EntryArgBudget - count * 8L) { return -22L; }
+  return bytes + count * 8L;
+}
+
+deRfun procEntryCopyArgs(long plan, long dest, long capacity): long {
+  long required = procEntryArgBytes(plan);
+  if (required < 0L || required > capacity || entryRange(dest, required) == 0L) { return -22L; }
+  long count = entryWord(plan); long src = plan + EntryListText; long left = required;
+  for (long i = 0L; i < count; i++) {
+    long n = entryWord(plan + EntryListHeader + i * 8L);
+    if (n < 0L || n > left - 8L) { return -22L; }
+    entryStore(n, dest);
+    if (entryCopy(dest + 8L, src, n) != n) { return -5L; }
+    src += n; dest += 8L + n; left -= 8L + n;
+  }
+  return left == 0L ? 0L : -22L;
+}
+
+deRfun procEntryBlockBytes(long plan): long {
+  long env = plan + EntryEnvList;
+  return EntryHeader + EntryBinding + (entryWord(plan) + entryWord(env)) * 16L + entryWord(plan + 8L) + entryWord(env + 8L);
+}
+
+deRfun entryPairs(long list, long pairs, long text): long {
+  long index = 0L;
+  long used = 0L;
+  long count = entryWord(list);
+  while (index < count) {
+    long size = entryWord(list + EntryListHeader + index * 8L);
+    /* Empty argv still gets a pointer inside the read-only block. */
+    entryStore(size == 0L ? text : text + used, pairs + index * 16L);
+    entryStore(size, pairs + index * 16L + 8L);
+    used = used + size;
+    index = index + 1L;
+  }
+  return entryCopy(text, list + EntryListText, used) == used ? 0L : -5L;
+}
+
+deRfun procEntryPublish(long plan, long core, long origin, long span): long {
+  if (plan <= 0L || origin % 8L != 0L || entryRange(origin, span) == 0L) { return -22L; }
+  long env = plan + EntryEnvList;
+  long argc = entryWord(plan);
+  long envc = entryWord(env);
+  long argBytes = entryWord(plan + 8L);
+  long size = procEntryBlockBytes(plan);
+  if (size < EntryHeader + EntryBinding || size > span - MachineTaskEntryOffsetBytes
+      || size > MachineTaskEntryLimitBytes - MachineTaskEntryOffsetBytes) { return -7L; }
+  long address = origin + MachineTaskEntryOffsetBytes;
+  long binding = address + EntryHeader;
+  long argv = binding + EntryBinding;
+  long envp = argv + argc * 16L;
+  long text = envp + envc * 16L;
+  entryStore(argc, address);
+  entryStore(argv, address + 8L);
+  entryStore(envc, address + 16L);
+  entryStore(envc == 0L ? 0L : envp, address + 24L);
+  entryStore(binding, address + 32L);
+  entryStore(1L, binding);
+  entryStore(1L, binding + 8L);
+  entryStore(1L, binding + 16L);
+  long status = entryPairs(plan, argv, text);
+  if (status == 0L) { status = entryPairs(env, envp, text + argBytes); }
+  if (status == 0L) { status = obr::os::entry(core, address, size); }
+  if (status != 0L) {
+    memory::repeat(address, 0L, size);
+    return status < 0L ? status : -5L;
+  }
+  return 0L;
+}

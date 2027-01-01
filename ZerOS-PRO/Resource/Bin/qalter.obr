@@ -14,23 +14,17 @@
    标准输出只用于用法。诊断走描述符 2。退出只走 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.env.args;
-import obr.fs.fd;
 import obr.fs.file;
 import obr.fs.layer;
 
 const string Spool = "/var/spool/nqs";
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail missed) {
-    long code = missed.code;
-    code = code;
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
@@ -38,9 +32,9 @@ deRfun stop(long code): int {
   return 0;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: qalter [-a date_time] [-A account] [-c interval] [-e path] [--hold u|h] [-j join] [-k keep] [-l resource] [-m mail_options] [-M mail_list] [-N name] [-o path] [-p priority] [-P project] [-q destination] [-r y|n] [-S path] [-u user_list] [-v variable_list] [-h] [--help] [--] job_identifier...\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: qalter [-a date_time] [-A account] [-c interval] [-e path] [--hold u|h] [-j join] [-k keep] [-l resource] [-m mail_options] [-M mail_list] [-N name] [-o path] [-p priority] [-P project] [-q destination] [-r y|n] [-S path] [-u user_list] [-v variable_list] [-h] [--help] [--] job_identifier...\n");
+  obr::stdout::flush();
 }
 
 /* 队列目录缺了就逐层建。已经是目录则继续。建失败不在这里退出，后面的读会报作业不存在。 */
@@ -253,7 +247,6 @@ deRfun alterOne(string id, list[string] optKeys, list[string] optVals): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   list[string] optKeys = new list[string]();
   list[string] optVals = new list[string]();
   int index = 1;
@@ -274,7 +267,7 @@ deRfun main(array[string] args): int {
       ended = 1L;
     } else if (ended == 0L && length(item) > 0 && item[0] == '-') {
       if (item == "-h" || item == "--help") {
-        usage(home);
+        usage();
         return stop(0L);
       }
       string key = optionKey(item);

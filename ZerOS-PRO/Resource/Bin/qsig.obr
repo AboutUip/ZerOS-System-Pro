@@ -10,33 +10,28 @@
    退出只走 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.env.args;
-import obr.text.text;
 import obr.fs.file;
 import obr.fs.layer;
 
 const string Spool = "/var/spool/nqs";
 
-deRfun err(long home, string text): void {
-  obr::print::flush(home);
-  long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (wrote > 0L) {
-    obr::proc::write(home, 2L, 0L, wrote);
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: qsig [-s signal] [-h] [--help] [--] job_identifier...\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: qsig [-s signal] [-h] [--help] [--] job_identifier...\n");
+  obr::stdout::flush();
 }
 
 deRfun argAt(array[string] args, long index): string {
@@ -168,7 +163,7 @@ deRfun saveJob(string path, list[string] keys, map[string, string] fields, strin
   return 1L;
 }
 
-deRfun signalOne(long home, string id, string sig): long {
+deRfun signalOne(string id, string sig): long {
   ensureSpool();
   string stem = jobStem(id);
   string path = jobPath(stem);
@@ -177,19 +172,18 @@ deRfun signalOne(long home, string id, string sig): long {
   long ok = 0L;
   string body = loadJob(path, keys, fields, ok);
   if (ok == 0L) {
-    err(home, "qsig: " + stem + ": nonexistent job\n");
+    err("qsig: " + stem + ": nonexistent job\n");
     return 1L;
   }
   putField(keys, fields, "sig", sig);
   if (saveJob(path, keys, fields, body) == 0L) {
-    err(home, "qsig: cannot write job\n");
+    err("qsig: cannot write job\n");
     return 1L;
   }
   return 0L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int index = 1;
   int count = length(args);
   long ended = 0L;
@@ -202,32 +196,32 @@ deRfun main(array[string] args): int {
       ended = 1L;
     } else if (ended == 0L && length(item) > 0 && item[0] == '-') {
       if (item == "-h" || item == "--help") {
-        usage(home);
-        return stop(home, 0L);
+        usage();
+        return stop(0L);
       }
       if (item == "-s") {
         int follow = index + 1;
         if (follow >= count) {
-          err(home, "qsig: option requires an argument\n");
-          return stop(home, 1L);
+          err("qsig: option requires an argument\n");
+          return stop(1L);
         }
         sig = argAt(args, (long)follow);
         index = index + 1;
       } else {
-        err(home, "qsig: invalid option\n");
-        return stop(home, 1L);
+        err("qsig: invalid option\n");
+        return stop(1L);
       }
     } else {
       operands = operands + 1L;
-      if (signalOne(home, item, sig) != 0L) {
+      if (signalOne(item, sig) != 0L) {
         failed = 1L;
       }
     }
     index = index + 1;
   }
   if (operands == 0L) {
-    err(home, "qsig: missing operand\n");
-    return stop(home, 1L);
+    err("qsig: missing operand\n");
+    return stop(1L);
   }
-  return stop(home, failed);
+  return stop(failed);
 }

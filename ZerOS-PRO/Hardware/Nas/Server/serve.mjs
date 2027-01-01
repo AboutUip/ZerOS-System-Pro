@@ -1,6 +1,6 @@
 /**
  * 独立的 NAS 进程。
- * 不由页面、也不由 npm run dev 启动。数据目录是本文件旁的 Root。
+ * 单独启动时使用构建入口相同的 ZEROS_GUEST_ROOT 或默认客根。
  * 客路径 `/` 就是那个目录。
  *
  * 启动：node ZerOS-PRO/Hardware/Nas/Server/serve.mjs
@@ -10,7 +10,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { isCliMain } from "../../../../Toolchain/Build/CliMain.mjs";
+import { paths } from "../../../../Toolchain/Build/Plan.mjs";
+import { retainFileWorker } from "./nas-host-persistence.mjs";
 
 import {
   NasFrameError,
@@ -24,18 +27,33 @@ import {
   NasFrameVersion,
   NasHandleMax,
   NasStatusBadArgument,
+  NasStatusDenied,
+  NasStatusResource,
   NasStatusBadHandle,
+  NasStatusBadName,
   NasStatusIo,
+  NasStatusIsDirectory,
+  NasStatusLost,
   NasStatusNotFound,
+  NasStatusNotDirectory,
+  NasStatusNotEmpty,
+  NasStatusNoData,
+  NasStatusUnsupported,
+  NasStatusTimeout,
   NasStatusOk,
   NasStatusTooLong,
+  NasStatusExists,
+  NasVerbWire,
   decodeCarryPayload,
   decodeControlPayload,
   decodeFrame,
   decodeOfferPayload,
   encodeFrame,
+  encodeNasWireReply,
   encodeOfferReply,
   parseOfferRequest,
+  parseNasWireRequest,
+  takeNasWirePath,
 } from "./nas-frame.mjs";
 import { createStore } from "./nas-fs.mjs";
 import {
@@ -197,6 +215,20 @@ async function replyFrameError(socket, error) {
  */
 async function serveOffer(store, payload) {
   const offer = decodeOfferPayload(payload);
+  if (offer.request[0] === NasVerbWire) {
+    if (offer.request.length < 8 || offer.request.subarray(2, 8).some((byte) => byte !== 0)) {
+      return Buffer.from([NasStatusBadArgument]);
+    }
+    const op = offer.request[1];
+    if (op === 29 && !store.privateAuthorized) return Buffer.from([NasStatusDenied]);
+    const parsed = parseNasWireRequest(op, offer.request.subarray(8), offer.replyMax);
+    if (parsed.status !== NasStatusOk) return Buffer.from([parsed.status]);
+    const stored = await store.call(parsed.request);
+    if (stored.status !== NasStatusOk) return Buffer.from([stored.status]);
+    const body = encodeNasWireReply(op, stored);
+    if (body.length > offer.replyMax) return Buffer.from([NasStatusTooLong]);
+    return [Buffer.from([NasStatusOk]), body];
+  }
   const parsed = parseOfferRequest(offer.request, offer.replyMax);
   if (parsed.status !== NasStatusOk) {
     return Buffer.from([parsed.status]);
@@ -398,12 +430,18 @@ async function serveQueue(flow, payload, store) {
   };
   try {
     if (sq.queue >= 1n && sq.queue <= 8n) {
-      /* 数据队列 1..8：NAS 数据操作。输入是单个字节向量，直接使用二进制帧有界视图。 */
-      if (inputs.length !== 1) return finish(Zxd2StatusInvalid);
+      if (sq.op === 29n && !store.privateAuthorized) return finish(3);
+      if (sq.op === 29n && sq.object !== 0n) return finish(Zxd2StatusInvalid);
+      if ((sq.op === 30n || sq.op === 31n || sq.op === 32n) && sq.object !== 0n) return finish(Zxd2StatusInvalid);
+      const standard = [1n, 4n, 12n, 13n, 14n, 18n, 20n, 21n, 22n, 23n, 24n, 25n, 26n, 27n, 28n, 29n, 30n, 31n, 32n].includes(sq.op);
+      if (inputs.length === 0 && sq.op !== 30n) return finish(Zxd2StatusInvalid);
+      const inputLength = inputs.reduce((length, input) => length + input.length, 0);
+      if (sq.op === 29n && inputLength > 8224) return finish(Zxd2StatusInvalid);
+      if ((sq.op === 30n && inputLength !== 0) || (sq.op === 31n && inputLength !== 8)) return finish(Zxd2StatusInvalid);
       const queueNum = Number(sq.queue);
       const tagNum = Number(sq.tag);
       if (!Number.isSafeInteger(tagNum) || tagNum < 1) return finish(Zxd2StatusInvalid);
-      const accepted = flow.submit(queueNum, Math.max(1, inputs[0].length), 1, {
+      const accepted = flow.submit(queueNum, Math.max(1, inputLength), Math.max(1, inputs.length), {
         tag: tagNum,
         deadline: sq.deadline ?? 0n,
       });
@@ -417,46 +455,56 @@ async function serveQueue(flow, payload, store) {
       }
       ticket = accepted;
       flow.begin(queueNum, tagNum);
-      flow.recordCopy(0);
-      const input = inputs[0];
-      const mapStatus = (status) => (status === NasStatusOk ? 0
-        : status === NasStatusNotFound ? 10
-          : status === 13 ? 1
-            : status === 7 ? 5
-              : 14);
-      const readPath = (at) => {
-        const bytes = input.subarray(at);
-        if (bytes.length < 1 || bytes.length > 4096 || bytes.includes(0)) return null;
-        const text = bytes.toString("utf8");
-        return text.startsWith("/") ? text : null;
+      const input = inputs.length === 1 ? inputs[0] : Buffer.concat(inputs, inputLength);
+      flow.recordCopy(inputs.length === 1 ? 0 : inputLength);
+      const mapStatus = (status) => {
+        if (status === NasStatusDenied) return 3;
+        if (status === NasStatusResource) return 6;
+        if (status === NasStatusNotFound) return Zxd2StatusNotFound;
+        if (status === NasStatusBadArgument || status === NasStatusBadName) return Zxd2StatusInvalid;
+        if (status === NasStatusTooLong) return 5;
+        if (status === NasStatusBadHandle || status === 14) return 9;
+        if (status === NasStatusLost) return 15;
+        if (status === NasStatusExists) return 17;
+        if (status === NasStatusNotDirectory) return 18;
+        if (status === NasStatusIsDirectory) return 19;
+        if (status === NasStatusNotEmpty) return 20;
+        if (status === NasStatusNoData) return 26;
+        if (status === NasStatusUnsupported) return Zxd2StatusUnsupported;
+        if (status === NasStatusTimeout) return Zxd2StatusTimeout;
+        return 14;
       };
-      const cap = Number(capacities[0] ?? 0n);
+      const lastPath = (at) => {
+        const field = takeNasWirePath(input, at);
+        if (field.status !== NasStatusOk) return field;
+        return field.next === input.length ? field : { status: NasStatusBadArgument };
+      };
+      const cap = Number(capacities.reduce((sum, capacity) => sum + capacity, 0n));
+      if (standard) {
+        const op = Number(sq.op);
+        const parsed = parseNasWireRequest(op, input, cap);
+        if (parsed.resultSize !== undefined) return finish(Zxd2StatusSmall, Buffer.alloc(0), BigInt(parsed.resultSize));
+        if (parsed.status !== NasStatusOk) return finish(mapStatus(parsed.status));
+        if (op === 32) parsed.request.deadline = sq.deadline;
+        const stored = await store.call(parsed.request);
+        if (stored.status !== NasStatusOk) return finish(mapStatus(stored.status));
+        const result = encodeNasWireReply(op, stored);
+        if (result.length > cap) return finish(Zxd2StatusSmall, Buffer.alloc(0), BigInt(result.length));
+        return finish(Zxd2StatusOk, result);
+      }
       if (sq.op === 6n) {
-        const path = readPath(0);
-        if (path === null) return finish(Zxd2StatusInvalid);
-        const stat = await store.call({ op: "stat", path });
+        const field = lastPath(0);
+        if (field.status !== NasStatusOk) return finish(mapStatus(field.status));
+        const stat = await store.call({ op: "stat64", path: field.path });
         if (stat.status !== NasStatusOk) return finish(mapStatus(stat.status));
         if (cap < 48) return finish(Zxd2StatusSmall, Buffer.alloc(0), 48n);
         const out = Buffer.alloc(48);
         out.writeBigUInt64LE(BigInt(stat.kind ?? 0), 0);
         out.writeBigUInt64LE(BigInt(stat.size ?? 0), 8);
-        out.writeBigUInt64LE(BigInt(stat.mtimeNs ?? 0n), 16);
+        out.writeBigInt64LE(BigInt(stat.mtimeNs ?? 0n), 16);
         out.writeBigUInt64LE(BigInt(stat.mode ?? 0), 24);
         out.writeBigUInt64LE(BigInt(stat.uid ?? 0), 32);
         out.writeBigUInt64LE(BigInt(stat.gid ?? 0), 40);
-        return finish(Zxd2StatusOk, out);
-      }
-      if (sq.op === 1n) {
-        if (input.length < 9) return finish(Zxd2StatusInvalid);
-        const mode = Number(input.readBigUInt64LE(0));
-        if (!Number.isInteger(mode) || mode < 0 || mode > 3) return finish(Zxd2StatusInvalid);
-        const path = readPath(8);
-        if (path === null) return finish(Zxd2StatusInvalid);
-        const opened = await store.call({ op: "open", path, mode });
-        if (opened.status !== NasStatusOk) return finish(mapStatus(opened.status));
-        if (cap < 8) return finish(Zxd2StatusSmall, Buffer.alloc(0), 8n);
-        const out = Buffer.alloc(8);
-        out.writeBigUInt64LE(BigInt(opened.handle), 0);
         return finish(Zxd2StatusOk, out);
       }
       if (sq.op === 2n) {
@@ -476,27 +524,21 @@ async function serveQueue(flow, payload, store) {
         return finish(Zxd2StatusOk, Buffer.from(data.buffer, data.byteOffset, data.byteLength));
       }
       if (sq.op === 3n) {
-        if (input.length < 16) return finish(Zxd2StatusInvalid);
+        if (input.length < 24 || input.readBigUInt64LE(16) !== BigInt(input.length - 24)) {
+          return finish(Zxd2StatusInvalid);
+        }
         const handle = Number(input.readBigUInt64LE(0));
         const offset = Number(input.readBigUInt64LE(8));
         if (!Number.isSafeInteger(handle) || !Number.isSafeInteger(offset)) {
           return finish(Zxd2StatusInvalid);
         }
-        const data = input.subarray(16);
+        if (cap < 8) return finish(Zxd2StatusSmall, Buffer.alloc(0), 8n);
+        const data = input.subarray(24);
         const wrote = await store.call({ op: "write", handle, offset, dataBytes: data });
         if (wrote.status !== NasStatusOk) return finish(mapStatus(wrote.status));
-        if (cap < 8) return finish(Zxd2StatusSmall, Buffer.alloc(0), 8n);
         const out = Buffer.alloc(8);
         out.writeBigUInt64LE(BigInt(wrote.length ?? 0), 0);
         return finish(Zxd2StatusOk, out);
-      }
-      if (sq.op === 4n) {
-        if (input.length !== 8) return finish(Zxd2StatusInvalid);
-        const handle = Number(input.readBigUInt64LE(0));
-        if (!Number.isSafeInteger(handle)) return finish(Zxd2StatusInvalid);
-        const flushed = await store.call({ op: "flush", handle });
-        if (flushed.status !== NasStatusOk) return finish(mapStatus(flushed.status));
-        return finish(Zxd2StatusOk);
       }
       if (sq.op === 5n) {
         if (input.length !== 8) return finish(Zxd2StatusInvalid);
@@ -507,82 +549,42 @@ async function serveQueue(flow, payload, store) {
         return finish(Zxd2StatusOk);
       }
       if (sq.op === 9n) {
-        const path = readPath(0);
-        if (path === null) return finish(Zxd2StatusInvalid);
-        const made = await store.call({ op: "mkdir", path });
+        const field = lastPath(8);
+        if (field.status !== NasStatusOk) return finish(mapStatus(field.status));
+        const permission = input.readBigUInt64LE(0);
+        if (permission > 0o7777n) return finish(Zxd2StatusInvalid);
+        const made = await store.call({ op: "mkdir", path: field.path, permission: Number(permission) });
         if (made.status !== NasStatusOk) return finish(mapStatus(made.status));
         return finish(Zxd2StatusOk);
       }
       if (sq.op === 10n) {
-        const path = readPath(0);
-        if (path === null) return finish(Zxd2StatusInvalid);
-        const removed = await store.call({ op: "remove", path });
+        const field = lastPath(0);
+        if (field.status !== NasStatusOk) return finish(mapStatus(field.status));
+        const removed = await store.call({ op: "remove", path: field.path });
         if (removed.status !== NasStatusOk) return finish(mapStatus(removed.status));
         return finish(Zxd2StatusOk);
       }
       if (sq.op === 11n) {
-        if (input.length < 9) return finish(Zxd2StatusInvalid);
-        const fromLen = Number(input.readBigUInt64LE(0));
-        if (!Number.isSafeInteger(fromLen) || fromLen < 1 || fromLen > input.length - 9) {
-          return finish(Zxd2StatusInvalid);
-        }
-        const fromBytes = input.subarray(8, 8 + fromLen);
-        const toBytes = input.subarray(8 + fromLen);
-        if (fromBytes.includes(0) || toBytes.length < 1 || toBytes.length > 4096 || toBytes.includes(0)) {
-          return finish(Zxd2StatusInvalid);
-        }
-        const from = fromBytes.toString("utf8");
-        const to = toBytes.toString("utf8");
-        if (!from.startsWith("/") || !to.startsWith("/")) return finish(Zxd2StatusInvalid);
-        const renamed = await store.call({ op: "rename", from, to });
+        const from = takeNasWirePath(input, 0);
+        if (from.status !== NasStatusOk) return finish(mapStatus(from.status));
+        const to = lastPath(from.next);
+        if (to.status !== NasStatusOk) return finish(mapStatus(to.status));
+        const renamed = await store.call({ op: "rename", from: from.path, to: to.path });
         if (renamed.status !== NasStatusOk) return finish(mapStatus(renamed.status));
         return finish(Zxd2StatusOk);
       }
-      if (sq.op === 12n) {
-        if (input.length < 33) return finish(Zxd2StatusInvalid);
-        const mode = Number(input.readBigUInt64LE(0));
-        const uid = Number(input.readBigUInt64LE(8));
-        const gid = Number(input.readBigUInt64LE(16));
-        const modified = Number(input.readBigUInt64LE(24));
-        const path = readPath(32);
-        if (path === null || !Number.isSafeInteger(mode) || !Number.isSafeInteger(uid)
-          || !Number.isSafeInteger(gid) || !Number.isSafeInteger(modified) || modified < 0) {
-          return finish(Zxd2StatusInvalid);
-        }
-        const meta = await store.call({ op: "setmeta", path, mode, uid, gid, modified });
-        if (meta.status !== NasStatusOk) return finish(mapStatus(meta.status));
-        return finish(Zxd2StatusOk);
-      }
-      if (sq.op === 13n) {
-        if (input.length !== 16) return finish(Zxd2StatusInvalid);
-        const handle = Number(input.readBigUInt64LE(0));
-        const length = Number(input.readBigUInt64LE(8));
-        if (!Number.isSafeInteger(handle) || !Number.isSafeInteger(length)) {
-          return finish(Zxd2StatusInvalid);
-        }
-        const resized = await store.call({ op: "resize", handle, length });
-        if (resized.status !== NasStatusOk) return finish(mapStatus(resized.status));
-        return finish(Zxd2StatusOk);
-      }
-      if (sq.op === 14n) {
-        const path = readPath(0);
-        if (path === null) return finish(Zxd2StatusInvalid);
-        const synced = await store.call({ op: "syncdir", path });
-        if (synced.status !== NasStatusOk) return finish(mapStatus(synced.status));
-        return finish(Zxd2StatusOk);
-      }
       if (sq.op === 7n) {
-        if (input.length < 25) return finish(Zxd2StatusInvalid);
+        const field = lastPath(24);
+        if (field.status !== NasStatusOk) return finish(mapStatus(field.status));
         const snapshot = Number(input.readBigUInt64LE(0));
         const cursor = Number(input.readBigUInt64LE(8));
         const limit = Number(input.readBigUInt64LE(16));
-        const path = readPath(24);
-        if (path === null || !Number.isSafeInteger(snapshot) || snapshot < 0
+        if (!Number.isSafeInteger(snapshot) || snapshot < 0
           || !Number.isSafeInteger(cursor) || cursor < 0
           || !Number.isSafeInteger(limit) || limit < 1 || limit > 65535) {
           return finish(Zxd2StatusInvalid);
         }
-        const listed = await store.call({ op: "list", path, snapshot, cursor, limit });
+        const listed = await store.call({ op: "list", path: field.path, snapshot, cursor, limit });
         if (listed.status !== NasStatusOk) return finish(mapStatus(listed.status));
         const entries = listed.dataBytes;
         if (!(entries instanceof Uint8Array)) return finish(14);
@@ -1038,7 +1040,7 @@ function readFrames(store, socket, flow = createZxd2Flow()) {
   });
 }
 
-function attach(store, request, socket) {
+function attach(store, request, socket, supervisor) {
   const upgrade = request.headers.upgrade;
   const key = request.headers["sec-websocket-key"];
   if (request.url !== "/fs" || typeof upgrade !== "string" || upgrade.toLowerCase() !== "websocket" || typeof key !== "string") {
@@ -1048,9 +1050,8 @@ function attach(store, request, socket) {
   if (typeof socket.setNoDelay === "function") {
     socket.setNoDelay(true);
   }
-  socket.write(
-    `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\n\r\n`,
-  );
+  const selected = supervisor ? "Sec-WebSocket-Protocol: zeros-supervisor\r\n" : "";
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\n${selected}\r\n`);
   readFrames(store, socket, createZxd2Flow());
 }
 
@@ -1058,27 +1059,63 @@ function attach(store, request, socket) {
  * 在指定端口听。端口 0 由系统分配，自检用它，避免占用 8765。
  * 正式启动固定 8765，与插头里的 ServiceUrl 相同。
  */
-export function startServer(root, port) {
+export function startServer(root, port, options) {
   seedZxd2FixtureIfDiagnostic(root);
-  const store = createStore(root);
+  const store = createStore(root, options);
   const sockets = new Set();
   const connections = new Set();
+  /* Only the in-process machine owner can grant the next connection. No URL,
+     log, file, ambient environment or guest-supplied flag conveys this grant. */
+  const grants = new Map();
+  const supervisorSockets = new Map();
+  function issueSupervisorProtocol(lifetimeMs = 60000) {
+    if (closeOnce !== null) throw new Error("NAS server closed");
+    if (!Number.isInteger(lifetimeMs) || lifetimeMs < 1 || lifetimeMs > 60000) throw new RangeError("Invalid grant lifetime");
+    const grant = crypto.randomBytes(32).toString("hex");
+    const timer = setTimeout(() => grants.delete(grant), lifetimeMs);
+    timer.unref();
+    grants.set(grant, { expires: performance.now() + lifetimeMs, timer });
+    return grant;
+  }
+  function revokeSupervisorProtocol(grant) {
+    clearTimeout(grants.get(grant)?.timer);
+    grants.delete(grant);
+    supervisorSockets.get(grant)?.destroy();
+    supervisorSockets.delete(grant);
+  }
   const server = http.createServer((_request, response) => {
     response.writeHead(426, { "Content-Type": "text/plain; charset=utf-8" });
     response.end("websocket");
   });
   server.on("upgrade", (request, socket) => {
+    if (closeOnce !== null) { socket.destroy(); return; }
+    const protocols = request.headers["sec-websocket-protocol"]?.split(",").map((item) => item.trim());
+    const grant = protocols?.length === 2 && protocols[0] === "zeros-supervisor" ? protocols[1] : null;
+    const pending = grants.get(grant);
+    const supervisor = pending !== undefined && performance.now() < pending.expires;
+    if (supervisor) {
+      clearTimeout(pending.timer);
+      grants.delete(grant);
+      supervisorSockets.set(grant, socket);
+    }
+    if (protocols !== undefined && !supervisor) {
+      socket.destroy();
+      return;
+    }
     sockets.add(socket);
     /* 每条连接自己的句柄表。页面重载会关掉旧套接字，不带走上一回没关的文件。 */
-    const connection = createStore(root);
+    const connection = createStore(root, { ...options, supervisor });
+    const releaseWorker = supervisor ? retainFileWorker() : null;
     let finishClose;
     const state = { closed: new Promise((resolve) => { finishClose = resolve; }) };
     connections.add(state);
     let closing = null;
     const closeConnection = () => {
+      if (supervisor) supervisorSockets.delete(grant);
       sockets.delete(socket);
       if (closing === null) {
         closing = connection.closeAll().finally(() => {
+          releaseWorker?.();
           connections.delete(state);
           finishClose();
         });
@@ -1088,7 +1125,7 @@ export function startServer(root, port) {
     socket.on("close", closeConnection);
     /* 对端突然断开是 ECONNRESET。不接住的话，这一条套接字会把整个服务带退出。 */
     socket.on("error", closeConnection);
-    attach(connection, request, socket);
+    attach(connection, request, socket, supervisor);
   });
   server.on("close", () => {
     for (const socket of sockets) {
@@ -1098,6 +1135,8 @@ export function startServer(root, port) {
   let closeOnce = null;
   function close() {
     if (closeOnce === null) {
+      for (const grant of grants.keys()) revokeSupervisorProtocol(grant);
+      for (const socket of sockets) socket.destroy();
       closeOnce = (async () => {
         await new Promise((resolve, reject) => {
           server.close((error) => {
@@ -1120,29 +1159,21 @@ export function startServer(root, port) {
     server.listen(port, Host, () => {
       const address = server.address();
       const listening = typeof address === "object" && address !== null ? address.port : port;
-      resolve({ server, port: listening, store, close });
+      resolve({ server, port: listening, store, close, issueSupervisorProtocol, revokeSupervisorProtocol });
     });
   });
 }
 
-function isDirectRun() {
-  const entry = process.argv[1];
-  if (entry === undefined) {
-    return false;
-  }
-  return pathToFileURL(path.resolve(entry)).href === pathToFileURL(fileURLToPath(import.meta.url)).href;
-}
-
-if (isDirectRun()) {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../Root");
+if (isCliMain(import.meta)) {
+  const root = paths(fileURLToPath(new URL("../../../../", import.meta.url))).root;
   await fs.promises.mkdir(root, { recursive: true });
   try {
-    seedDisplay();
+    seedDisplay(root);
   } catch (error) {
     process.stderr.write(`seedDisplay: ${error instanceof Error ? error.message : String(error)}\n`);
   }
   try {
-    seedDebug();
+    seedDebug(root);
   } catch (error) {
     process.stderr.write(`seedDebug: ${error instanceof Error ? error.message : String(error)}\n`);
   }

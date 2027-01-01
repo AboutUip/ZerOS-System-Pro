@@ -44,15 +44,14 @@ export namespace ZerOS {
         MagicSlot: 5,
         SeqSlot: 6,
         PendingSlot: 7,
-        PromptSlot: 8,
+        // Header word 8 is reserved.
         SpanSlot: 9,
-        /* 10、11 两个字留给起始时刻；它不能和 Prompt/Span 计数重叠。 */
+        // Words 10 and 11 hold the clock origin.
         OriginOffset: 40,
         MemCountSlot: 12,
         MemTotalSlot: 13,
         MemMaxSlot: 14,
-        /* 上一次提示符带上来的壳退出码。和 Prompt 计数同一刻写入。 */
-        StatusSlot: 15,
+        // Header word 15 is reserved.
         /* 16..31 每核批次数，32..47 每核总耗时，48..63 每核最大批。 */
         MemCoreSlots: 16,
         MemCoreCountSlot: 16,

@@ -1,0 +1,61 @@
+import kabiprivate;
+import kabi;
+import proc;
+import memory;
+import obr.sys.nas;
+import obr.sys.os;
+
+deRfun privateSubject(long pid, long uid, long generation): boolean {
+  if (pid <= 0L || generation <= 0L || procCurrentPid() != pid || procGeneration(pid) != generation
+      || procState(pid) != 1L || procSupervised(pid) || procIsRestrictedDriver(pid) != 0L) return false;
+  long gid = procGid(pid);
+  return uid >= 0L && uid <= 4294967295L && procUid(pid) == uid && procEuid(pid) == uid
+    && gid >= 0L && gid <= 4294967295L && procEgid(pid) == gid;
+}
+
+deRfun kabiPrivate(long core, long pid, long sq, long input, long room, long buf, long* used): long {
+  *used = 0L;
+  if (pid <= 0L || procCurrentPid() != pid) return 3L;
+  long uid = procUid(pid);
+  long generation = procGeneration(pid);
+  if (!privateSubject(pid, uid, generation)) return 3L;
+  if (input < 24L || input > PrivateInputMax || room < 0L || buf <= 0L) return 1L;
+  // Reserve room for a supervisor-supplied identity. The guest never supplies
+  // the publisher field, even when it knows another image's exact digest.
+  long capacity = input + 32L;
+  long data = kabiAlloc(capacity);
+  if (data == 0L) return 6L;
+  defer kabiFree(data, capacity);
+  defer memory::repeat(data, 0L, capacity);
+  kabiCopy(sq + 48L, 0L, data, input, false);
+  long action = kabiLoad(data);
+  long scope = kabiLoad(data + 8L);
+  boolean cache = action == 4L || action == 5L;
+  boolean write = action == 2L || action == 5L;
+  if (action < 0L || action > 5L || scope < 0L || scope > PrivateFieldMax || scope > input - 24L
+      || (cache && scope > PrivateFieldMax - 32L)
+      || (action == 0L && scope != 0L) || (action != 0L && scope == 0L)) return 1L;
+  long value = kabiLoad(data + 16L + scope);
+  if (value < 0L || value > PrivateFieldMax || value != input - 24L - scope
+      || (write && value == 0L) || (!write && value != 0L)) return 1L;
+  if (action != 1L && action != 4L && room < 8L) { *used = 8L; return 11L; }
+  if (kabiExpired(sq)) return 13L;
+  if (cache) {
+    if (memory::moveBytes(data + 48L, data + 16L, input - 16L) != input - 16L) return 14L;
+    long measured = obr::os::taskTransfer(core, 6L, 0L, data + 16L, 32L);
+    if (measured < 0L) return kabiStatus(measured);
+    if (measured != 32L) return 15L;
+    kabiStore(data + 8L, scope + 32L);
+    input += 32L;
+    if (kabiExpired(sq)) return 13L;
+  }
+  if (!privateSubject(pid, uid, generation)) return 3L;
+  long bytes = 0L;
+  long status = obr::nas::privateRecord(uid, data, input, buf, &bytes);
+  if (status == 17L) return 3L;
+  if (status == 18L) return 6L;
+  if (status != 0L) return kabiNasStatus(status);
+  if (!privateSubject(pid, uid, generation)) return write || action == 3L ? 15L : 3L;
+  *used = bytes;
+  return bytes > room ? 11L : 0L;
+}

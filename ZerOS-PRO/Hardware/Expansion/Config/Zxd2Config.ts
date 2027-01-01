@@ -9,7 +9,7 @@
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Expansion {
-      /** 这一版只实现控制队列 0（poll/wait/barrier/cancel）。 */
+      /** 队列 0 提供控制操作；数据队列 1..QueueCount 承载 NAS 请求。 */
       export const ActiveProtocol = "ZXD2";
       export const BarProtocol = "ZBAR2";
       /** 第一个扩展口 BAR 的字节基址：IOMMU 那一整页之后。 */

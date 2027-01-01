@@ -24,7 +24,7 @@ export namespace ZerOS {
        * Op 是这一条的操作名。走到头时是空串。Detail 是失败原文，没有失败时是空串。
        */
       export interface CoreSnapshot {
-        /** 这颗核心跑的是原生映像还是 ZAP 解释器。 */
+        /** 执行架构；ZCP3 快照中的 PC 和栈地址均以字节计。 */
         readonly Mode: string;
         readonly Registers: readonly string[];
         readonly Pc: string;

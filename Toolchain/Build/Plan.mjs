@@ -1,14 +1,19 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { TextDecoder } from "node:util";
 
-/* Default ZBIN/ZCP3 kernel build flags shared by build-kernel and build-guest. */
-export const kernelZbinArgs = ["-zbin", "--heap-bytes", "33554432", "--bit-address-memory"];
+/* The supervisor is a freestanding byte-addressed ZCP3 executable. */
+export const kernelZbinArgs = Object.freeze(["-zbin", "--freestanding", "--heap-bytes", "33554432"]);
+
+export function resolveObrc(repoRoot, env = process.env) {
+  const override = env.ZEROS_ZBIN_OBRC?.trim() || env.OBRC?.trim();
+  return path.resolve(repoRoot, override || path.join("Compiler", "ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc"));
+}
 
 /* Driver metadata contract (`/drivers/<name>.zo.drvmeta`):
    first line is the schema marker, then `key value` lines in UTF-8 with LF endings. */
 export const driverMetaSchema = "obr-driver-meta 1";
+export const driverMetaAbi = 2;
 
 function metaToken(value, what) {
   const text = String(value ?? "");
@@ -30,9 +35,9 @@ export function formatDriverMeta(meta) {
   if (!/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(version)) {
     throw new Error(`driver metadata version must be x.y.z, got ${version}`);
   }
-  const abi = Number(meta.abi ?? 1);
-  if (abi !== 1) {
-    throw new Error(`driver metadata abi must be 1, got ${String(meta.abi)}`);
+  const abi = Number(meta.abi ?? driverMetaAbi);
+  if (abi !== driverMetaAbi) {
+    throw new Error(`driver metadata abi must be ${driverMetaAbi}, got ${String(meta.abi)}`);
   }
   const matches = Array.isArray(meta.matches) ? meta.matches : [];
   if (matches.length === 0) {
@@ -110,10 +115,10 @@ export function validateDriverMetaText(text, what = "driver metadata") {
       parsed.version = rawValue;
       haveVersion = true;
     } else if (key === "abi") {
-      if (haveAbi || !/^\d+$/.test(rawValue) || Number(rawValue) !== 1) {
-        throw new Error(`${what} has invalid or duplicate abi (must be 1)`);
+      if (haveAbi || !/^\d+$/.test(rawValue) || Number(rawValue) !== driverMetaAbi) {
+        throw new Error(`${what} has invalid or duplicate abi (must be ${driverMetaAbi})`);
       }
-      parsed.abi = 1;
+      parsed.abi = driverMetaAbi;
       haveAbi = true;
     } else if (key === "match") {
       const spec = rawValue.trim();
@@ -177,10 +182,29 @@ export function formatDriversIndex(names) {
   return unique.length === 0 ? "" : `${unique.join("\n")}\n`;
 }
 
-export function paths(repoRoot) {
+export function takeGuestRoot(argv) {
+  const index = argv.indexOf("--root");
+  if (index === -1) return undefined;
+  const [, root] = argv.splice(index, 2);
+  if (!root || !path.isAbsolute(root)) throw new Error("--root requires an absolute path");
+  if (argv.includes("--root")) throw new Error("--root may only be specified once");
+  return root;
+}
+
+export function paths(repoRoot, { root: outputRoot = process.env.ZEROS_GUEST_ROOT || undefined } = {}) {
   const product = path.join(repoRoot, "ZerOS-PRO");
-  const root = path.join(product, "Hardware", "Nas", "Root");
+  if (outputRoot !== undefined && !path.isAbsolute(outputRoot)) {
+    throw new Error("ZEROS_GUEST_ROOT requires an absolute path");
+  }
+  const root = outputRoot === undefined ? path.join(product, "Hardware", "Nas", "Root") : path.normalize(outputRoot);
   const compiler = path.join(repoRoot, "Compiler", "ObrCompiler");
+  const resource = path.join(product, "Resource");
+  for (const source of [resource, compiler]) {
+    const relative = path.relative(source, root);
+    if (!relative || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))) {
+      throw new Error(`guest root must not be inside the source tree: ${root}`);
+    }
+  }
   return {
     repoRoot,
     product,
@@ -216,19 +240,18 @@ export function firmwareTargets(repoRoot) {
     path.join(kernel, "Exec"),
   ];
   const outputDir = path.join(p.repoRoot, "Toolchain", "Zap");
-  const make = (id, sources, exportName, slot, role) => {
-    const linkFlags = slot === undefined ? [] : ["-slot", String(slot)];
+  const make = (id, sources, exportName) => {
     return {
       id,
       name: id,
       sources,
       includes,
-      linkFlags,
-      flags: [...includes.flatMap((dir) => ["-I", dir]), ...linkFlags, "-debug"],
+      linkFlags: [],
+      flags: ["-zbin", "--freestanding", ...includes.flatMap((dir) => ["-I", dir]), "-debug"],
       output: path.join(outputDir, id),
       exportName,
-      slot: slot ?? null,
-      imageRole: role,
+      kind: 1,
+      imageRole: "exec",
       debug: true,
     };
   };
@@ -249,15 +272,11 @@ export function firmwareTargets(repoRoot) {
         gpuDriver,
       ],
       "biosProgram",
-      undefined,
-      "exec",
     ),
     make(
       "Logo",
       [path.join(product, "Boot/Logo.obr"), gpuDriver],
       "logoProgram",
-      undefined,
-      "exec",
     ),
     make(
       "Load",
@@ -267,55 +286,25 @@ export function firmwareTargets(repoRoot) {
         path.join(p.lib, "obr/sys/nas.obr"),
       ],
       "loadProgram",
-      3,
-      "exec",
     ),
   ];
 }
 
-export function kernelTarget(repoRoot) {
-  /* 默认目标就是现在的 Kernel，产物写到 kernel/start。 */
-  const target = kernelSources(repoRoot);
-  target.id = "kernel";
-  /* 已经写好的五份 DMA 窗口口，紧挨着软件槽表 zdma.obr。
-     已经写好的六份 IOMMU 窗口口，紧挨着软件域表 ziommu.obr。
-     驱动阶段还没有做完。 */
-  const kernel = path.join(paths(repoRoot).product, "Kernel");
-  const dmaAnchor = path.join(kernel, "Drv", "zdma.obr");
-  const dmaExtra = [
-    "dmaid.obr",
-    "dmaq.obr",
-    "dmacopy.obr",
-    "dmafault.obr",
-    "dmadir.obr",
-  ].map((name) => path.join(kernel, "Drv", name));
-  const dmaAt = target.sources.indexOf(dmaAnchor);
-  if (dmaAt < 0) throw new Error("kernelTarget 缺少 zdma.obr");
-  const haveDma = new Set(target.sources);
-  const addDma = dmaExtra.filter((file) => !haveDma.has(file));
-  target.sources.splice(dmaAt + 1, 0, ...addDma);
-  const anchor = path.join(kernel, "Drv", "ziommu.obr");
-  const extra = [
-    "iommuid.obr",
-    "iommuen.obr",
-    "iommuready.obr",
-    "iommufault.obr",
-    "iommumap.obr",
-    "iommuperm.obr",
-  ].map((name) => path.join(kernel, "Drv", name));
-  const at = target.sources.indexOf(anchor);
-  if (at < 0) throw new Error("kernelTarget 缺少 ziommu.obr");
-  const have = new Set(target.sources);
-  const add = extra.filter((file) => !have.has(file));
-  target.sources.splice(at + 1, 0, ...add);
-  return target;
+export function kernelTarget(repoRoot, options) {
+  const target = kernelSources(repoRoot, options);
+  return { ...target, flags: targetFlags(target) };
 }
 
-export function kernelSources(repoRoot) {
-  const p = paths(repoRoot);
+export function kernelSources(repoRoot, { root, debugMaps = false } = {}) {
+  const p = paths(repoRoot, { root });
   const kernel = path.join(p.product, "Kernel");
+  // The kernel ABI is split by subsystem. Include each handler exactly once;
+  // isolated build-plan fixtures can omit the kernel source tree altogether.
+  const sys = path.join(kernel, "Sys");
+  const handlers = fs.existsSync(sys) ? fs.readdirSync(sys).filter(name => /^kabi\w*\.obr$/u.test(name)).sort() : [];
   return {
     id: "kernel",
+    modeFlags: kernelZbinArgs,
     sources: [
       path.join(kernel, "Init", "start.obr"),
       path.join(kernel, "Init", "handoff.obr"),
@@ -324,8 +313,11 @@ export function kernelSources(repoRoot) {
       path.join(kernel, "Init", "errscreen.obr"),
       path.join(kernel, "Test", "bootcheck.obr"),
       path.join(kernel, "Sys", "dispatch.obr"),
+      ...handlers.map(name => path.join(sys, name)),
       path.join(kernel, "Proc", "terminals.obr"),
+      path.join(kernel, "Proc", "entry.obr"),
       path.join(kernel, "Exec", "spawn.obr"),
+      path.join(kernel, "Exec", "exec-launch.obr"),
       path.join(kernel, "Sched", "park.obr"),
       path.join(kernel, "Arch", "trap.obr"),
       path.join(kernel, "Sys", "session.obr"),
@@ -335,7 +327,6 @@ export function kernelSources(repoRoot) {
       path.join(kernel, "Sys", "security.obr"),
       path.join(kernel, "Sys", "fsmeta.obr"),
       path.join(kernel, "Sys", "syscall.obr"),
-      path.join(kernel, "Sys", "user.obr"),
       path.join(kernel, "Sys", "audit.obr"),
       path.join(kernel, "Mm", "vm.obr"),
       path.join(kernel, "Mm", "pages.obr"),
@@ -365,13 +356,23 @@ export function kernelSources(repoRoot) {
       path.join(kernel, "Drv", "zirq.obr"),
       path.join(kernel, "Drv", "zbar.obr"),
       path.join(kernel, "Drv", "zdma.obr"),
+      path.join(kernel, "Drv", "dmaid.obr"),
+      path.join(kernel, "Drv", "dmaq.obr"),
+      path.join(kernel, "Drv", "dmacopy.obr"),
+      path.join(kernel, "Drv", "dmafault.obr"),
+      path.join(kernel, "Drv", "dmadir.obr"),
       path.join(kernel, "Drv", "ziommu.obr"),
+      path.join(kernel, "Drv", "iommuid.obr"),
+      path.join(kernel, "Drv", "iommuen.obr"),
+      path.join(kernel, "Drv", "iommuready.obr"),
+      path.join(kernel, "Drv", "iommufault.obr"),
+      path.join(kernel, "Drv", "iommumap.obr"),
+      path.join(kernel, "Drv", "iommuperm.obr"),
       path.join(kernel, "Drv", "nic.obr"),
-      path.join(p.nic, "niccore.obr"),
-      path.join(kernel, "Drv", "nicguest.obr"),
-      path.join(kernel, "Drv", "shellbridge.obr"),
-      path.join(kernel, "Drv", "shellcap.obr"),
       path.join(kernel, "Drv", "devicebus.obr"),
+      path.join(kernel, "Drv", "devicegrid.obr"),
+      path.join(kernel, "Drv", "netchannel.obr"),
+      path.join(kernel, "Drv", "gpuqueue.obr"),
       path.join(kernel, "Drv", "inputhub.obr"),
       path.join(kernel, "Drv", "drvman.obr"),
       path.join(kernel, "Drv", "gpu.obr"),
@@ -398,7 +399,6 @@ export function kernelSources(repoRoot) {
       path.join(kernel, "Fs", "vfs", "GuestDir.obr"),
       path.join(kernel, "Fs", "vfs", "GuestStat.obr"),
       path.join(kernel, "Fs", "conline.obr"),
-      path.join(kernel, "Shell", "shell.obr"),
       path.join(kernel, "Exec", "imagecheck.obr"),
       path.join(kernel, "Exec", "loader.obr"),
       path.join(kernel, "Exec", "dynbind.obr"),
@@ -420,7 +420,6 @@ export function kernelSources(repoRoot) {
       path.join(kernel, "Drv"),
       path.join(kernel, "Exec"),
       path.join(kernel, "Test"),
-      path.join(kernel, "Shell"),
       path.join(kernel, "Lib"),
       path.join(p.product, "Hardware"),
       p.display,
@@ -429,7 +428,9 @@ export function kernelSources(repoRoot) {
       p.nic,
       p.lib,
     ],
-    linkFlags: ["-slot", "2"],
+    kind: 1,
+    debug: debugMaps,
+    linkFlags: [],
     output: path.join(p.root, "kernel", "start"),
   };
 }
@@ -446,162 +447,186 @@ function includeDirs(dir) {
   const dirs = [];
   function visit(current) {
     dirs.push(current);
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      if (entry.isDirectory()) visit(path.resolve(current, entry.name));
+    const children = fs.readdirSync(current, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+    for (const child of children) {
+      visit(path.resolve(current, child));
     }
   }
   visit(dir);
   return dirs;
 }
 
-function hasMain(file) {
-  return fs.readFileSync(file, "utf8").includes("deRfun main");
+function hasMain(source) {
+  const code = source.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/gu, " ");
+  return /\bdeRfun\s+main\s*\(/u.test(code);
 }
 
-export function guestTargets(repoRoot, { debugMaps = false } = {}) {
-  const p = paths(repoRoot);
+function targetFlags({ includes, linkFlags, debug }) {
+  return [...includes.flatMap((dir) => ["-I", dir]), ...linkFlags, ...(debug ? ["-debug"] : [])];
+}
+
+// Guest entry paths are declared here for both build publication and provisioning.
+const applicationEntries = new Map([
+  ["sh", { id: "os/sh" }],
+  ["vim", { aliases: ["bin/vim"] }],
+  ["ime", { aliases: ["bin/ime"] }],
+  ["term", { aliases: ["bin/term"] }],
+]);
+
+export function applicationInstall(root, name) {
+  const entry = applicationEntries.get(name);
+  const id = entry?.id ?? `app/${name}`;
+  return {
+    id,
+    output: path.join(root, id),
+    aliases: (entry?.aliases ?? []).map((alias) => path.join(root, alias)),
+  };
+}
+
+export function applicationAliases(root) {
+  return [...applicationEntries.keys()].map((name) => applicationInstall(root, name))
+    .filter(({ aliases }) => aliases.length > 0);
+}
+
+function standardLibraries(directories) {
+  const files = [];
+  for (const directory of directories) {
+    if (fs.existsSync(directory)) walkFiles(directory, files);
+  }
+  const libraries = new Map();
+  for (const file of files.filter((candidate) => candidate.endsWith(".manifest")).sort()) {
+    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/u).map((line) => line.trim());
+    const values = (key) => lines.filter((line) => line === key || line.startsWith(`${key} `) || line.startsWith(`${key}\t`))
+      .map((line) => line.slice(key.length).trim());
+    const declarations = values("zdll");
+    if (declarations.length === 0) continue;
+    const modules = values("module");
+    const versions = values("version");
+    const abis = values("abi");
+    const [name] = modules;
+    if (modules.length !== 1 || !/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/u.test(name) || declarations.length !== 1
+        || declarations[0] !== `${name}.zdll` || versions.length > 1 || abis.length > 1) {
+      throw new Error(`invalid shared library manifest: ${file}`);
+    }
+    // A manifest impl would link source into importers. Only the library build owns its entry source.
+    if (values("impl").length) throw new Error(`shared library manifest must not declare impl: ${file}`);
+    if (libraries.has(name)) throw new Error(`duplicate shared library manifest: ${name}`);
+    libraries.set(name, {
+      file,
+      source: file.replace(/\.manifest$/u, ".obr"),
+      linkFlags: ["-module-name", name, "-module-version", versions[0] ?? "0.0.0", "-module-abi", abis[0] ?? "1"],
+    });
+  }
+  return libraries;
+}
+
+export function guestTargets(repoRoot, { root, debugMaps = false } = {}) {
+  const p = paths(repoRoot, { root });
   const kernel = path.join(p.product, "Kernel");
-  const targets = [];
-  const kernelBase = kernelTarget(repoRoot);
-  const kernelIncludes = kernelBase.includes;
-  const userIncludeDirs = [p.memory, p.board, p.nic, p.curl, p.time, p.lib];
-  const sharedIncludeDirs = [p.memory, p.board, p.lib];
-  const make = (id, sources, output, includeDirsList, linkFlags, extra = {}) => {
-    const includes = [...new Set(includeDirsList)];
-    targets.push({
+  const kernelBase = kernelTarget(repoRoot, { root: p.root, debugMaps });
+  const targets = [kernelBase];
+  const resource = path.join(p.product, "Resource");
+  const bin = path.join(resource, "Bin");
+  const packagedDrivers = [p.nic, p.curl, p.time];
+  const userIncludeDirs = [p.memory, p.board, ...packagedDrivers, p.lib, p.display, p.gpu,
+    path.join(p.product, "Hardware/Gpu"), bin, path.join(bin, "lib"), path.join(resource, "Procps")];
+  const declaredLibraries = standardLibraries([path.join(p.lib, "obr"), ...packagedDrivers]);
+  const appRoot = path.join(resource, "App");
+  const targetBuilds = new Map([
+    ["app/vim", { heapBytes: 48 * 1024 * 1024 }],
+    // Concurrent retained text, parsed JSON, an encoded tool batch and UI state.
+    ["app/pi", { heapBytes: 16 * 1024 * 1024 }],
+    // gpuchannel has no public manifest yet; both GPU apps use the same implementation.
+    ["app/gpudraw", { modules: [path.join(appRoot, "gpucompute", "gpuchannel.obr")] }],
+  ]);
+  const make = (id, sources, output, includeDirsList, meta = {}) => {
+    const { heapBytes, modules = [] } = targetBuilds.get(id) ?? {};
+    const includes = [...new Set([...includeDirsList, ...modules.map((file) => path.dirname(file))])];
+    const kind = meta.kind ?? 1;
+    const linkFlags = kind === 2 ? ["-shared", ...(meta.moduleFlags ?? [])] : kind === 3 ? ["-driver"] : [];
+    const target = {
       id,
-      sources,
+      sources: [...sources, ...modules],
       output,
       includes,
-      /* 全量路径仍是一条 obrc 命令；链接参数和包含目录一起传。 */
-      flags: [...includes.flatMap((dir) => ["-I", dir]), ...linkFlags, ...(extra.extraFlags ?? [])],
       linkFlags,
-      ...extra.meta,
-    });
+      kind,
+      ...meta,
+    };
+    const flags = targetFlags(target);
+    if (heapBytes !== undefined) flags.push("--heap-bytes", String(heapBytes));
+    targets.push({ ...target, flags });
   };
 
-  make(
-    "kernel",
-    kernelBase.sources,
-    kernelBase.output,
-    kernelIncludes,
-    [...(debugMaps ? ["-debug"] : []), "-slot", "2"],
-    { compilePrefix: debugMaps ? ["-debug"] : [], meta: { debug: debugMaps } },
-  );
-
-  const proc = path.join(p.lib, "obr", "proc", "proc.obr");
-  const text = path.join(p.lib, "obr", "text", "text.obr");
-  const base = path.join(p.lib, "obr", "text", "base.obr");
-
-  make("kernel/init", [path.join(p.product, "System/Init/init.obr"), proc, text], path.join(p.root, "kernel/init"), userIncludeDirs, ["-pie", "-slot", "0"]);
-  make("os/session", [path.join(p.product, "System/Session/session.obr"), proc, text], path.join(p.root, "os/session"), userIncludeDirs, ["-pie", "-slot", "0"]);
-  make("os/display", [path.join(p.product, "System/Display/display.obr"), proc], path.join(p.root, "os/display"), userIncludeDirs, ["-pie", "-slot", "0"]);
   const idle = path.join(kernel, "Idle/idle.obr");
   if (fs.existsSync(idle)) {
-    make("kernel/idle", [idle], path.join(p.root, "kernel/idle"), userIncludeDirs, ["-pie", "-slot", "0"]);
+    make("kernel/idle", [idle], path.join(p.root, "kernel/idle"), userIncludeDirs);
   }
   const pulse = path.join(kernel, "Drv/pulse.obr");
   if (fs.existsSync(pulse)) {
-    make("kernel/drv/pulse", [pulse], path.join(p.root, "kernel/drv/pulse"), userIncludeDirs, ["-pie", "-slot", "0"]);
+    make("kernel/drv/pulse", [pulse], path.join(p.root, "kernel/drv/pulse"), userIncludeDirs, { kind: 3, driver: true });
   }
 
-  const appRoot = path.join(p.product, "Resource/App");
-  const guestLibs = [
-    path.join(p.lib, "obr", "text", "line.obr"),
-    path.join(p.lib, "obr", "fs", "path.obr"),
-    path.join(p.lib, "obr", "sys", "oct.obr"),
-  ];
-  for (const entry of fs.readdirSync(appRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const dir = path.join(appRoot, entry.name);
+  const apps = fs.readdirSync(appRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name).sort();
+  for (const app of apps) {
+    const dir = path.join(appRoot, app);
     const files = [];
     walkFiles(dir, files);
-    const obrs = files.filter((full) => full.endsWith(".obr"));
+    const obrs = files.filter((full) => full.endsWith(".obr")).sort();
     const checks = obrs.filter((full) => path.basename(full).endsWith("-check.obr"));
     const bodies = obrs.filter((full) => !path.basename(full).endsWith("-check.obr"));
     let mainFile = null;
     const extras = [];
     for (const full of bodies) {
-      if (hasMain(full)) {
-        if (mainFile !== null) throw new Error(`${entry.name} 里有两份 main`);
+      if (hasMain(fs.readFileSync(full, "utf8"))) {
+        if (mainFile !== null) throw new Error(`${app} 里有两份 main`);
         mainFile = full;
       } else extras.push(full);
     }
     const appIncludes = includeDirs(dir);
-    /* App 也可以静态链初版网络栈；只有源码真的 import 才追加，老 App 零变化。 */
-    const appText = bodies.map((full) => fs.readFileSync(full, "utf8")).join("\n");
-    const appExtras = [];
-    if (/\bimport\s+net\s*;/u.test(appText)) appExtras.push(path.join(p.nic, "net.obr"), path.join(p.nic, "niclib.obr"));
-    if (appText.includes("import obr.sys.print")) appExtras.push(path.join(p.lib, "obr", "sys", "print.obr"));
     if (mainFile !== null) {
-      const guest = entry.name === "sh" ? path.join(p.root, "os/sh") : path.join(p.root, "app", entry.name);
-      const debug = debugMaps && entry.name === "sh";
+      const { id, output, aliases } = applicationInstall(p.root, app);
+      const debug = debugMaps && id === "os/sh";
       make(
-        entry.name === "sh" ? "os/sh" : `app/${entry.name}`,
-        [mainFile, ...extras, ...appExtras, proc],
-        guest,
+        id,
+        [mainFile, ...extras],
+        output,
         [...userIncludeDirs, ...appIncludes],
-        [...(debug ? ["-debug"] : []), "-pie", "-slot", "0"],
-        { compilePrefix: debug ? ["-debug"] : [], meta: { debug } },
+        { debug, aliases },
       );
     }
     checks.forEach((full, index) => {
       make(
-        `${entry.name}/check/${index}`,
-        [full, ...extras, ...appExtras, ...guestLibs],
+        `${app}/check/${index}`,
+        [full, ...extras],
         "",
-        [...appIncludes, ...userIncludeDirs, path.join(p.product, "Resource/User")],
-        [],
-        { meta: { temporary: true, outputName: path.basename(full, ".obr") } },
+        [...appIncludes, ...userIncludeDirs],
+        { temporary: true, outputName: path.basename(full, ".obr") },
       );
     });
   }
 
-  const sharedLibs = [
-    ["lib/obr.sys.print", [path.join(p.lib, "obr", "sys", "print.obr"), proc], sharedIncludeDirs],
-    ["lib/obr.sys.oct", [path.join(p.lib, "obr", "sys", "oct.obr")], sharedIncludeDirs],
-    ["lib/obr.fs.path", [path.join(p.lib, "obr", "fs", "path.obr")], sharedIncludeDirs],
-    ["lib/obr.text.line", [path.join(p.lib, "obr", "text", "line.obr")], sharedIncludeDirs],
-    ["lib/obr.proc.exit", [path.join(p.lib, "obr", "proc", "exit.obr")], sharedIncludeDirs],
-    ["lib/obr.sys.io", [path.join(p.lib, "obr", "sys", "io.obr"), path.join(p.lib, "obr", "sys", "print.obr"), proc, path.join(p.lib, "obr", "sys", "oct.obr"), text], sharedIncludeDirs],
-    ["lib/nic", [path.join(p.nic, "niclib.obr")], [p.nic, p.memory, p.board]],
-    ["lib/netlib", [
-      path.join(p.nic, "netlib.obr"),
-      path.join(p.nic, "net.obr"),
-      path.join(p.nic, "niclocal.obr"),
-      path.join(p.nic, "dhcp.obr"),
-      path.join(p.nic, "dns.obr"),
-      path.join(p.nic, "tcp.obr"),
-      path.join(p.nic, "http.obr"),
-      path.join(p.nic, "httpreq.obr"),
-      path.join(p.nic, "tls.obr"),
-      path.join(p.nic, "x509.obr"),
-      path.join(p.nic, "https.obr"),
-      proc,
-    ], [p.nic, p.memory, p.board, p.lib]],
-    ["lib/curl", [
-      path.join(p.curl, "curl.obr"),
-      path.join(p.lib, "obr", "proc", "proc.obr"),
-      path.join(p.lib, "obr", "text", "text.obr"),
-      path.join(p.lib, "obr", "text", "num.obr"),
-    ], [p.curl, p.nic, p.memory, p.board, p.lib]],
-    ["lib/time", [path.join(p.time, "time.obr"), proc], [p.time, p.memory, p.board, p.lib]],
-  ];
-  for (const [id, sources, dirs] of sharedLibs) {
-    make(id, sources, path.join(p.root, id), dirs, ["-shared", "-slot", "0"]);
+  for (const [name, { file, source, linkFlags }] of declaredLibraries) {
+    // The public NIC library and the stack's private NIC implementation share nic.mr.
+    const entry = file === path.join(p.nic, "nic.manifest") ? path.join(p.nic, "niclib.obr") : source;
+    make(`lib/${name}`, [entry], path.join(p.root, "lib", `${name}.zdll`), userIncludeDirs, { kind: 2, manifest: file, moduleFlags: linkFlags });
+  }
+  // Exit is available as a public library, while its existing static manifest serves ordinary callers.
+  if (!declaredLibraries.has("obr.proc.exit")) {
+    make("lib/obr.proc.exit", [path.join(p.lib, "obr", "proc", "exit.obr")], path.join(p.root, "lib/obr.proc.exit.zdll"),
+      userIncludeDirs, { kind: 2 });
   }
 
-  /* 只把正式产品驱动装进客根 /drivers；Driver/Test 的加载/失败/handover 夹具
-     不进入正式构建计划，需要时由测试在临时 Root 中单独编译。
-     产品默认 build-guest（legacy）把这些目标编成 ZPB1 运行时 `.zo`；
-     `--zbin` 路径追加 -driver 编成 ZBIN kind=3（当前仅编译/打包/缓存校验）。 */
+  /* Only deployable drivers belong in the guest root. */
   const driverTargets = [
     ["nic-v1", path.join(p.nic, "niczo.obr"), path.join(p.root, "drivers/nic-v1.zo")],
     ["inputdev", path.join(repoRoot, "Driver/Input/inputdev.obr"), path.join(p.root, "drivers/inputdev.zo"), {
       driverMeta: {
         module: "inputdev",
         version: "1.0.0",
-        abi: 1,
+        abi: driverMetaAbi,
         matches: [{ class: "input.synthetic", protocol: "TEST" }],
         provides: ["test"],
       },
@@ -610,7 +635,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
       driverMeta: {
         module: "kbd",
         version: "1.0.0",
-        abi: 1,
+        abi: driverMetaAbi,
         matches: [{ class: "input.keyboard", protocol: "ZKP2" }],
         provides: ["input"],
       },
@@ -619,73 +644,28 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
       driverMeta: {
         module: "mouse",
         version: "1.0.0",
-        abi: 1,
+        abi: driverMetaAbi,
         matches: [{ class: "input.pointer", protocol: "ZPP2" }],
         provides: ["input"],
       },
     }],
-    ["gpu", path.join(repoRoot, "Driver/Gpu/gpu.obr"), path.join(p.root, "drivers/gpu.zo")],
   ];
   for (const [id, source, output, extra = {}] of driverTargets) {
-    const meta = { chmod: 0o755, driver: true, ...extra };
+    const meta = { chmod: 0o755, driver: true, kind: 3, ...extra };
     if (meta.driverMeta !== undefined) {
       /* 校验格式并固定清单输出路径，供镜像根 /drivers 打包与缓存侧车使用。 */
       formatDriverMeta(meta.driverMeta);
       meta.driverMetaOutput = `${output}.drvmeta`;
     }
-    make(`drivers/${id}`, [source], output, userIncludeDirs, ["-pie", "-slot", "0", "-flat"], { meta });
+    make(`drivers/${id}`, [source], output, userIncludeDirs, meta);
   }
 
-  const bin = path.join(p.product, "Resource/Bin");
-  const binIncludes = [...userIncludeDirs, path.join(p.product, "Resource/User")];
-  for (const name of fs.readdirSync(bin).filter((item) => item.endsWith(".obr"))) {
+  for (const name of fs.readdirSync(bin).filter((item) => item.endsWith(".obr")).sort()) {
     const file = path.join(bin, name);
-    const source = fs.readFileSync(file, "utf8");
-    if (!source.includes("deRfun main")) continue;
-    const extra = [];
-    if (source.includes("import obr.text.text")) extra.push(text);
-    if (source.includes("import obr.text.base")) extra.push(base);
-    if (source.includes("import obr.text.fmt")) extra.push(path.join(p.lib, "obr", "text", "fmt.obr"), text);
-    if (/\bimport\s+netcli\s*;/u.test(source)) {
-      extra.push(path.join(p.nic, "tcp.obr"), path.join(p.nic, "dns.obr"), path.join(bin, "lib", "netcli.obr"));
-    }
-    if (/\bimport\s+net\s*;/u.test(source)) extra.push(path.join(p.nic, "net.obr"), path.join(p.nic, "niclib.obr"));
-    if (source.includes("import obr.sys.print")) extra.push(path.join(p.lib, "obr", "sys", "print.obr"));
-    if (source.includes("import obr.sys.oct")) extra.push(path.join(p.lib, "obr", "sys", "oct.obr"));
-    if (source.includes("import obr.proc.exit")) extra.push(path.join(p.lib, "obr", "proc", "exit.obr"));
-    if (source.includes("import time")) extra.push(path.join(p.time, "time.obr"));
-    const binlib = path.join(bin, "lib", "binutil.obr");
-    if (source.includes("import binutil") || source.includes("import terminfo") || source.includes("import sccslib") || source.includes("import nqslib")) extra.push(binlib);
-    if (source.includes("import terminfo")) extra.push(path.join(bin, "lib", "terminfo.obr"));
-    if (source.includes("import nqslib")) extra.push(path.join(bin, "lib", "nqslib.obr"));
-    if (source.includes("import editlib")) extra.push(path.join(bin, "lib", "editlib.obr"));
-    if (source.includes("import screen")) extra.push(path.join(bin, "lib", "screen.obr"));
-    if (source.includes("import sccslib")) extra.push(path.join(bin, "lib", "sccslib.obr"));
-    if (source.includes("import userlib")) extra.push(path.join(bin, "lib", "userlib.obr"));
-    const binDirs = new Set([...binIncludes, bin, path.join(bin, "lib")]);
-    if (source.includes("import procview;")) {
-      const monitors = path.join(p.product, "Resource/Procps");
-      binDirs.add(monitors);
-      extra.push(path.join(monitors, "procview.obr"), text, path.join(p.lib, "obr/sys/print.obr"));
-    }
-    if (source.includes("import panel")) {
-      extra.push(path.join(p.display, "panel.obr"), path.join(p.gpu, "gl.obr"));
-      binDirs.add(p.display);
-      binDirs.add(p.gpu);
-      binDirs.add(path.join(p.product, "Hardware/Gpu"));
-    } else if (source.includes("import gl")) {
-      extra.push(path.join(p.gpu, "gl.obr"));
-      binDirs.add(p.gpu);
-      binDirs.add(path.join(p.product, "Hardware/Gpu"));
-    }
-    make(`bin/${name.slice(0, -4)}`, [file, proc, ...new Set(extra)], path.join(p.root, "bin", name.slice(0, -4)), [...binDirs], ["-pie", "-slot", "0"]);
+    if (!hasMain(fs.readFileSync(file, "utf8"))) continue;
+    const id = `bin/${path.basename(name, ".obr")}`;
+    make(id, [file], path.join(p.root, id), userIncludeDirs);
   }
 
   return targets;
-}
-
-export function materializeTemporary(target) {
-  if (!target.temporary) return target.output;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-app-"));
-  return path.join(dir, target.outputName);
 }

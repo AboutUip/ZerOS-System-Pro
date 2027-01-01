@@ -1,13 +1,13 @@
 /**
  * @module ZerOS.Hardware.Cpu.Zcp3Core
- * @description ZCP3 固定 16 B 指令编解码、RAM/MMIO 内存模型与全部 56 条已登记指令执行器
+ * @description ZCP3 固定 16 B 指令编解码、RAM/MMIO 内存模型与全部 57 条已登记指令执行器
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
  * 只消费 Documents/Protocol/PhysicalHardware/Cpu 的 ZCP3 登记与 CallingConvention /
  * Blocks 规则：严格字段校验的解码/编码、64 个 64 位寄存器、16 B 取指与 PC 语义、
- * 56 个操作码的语义执行、同步陷入帧与 trapret、块指令的预验证、结构化故障与
+ * 57 个操作码的语义执行、同步陷入帧与 trapret、块指令的预验证、结构化故障与
  * 源位置、只读/可执行映射、MMIO 设备回调限制，以及可抢占的有界执行片。
  * 不实现内核调度、进程、文件、驱动或 GPU 后端；系统服务与队列绑定通过显式
  * 平台钩子接入，未接绑定或未提供钩子时返回受控 UNSUPPORTED。
@@ -20,10 +20,11 @@
  *   3. 故障与源位置
  *   4. 严格解码与编码
  *   5. 内存模型（RAM、只读/可执行映射、MMIO 设备、原子与块访问检查）
- *   6. 执行核心（取指、单步、陷入、56 指令、有界切片）
+ *   6. 执行核心（取指、单步、陷入、57 指令、有界切片）
  */
 
 import { ZerOS as ScanvRoot } from "../Structure/Scanv";
+import { ZerOS as CpuConfigRoot } from "../Config/CpuConfig";
 import { ZerOS as CompareRoot } from "../../Memory/Compare";
 import { ZerOS as ChecksumRoot } from "../../Memory/Checksum";
 import { ZerOS as FloatRoot } from "./FloatOps";
@@ -36,8 +37,8 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       export const Zcp3InstructionBytes = 16;
-      export const Zcp3RegisterCount = 64;
-      export const Zcp3OpcodeCount = 56;
+      export const Zcp3RegisterCount = CpuConfigRoot.Hardware.Cpu.Config.RegisterCount;
+      export const Zcp3OpcodeCount = 57;
       const FloatOps = FloatRoot.Hardware.Cpu;
       export const Zcp3WordBytes = 8;
       export const Zcp3TrapFrameWords = 74;
@@ -168,10 +169,30 @@ export namespace ZerOS {
       }
 
       export interface Zcp3Platform {
+        readonly platformCall?: (group: bigint, operation: bigint, args: readonly bigint[], core: Zcp3Core,
+          address: bigint) => number | bigint | null;
         readonly svc?: (envelope: Uint8Array, address: bigint, core: Zcp3Core) => number | bigint | null;
         readonly queue?: Zcp3QueuePlatform;
         readonly fence?: (core: Zcp3Core) => void;
       }
+
+      /** Host completion capability. Each invocation, even at the same PC, has a fresh identity. */
+      export interface Zcp3PlatformCall {
+        readonly group: bigint;
+        readonly operation: bigint;
+        readonly args: readonly bigint[];
+        readonly address: bigint;
+        readonly pc: bigint;
+      }
+
+      // ZCP3 §3.2. Reserved selectors are not delegated to a host handler.
+      const platformArity: readonly (Readonly<Record<number, number>> | undefined)[] = [
+        undefined,
+        { 1:1, 2:1, 3:2, 6:1, 7:3, 8:0, 9:1, 14:1, 15:0, 16:1, 17:1, 18:1, 19:1, 20:0,
+          21:2, 22:2, 23:5, 24:1, 25:2, 26:2, 31:0, 33:1, 34:3, 35:2, 36:0, 37:3, 39:2, 40:2,
+          41:2, 42:5, 43:1, 44:2, 45:3, 46:2, 47:3, 48:1, 49:5, 50:4, 51:5, 52:5, 53:1, 54:5, 55:4 },
+        { 1:3 }, { 1:5, 2:0 }, { 1:1, 2:2, 3:3, 4:3, 5:5, 6:5 }, { 1:3, 2:3, 3:2 }, { 1:2, 2:4, 3:0, 4:0 },
+      ];
 
       export interface Zcp3CoreOptions {
         readonly pc?: bigint;
@@ -327,6 +348,7 @@ export namespace ZerOS {
         opcode(53, "sum16", kDABC, false, 0n, Zcp3U64Max, 0, 0),
         opcode(54, "f32op", kDAB | OpI, false, 0n, 12n, 0, 0),
         opcode(55, "f128op", kDAB | OpI, false, 0n, 14n, 0, 0),
+        opcode(56, "platform", kDAB | OpI, false, 0n, 0xffffffffn, 0, 0),
       ];
 
       export function findZcp3Opcode(code: number): Zcp3OpcodeInfo | null {
@@ -421,16 +443,14 @@ export namespace ZerOS {
       }
 
       /**
-       * Synchronous platform service hook can pause a core at an `svc`
-       * instruction until the guest supervisor returns a reply. The hook must
-       * not mutate core state before throwing; step() rethrows this marker
-       * without retiring the instruction so the host can resume it later.
+       * step() signals a suspended svc or platform instruction without retirement.
+       * Only svc retries its hook; platform uses an explicit completion token.
        */
       export class Zcp3ServiceWait extends Error {
         readonly envelopeAddress: bigint;
 
         constructor(envelopeAddress: bigint) {
-          super(`ZCP3 svc waits for supervisor reply at 0x${envelopeAddress.toString(16)}`);
+          super(`ZCP3 waits for completion at 0x${envelopeAddress.toString(16)}`);
           this.name = "Zcp3ServiceWait";
           this.envelopeAddress = envelopeAddress;
         }
@@ -676,7 +696,7 @@ export namespace ZerOS {
 
       /**
        * Synchronous bridge mapping for an external address space (for example
-       * a system image's machine physical bit-address space). Byte ranges are
+       * a system image's byte-addressed machine window). Byte ranges are
        * not limited to eight bytes and are not tracked as dirty RAM; the
        * callbacks translate offsets and commit them to the external backing.
        */
@@ -720,8 +740,12 @@ export namespace ZerOS {
         readonly writable: boolean;
         readonly executable: boolean;
         readonly label: string | null;
-        readonly memory: Uint8Array | null;
-        readonly view: DataView | null;
+        memory: Uint8Array | null;
+        view: DataView | null;
+        cow?: boolean;
+        inherited?: { users: number };
+        shared?: { readonly pool: Zcp3SharedPages; readonly key: bigint; readonly offset: bigint;
+          readonly base: bigint; readonly length: bigint };
         readonly read: ((offset: bigint, width: number) => bigint) | null;
         readonly write: ((offset: bigint, value: bigint, width: number) => void) | null;
         readonly readNumber: ((offset: number, width: number) => bigint) | null;
@@ -791,8 +815,70 @@ export namespace ZerOS {
         readonly label: string | null;
       }
 
+      interface SharedPage { readonly bytes: Uint8Array; users: number; initialized: number }
+
+      /** One table per machine. A generation is issued monotonically by the supervisor. */
+      export class Zcp3SharedPages {
+        private highest = 0n;
+        private readonly objects = new Map<bigint, Map<bigint, SharedPage>>();
+
+        prepare(key: bigint, offset: bigint, page: number, logical: number, source: Uint8Array):
+          { pages: Uint8Array[]; commit: () => void } | null {
+          const owner = this.objects.get(key);
+          if (owner === undefined && key <= this.highest) return null;
+          const next = new Map(owner);
+          const pages: Uint8Array[] = [];
+          const updates: (() => void)[] = [];
+          for (let i = 0; i < source.length; i += page) {
+            const id = offset + BigInt(i);
+            const count = Math.min(page, logical - i);
+            const existing = next.get(id);
+            if (existing !== undefined && existing.bytes.length !== page) return null;
+            const item = existing ?? { bytes: new Uint8Array(page), users: 0, initialized: 0 };
+            next.set(id, item);
+            const from = item.initialized;
+            const addition = count > from ? source.slice(i + from, i + count) : null;
+            updates.push((): void => {
+              if (addition !== null) {
+                item.bytes.set(addition, from);
+                item.initialized = count;
+              }
+              item.users++;
+            });
+            pages.push(item.bytes.subarray(0, count));
+          }
+          return { pages, commit: (): void => {
+            this.objects.set(key, next);
+            for (const update of updates) update();
+            if (key > this.highest) this.highest = key;
+          } };
+        }
+
+        retain(key: bigint, offset: bigint): void {
+          const page = this.objects.get(key)?.get(offset);
+          if (page === undefined) throw new Error("stale shared backing");
+          page.users++;
+        }
+
+        release(key: bigint, offset: bigint): void {
+          const owner = this.objects.get(key);
+          const page = owner?.get(offset);
+          if (owner === undefined || page === undefined) return;
+          if (--page.users === 0) owner.delete(offset);
+          if (owner.size === 0) this.objects.delete(key);
+        }
+      }
+
       export class Zcp3Memory {
-        private readonly mappings: readonly NormalizedMapping[];
+        private mappings: readonly NormalizedMapping[];
+        private readonly anonymous = new Set<NormalizedMapping>();
+        private generation = 0n;
+        // Fork siblings can change sharing without changing each other's Wire generation.
+        private family = { revision: 0 };
+        private usage?: { generation: bigint; revision: number; page: bigint; origin: bigint; length: bigint;
+          totals: { residentBytes: bigint; sharedBytes: bigint; virtualBytes: bigint } };
+
+        get mappingGeneration(): bigint { return this.generation; }
         private readonly dirtyValue = new Map<NormalizedMapping, { start: bigint; end: bigint }>();
         private dirtyTracking = true;
         private hitMappingA: NormalizedMapping | null = null;
@@ -928,6 +1014,275 @@ export namespace ZerOS {
           }
         }
 
+        /** Commit a whole relocated module in one publication. Existing mappings retain their identity. */
+        appendRamMappings(mappings: readonly Zcp3RamMemoryMapping[]): void {
+          if (mappings.length === 0) return;
+          const candidates = new Zcp3Memory(mappings).mappings;
+          const merged = [...this.mappings, ...candidates].sort((a, b) => a.start < b.start ? -1 : a.start === b.start ? 0 : 1);
+          let end = 0n;
+          const buffers = new Set<ArrayBufferLike>();
+          for (const mapping of this.mappings) if (mapping.memory !== null) buffers.add(mapping.memory.buffer);
+          for (const mapping of candidates) {
+            if (mapping.kind !== "ram" || mapping.memory === null || !(mapping.memory.buffer instanceof ArrayBuffer)
+              || buffers.has(mapping.memory.buffer)) throw new Zcp3MemoryConfigError("MEMORY_MAP_OVERLAP", "expected exclusive RAM backing");
+            buffers.add(mapping.memory.buffer);
+          }
+          for (const mapping of merged) {
+            if (mapping.start < end) throw new Zcp3MemoryConfigError("MEMORY_MAP_OVERLAP", "module overlaps existing memory");
+            end = mapping.end;
+          }
+          this.mappings = merged;
+          this.hitMappingA = null;
+          this.hitMappingB = null;
+          for (const mapping of candidates) this.markDirty(mapping, mapping.start, mapping.end);
+          this.generation++;
+        }
+
+        /** Eager RAM: count backed pages, including untouched sections and partial final pages.
+         * The bound window is reserved once; only mappings outside it extend virtual size. */
+        memoryUsage(page: bigint, origin: bigint, length: bigint): Readonly<{
+          residentBytes: bigint; sharedBytes: bigint; virtualBytes: bigint;
+        }> {
+          const cached = this.usage;
+          if (cached?.generation === this.generation && cached.revision === this.family.revision
+            && cached.page === page && cached.origin === origin && cached.length === length) return cached.totals;
+          let residentBytes = 0n, sharedBytes = 0n, virtualBytes = length;
+          let end = 0n, sharedEnd = 0n;
+          const explicit = new Set<ArrayBufferLike>();
+          for (const m of this.mappings) {
+            if (m.kind !== "ram" || m.memory === null) continue;
+            const start = m.start - m.start % page;
+            const limit = (m.end + page - 1n) / page * page;
+            const from = start > end ? start : end;
+            end = limit;
+            const lo = from > origin ? from : origin;
+            const hi = limit < origin + length ? limit : origin + length;
+            virtualBytes += limit - from - (hi > lo ? hi - lo : 0n);
+            if (m.shared !== undefined) {
+              if (explicit.has(m.memory.buffer)) continue;
+              explicit.add(m.memory.buffer);
+            }
+            residentBytes += limit - from;
+            if (m.shared !== undefined || (m.inherited?.users ?? 0) > 1) {
+              sharedBytes += limit - (start > sharedEnd ? start : sharedEnd);
+              sharedEnd = limit;
+            }
+          }
+          const totals = { residentBytes, sharedBytes, virtualBytes };
+          this.usage = { generation: this.generation, revision: this.family.revision, page, origin, length, totals };
+          return totals;
+        }
+
+        private dropInherited(mapping: NormalizedMapping): void {
+          if (mapping.inherited === undefined) return;
+          mapping.inherited.users--;
+          delete mapping.inherited;
+          this.family.revision++;
+        }
+
+        /** Immutable segments can be shared indefinitely. Writable RAM splits on first mutation. */
+        forkMemory(): Zcp3Memory {
+          const child = new Zcp3Memory([]);
+          child.dirtyTracking = this.dirtyTracking;
+          child.generation = this.generation;
+          child.mappings = this.mappings.map(mapping => {
+            if (mapping.kind !== "ram") throw new Zcp3MemoryConfigError("MEMORY_MAP_ADDRESS", "cannot inherit a device mapping");
+            const copy = { ...mapping, cow: mapping.writable && mapping.shared === undefined };
+            if (this.anonymous.has(mapping)) child.anonymous.add(copy);
+            return copy;
+          });
+          child.family = this.family;
+          this.family.revision++;
+          for (const [index, copy] of child.mappings.entries()) {
+            const mapping = this.mappings[index];
+            if (mapping === undefined) throw new Error("missing fork source");
+            const shared = mapping.shared;
+            if (shared !== undefined) shared.pool.retain(shared.key, shared.offset);
+            else {
+              const refs = mapping.inherited ??= { users: 1 };
+              refs.users++;
+              copy.inherited = refs;
+              if (mapping.writable) mapping.cow = true;
+            }
+          }
+          return child;
+        }
+
+        /** Release only when the last thread or saved context leaves this space. */
+        dispose(): void {
+          for (const mapping of this.mappings) {
+            const link = mapping.shared;
+            if (link !== undefined) link.pool.release(link.key, link.offset);
+            this.dropInherited(mapping);
+          }
+          this.mappings = [];
+          this.dirtyValue.clear();
+          this.anonymous.clear();
+          this.hitMappingA = this.hitMappingB = null;
+          this.generation++;
+        }
+
+        shareAnonymous(pool: Zcp3SharedPages, address: bigint, length: bigint, key: bigint,
+          offset: bigint, logical: bigint, page: bigint): bigint {
+          if (key <= 0n || key > Zcp3I64Max || page <= 0n || address % page !== 0n || offset < 0n || offset % page !== 0n
+            || length <= 0n || length % page !== 0n || logical <= length - page || logical > length
+            || offset + logical > Zcp3I64Max) return -22n;
+          const old = this.findMapping(address);
+          if (old === null || !this.anonymous.has(old) || old.memory === null || old.start !== address
+            || old.length !== length || old.shared !== undefined || old.cow === true) return -13n;
+          const transaction = pool.prepare(key, offset, Number(page), Number(logical), old.memory);
+          if (transaction === null) return -116n;
+          const parts: NormalizedMapping[] = [];
+          let at = address;
+          for (const bytes of transaction.pages) {
+            // Only the logical prefix of the last page is accessible to this mapping.
+            const size = BigInt(bytes.length);
+            parts.push({ ...old, start: at, end: at + size, length: size, startNumber: Number(at),
+              endNumber: Number(at + size), lengthNumber: bytes.length, memory: bytes,
+              view: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+              shared: { pool, key, offset: offset + at - address, base: address, length } });
+            at += page;
+          }
+          const next = this.mappings.flatMap(item => item === old ? parts : [item]);
+          transaction.commit();
+          this.dropInherited(old);
+          for (const part of parts) delete part.inherited;
+          this.mappings = next;
+          this.anonymous.delete(old);
+          this.dirtyValue.delete(old);
+          for (const part of parts) this.anonymous.add(part);
+          this.hitMappingA = this.hitMappingB = null;
+          this.generation++;
+          return length;
+        }
+
+        hasSharedRange(start: bigint, length: bigint): boolean {
+          return this.mappings.some(m => m.shared !== undefined && m.start < start + length && start < m.end);
+        }
+
+        /** Resolve shared-page aliases without exposing any mutable backing to the caller. */
+        aliases(start: bigint, length: bigint, other: Zcp3Memory, target: bigint, bytes: bigint): boolean {
+          if (length === 0n || bytes === 0n) return false;
+          if (this === other && start < target + bytes && target < start + length) return true;
+          // Index only the leased pages. A long transfer may cross thousands of pages.
+          const leased = new Map<ArrayBufferLike, NormalizedMapping[]>();
+          for (let i = other.firstEndingAfter(target); i < other.mappings.length; i++) {
+            const right = other.mappings[i];
+            if (right === undefined || right.start >= target + bytes) break;
+            if (right.shared === undefined || right.memory === null) continue;
+            const group = leased.get(right.memory.buffer);
+            if (group === undefined) leased.set(right.memory.buffer, [right]);
+            else group.push(right);
+          }
+          if (leased.size === 0) return false;
+          for (let i = this.firstEndingAfter(start); i < this.mappings.length; i++) {
+            const left = this.mappings[i];
+            if (left === undefined || left.start >= start + length) break;
+            if (left.shared === undefined || left.memory === null) continue;
+            const group = leased.get(left.memory.buffer);
+            if (group?.some(right => start - left.start < target + bytes - right.start
+              && target - right.start < start + length - left.start) === true) return true;
+          }
+          return false;
+        }
+
+        private detach(mapping: NormalizedMapping): void {
+          if (mapping.cow !== true || mapping.memory === null) return;
+          if ((mapping.inherited?.users ?? 0) > 1) {
+            const bytes = Uint8Array.from(mapping.memory);
+            const view = new DataView(bytes.buffer);
+            mapping.memory = bytes;
+            mapping.view = view;
+          }
+          this.dropInherited(mapping);
+          mapping.cow = false;
+        }
+
+        /** Publish an immutable, non-executable snapshot in a previously unmapped interval. */
+        mapReadOnlySnapshot(start: bigint, bytes: Uint8Array, label: string): void {
+          this.insertRam(start, bytes.slice(), true, false, label);
+        }
+
+        private insertRam(start: bigint, memory: Uint8Array, readable: boolean, writable: boolean, label: string): NormalizedMapping {
+          const candidate = new Zcp3Memory([{
+            kind: "ram", start, memory, readable, writable, executable: false, label,
+          }]).mappings[0];
+          if (candidate === undefined || this.mappings.some(mapping => mapping.start < candidate.end && candidate.start < mapping.end)) {
+            throw new Zcp3MemoryConfigError("MEMORY_MAP_OVERLAP", "RAM overlaps an existing mapping");
+          }
+          this.mappings = [...this.mappings, candidate].sort((a, b) => a.start < b.start ? -1 : 1);
+          this.generation++;
+          return candidate;
+        }
+
+        /** Mutate only owned anonymous intervals. No executable or device mappings. */
+        anonymousRange(action: bigint, address: bigint, bytes: bigint, rights: bigint,
+          floor: bigint, limit: bigint, page: bigint, leases: readonly { address: bigint; length: bigint }[]): bigint {
+          if (action !== 2n && action !== 3n && action !== 4n) return -38n;
+          if (page <= 0n || bytes <= 0n || bytes % page !== 0n || address < 0n || address % page !== 0n
+            || floor < 0n || limit > Zcp3U64Limit || limit <= floor) return -22n;
+          if (action === 4n ? rights !== 0n : rights < 1n || rights > 3n) return -13n;
+          const read = (rights & 1n) !== 0n;
+          const write = (rights & 2n) !== 0n;
+          if (action === 2n) {
+            const align = (value: bigint): bigint => (value + page - 1n) / page * page;
+            let start = address === 0n ? align(floor === 0n ? page : floor) : address;
+            if (start < floor) return -13n;
+            for (const mapping of this.mappings) {
+              if (mapping.end <= start) continue;
+              if (start + bytes <= mapping.start) break;
+              if (address !== 0n) return -17n;
+              start = align(mapping.end);
+            }
+            if (start + bytes > limit || bytes > BigInt(Number.MAX_SAFE_INTEGER)) return -12n;
+            try {
+              const candidate = this.insertRam(start, new Uint8Array(Number(bytes)), read, write, "anonymous");
+              this.anonymous.add(candidate);
+              return start;
+            } catch (error: unknown) {
+              if (error instanceof RangeError) return -12n;
+              throw error;
+            }
+          }
+          if (address < floor || address + bytes > limit) return -13n;
+          const current = this.findMapping(address);
+          if (current === null || !this.anonymous.has(current)) return -13n;
+          const link = current.shared;
+          if (current.start !== address || (link === undefined ? current.length !== bytes : link.base !== address || link.length !== bytes)) return -22n;
+          if ((read && !current.readable) || (write && !current.writable)) return -13n;
+          if (leases.some(item => item.length > 0n && item.address < address + bytes && address < item.address + item.length)) return -16n;
+          if (link !== undefined) {
+            const parts = this.mappings.filter(item => item.shared?.base === address);
+            const replacements = action === 4n ? [] : parts.map(item => ({ ...item, readable: read, writable: write }));
+            const next = this.mappings.flatMap(item => item === current ? replacements : item.shared?.base === address ? [] : [item]);
+            for (const item of parts) {
+              this.anonymous.delete(item);
+              this.dirtyValue.delete(item);
+              if (action === 4n && item.shared !== undefined) item.shared.pool.release(item.shared.key, item.shared.offset);
+            }
+            for (const item of replacements) this.anonymous.add(item);
+            this.mappings = next;
+            this.hitMappingA = this.hitMappingB = null;
+            this.generation++;
+            return 0n;
+          }
+          const next = action === 4n ? null : { ...current, readable: read, writable: write };
+          const dirty = this.dirtyValue.get(current);
+          this.mappings = next === null ? this.mappings.filter(item => item !== current)
+            : this.mappings.map(item => item === current ? next : item);
+          this.anonymous.delete(current);
+          if (next === null) this.dropInherited(current);
+          this.dirtyValue.delete(current);
+          if (next !== null) {
+            this.anonymous.add(next);
+            if (dirty !== undefined) this.dirtyValue.set(next, dirty);
+          }
+          this.hitMappingA = null;
+          this.hitMappingB = null;
+          this.generation++;
+          return 0n;
+        }
+
         private markDirty(mapping: NormalizedMapping, start: bigint, end: bigint): void {
           if (!this.dirtyTracking || mapping.kind !== "ram" || end <= start) {
             return;
@@ -973,24 +1328,21 @@ export namespace ZerOS {
           }));
         }
 
-        private findMapping(address: bigint): NormalizedMapping | null {
+        private firstEndingAfter(address: bigint): number {
           let low = 0;
           let high = this.mappings.length;
           while (low < high) {
             const middle = (low + high) >>> 1;
             const mapping = this.mappings[middle];
-            if (mapping === undefined) {
-              return null;
-            }
-            if (address < mapping.start) {
-              high = middle;
-            } else if (address >= mapping.end) {
-              low = middle + 1;
-            } else {
-              return mapping;
-            }
+            if (mapping === undefined || address < mapping.end) high = middle;
+            else low = middle + 1;
           }
-          return null;
+          return low;
+        }
+
+        private findMapping(address: bigint): NormalizedMapping | null {
+          const mapping = this.mappings[this.firstEndingAfter(address)];
+          return mapping !== undefined && mapping.start <= address ? mapping : null;
         }
 
         private findMappingCached(address: bigint): NormalizedMapping | null {
@@ -1245,6 +1597,7 @@ export namespace ZerOS {
               );
             }
           }
+          for (const segment of segments) this.detach(segment.mapping);
           let at = 0;
           for (const segment of segments) {
             if (segment.length > BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -1312,6 +1665,7 @@ export namespace ZerOS {
           if (length === 0n) {
             return;
           }
+          for (const segment of segments) this.detach(segment.mapping);
           for (const segment of segments) {
             if (segment.mapping.kind === "device") {
               throw new Zcp3MemoryAccessError(
@@ -1411,6 +1765,33 @@ export namespace ZerOS {
             return 0;
           }
           return null;
+        }
+
+        // A hot 64-bit access can use a numeric offset only when both operands
+        // and their sum are exact. Keep the mapping (never the backing view)
+        // so COW, permission changes and remaps use the current storage.
+        load64Cached(base: bigint, displacement: number): bigint | null {
+          const origin = Number(base);
+          const address = origin + displacement;
+          if (!Number.isSafeInteger(origin) || !Number.isSafeInteger(address)) return null;
+          const first = this.hitMappingA;
+          const m = first !== null && address >= first.startNumber && address < first.endNumber ? first : this.hitMappingB;
+          if (m?.kind !== "ram" || !m.readable || m.view === null || m.startNumber < 0
+            || address < m.startNumber || address > m.endNumber - 8) return null;
+          return m.view.getBigUint64(address - m.startNumber, true);
+        }
+
+        store64Cached(base: bigint, displacement: number, value: bigint): boolean {
+          if (this.dirtyTracking) return false;
+          const origin = Number(base);
+          const address = origin + displacement;
+          if (!Number.isSafeInteger(origin) || !Number.isSafeInteger(address)) return false;
+          const first = this.hitMappingA;
+          const m = first !== null && address >= first.startNumber && address < first.endNumber ? first : this.hitMappingB;
+          if (m?.kind !== "ram" || !m.writable || m.view === null || m.cow === true || m.startNumber < 0
+            || address < m.startNumber || address > m.endNumber - 8) return false;
+          m.view.setBigUint64(address - m.startNumber, value, true);
+          return true;
         }
 
         loadWord(address: bigint, width: number): bigint {
@@ -1525,6 +1906,7 @@ export namespace ZerOS {
                 }
               }
               if (mapping?.writable === true) {
+                if (mapping.cow === true) this.detach(mapping);
                 const offset = addrNum - mapping.startNumber;
                 if (mapping.kind === "ram") {
                   const memory = mapping.memory;
@@ -1556,6 +1938,7 @@ export namespace ZerOS {
           if (Number.isInteger(width) && width >= 1 && width <= 8 && address >= 0n) {
             const mapping = this.findMappingCached(address);
             if (mapping?.writable === true) {
+              if (mapping.cow === true) this.detach(mapping);
               const addrNum = mapping.startNumber >= 0 ? Number(address) : -1;
               if (mapping.startNumber >= 0 && Number.isSafeInteger(addrNum) && addrNum >= mapping.startNumber && addrNum < mapping.endNumber) {
                 const offset = addrNum - mapping.startNumber;
@@ -1657,7 +2040,7 @@ export namespace ZerOS {
       }
 
       /* -------------------------------------------------------------------- */
-      /* 6. 执行核心（取指、单步、陷入、56 指令、有界切片）                    */
+      /* 6. 执行核心（取指、单步、陷入、57 指令、有界切片）                    */
       /* -------------------------------------------------------------------- */
 
       interface ExecResult {
@@ -1790,11 +2173,18 @@ export namespace ZerOS {
         readonly w: number;
         readonly imm: bigint;
         readonly signedI: bigint;
+        readonly displacement: number;
         readonly nextPc: bigint;
         readonly nextPcNumber: number;
         readonly branchValid: boolean;
         readonly branchTarget: bigint;
         readonly branchTargetNumber: number;
+        // Monomorphic successor, valid only within this decoded mapping generation.
+        checkedBase: bigint | null;
+        checkedTarget: bigint;
+        checkedNumber: number;
+        nextEntry: Zcp3MainEntry | undefined;
+        takenEntry: Zcp3MainEntry | undefined;
       }
 
       export class Zcp3Core {
@@ -1802,7 +2192,10 @@ export namespace ZerOS {
         private readonly registersValue: bigint[];
         private pcValue: bigint;
         private pcNumberValue = -1;
-        private serviceWaitAddressValue = 0n;
+        private serviceWaitAddressValue: bigint | null = null;
+        private platformSubmitting = false;
+        private platformPending: Zcp3PlatformCall | null = null;
+        private platformCompletion: number | bigint | Zcp3ExecError | null = null;
         private modeValue: 0 | 1;
         private spaceValue: bigint;
         private epochValue: bigint;
@@ -1821,6 +2214,15 @@ export namespace ZerOS {
         private readonly decodedMain: (Zcp3MainEntry | undefined)[] = [];
         private readonly decodedOther = new Map<bigint, Zcp3Instruction>();
         private readonly validatedTargets = new Set<bigint>();
+        private decodedGeneration = -1n;
+
+        private refreshDecoded(): void {
+          if (this.decodedGeneration === this.memoryValue.mappingGeneration) return;
+          this.decodedMain.length = 0;
+          this.decodedOther.clear();
+          this.validatedTargets.clear();
+          this.decodedGeneration = this.memoryValue.mappingGeneration;
+        }
         private lastCompactFault: Zcp3Fault | null = null;
         private readonly sourceFileValue: string | null;
         private readonly sourceSitesValue: readonly (Zcp3SourceSite | null)[];
@@ -1880,8 +2282,45 @@ export namespace ZerOS {
           return this.memoryValue;
         }
 
+        /** Construct a stopped user context. A fork consumes the suspended svc once,
+         * without calling its platform hook or inheriting the parent's pending state. */
+        branchUser(memory: Zcp3Memory, context: bigint, entry: bigint, stack: bigint, argument: bigint): Zcp3Core {
+          if (this.modeValue !== 0 || this.trapDepthValue !== 0 || this.haltedValue || this.faultedValue) {
+            throw new Zcp3ExecError(Zcp3Status.Denied, "not a suspended user context");
+          }
+          const fork = entry === 0n;
+          const registers = fork ? this.registersValue.slice() : new Array<bigint>(Zcp3RegisterCount).fill(0n);
+          let pc = entry;
+          if (fork) {
+            const svc = this.decodeInstructionAt(this.pcValue);
+            if (svc.opcode !== 27 || this.serviceWaitAddressValue !== this.reg(svc.A)) {
+              throw new Zcp3ExecError(Zcp3Status.Stale, "no suspended service");
+            }
+            pc = this.pcValue + BigInt(Zcp3InstructionBytes);
+            registers[svc.D] = 0n;
+          } else {
+            registers[1] = argument;
+            registers[61] = stack - 16n;
+            registers[63] = stack - 16n;
+          }
+          if ((pc & 15n) !== 0n) throw new Zcp3ExecError(Zcp3Status.Invalid, "unaligned entry");
+          memory.validateExecutableTarget(pc);
+          return new Zcp3Core(memory, {
+            registers, pc, context, mode: 0, space: fork ? context : this.spaceValue, epoch: this.epochValue,
+            stackTop: fork ? this.stackTopValue : stack, codeBase: this.codeBaseValue,
+            vectors: this.vectorsLimit, blockBytes: this.blockBytesLimit,
+            ...(this.platformValue === null ? {} : { platform: this.platformValue }),
+          });
+        }
+
+        get retired(): number { return this.retiredValue; }
+
         get pc(): bigint {
           return this.pcValue;
+        }
+
+        inSupervisorMode(): boolean {
+          return this.modeValue === 1;
         }
 
         getRegister(index: number): bigint {
@@ -1899,7 +2338,11 @@ export namespace ZerOS {
         }
 
         setPc(pc: bigint): void {
+          if (this.platformSubmitting || this.platformPending !== null) {
+            throw new Zcp3ExecError(Zcp3Status.Invalid, "cannot redirect an in-flight platform call");
+          }
           this.pcValue = BigInt.asUintN(64, pc);
+          this.serviceWaitAddressValue = null;
           this.syncPcNumber();
         }
 
@@ -1941,10 +2384,13 @@ export namespace ZerOS {
          * interrupted state, while the handler runs on the dedicated IRQ stack.
          */
         enterExternalTrap(entry: bigint, meta: bigint): boolean {
-          if (this.haltedValue || this.faultedValue) {
+          if (this.haltedValue || this.faultedValue || this.platformSubmitting || this.platformPending !== null) {
             return false;
           }
-          if (this.trapDepthValue !== 0 || this.trapStackTopValue === 0n) {
+          // Pending lines may nest at entry, before the handler has allocated locals.
+          // Never place a nested frame across a handler's live stack.
+          if (this.trapStackTopValue === 0n || (this.trapDepthValue !== 0
+            && (this.pcValue !== entry || this.registersValue[63] !== this.trapStackTopValue))) {
             return false;
           }
           if ((entry & BigInt(Zcp3InstructionBytes - 1)) !== 0n
@@ -2428,6 +2874,7 @@ export namespace ZerOS {
             this.writeResult(instruction, nextPc);
             return this.finish(target);
           }
+          if (op === 56) return this.executePlatform(instruction, pc);
           if (op === 27) {
             const envelopeAddress = this.reg(instruction.A);
             if ((envelopeAddress & 7n) !== 0n) {
@@ -2435,6 +2882,11 @@ export namespace ZerOS {
             }
             this.memoryValue.validateRange(envelopeAddress, 96n, { read: true, allowDevice: false });
             const envelope = this.memoryValue.readRange(envelopeAddress, 96n, { allowDevice: false });
+            const cq = readU64Le(envelope, 88);
+            if (cq === 0n || (cq & 7n) !== 0n) {
+              throw new Zcp3ExecError(Zcp3Status.Invalid, "svc requires a nonzero aligned CQ", cq);
+            }
+            this.memoryValue.validateRange(cq, 64n, { write: true, allowDevice: false });
             const nextPc = this.nextPcOf(pc);
             if (this.trapEntryValue !== 0n) {
               const delivered = this.enterTrap("service", pc, nextPc, 0n, envelopeAddress);
@@ -2450,6 +2902,7 @@ export namespace ZerOS {
                 this.serviceWaitAddressValue = envelopeAddress;
                 return ExecServiceWait;
               }
+              this.serviceWaitAddressValue = null;
               if (typeof result !== "number" && typeof result !== "bigint") {
                 throw new Zcp3ExecError(Zcp3Status.Invalid, "svc platform returned a non-integer status");
               }
@@ -3353,8 +3806,78 @@ export namespace ZerOS {
           throw new Zcp3ExecError(Zcp3Status.Unsupported, `unhandled opcode ${op.toString()}`);
         }
 
+        get pendingPlatformCall(): Zcp3PlatformCall | null { return this.platformPending; }
+
+        completePlatformCall(call: Zcp3PlatformCall, result: number | bigint | Zcp3ExecError): void {
+          if (call !== this.platformPending || this.platformCompletion !== null || call.pc !== this.pcValue
+            || this.platformSubmitting || !this.inSupervisorMode()) {
+            throw new Zcp3ExecError(Zcp3Status.Stale, "stale platform completion");
+          }
+          this.platformCompletion = result;
+        }
+
+        private executePlatform(ins: Zcp3Instruction, pc: bigint): ExecResult {
+          if (!this.inSupervisorMode()) throw new Zcp3ExecError(Zcp3Status.Denied, "platform requires supervisor mode");
+          const next = this.nextPcOf(pc);
+          let result: bigint | number | Zcp3ExecError | null;
+          if (this.platformPending !== null) {
+            if (this.platformPending.pc !== pc) throw new Zcp3ExecError(Zcp3Status.Stale, "platform instruction changed");
+            result = this.platformCompletion;
+            if (result === null) return ExecServiceWait;
+            this.platformPending = null;
+            this.platformCompletion = null;
+            if (result instanceof Zcp3ExecError) throw result;
+          } else {
+            const address = this.reg(ins.A);
+            const count = this.reg(ins.B);
+            if (count > 128n || (count === 0n) !== (address === 0n) || (address & 7n) !== 0n) {
+              throw new Zcp3ExecError(Zcp3Status.Invalid, "invalid platform argument table", address);
+            }
+            const group = ins.I >> 16n;
+            const operation = ins.I & 0xffffn;
+            const expected = platformArity[Number(group)]?.[Number(operation)];
+            if (expected === undefined) throw new Zcp3ExecError(Zcp3Status.Unsupported, "unregistered platform selector", address);
+            if (Number(count) !== expected) throw new Zcp3ExecError(Zcp3Status.Invalid, "platform argument count mismatch", address);
+            const args: bigint[] = [];
+            if (count !== 0n) {
+              const size = count * 8n;
+              if (address > Zcp3U64Limit - size) throw new Zcp3ExecError(Zcp3Status.Invalid, "platform table wraps u64", address);
+              try {
+                this.memoryValue.validateRange(address, size, { read: true, ramOnly: true });
+                const bytes = this.memoryValue.readRange(address, size);
+                for (let i = 0; i < bytes.length; i += 8) args.push(readU64Le(bytes, i));
+              } catch (error: unknown) {
+                if (!(error instanceof Zcp3MemoryAccessError)) throw error;
+                throw new Zcp3ExecError(Zcp3Status.Fault, "platform table requires readable RAM", error.address);
+              }
+            }
+            const hook = this.platformValue?.platformCall;
+            if (hook === undefined) throw new Zcp3ExecError(Zcp3Status.Unsupported, "platform handler unavailable", address);
+            this.platformSubmitting = true;
+            try {
+              result = hook(group, operation, Object.freeze(args), this, address);
+            } finally {
+              this.platformSubmitting = false;
+            }
+            if (result === null) {
+              this.platformPending = Object.freeze({ group, operation, args, address, pc });
+              return ExecServiceWait;
+            }
+          }
+          if (typeof result !== "bigint" && !Number.isSafeInteger(result)) {
+            throw new Zcp3ExecError(Zcp3Status.Invalid, "platform result must be an integer");
+          }
+          this.writeResult(ins, BigInt.asUintN(64, BigInt(result)));
+          return this.finish(next);
+        }
+
         private decodeInstructionAt(pc: bigint): Zcp3Instruction {
           const bytes = this.memoryValue.fetchInstruction(pc);
+          // Privilege takes priority even over malformed operand fields. Never
+          // cache an instruction on this path; trapret may change the mode.
+          if (bytes[0] === 56 && bytes[1] === 0 && !this.inSupervisorMode()) {
+            throw this.runtimeFault(Zcp3Status.Denied, "platform requires supervisor mode", pc, null, pc, "opcode");
+          }
           const location: Zcp3DecodeLocation = {
             pc,
             instructionIndex: this.instructionIndexAt(pc),
@@ -3394,11 +3917,17 @@ export namespace ZerOS {
             w: decoded.W,
             imm: decoded.I,
             signedI,
+            displacement: Number.isSafeInteger(Number(signedI)) ? Number(signedI) : NaN,
             nextPc,
             nextPcNumber: pcNumber + 16,
             branchValid,
             branchTarget,
             branchTargetNumber,
+            checkedBase: null,
+            checkedTarget: 0n,
+            checkedNumber: -1,
+            nextEntry: undefined,
+            takenEntry: undefined,
           };
         }
 
@@ -3434,6 +3963,8 @@ export namespace ZerOS {
         }
 
         step(): Zcp3StepOutcome {
+          if (this.platformSubmitting) throw new Zcp3ExecError(Zcp3Status.Invalid, "recursive platform execution");
+          this.refreshDecoded();
           if (this.haltedValue) {
             return {
               kind: "halt",
@@ -3481,7 +4012,7 @@ export namespace ZerOS {
           try {
             const outcome = this.executeInstruction(instruction, pc);
             if (outcome.kind === "service-wait") {
-              throw new Zcp3ServiceWait(this.serviceWaitAddressValue);
+              throw new Zcp3ServiceWait(this.platformPending?.address ?? this.serviceWaitAddressValue ?? 0n);
             }
             if (outcome.kind === "trap") {
               return {
@@ -3825,7 +4356,9 @@ export namespace ZerOS {
           let inHook = false;
           const AlignMask = 15n;
           const MaxDecodedOffset = 67108864;
-          const MaxDecodedIndex = 4194304;
+          // Only link entries already fetched and decoded in this generation.
+          // Each edge still returns to the step and preemption checks above dispatch.
+          let linked: Zcp3MainEntry | undefined;
           for (;;) {
             try {
               while (steps < maxSteps) {
@@ -3843,158 +4376,182 @@ export namespace ZerOS {
                     }
                   }
                 }
-                if (pcNumber >= 0 && base >= 0) {
+                // A link already denotes an aligned, decoded PC in this core.
+                // Resolve the numeric index only on entry or a cold edge.
+                let entry: Zcp3MainEntry | undefined = linked;
+                linked = undefined;
+                if (entry === undefined && base >= 0) {
                   const offset = pcNumber - base;
-                  if (offset >= 0 && offset <= MaxDecodedOffset && (offset & 15) === 0) {
-                    const index = offset >>> 4;
-                    if (index < MaxDecodedIndex) {
-                      const entry = decoded[index];
-                      if (entry !== undefined) {
-                        const op = entry.op;
-                        let handled = true;
-                        if (op <= 19) {
-                          switch (op) {
-                            case 0:
-                              break;
-                            case 1:
-                              regs[entry.d] = entry.imm;
-                              break;
-                            case 2:
-                              regs[entry.d] = regs[entry.a] ?? 0n;
-                              break;
-                            case 3:
-                              regs[entry.d] = BigInt.asUintN(64, (regs[entry.a] ?? 0n) + (regs[entry.b] ?? 0n));
-                              break;
-                            case 4:
-                              regs[entry.d] = BigInt.asUintN(64, (regs[entry.a] ?? 0n) - (regs[entry.b] ?? 0n));
-                              break;
-                            case 5:
-                              regs[entry.d] = BigInt.asUintN(64, (regs[entry.a] ?? 0n) * (regs[entry.b] ?? 0n));
-                              break;
-                            case 6: {
-                              const right = regs[entry.b] ?? 0n;
-                              if (right === 0n) handled = false;
-                              else regs[entry.d] = (regs[entry.a] ?? 0n) / right;
-                              break;
-                            }
-                            case 7: {
-                              const right = regs[entry.b] ?? 0n;
-                              if (right === 0n) handled = false;
-                              else regs[entry.d] = BigInt.asUintN(64, BigInt.asIntN(64, regs[entry.a] ?? 0n) / BigInt.asIntN(64, right));
-                              break;
-                            }
-                            case 8: {
-                              const right = regs[entry.b] ?? 0n;
-                              if (right === 0n) handled = false;
-                              else regs[entry.d] = (regs[entry.a] ?? 0n) % right;
-                              break;
-                            }
-                            case 9:
-                              regs[entry.d] = (regs[entry.a] ?? 0n) & (regs[entry.b] ?? 0n);
-                              break;
-                            case 10:
-                              regs[entry.d] = (regs[entry.a] ?? 0n) | (regs[entry.b] ?? 0n);
-                              break;
-                            case 11:
-                              regs[entry.d] = (regs[entry.a] ?? 0n) ^ (regs[entry.b] ?? 0n);
-                              break;
-                            case 12:
-                              regs[entry.d] = BigInt.asUintN(64, (regs[entry.a] ?? 0n) << ((regs[entry.b] ?? 0n) & 63n));
-                              break;
-                            case 13:
-                              regs[entry.d] = (regs[entry.a] ?? 0n) >> ((regs[entry.b] ?? 0n) & 63n);
-                              break;
-                            case 14:
-                              regs[entry.d] = BigInt.asUintN(64, BigInt.asIntN(64, regs[entry.a] ?? 0n) >> ((regs[entry.b] ?? 0n) & 63n));
-                              break;
-                            case 15:
-                              regs[entry.d] = (regs[entry.a] ?? 0n) === (regs[entry.b] ?? 0n) ? 1n : 0n;
-                              break;
-                            case 16:
-                              regs[entry.d] = BigInt.asIntN(64, regs[entry.a] ?? 0n) < BigInt.asIntN(64, regs[entry.b] ?? 0n) ? 1n : 0n;
-                              break;
-                            case 17:
-                              regs[entry.d] = (regs[entry.a] ?? 0n) < (regs[entry.b] ?? 0n) ? 1n : 0n;
-                              break;
-                            case 18: {
-                              const address = (regs[entry.a] ?? 0n) + entry.signedI;
-                              if (address < 0n || address > Zcp3U64Max) {
-                                handled = false;
-                              } else {
-                                lastIns = entry.instruction;
-                                lastPc = pc;
-                                regs[entry.d] = memory.loadWord(address, entry.w);
-                              }
-                              break;
-                            }
-                            default: {
-                              const address = (regs[entry.a] ?? 0n) + entry.signedI;
-                              if (address < 0n || address > Zcp3U64Max) {
-                                handled = false;
-                              } else {
-                                lastIns = entry.instruction;
-                                lastPc = pc;
-                                memory.storeWord(address, entry.w, regs[entry.b] ?? 0n);
-                              }
-                              break;
-                            }
-                          }
-                          if (handled) {
-                            pc = entry.nextPc;
-                            pcNumber = entry.nextPcNumber;
-                            retired += 1;
-                            steps += 1;
-                            continue;
-                          }
-                        } else if (op === 23 || op === 24) {
-                          const condition = regs[entry.a] ?? 0n;
-                          const taken = op === 23 ? condition === 0n : condition !== 0n;
-                          if (!taken) {
-                            pc = entry.nextPc;
-                            pcNumber = entry.nextPcNumber;
-                            retired += 1;
-                            steps += 1;
-                            continue;
-                          }
-                          if (entry.branchValid) {
-                            lastIns = entry.instruction;
-                            lastPc = pc;
-                            this.validateBranchTarget(entry.branchTarget, op === 23 ? "jz" : "jnz");
-                            pc = entry.branchTarget;
-                            pcNumber = entry.branchTargetNumber;
-                            retired += 1;
-                            steps += 1;
-                            continue;
-                          }
-                        } else if (op === 25) {
-                          const target = (regs[entry.a] ?? 0n) + entry.signedI;
-                          if (target >= 0n && target <= Zcp3U64Max && (target & AlignMask) === 0n) {
-                            lastIns = entry.instruction;
-                            lastPc = pc;
-                            this.validateBranchTarget(target, "jump");
-                            pc = target;
-                            const targetNumber = Number(target);
-                            pcNumber = Number.isSafeInteger(targetNumber) ? targetNumber : -1;
-                            retired += 1;
-                            steps += 1;
-                            continue;
-                          }
-                        } else if (op === 26) {
-                          const target = (regs[entry.a] ?? 0n) + entry.signedI;
-                          if (target >= 0n && target <= Zcp3U64Max && (target & AlignMask) === 0n) {
-                            lastIns = entry.instruction;
-                            lastPc = pc;
-                            this.validateBranchTarget(target, "call");
-                            regs[entry.d] = entry.nextPc;
-                            pc = target;
-                            const targetNumber = Number(target);
-                            pcNumber = Number.isSafeInteger(targetNumber) ? targetNumber : -1;
-                            retired += 1;
-                            steps += 1;
-                            continue;
+                  if (offset >= 0 && offset < MaxDecodedOffset && (offset & 15) === 0) {
+                    entry = decoded[offset >>> 4];
+                  }
+                }
+                if (entry !== undefined) {
+                  const op = entry.op;
+                  let handled = true;
+                  if (op <= 19) {
+                    switch (op) {
+                      case 0:
+                        break;
+                      case 1:
+                        regs[entry.d] = entry.imm;
+                        break;
+                      case 2:
+                        regs[entry.d] = regs[entry.a] ?? 0n;
+                        break;
+                      case 3:
+                        regs[entry.d] = BigInt.asUintN(64, (regs[entry.a] ?? 0n) + (regs[entry.b] ?? 0n));
+                        break;
+                      case 4:
+                        regs[entry.d] = BigInt.asUintN(64, (regs[entry.a] ?? 0n) - (regs[entry.b] ?? 0n));
+                        break;
+                      case 5:
+                        regs[entry.d] = BigInt.asUintN(64, (regs[entry.a] ?? 0n) * (regs[entry.b] ?? 0n));
+                        break;
+                      case 6: {
+                        const right = regs[entry.b] ?? 0n;
+                        if (right === 0n) handled = false;
+                        else regs[entry.d] = (regs[entry.a] ?? 0n) / right;
+                        break;
+                      }
+                      case 7: {
+                        const right = regs[entry.b] ?? 0n;
+                        if (right === 0n) handled = false;
+                        else regs[entry.d] = BigInt.asUintN(64, BigInt.asIntN(64, regs[entry.a] ?? 0n) / BigInt.asIntN(64, right));
+                        break;
+                      }
+                      case 8: {
+                        const right = regs[entry.b] ?? 0n;
+                        if (right === 0n) handled = false;
+                        else regs[entry.d] = (regs[entry.a] ?? 0n) % right;
+                        break;
+                      }
+                      case 9:
+                        regs[entry.d] = (regs[entry.a] ?? 0n) & (regs[entry.b] ?? 0n);
+                        break;
+                      case 10:
+                        regs[entry.d] = (regs[entry.a] ?? 0n) | (regs[entry.b] ?? 0n);
+                        break;
+                      case 11:
+                        regs[entry.d] = (regs[entry.a] ?? 0n) ^ (regs[entry.b] ?? 0n);
+                        break;
+                      case 12:
+                        regs[entry.d] = BigInt.asUintN(64, (regs[entry.a] ?? 0n) << ((regs[entry.b] ?? 0n) & 63n));
+                        break;
+                      case 13:
+                        regs[entry.d] = (regs[entry.a] ?? 0n) >> ((regs[entry.b] ?? 0n) & 63n);
+                        break;
+                      case 14:
+                        regs[entry.d] = BigInt.asUintN(64, BigInt.asIntN(64, regs[entry.a] ?? 0n) >> ((regs[entry.b] ?? 0n) & 63n));
+                        break;
+                      case 15:
+                        regs[entry.d] = (regs[entry.a] ?? 0n) === (regs[entry.b] ?? 0n) ? 1n : 0n;
+                        break;
+                      case 16:
+                        regs[entry.d] = BigInt.asIntN(64, regs[entry.a] ?? 0n) < BigInt.asIntN(64, regs[entry.b] ?? 0n) ? 1n : 0n;
+                        break;
+                      case 17:
+                        regs[entry.d] = (regs[entry.a] ?? 0n) < (regs[entry.b] ?? 0n) ? 1n : 0n;
+                        break;
+                      case 18: {
+                        lastIns = entry.instruction;
+                        lastPc = pc;
+                        const origin = regs[entry.a] ?? 0n;
+                        if (entry.w === 8) {
+                          const value = memory.load64Cached(origin, entry.displacement);
+                          if (value !== null) {
+                            regs[entry.d] = value;
+                            break;
                           }
                         }
+                        const address = origin + entry.signedI;
+                        if (address < 0n || address > Zcp3U64Max) {
+                          handled = false;
+                        } else {
+                          regs[entry.d] = memory.loadWord(address, entry.w);
+                        }
+                        break;
                       }
+                      default: {
+                        lastIns = entry.instruction;
+                        lastPc = pc;
+                        const origin = regs[entry.a] ?? 0n;
+                        if (entry.w === 8 && memory.store64Cached(origin, entry.displacement, regs[entry.b] ?? 0n)) break;
+                        const address = origin + entry.signedI;
+                        if (address < 0n || address > Zcp3U64Max) {
+                          handled = false;
+                        } else {
+                          memory.storeWord(address, entry.w, regs[entry.b] ?? 0n);
+                        }
+                        break;
+                      }
+                    }
+                    if (handled) {
+                      linked = entry.nextEntry ??= decoded[((pcNumber - base) >>> 4) + 1];
+                      pc = entry.nextPc;
+                      pcNumber = entry.nextPcNumber;
+                      retired += 1;
+                      steps += 1;
+                      continue;
+                    }
+                  } else if (op === 23 || op === 24) {
+                    const condition = regs[entry.a] ?? 0n;
+                    const taken = op === 23 ? condition === 0n : condition !== 0n;
+                    if (!taken) {
+                      linked = entry.nextEntry ??= decoded[((pcNumber - base) >>> 4) + 1];
+                      pc = entry.nextPc;
+                      pcNumber = entry.nextPcNumber;
+                      retired += 1;
+                      steps += 1;
+                      continue;
+                    }
+                    if (entry.branchValid) {
+                      lastIns = entry.instruction;
+                      lastPc = pc;
+                      if (entry.checkedBase === null) {
+                        this.validateBranchTarget(entry.branchTarget, op === 23 ? "jz" : "jnz");
+                        entry.checkedBase = 0n;
+                      }
+                      pc = entry.branchTarget;
+                      pcNumber = entry.branchTargetNumber;
+                      linked = entry.takenEntry;
+                      if (linked === undefined && pcNumber >= base && pcNumber - base < MaxDecodedOffset) {
+                        linked = entry.takenEntry = decoded[(pcNumber - base) >>> 4];
+                      }
+                      retired += 1;
+                      steps += 1;
+                      continue;
+                    }
+                  } else if (op === 25 || op === 26) {
+                    const source = regs[entry.a] ?? 0n;
+                    if (entry.checkedBase === source) {
+                      if (op === 26) regs[entry.d] = entry.nextPc;
+                      pc = entry.checkedTarget;
+                      pcNumber = entry.checkedNumber;
+                      linked = entry.takenEntry;
+                      if (linked === undefined && pcNumber >= base && pcNumber - base < MaxDecodedOffset) {
+                        linked = entry.takenEntry = decoded[(pcNumber - base) >>> 4];
+                      }
+                      retired += 1;
+                      steps += 1;
+                      continue;
+                    }
+                    const target = source + entry.signedI;
+                    if (target >= 0n && target <= Zcp3U64Max && (target & AlignMask) === 0n) {
+                      lastIns = entry.instruction;
+                      lastPc = pc;
+                      this.validateBranchTarget(target, op === 25 ? "jump" : "call");
+                      if (op === 26) regs[entry.d] = entry.nextPc;
+                      pc = target;
+                      const targetNumber = Number(target);
+                      pcNumber = Number.isSafeInteger(targetNumber) ? targetNumber : -1;
+                      entry.checkedBase = source;
+                      entry.checkedTarget = target;
+                      entry.checkedNumber = pcNumber;
+                      entry.takenEntry = undefined;
+                      retired += 1;
+                      steps += 1;
+                      continue;
                     }
                   }
                 }
@@ -4049,6 +4606,8 @@ export namespace ZerOS {
         }
 
         runSlice(maxSteps: number, hooks: Zcp3RunHooks = {}): Zcp3RunResult {
+          if (this.platformSubmitting) throw new Zcp3ExecError(Zcp3Status.Invalid, "recursive platform execution");
+          this.refreshDecoded();
           if (!Number.isInteger(maxSteps) || maxSteps < 0) {
             throw new RangeError("maxSteps must be a non-negative integer");
           }
@@ -4064,7 +4623,13 @@ export namespace ZerOS {
               if (hooks.shouldPreempt?.() === true) {
                 return { kind: "preempted", steps, fault: null, state: this.state() };
               }
-              const outcome = this.step();
+              let outcome: Zcp3StepOutcome;
+              try {
+                outcome = this.step();
+              } catch (error: unknown) {
+                if (!(error instanceof Zcp3ServiceWait)) throw error;
+                return { kind: "service-wait", steps: steps + 1, fault: null, state: this.state() };
+              }
               steps += 1;
               hooks.onStep(outcome, this);
               if (outcome.kind === "halt") {

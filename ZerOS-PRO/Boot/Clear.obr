@@ -1,8 +1,8 @@
-/* 清掉 4224 上记下的画面，再合成并送出一帧。 */
+/* 设置页与启动页共用 UI 帧缓冲。 */
 import firmware;
-import gl;
+import obr.draw.ui;
 
 export deRfun clear(): void {
-  gl::clear();
-  gl::flush();
+  obr::ui::clear(0L, 255L);
+  obr::ui::present();
 }

@@ -5,8 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 按 0 到 3 查看 4 个口。空口跳过。非空口先 Load 再 Boot。
- * 某一个口失败时，编号更大的口不再处理。
+ * 优先引导 NAS，再按容量遍历其他扩展口。空口跳过，已绑定的口先 Load 再 Boot。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -25,11 +24,11 @@ import { ZerOS as NasRoot } from "../../Nas/ActiveProvider/Provider";
 import { ZerOS as NasConfigRoot } from "../../Nas/Config/NasConfig";
 import { ZerOS as NicRoot } from "../../Nic/ActiveProvider/Provider";
 import { ZerOS as NicConfigRoot } from "../../Nic/Config/NicConfig";
-import { ZerOS as ShellRoot } from "../../Shell/ActiveProvider/Provider";
-import { ZerOS as ShellConfigRoot } from "../../Shell/Config/ShellConfig";
 import { ZerOS as ConfigRoot } from "../Config/ExpansionConfig";
 import { ZerOS as PortRoot } from "../Slot/Expansion/ExpansionPort";
 import { ZerOS as DeviceBusSeatRoot } from "./DeviceBusSeat";
+import { ZerOS as SandboxRoot } from "../../Sandbox/ActiveProvider/Provider";
+import { ZerOS as SandboxConfigRoot } from "../../Sandbox/Config/SandboxConfig";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -45,8 +44,6 @@ export namespace ZerOS {
       const ActiveNicProvider = NicRoot.Hardware.Nic.ActiveNicProvider;
       const NasPort = NasConfigRoot.Hardware.Nas.NasConfig.OfficialPort;
       const ActiveNasProvider = NasRoot.Hardware.Nas.ActiveNasProvider;
-      const ShellPort = ShellConfigRoot.Hardware.Shell.ShellConfig.OfficialPort;
-      const ActiveShellProvider = ShellRoot.Hardware.Shell.ActiveShellProvider;
       const bootDeviceBus = DeviceBusSeatRoot.Hardware.Motherboard.bootDeviceBus;
       const seatPrefix = "[ZerOS.Hardware.Motherboard.ExpansionSeat]";
 
@@ -63,20 +60,15 @@ export namespace ZerOS {
         if (Get(cryptoPort) === null && hasCrypto && typeof globalThis.crypto.subtle !== "undefined") {
           Bind(cryptoPort, CryptoRoot.Hardware.Crypto.ActiveCryptoProvider);
         }
-        /*
-         * 沙盒（口 1，ZSP2）暂时不绑定，口 1 让给网卡（ZNC2）。
-         * 恢复沙盒时重新引入 Sandbox/ActiveProvider/Provider 和
-         * Sandbox/Config/SandboxConfig，并把这里的 Bind 换回 SandboxPort。
-         */
+        const sandboxPort = SandboxConfigRoot.Hardware.Sandbox.SandboxConfig.OfficialPort;
+        if (sandboxPort >= Capacity() || Get(sandboxPort) === null) {
+          Bind(sandboxPort, SandboxRoot.Hardware.Sandbox.ActiveSandboxProvider);
+        }
         if (Get(NicPort) === null) {
           Bind(NicPort, ActiveNicProvider);
         }
         if (Get(NasPort) === null) {
           Bind(NasPort, ActiveNasProvider);
-        }
-        /* 口 3 留给 shell 桥。鼠标插头仍在，这块板不再把它坐上去。 */
-        if (Get(ShellPort) === null) {
-          Bind(ShellPort, ActiveShellProvider);
         }
         /* The loader needs the NAS port booted before the firmware countdown
            reaches it. Boot NAS explicitly first; a later port failure must not

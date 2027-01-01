@@ -13,15 +13,15 @@
    都没有这条命令的版本字符串。这里按原始八位组读，不依赖 UTF-8 字符串解码。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
 import obr.text.text;
 import memory;
 
 struct Tsort {
-  long home;
   long wordOffs;
   long arena;
   long arenaLen;
@@ -48,7 +48,7 @@ struct Tsort {
   long secondId;
 }
 
-deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+deRfun growBytes(long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
   *outCap = oldCap;
   if (need < 0L) {
     return 0L;
@@ -73,25 +73,26 @@ deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long
   if (next > 1152921504606846975L) {
     return 0L;
   }
-  long block = obr::proc::alloc(home, next * 8L);
-  if (block == 0L || block < home) {
+  long block = obr::mem::alloc(next);
+  if (block == 0L) {
     return 0L;
   }
-  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+  if (oldUsed > 0L && ptr != 0L) {
     memory::move(block, ptr, oldUsed);
   }
-  if (ptr != 0L && ptr >= home && oldCap > 0L) {
-    obr::proc::free(home, ptr, oldCap * 8L);
+  if (ptr != 0L && oldCap > 0L) {
+    obr::mem::free(ptr, oldCap);
   }
   *outCap = next;
   return block;
 }
 
-deRfun growLongs(long home, long ptr, long oldCap, long need, long* outCap): long {
+deRfun growLongs(long ptr, long oldCap, long need, long* outCap): long {
+  if (need < 0L || need > 1152921504606846975L) { return 0L; }
   long oldBytes = oldCap * 8L;
   long needBytes = need * 8L;
   long capBytes = oldBytes;
-  long made = growBytes(home, ptr, oldBytes, oldBytes, needBytes, &capBytes);
+  long made = growBytes(ptr, oldBytes, oldBytes, needBytes, &capBytes);
   if (made == 0L) {
     return 0L;
   }
@@ -100,36 +101,27 @@ deRfun growLongs(long home, long ptr, long oldCap, long need, long* outCap): lon
 }
 
 deRfun stop(long code): int {
-  obr::exit::once(code);
-  return 0;
+  return (int)code;
 }
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail missed) {
-    long code = missed.code;
-    if (code == 0L) {
-      return;
-    }
-  }
+  obr::stderr::write(text);
 }
 
 deRfun help(): int {
-  long home = obr::proc::home();
-  if (obr::print::text(home, "usage: tsort [-h] [--help] [--] [file]\n") != 0L) {
+  if (obr::stdout::text("usage: tsort [-h] [--help] [--] [file]\n") != 0L) {
     err("tsort: write error\n");
     return stop(1L);
   }
-  if (obr::print::flush(home) != 0L) {
+  if (obr::stdout::flush() != 0L) {
     err("tsort: write error\n");
     return stop(1L);
   }
   return stop(0L);
 }
 
-deRfun die(long home, string text): void {
-  obr::print::flush(home);
+deRfun die(string text): void {
+  obr::stdout::flush();
   err(text);
   obr::exit::once(1L);
 }
@@ -156,30 +148,30 @@ deRfun ensureBuckets(Tsort* t, long needCount): long {
     }
     next = next * 2L;
   }
-  long made = obr::proc::alloc(t.home, next * 64L);
-  if (made == 0L || made < t.home) {
+  long made = obr::mem::alloc(next * 8L);
+  if (made == 0L) {
     return 0L;
   }
   long i = 0L;
   while (i < next) {
-    memory::store64(0L, made + i * 64L);
+    memory::store64(0L, made + i * 8L);
     i = i + 1L;
   }
   if (t.bucketCap > 0L && t.buckets != 0L) {
     long id = 0L;
     while (id < t.wordCount) {
-      long hash = memory::load64(t.wordHashs + id * 64L);
+      long hash = memory::load64(t.wordHashs + id * 8L);
       long slot = hash % next;
-      while (memory::load64(made + slot * 64L) != 0L) {
+      while (memory::load64(made + slot * 8L) != 0L) {
         slot = slot + 1L;
         if (slot == next) {
           slot = 0L;
         }
       }
-      memory::store64(id + 1L, made + slot * 64L);
+      memory::store64(id + 1L, made + slot * 8L);
       id = id + 1L;
     }
-    obr::proc::free(t.home, t.buckets, t.bucketCap * 64L);
+    obr::mem::free(t.buckets, t.bucketCap * 8L);
   }
   t.buckets = made;
   t.bucketCap = next;
@@ -190,26 +182,26 @@ deRfun hashBuf(long addr, long len): long {
   long hash = 5381L;
   long index = 0L;
   while (index < len) {
-    hash = (hash * 131L + u8(addr + index * 8L)) % 1000000007L;
+    hash = (hash * 131L + u8(addr + index)) % 1000000007L;
     index = index + 1L;
   }
   return hash;
 }
 
 deRfun sameWord(Tsort* t, long id): long {
-  long len = memory::load64(t.wordLens + id * 64L);
+  long len = memory::load64(t.wordLens + id * 8L);
   if (len != t.bufLen) {
     return 0L;
   }
   if (len == 0L) {
     return 1L;
   }
-  long off = memory::load64(t.wordOffs + id * 64L);
-  long addr = t.arena + off * 8L;
+  long off = memory::load64(t.wordOffs + id * 8L);
+  long addr = t.arena + off;
   if (len <= 1024L) {
     long index = 0L;
     while (index < len) {
-      if (u8(addr + index * 8L) != u8(t.buf + index * 8L)) {
+      if (u8(addr + index) != u8(t.buf + index)) {
         return 0L;
       }
       index = index + 1L;
@@ -226,22 +218,22 @@ deRfun internWord(Tsort* t): long {
   long hash = hashBuf(t.buf, t.bufLen);
   if (t.bucketCap < 64L || (t.wordCount + 1L) * 2L > t.bucketCap) {
     if (ensureBuckets(t, (t.wordCount + 2L) * 2L) == 0L) {
-      die(t.home, "tsort: out of memory\n");
+      die("tsort: out of memory\n");
       return -1L;
     }
   }
   long slot = hash % t.bucketCap;
-  long bucket = memory::load64(t.buckets + slot * 64L);
+  long bucket = memory::load64(t.buckets + slot * 8L);
   while (bucket != 0L) {
     long id = bucket - 1L;
-    if (memory::load64(t.wordHashs + id * 64L) == hash && sameWord(t, id) == 1L) {
+    if (memory::load64(t.wordHashs + id * 8L) == hash && sameWord(t, id) == 1L) {
       return id;
     }
     slot = slot + 1L;
     if (slot == t.bucketCap) {
       slot = 0L;
     }
-    bucket = memory::load64(t.buckets + slot * 64L);
+    bucket = memory::load64(t.buckets + slot * 8L);
   }
   long oldCap = t.wordCap;
   long need = t.wordCount + 1L;
@@ -251,14 +243,14 @@ deRfun internWord(Tsort* t): long {
   long capD = oldCap;
   long capE = oldCap;
   long capF = oldCap;
-  long addrs = growLongs(t.home, t.wordOffs, oldCap, need, &capA);
-  long lens = growLongs(t.home, t.wordLens, oldCap, need, &capB);
-  long hashs = growLongs(t.home, t.wordHashs, oldCap, need, &capC);
-  long indeg = growLongs(t.home, t.indeg, oldCap, need, &capD);
-  long head = growLongs(t.home, t.head, oldCap, need, &capE);
-  long tail = growLongs(t.home, t.tail, oldCap, need, &capF);
+  long addrs = growLongs(t.wordOffs, oldCap, need, &capA);
+  long lens = growLongs(t.wordLens, oldCap, need, &capB);
+  long hashs = growLongs(t.wordHashs, oldCap, need, &capC);
+  long indeg = growLongs(t.indeg, oldCap, need, &capD);
+  long head = growLongs(t.head, oldCap, need, &capE);
+  long tail = growLongs(t.tail, oldCap, need, &capF);
   if (addrs == 0L || lens == 0L || hashs == 0L || indeg == 0L || head == 0L || tail == 0L) {
-    die(t.home, "tsort: out of memory\n");
+    die("tsort: out of memory\n");
     return -1L;
   }
   long id = t.wordCount;
@@ -266,9 +258,9 @@ deRfun internWord(Tsort* t): long {
   long end = off + t.bufLen;
   if (end > t.arenaCap) {
     long arenaNext = t.arenaCap;
-    long grownArena = growBytes(t.home, t.arena, t.arenaCap, t.arenaLen, end, &arenaNext);
+    long grownArena = growBytes(t.arena, t.arenaCap, t.arenaLen, end, &arenaNext);
     if (grownArena == 0L) {
-      die(t.home, "tsort: out of memory\n");
+      die("tsort: out of memory\n");
       return -1L;
     }
     t.arena = grownArena;
@@ -277,11 +269,11 @@ deRfun internWord(Tsort* t): long {
   if (t.bufLen <= 1024L) {
     long copyIndex = 0L;
     while (copyIndex < t.bufLen) {
-      memory::storeOctet(u8(t.buf + copyIndex * 8L), t.arena + (off + copyIndex) * 8L);
+      memory::storeOctet(u8(t.buf + copyIndex), t.arena + (off + copyIndex));
       copyIndex = copyIndex + 1L;
     }
-  } else if (memory::move(t.arena + off * 8L, t.buf, t.bufLen) != t.bufLen) {
-    die(t.home, "tsort: out of memory\n");
+  } else if (memory::move(t.arena + off, t.buf, t.bufLen) != t.bufLen) {
+    die("tsort: out of memory\n");
     return -1L;
   }
   t.arenaLen = end;
@@ -292,29 +284,29 @@ deRfun internWord(Tsort* t): long {
   t.head = head;
   t.tail = tail;
   t.wordCap = capA;
-  memory::store64(off, t.wordOffs + id * 64L);
-  memory::store64(t.bufLen, t.wordLens + id * 64L);
-  memory::store64(hash, t.wordHashs + id * 64L);
-  memory::store64(0L, t.indeg + id * 64L);
-  memory::store64(-1L, t.head + id * 64L);
-  memory::store64(-1L, t.tail + id * 64L);
+  memory::store64(off, t.wordOffs + id * 8L);
+  memory::store64(t.bufLen, t.wordLens + id * 8L);
+  memory::store64(hash, t.wordHashs + id * 8L);
+  memory::store64(0L, t.indeg + id * 8L);
+  memory::store64(-1L, t.head + id * 8L);
+  memory::store64(-1L, t.tail + id * 8L);
   t.wordCount = id + 1L;
-  memory::store64(id + 1L, t.buckets + slot * 64L);
+  memory::store64(id + 1L, t.buckets + slot * 8L);
   return id;
 }
 
 deRfun pushBuf(Tsort* t, long value): long {
   if (t.bufLen >= t.bufCap) {
     long nextCap = t.bufCap;
-    long grown = growBytes(t.home, t.buf, t.bufCap, t.bufLen, t.bufLen + 1L, &nextCap);
+    long grown = growBytes(t.buf, t.bufCap, t.bufLen, t.bufLen + 1L, &nextCap);
     if (grown == 0L) {
-      die(t.home, "tsort: out of memory\n");
+      die("tsort: out of memory\n");
       return 0L;
     }
     t.buf = grown;
     t.bufCap = nextCap;
   }
-  memory::storeOctet(value, t.buf + t.bufLen * 8L);
+  memory::storeOctet(value, t.buf + t.bufLen);
   t.bufLen = t.bufLen + 1L;
   return 1L;
 }
@@ -350,11 +342,11 @@ deRfun addEdge(Tsort* t): void {
     long capA = oldCap;
     long capB = oldCap;
     long capC = oldCap;
-    long edgesFrom = growLongs(t.home, t.edgesFrom, oldCap, need, &capA);
-    long edgesTo = growLongs(t.home, t.edgesTo, oldCap, need, &capB);
-    long edgeNext = growLongs(t.home, t.edgeNext, oldCap, need, &capC);
+    long edgesFrom = growLongs(t.edgesFrom, oldCap, need, &capA);
+    long edgesTo = growLongs(t.edgesTo, oldCap, need, &capB);
+    long edgeNext = growLongs(t.edgeNext, oldCap, need, &capC);
     if (edgesFrom == 0L || edgesTo == 0L || edgeNext == 0L) {
-      die(t.home, "tsort: out of memory\n");
+      die("tsort: out of memory\n");
       return;
     }
     t.edgesFrom = edgesFrom;
@@ -363,25 +355,25 @@ deRfun addEdge(Tsort* t): void {
     t.edgeCap = capA;
   }
   long slot = t.edgeCount;
-  memory::store64(from, t.edgesFrom + slot * 64L);
-  memory::store64(to, t.edgesTo + slot * 64L);
-  memory::store64(-1L, t.edgeNext + slot * 64L);
-  long tailEdge = memory::load64(t.tail + from * 64L);
+  memory::store64(from, t.edgesFrom + slot * 8L);
+  memory::store64(to, t.edgesTo + slot * 8L);
+  memory::store64(-1L, t.edgeNext + slot * 8L);
+  long tailEdge = memory::load64(t.tail + from * 8L);
   if (tailEdge < 0L) {
-    memory::store64(slot, t.head + from * 64L);
+    memory::store64(slot, t.head + from * 8L);
   } else {
-    memory::store64(slot, t.edgeNext + tailEdge * 64L);
+    memory::store64(slot, t.edgeNext + tailEdge * 8L);
   }
-  memory::store64(slot, t.tail + from * 64L);
+  memory::store64(slot, t.tail + from * 8L);
   t.edgeCount = slot + 1L;
-  memory::store64(memory::load64(t.indeg + to * 64L) + 1L, t.indeg + to * 64L);
+  memory::store64(memory::load64(t.indeg + to * 8L) + 1L, t.indeg + to * 8L);
   t.tokenCount = 0L;
 }
 
 deRfun feedBytes(Tsort* t, long addr, long count): void {
   long index = 0L;
   while (index < count) {
-    long b = u8(addr + index * 8L);
+    long b = u8(addr + index);
     if (b == 10L) {
       if (t.bufLen > 0L) {
         if (finishToken(t) == 0L) {
@@ -418,16 +410,16 @@ deRfun flushInput(Tsort* t): void {
 }
 
 deRfun readFd(Tsort* t, long fd): void {
+  long inputBuffer = obr::mem::alloc(obr::stream::chunkOctets());
+  if (inputBuffer <= 0L) { die("tsort: out of memory\n"); return; }
+  defer obr::mem::free(inputBuffer, obr::stream::chunkOctets());
   long offset = 0L;
-  long block = obr::proc::ioOctets();
+  long block = obr::stream::chunkOctets();
   while (1) {
-    if (obr::proc::read(t.home, fd, offset, block) != 0L) {
-      die(t.home, "tsort: read error\n");
-      return;
-    }
-    long n = obr::proc::slot(t.home, 320L);
+    long n = fd == 0L ? obr::stream::read(fd, inputBuffer, block)
+        : obr::stream::readInto(fd, offset, inputBuffer, block);
     if (n < 0L) {
-      die(t.home, "tsort: read error\n");
+      die("tsort: read error\n");
       return;
     }
     if (n == 0L) {
@@ -437,46 +429,42 @@ deRfun readFd(Tsort* t, long fd): void {
       n = block;
     }
     offset = offset + n;
-    feedBytes(t, obr::proc::bytes(t.home), n);
+    feedBytes(t, inputBuffer, n);
   }
   flushInput(t);
 }
 
 deRfun readFile(Tsort* t, string path): void {
-  if (obr::text::put(obr::proc::path(t.home), path) != 0L) {
-    die(t.home, "tsort: " + path + ": No such file or directory\n");
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
+    die("tsort: " + path + ": No such file or directory\n");
     return;
   }
-  if (obr::proc::open(t.home, 0L) != 0L) {
-    die(t.home, "tsort: " + path + ": No such file or directory\n");
-    return;
-  }
-  long fd = obr::proc::slot(t.home, 192L);
   readFd(t, fd);
   if (fd != 0L) {
-    obr::proc::close(t.home, fd);
+    obr::stream::close(fd);
   }
 }
 
 deRfun sortOut(Tsort* t): void {
   long count = t.wordCount;
   if (count < 1L) {
-    if (obr::print::flush(t.home) != 0L) {
-      die(t.home, "tsort: write error\n");
+    if (obr::stdout::flush() != 0L) {
+      die("tsort: write error\n");
     }
     return;
   }
-  long queue = obr::proc::alloc(t.home, count * 64L);
-  if (queue == 0L || queue < t.home) {
-    die(t.home, "tsort: out of memory\n");
+  long queue = obr::mem::alloc(count * 8L);
+  if (queue == 0L) {
+    die("tsort: out of memory\n");
     return;
   }
   long head = 0L;
   long tail = 0L;
   long index = 0L;
   while (index < count) {
-    if (memory::load64(t.indeg + index * 64L) == 0L) {
-      memory::store64(index, queue + tail * 64L);
+    if (memory::load64(t.indeg + index * 8L) == 0L) {
+      memory::store64(index, queue + tail * 8L);
       tail = tail + 1L;
     }
     index = index + 1L;
@@ -486,17 +474,17 @@ deRfun sortOut(Tsort* t): void {
   long outCap = 0L;
   long emitted = 0L;
   while (head < tail) {
-    long id = memory::load64(queue + head * 64L);
+    long id = memory::load64(queue + head * 8L);
     head = head + 1L;
-    long off = memory::load64(t.wordOffs + id * 64L);
-    long addr = t.arena + off * 8L;
-    long len = memory::load64(t.wordLens + id * 64L);
+    long off = memory::load64(t.wordOffs + id * 8L);
+    long addr = t.arena + off;
+    long len = memory::load64(t.wordLens + id * 8L);
     long need = outLen + len + 1L;
     if (need > outCap) {
       long nextCap = outCap;
-      long grown = growBytes(t.home, outBuf, outCap, outLen, need, &nextCap);
+      long grown = growBytes(outBuf, outCap, outLen, need, &nextCap);
       if (grown == 0L) {
-        die(t.home, "tsort: out of memory\n");
+        die("tsort: out of memory\n");
         return;
       }
       outBuf = grown;
@@ -506,44 +494,44 @@ deRfun sortOut(Tsort* t): void {
       if (len <= 1024L) {
         long copyIndex = 0L;
         while (copyIndex < len) {
-          memory::storeOctet(u8(addr + copyIndex * 8L), outBuf + (outLen + copyIndex) * 8L);
+          memory::storeOctet(u8(addr + copyIndex), outBuf + (outLen + copyIndex));
           copyIndex = copyIndex + 1L;
         }
       } else {
-        memory::move(outBuf + outLen * 8L, addr, len);
+        memory::move(outBuf + outLen, addr, len);
       }
     }
-    memory::storeOctet(10L, outBuf + (outLen + len) * 8L);
+    memory::storeOctet(10L, outBuf + (outLen + len));
     outLen = need;
     emitted = emitted + 1L;
-    long edge = memory::load64(t.head + id * 64L);
+    long edge = memory::load64(t.head + id * 8L);
     while (edge >= 0L) {
-      long to = memory::load64(t.edgesTo + edge * 64L);
-      long deg = memory::load64(t.indeg + to * 64L) - 1L;
-      memory::store64(deg, t.indeg + to * 64L);
+      long to = memory::load64(t.edgesTo + edge * 8L);
+      long deg = memory::load64(t.indeg + to * 8L) - 1L;
+      memory::store64(deg, t.indeg + to * 8L);
       if (deg == 0L) {
-        memory::store64(to, queue + tail * 64L);
+        memory::store64(to, queue + tail * 8L);
         tail = tail + 1L;
       }
-      edge = memory::load64(t.edgeNext + edge * 64L);
+      edge = memory::load64(t.edgeNext + edge * 8L);
     }
   }
   if (outLen > 0L) {
-    if (obr::print::out(t.home, outBuf, outLen) != 0L) {
-      die(t.home, "tsort: write error\n");
+    if (obr::stdout::out(outBuf, outLen) != 0L) {
+      die("tsort: write error\n");
       return;
     }
   }
   if (outBuf != 0L && outCap > 0L) {
-    obr::proc::free(t.home, outBuf, outCap * 8L);
+    obr::mem::free(outBuf, outCap);
   }
-  obr::proc::free(t.home, queue, count * 64L);
+  obr::mem::free(queue, count * 8L);
   if (emitted != count) {
-    die(t.home, "tsort: cycle in data\n");
+    die("tsort: cycle in data\n");
     return;
   }
-  if (obr::print::flush(t.home) != 0L) {
-    die(t.home, "tsort: write error\n");
+  if (obr::stdout::flush() != 0L) {
+    die("tsort: write error\n");
   }
 }
 
@@ -578,9 +566,7 @@ deRfun main(array[string] args): int {
     }
     index = index + 1;
   }
-  long home = obr::proc::home();
   Tsort t;
-  t.home = home;
   t.wordOffs = 0L;
   t.arena = 0L;
   t.arenaLen = 0L;

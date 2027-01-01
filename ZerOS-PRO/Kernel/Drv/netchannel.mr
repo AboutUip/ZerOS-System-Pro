@@ -1,0 +1,9 @@
+/* Endpoint 6. Only supervisor routing/admission calls these functions. I/O
+   addresses denote already-validated kernel scratch, in bytes. */
+deRfun netChannelGrant(long pid): long;
+deRfun netChannelOpen(long pid, long rights): long;
+deRfun netChannelClose(long pid, long fd): long;
+deRfun netChannelRead(long pid, long fd, long address, long count): long;
+deRfun netChannelWrite(long pid, long fd, long address, long count): long;
+deRfun netChannelRevoke(long pid): long;
+deRfun netChannelReady(long pid, long fd, long mask): long;

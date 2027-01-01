@@ -10,7 +10,7 @@ const long ReadyNotRun = -2L;
 const long ReadySkipped = -3L;
 
 deRfun readyCell(long slot): long {
-  return (long)ReadyLayout::Base + slot * 64L;
+  return (long)ReadyLayout::Base + slot * 8L;
 }
 
 deRfun readyStore(long slot, long value): void {

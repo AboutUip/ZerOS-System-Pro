@@ -1,22 +1,23 @@
+#DYN
 /* 文件补全的候选快照只跨连续 Tab 复用。命令目录在同一条编辑行内只读一次，
    提交或取消时释放，因此 cd、修改 PATH 和别名之后下一行读取新目录。 */
-#DYN
 import complete;
 import work;
 import Layout.span;
+import Input.input;
 import draw;
 import env;
 import bstate;
 import script;
 import builtin;
 import memory;
-import obr.proc.proc;
+import obr.abi.core;
 import obr.text.text;
 import obr.text.line;
 import obr.fs.path;
 
 struct Choices {
-  long home;
+  long streams;
   long work;
   long pool;
   long capacity;
@@ -36,14 +37,14 @@ struct Choices {
   boolean failed;
 }
 
-deRfun oct(long addr, long at): long { return memory::loadOctet(addr + at * 8L) & 255L; }
+deRfun oct(long addr, long at): long { return memory::loadOctet(addr + at) & 255L; }
 deRfun boundary(long c): boolean { return c == 32L || c == 9L || c == 124L || c == 38L || c == 59L || c == 60L || c == 62L; }
 deRfun freeChoices(long address): void {
   if (address == 0L) { return; }
   Choices* t = (Choices*)address;
-  if (t.pool != 0L) { obr::proc::free(t.home, t.pool, t.capacity * 8L); }
-  if (t.order != 0L) { obr::proc::free(t.home, t.order, t.count * 128L); }
-  obr::proc::free(t.home, address, sizeof(Choices));
+  if (t.pool != 0L) { shFree(t.pool, t.capacity); }
+  if (t.order != 0L) { shFree(t.order, t.count * 16L); }
+  shFree(address, sizeof(Choices));
 }
 deRfun completeReset(long work): void {
   EditSurface* s = surface(work);
@@ -66,19 +67,19 @@ deRfun offer(Choices* t, long name, long len, boolean dir): void {
   if (t.used + span > t.capacity) {
     long cap = t.capacity == 0L ? 4096L : t.capacity * 2L;
     while (cap < t.used + span) { cap *= 2L; }
-    long block = obr::proc::alloc(t.home, cap * 8L);
+    long block = shAlloc(cap);
     if (block <= 0L) { t.failed = true; return; }
     if (t.pool > 0L) {
       memory::move(block, t.pool, t.used);
-      obr::proc::free(t.home, t.pool, t.capacity * 8L);
+      shFree(t.pool, t.capacity);
     }
     t.pool = block;
     t.capacity = cap;
   }
-  long record = t.pool + t.used * 8L;
+  long record = t.pool + t.used;
   memory::store64(len, record);
-  memory::store64(dir ? 1L : 0L, record + 64L);
-  memory::move(record + 192L, name, len);
+  memory::store64(dir ? 1L : 0L, record + 8L);
+  memory::move(record + 24L, name, len);
   t.used += span;
   if (len > t.longest) { t.longest = len; }
   t.count++;
@@ -88,22 +89,19 @@ deRfun scanDir(Choices* t, long dir, long n): void {
   long work = t.work;
   long pathLen = 0L;
   if (n > 8192L || obr::path::norm(cwdAt(work), memory::load64(cwdLenAt(work)), dir, n, destAt(work), scratchAt(work), &pathLen) != 0L) { return; }
+  string path = shString(destAt(work), pathLen);
   long index = 0L;
+  array[byte, 512] encoded;
   while (!t.failed) {
-    plantRaw(t.home, destAt(work), pathLen);
-    long status = obr::proc::list(t.home, index);
-    if (status != 0L) { if (status != 2L && index > 0L) { t.failed = true; } return; }
-    long batch = obr::proc::slot(t.home, 256L);
-    long at = obr::proc::bytes(t.home);
-    long end = at + 131072L * 8L;
-    if (batch <= 0L) { return; }
+    list[long] fields = new list[long]();
+    list[string] names = new list[string]();
+    long batch = obr::abi::listPage(path, index, fields, names);
+    if (batch <= 0L) { if (batch < 0L && index > 0L) { t.failed = true; } return; }
     for (long i = 0L; i < batch; i++) {
-      if (at + 576L > end) { t.failed = true; return; }
-      long len = memory::load64(at);
-      long kind = memory::load64(at + 64L);
-      if (len < 1L || len > 512L || at + 576L + len * 8L > end) { t.failed = true; return; }
-      if (!t.commands || kind == 1L || kind == 5L) { offer(t, at + 576L, len, kind == 2L || kind == 4L || kind == 6L); }
-      at += 576L + len * 8L;
+      long kind = fields[(int)(i * 8L)];
+      long address = (long)&encoded[0];
+      long bytes = obr::text::encode(address, 512L, names[(int)i]);
+      if (!t.commands || kind == 1L) { offer(t, address, bytes, kind == 2L); }
     }
     index += batch;
   }
@@ -123,7 +121,7 @@ deRfun commands(Choices* t, long env): void {
   long lengthNames = putText(names, 0L, builtinNames());
   long start = 0L;
   for (long i = 0L; i <= lengthNames; i++) {
-    if (i == lengthNames || oct(names, i) == 32L) { offer(t, names + start * 8L, i - start, false); start = i + 1L; }
+    if (i == lengthNames || oct(names, i) == 32L) { offer(t, names + start, i - start, false); start = i + 1L; }
   }
   long value = 0L;
   long size = 0L;
@@ -133,7 +131,7 @@ deRfun commands(Choices* t, long env): void {
   }
   start = 0L;
   for (long i = 0L; i <= size; i++) {
-    if (i == size || oct(value, i) == 58L) { scanDir(t, value + start * 8L, i - start); start = i + 1L; }
+    if (i == size || oct(value, i) == 58L) { scanDir(t, value + start, i - start); start = i + 1L; }
   }
 }
 
@@ -167,7 +165,7 @@ deRfun collectChoices(Choices* t, long line, long cur, long env): void {
       continue;
     }
     else if (c == 36L && t.quote != 39L) { dollar = n; }
-    if (n < 8192L) { memory::storeOctet(c, token + n * 8L); }
+    if (n < 8192L) { memory::storeOctet(c, token + n); }
     n++;
   }
   if (n > 8192L || escaped) { return; }
@@ -179,7 +177,7 @@ deRfun collectChoices(Choices* t, long line, long cur, long env): void {
     while (end < n && scriptName((int)oct(token, end))) { end++; }
     if (end == n) {
       t.variables = true; t.braced = braces; t.dirs = false;
-      t.prefix = token + start * 8L; t.typed = n - start;
+      t.prefix = token + start; t.typed = n - start;
       for (long j = 0L; j < envCount(env); j++) {
         long size = envNameLen(env, j);
         long addr = envNameAt(env, j);
@@ -192,8 +190,8 @@ deRfun collectChoices(Choices* t, long line, long cur, long env): void {
     long path = braces ? end + 1L : end;
     if (dollar == 0L && end > start && (!braces || oct(token, end) == 125L) && path < n && oct(token, path) == 47L) {
       long base = 0L; long size = 0L;
-      if (envGet(env, token + start * 8L, end - start, &base, &size) == 0L || size + n - path > 8192L) { return; }
-      memory::move(token + size * 8L, token + path * 8L, n - path);
+      if (envGet(env, token + start, end - start, &base, &size) == 0L || size + n - path > 8192L) { return; }
+      memory::move(token + size, token + path, n - path);
       memory::move(token, base, size);
       n = size + n - path;
     }
@@ -202,7 +200,7 @@ deRfun collectChoices(Choices* t, long line, long cur, long env): void {
   while (split > 0L && oct(token, split - 1L) != 47L) { split--; }
   t.commands = command && !redirect && split == 0L;
   if (redirect) { t.dirs = false; }
-  t.prefix = token + split * 8L;
+  t.prefix = token + split;
   t.typed = n - split;
   if (t.commands) { matchCommands(t, env); return; }
   if (split >= 2L && oct(token, 0L) == 126L && oct(token, 1L) == 47L && t.quote == 0L) {
@@ -211,29 +209,29 @@ deRfun collectChoices(Choices* t, long line, long cur, long env): void {
     if (envByName(env, t.work, "HOME", &base, &size) == 0L || size + split - 1L > 8192L) { return; }
     long dir = joinAt(t.work);
     memory::move(dir, base, size);
-    memory::move(dir + size * 8L, token + 8L, split - 1L);
+    memory::move(dir + size, token + 1L, split - 1L);
     scanDir(t, dir, size + split - 1L);
   } else { scanDir(t, token, split); }
 }
 
-deRfun choice(long order, long i): long { return memory::load64(order + i * 64L); }
+deRfun choice(long order, long i): long { return memory::load64(order + i * 8L); }
 deRfun compareChoice(long a, long b): long {
   long x = memory::load64(a);
   long y = memory::load64(b);
-  long cmp = memory::compare(a + 192L, b + 192L, x < y ? x : y);
+  long cmp = memory::compare(a + 24L, b + 24L, x < y ? x : y);
   return cmp == 0L ? x - y : cmp;
 }
 
 deRfun sortChoices(Choices* t): long {
   long count = t.count;
-  t.order = obr::proc::alloc(t.home, count * 128L);
+  t.order = shAlloc(count * 16L);
   if (t.order <= 0L) { t.order = 0L; t.failed = true; return 0L; }
   long a = t.order;
-  long b = a + count * 64L;
+  long b = a + count * 8L;
   long p = t.pool;
   for (long i = 0L; i < count; i++) {
-    memory::store64(p, a + i * 64L);
-    p += 192L + (memory::load64(p) + 7L) / 8L * 64L;
+    memory::store64(p, a + i * 8L);
+    p += 24L + (memory::load64(p) + 7L) / 8L * 8L;
   }
   for (long width = 1L; width < count; width *= 2L) {
     for (long from = 0L; from < count; from += 2L * width) {
@@ -245,7 +243,7 @@ deRfun sortChoices(Choices* t): long {
         long item = 0L;
         if (left == mid || (right < last && compareChoice(choice(a, right), choice(a, left)) < 0L)) { item = choice(a, right); right++; }
         else { item = choice(a, left); left++; }
-        memory::store64(item, b + at * 64L);
+        memory::store64(item, b + at * 8L);
       }
     }
     long tmp = a; a = b; b = tmp;
@@ -255,7 +253,7 @@ deRfun sortChoices(Choices* t): long {
   for (long i = 0L; i < count; i++) {
     long item = choice(a, i);
     if (prev != 0L && compareChoice(item, prev) == 0L) { continue; }
-    memory::store64(item, t.order + unique * 64L);
+    memory::store64(item, t.order + unique * 8L);
     prev = item;
     unique++;
   }
@@ -268,11 +266,11 @@ deRfun matchCommands(Choices* t, long env): void {
   if (t.typed > 0L && oct(t.prefix, 0L) == 46L) { commands(t, env); return; }
   EditSurface* s = surface(t.work);
   if (s.commandCatalog == 0L) {
-    long addr = obr::proc::alloc(t.home, sizeof(Choices));
+    long addr = shAlloc(sizeof(Choices));
     if (addr <= 0L) { commands(t, env); return; }
-    memory::repeat(addr, 0L, sizeof(Choices) / 8L);
+    memory::repeat(addr, 0L, sizeof(Choices));
     Choices* all = (Choices*)addr;
-    all.home = t.home; all.work = t.work; all.commands = true;
+    all.streams = t.streams; all.work = t.work; all.commands = true;
     commands(all, env);
     if (!all.failed && all.count > 0L) { all.unique = sortChoices(all); }
     if (all.failed || all.unique == 0L) { freeChoices(addr); commands(t, env); return; }
@@ -284,14 +282,14 @@ deRfun matchCommands(Choices* t, long env): void {
     long mid = (lo + hi) / 2L;
     long entry = choice(catalog.order, mid);
     long n = memory::load64(entry);
-    long cmp = memory::compare(entry + 192L, t.prefix, n < t.typed ? n : t.typed);
+    long cmp = memory::compare(entry + 24L, t.prefix, n < t.typed ? n : t.typed);
     if (cmp < 0L || (cmp == 0L && n < t.typed)) { lo = mid + 1L; } else { hi = mid; }
   }
   for (long i = lo; i < catalog.unique; i++) {
     long entry = choice(catalog.order, i);
     long n = memory::load64(entry);
-    if (n < t.typed || (t.typed != 0L && memory::compare(entry + 192L, t.prefix, t.typed) != 0L)) { break; }
-    offer(t, entry + 192L, n, false);
+    if (n < t.typed || (t.typed != 0L && memory::compare(entry + 24L, t.prefix, t.typed) != 0L)) { break; }
+    offer(t, entry + 24L, n, false);
   }
 }
 
@@ -301,19 +299,19 @@ deRfun insertChoice(Choices* t, long state, long cur, long unique): long {
   long n = memory::load64(first);
   long limit = memory::load64(last);
   long end = t.typed;
-  while (end < n && end < limit && oct(first + 192L, end) == oct(last + 192L, end)) { end++; }
-  while (end > t.typed && end < n && oct(first + 192L, end) >= 128L && oct(first + 192L, end) < 192L) { end--; }
+  while (end < n && end < limit && oct(first + 24L, end) == oct(last + 24L, end)) { end++; }
+  while (end > t.typed && end < n && oct(first + 24L, end) >= 128L && oct(first + 24L, end) < 192L) { end--; }
   long buf = scratchAt(t.work);
   long used = 0L;
   for (long i = t.typed; i < end; i++) {
-    long ch = oct(first + 192L, i);
+    long ch = oct(first + 24L, i);
     if (ch < 32L || ch == 127L) { return 0L; }
     if (t.quote == 39L && ch == 39L) { used = putText(buf, used, "'\\''"); continue; }
     if ((t.quote == 0L && (boundary(ch) || ch == 39L || ch == 42L || ch == 63L || ch == 91L || ch == 35L || ch == 40L || ch == 41L))
         || (t.quote != 39L && (ch == 92L || ch == 34L || ch == 36L || ch == 96L))) {
-      memory::storeOctet(92L, buf + used * 8L); used++;
+      memory::storeOctet(92L, buf + used); used++;
     }
-    memory::storeOctet(ch, buf + used * 8L); used++;
+    memory::storeOctet(ch, buf + used); used++;
   }
   long len = obr::line::editLen(state);
   long line = obr::line::lineBytes(state);
@@ -321,13 +319,13 @@ deRfun insertChoice(Choices* t, long state, long cur, long unique): long {
   while (span < used && cur + span < len && oct(line, cur + span) == oct(buf, span)) { span++; }
   if (unique == 1L) {
     if (t.variables) {
-      if (t.braced && used < 8192L && (cur + span >= len || oct(line, cur + span) != 125L)) { memory::storeOctet(125L, buf + used * 8L); used++; }
-    } else if (memory::load64(first + 64L) == 1L) {
+      if (t.braced && used < 8192L && (cur + span >= len || oct(line, cur + span) != 125L)) { memory::storeOctet(125L, buf + used); used++; }
+    } else if (memory::load64(first + 8L) == 1L) {
       if (cur + span < len && oct(line, cur + span) == 47L) { span++; }
-      memory::storeOctet(47L, buf + used * 8L); used++;
+      memory::storeOctet(47L, buf + used); used++;
     } else if (cur + span == len) {
-      if (t.quote != 0L) { memory::storeOctet(t.quote, buf + used * 8L); used++; }
-      memory::storeOctet(32L, buf + used * 8L); used++;
+      if (t.quote != 0L) { memory::storeOctet(t.quote, buf + used); used++; }
+      memory::storeOctet(32L, buf + used); used++;
     }
   }
   if (used == 0L) { return 0L; }
@@ -337,12 +335,13 @@ deRfun insertChoice(Choices* t, long state, long cur, long unique): long {
 
 deRfun listChoices(Choices* t, long unique): void {
   EditSurface* s = surface(t.work);
-  if (obr::proc::gridInfo(t.home) == 0L) { s.width = obr::proc::slot(t.home, 128L); s.height = obr::proc::slot(t.home, 192L); }
+  long mode = 0L; long foreground = 0L;
+  obr::abi::terminal(0L, &s.width, &s.height, &mode, &foreground);
   for (long i = 0L; i < unique; i++) {
     long item = choice(t.order, i);
     long len = memory::load64(item);
-    long width = columnCount(item + 192L, len) + memory::load64(item + 64L);
-    memory::store64(width, item + 128L);
+    long width = columnCount(item + 24L, len) + memory::load64(item + 8L);
+    memory::store64(width, item + 16L);
     if (width > t.widest) { t.widest = width; }
   }
   long stride = t.widest + 2L;
@@ -350,31 +349,27 @@ deRfun listChoices(Choices* t, long unique): void {
   if (cols < 1L) { cols = 1L; }
   long rows = (unique + cols - 1L) / cols;
   long page = s.height > 4L ? s.height - 3L : 1L;
-  long bytes = (cols * (t.longest + 1L) + s.width + 1L) * 8L;
-  long buf = obr::proc::alloc(t.home, bytes);
+  boolean confirm = rows > page || unique > 100L;
+  if (confirm && !shPagerStart(t.work)) { return; }
+  long bytes = cols * (t.longest + 1L) + s.width + 2L;
+  long buf = shAlloc(bytes);
   if (buf <= 0L) { return; }
   s.anchor = 0L;
-  echoText(t.home, t.work, "\n");
+  echoText(t.streams, t.work, "\r\n");
   long left = page;
   for (long row = 0L; row < rows; row++) {
-    if (left == 0L || (row == 0L && (rows > page || unique > 100L))) {
+    if (left == 0L || (row == 0L && confirm)) {
       if (row == 0L) {
-        echoText(t.home, t.work, "Display all ");
+        echoText(t.streams, t.work, "Display all ");
         long divisor = 1L;
         while (divisor * 10L <= unique) { divisor *= 10L; }
         long digits = 0L;
-        while (divisor > 0L) { memory::storeOctet(48L + unique / divisor % 10L, buf + digits * 8L); digits++; divisor = divisor / 10L; }
-        echoSpan(t.home, buf, digits);
-        echoText(t.home, t.work, " possibilities? (y or n) ");
-      } else { echoText(t.home, t.work, "--More--"); }
-      long key = 0L;
-      if (s.queued > 0L) {
-        key = oct(s.queuedAt, 0L); s.queuedAt += 8L; s.queued--;
-      } else {
-        if (obr::proc::read(t.home, 0L, 0L, 1L) != 0L || obr::proc::slot(t.home, 320L) != 1L) { break; }
-        key = oct(obr::proc::bytes(t.home), 0L);
-      }
-      echoText(t.home, t.work, "\r" + (char)27 + "[2K");
+        while (divisor > 0L) { memory::storeOctet(48L + unique / divisor % 10L, buf + digits); digits++; divisor = divisor / 10L; }
+        echoSpan(t.streams, buf, digits);
+        echoText(t.streams, t.work, " possibilities? (y or n) ");
+      } else { echoText(t.streams, t.work, "--More--"); }
+      long key = shPagerKey(t.work);
+      echoText(t.streams, t.work, "\r" + (char)27 + "[2K");
       if (row == 0L && key != 121L && key != 89L) { break; }
       if (key == 113L || key == 27L || key == 3L || key == 110L) { break; }
       left = key == 10L || key == 13L ? 1L : page;
@@ -386,23 +381,24 @@ deRfun listChoices(Choices* t, long unique): void {
       long item = choice(t.order, index);
       long len = memory::load64(item);
       for (long j = 0L; j < len; j++) {
-        long c = oct(item + 192L, j);
-        memory::storeOctet(c < 32L || c == 127L ? 63L : c, buf + at * 8L); at++;
+        long c = oct(item + 24L, j);
+        memory::storeOctet(c < 32L || c == 127L ? 63L : c, buf + at); at++;
       }
-      if (memory::load64(item + 64L) != 0L) { memory::storeOctet(47L, buf + at * 8L); at++; }
+      if (memory::load64(item + 8L) != 0L) { memory::storeOctet(47L, buf + at); at++; }
       if (index + rows < unique) {
-        long pad = stride - memory::load64(item + 128L);
-        memory::repeat(buf + at * 8L, 32L, pad); at += pad;
+        long pad = stride - memory::load64(item + 16L);
+        memory::repeat(buf + at, 32L, pad); at += pad;
       }
     }
-    memory::storeOctet(10L, buf + at * 8L);
-    echoSpan(t.home, buf, at + 1L);
+    memory::storeOctet(13L, buf + at);
+    memory::storeOctet(10L, buf + at + 1L);
+    echoSpan(t.streams, buf, at + 2L);
     left--;
   }
-  obr::proc::free(t.home, buf, bytes);
+  shFree(buf, bytes);
 }
 
-deRfun completeLine(long home, long state, long work, long env): long {
+deRfun completeLine(long streams, long state, long work, long env): long {
   EditSurface* s = surface(work);
   if (s.completion != 0L) {
     Choices* old = (Choices*)s.completion;
@@ -410,18 +406,18 @@ deRfun completeLine(long home, long state, long work, long env): long {
     completeReset(work);
     return 1L;
   }
-  long addr = obr::proc::alloc(home, sizeof(Choices));
+  long addr = shAlloc(sizeof(Choices));
   if (addr <= 0L) { return 0L; }
-  memory::repeat(addr, 0L, sizeof(Choices) / 8L);
+  memory::repeat(addr, 0L, sizeof(Choices));
   Choices* t = (Choices*)addr;
   s.completion = addr;
-  t.home = home;
+  t.streams = streams;
   t.work = work;
   long cur = obr::line::editCursor(state);
   collectChoices(t, obr::line::lineBytes(state), cur, env);
   long unique = t.count > 0L && !t.failed ? sortChoices(t) : 0L;
   long changed = unique > 0L ? insertChoice(t, state, cur, unique) : 0L;
-  if (t.failed) { echoText(home, work, "\nsh: completion unavailable\n"); s.anchor = 0L; changed = 1L; }
+  if (t.failed) { echoText(streams, work, "\r\nsh: completion unavailable\r\n"); s.anchor = 0L; changed = 1L; }
   if (unique < 2L) { completeReset(work); }
   else { t.unique = unique; }
   return changed;

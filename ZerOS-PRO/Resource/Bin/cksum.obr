@@ -14,37 +14,31 @@
    然后和 32 位全 1 异或。个数只算文件里的字节。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.sys.os;
-import obr.sys.print;
 import obr.text.num;
 import obr.text.text;
 
 deRfun show(string text): long {
-  long home = obr::proc::home();
-  long status = obr::print::text(home, text);
+  long status = obr::stdout::text(text);
   if (status != 0L) {
     return 1L;
   }
-  if (obr::print::flush(home) != 0L) {
+  if (obr::stdout::flush() != 0L) {
     return 1L;
   }
   return 0L;
 }
 
 deRfun complain(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  obr::exit::once(code);
-  return 0;
+  return (int)code;
 }
 
 deRfun takeAt(array[string] args, long index): string {
@@ -120,17 +114,16 @@ deRfun seal(long crc, long count): long {
 }
 
 deRfun sumFd(long fd, long* sum, long* size): long {
-  long home = obr::proc::home();
+  long inputBuffer = obr::mem::alloc(obr::stream::chunkOctets());
+  if (inputBuffer <= 0L) { return 1L; }
+  defer obr::mem::free(inputBuffer, obr::stream::chunkOctets());
   long crc = 0L;
   long total = 0L;
   long offset = 0L;
   long reading = 1L;
   while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, obr::proc::ioOctets()) != 0L) {
-      complain("cksum: read error\n");
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
+    long n = fd == 0L ? obr::stream::read(fd, inputBuffer, obr::stream::chunkOctets())
+        : obr::stream::readInto(fd, offset, inputBuffer, obr::stream::chunkOctets());
     if (n < 0L) {
       complain("cksum: read error\n");
       return 1L;
@@ -138,13 +131,11 @@ deRfun sumFd(long fd, long* sum, long* size): long {
     if (n == 0L) {
       reading = 0L;
     } else {
-      if (n > obr::proc::ioOctets()) {
-        n = obr::proc::ioOctets();
-      }
+      if (n > 9223372036854775807L - total) { complain("cksum: input size overflow\n"); return 1L; }
       long index = 0L;
-      long base = obr::proc::bytes(home);
+      long base = inputBuffer;
       while (index < n) {
-        crc = roll(crc, obr::oct::get(base + index * 8L));
+        crc = roll(crc, obr::oct::get(base + index));
         index = index + 1L;
       }
       total = total + n;
@@ -157,20 +148,13 @@ deRfun sumFd(long fd, long* sum, long* size): long {
 }
 
 deRfun sumFile(string path, long* sum, long* size): long {
-  long home = obr::proc::home();
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
     complain("cksum: " + path + ": No such file or directory\n");
     return 1L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    complain("cksum: " + path + ": No such file or directory\n");
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
   long status = sumFd(fd, sum, size);
-  if (fd != 0L) {
-    obr::proc::close(home, fd);
-  }
+  if (obr::stream::close(fd) != 0L && status == 0L) { complain("cksum: close error\n"); return 1L; }
   return status;
 }
 

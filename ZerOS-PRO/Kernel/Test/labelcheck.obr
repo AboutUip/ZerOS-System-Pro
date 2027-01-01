@@ -1,0 +1,37 @@
+/* Exercise both representations used by VFS nodes and NAS metadata. */
+import security;
+import arena;
+import memory;
+
+deRfun labelCopy(long buffer, string text): long {
+  long count = (long)length(text);
+  for (long i = 0L; i < count; i++) { memory::storeOctet((long)text[i], buffer + i); }
+  return count;
+}
+
+deRfun main(): int {
+  long buffer = kernelArenaAlloc(256L);
+  if (buffer == 0L || SecurityCap != 35L) { return 1; }
+  string secret = "user_u:object_r:secret_t:s0";
+  long bytes = labelCopy(buffer, secret);
+  if (securityValidRaw(buffer, bytes) != 1L || securityValid(secret) != 1L) { return 2; }
+  long cap = 1L << SecurityCap;
+  for (long access = 1L; access <= 7L; access++) {
+    if (securityPermitRaw(buffer, bytes, 0L, 0L, 0L, access) != -1L
+        || securityPermitText(secret, 1000L, 1000L, 1L << 34L, access) != -1L) { return 3; }
+    if (securityPermitRaw(buffer, bytes, 1000L, 1000L, cap, access) != 0L
+        || securityPermitText(secret, 1000L, 1000L, cap, access) != 0L) { return 4; }
+  }
+  bytes = labelCopy(buffer, "Secret");
+  if (securityPermitRaw(buffer, bytes, 1000L, 1000L, 0L, 4L) != -1L) { return 5; }
+  bytes = labelCopy(buffer, "secret_t:object_r:public_t:s0");
+  if (securityPermitRaw(buffer, bytes, 1000L, 1000L, 0L, 4L) != 0L) { return 6; }
+  if (securityValidRaw(buffer, 0L) != 0L || securityValidRaw(buffer, 256L) != 0L) { return 7; }
+  bytes = labelCopy(buffer, "user_u::public_t:s0");
+  if (securityValidRaw(buffer, bytes) != 0L) { return 8; }
+  bytes = labelCopy(buffer, "user_u:object_r:public_t:s0");
+  memory::storeOctet(0L, buffer + 1L);
+  if (securityValidRaw(buffer, bytes) != 0L) { return 9; }
+  kernelArenaFree(buffer, 256L);
+  return 0;
+}

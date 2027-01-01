@@ -1,4 +1,4 @@
-/* file 认出目录、空文件、ASCII、UTF-8 和其余 data。
+/* file 认出 ZBIN、目录、空文件、ASCII、UTF-8 和其余 data。
    用法：file [-b|--brief] [-d] [-i|--mime] [-L|--dereference]
    [-P|--no-dereference] [-f|--files-from names] [-F|--separator sep]
    [-m file] [-M file] [-h|--help] [--] [file...]
@@ -6,13 +6,12 @@
    下标 0 是程序名。单独一项 -- 之后都是路径。
    -h 和 --help 把用法写到标准输出，然后退出 0。
    -b 不写路径。-d 不读正文，只按种类和长度：目录、空、或 data。
-   -i 只改已经能分出的那几类的名字，见 typeText。
+   -i 使用 MIME 名称，见 typeText。
    -L 和 -P 都接受。本系统没有符号链接，走同一次 stat，结果一样。
    -f 用 obr.fs.file 的 line 逐行读路径。-F 的下一项换成冒号那一段。
    -m 和 -M 的下一项是 magic 文件名。没有 magic 库，不读它。
    只要给了，就写 file: magic file not used，分类照旧，最后退出 1。
    做不到、这里不假装的：
-   ZPB1、ZNB1、ZLO1、ZLA1、ZZAP 的 magic 和对应 MIME。没有格式表。
    -z 解压。没有压缩模块。
    -c、-C 检查或编译 magic。没有 magic 编译器。
    -s 读设备正文。没有单独的设备探测。
@@ -21,51 +20,40 @@
    --version。没有版本字符串。
    没有路径、也没有 -f 时读标准输入，名字写 (standard input)。
    打开失败写 file: 路径: No such file or directory，继续，最终 1。
-    整条流按 16×ioOctets() 块一次读完判定：ASCII/不可打印走 memory::scan mode 4，
+    整条流按 MaxBytes 分块读完判定：ASCII/不可打印走 memory::scan mode 4，
    严格 UTF-8 走 memory::scanv 12 字状态跨块续传（块边界拆开的多字节序列不误判），
    超过旧 4 KiB/4096 块的内容也参与分类；读失败写 file: read error，立刻 1。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.sys.status;
+import obr.abi.core;
+import obr.mem.heap;
+import obr.fs.stream;
 import memory;
 import obr.fs.file;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.text.text;
+import obr.sys.stdout;
+import lib.zbininfo;
 
-deRfun err(long home, string text): void {
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int n = total - at;
-    if (n > 1024) {
-      n = 1024;
-    }
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, text.sub(at, n));
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + n;
-  }
+deRfun err(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun missPath(long home, string path): void {
+deRfun missPath(string path): void {
   string head = "file: " + path;
-  err(home, head + ": No such file or directory\n");
+  err(head + ": No such file or directory\n");
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L) { code = 1L; }
   obr::exit::once(code);
   return 0;
 }
 
 /* 种类 2、4、6 是服务 4 交回的目录。stat 缓冲里的方式字不是这套编号。 */
 deRfun isDir(long kind): long {
-  if (kind == 2L || kind == 4L || kind == 6L) {
-    return 1L;
-  }
-  return 0L;
+  return kind == 2L ? 1L : 0L;
 }
 
 /* 0 目录，1 空，2 ASCII，3 UTF-8，4 data。dry 为 1 时不看正文。 */
@@ -76,158 +64,61 @@ deRfun classifyDry(long size): long {
   return 4L;
 }
 
-deRfun zeroScanvState(long state): void {
-  long index = 0L;
-  while (index < 12L) {
-    memory::store64(0L, state + index * 64L);
-    index = index + 1L;
-  }
-}
-
-/* 重扫前 total 字节补齐 UTF-8 状态（仅在可定位的普通文件首次遇到非 ASCII 时调用）。
-   返回 0 扫描完成，1 读错误，2 UTF-8 非法（状态已不可信）。 */
-deRfun restartScanv(long home, long fd, long buf, long cap, long total, long state): long {
-  long moved = obr::proc::seek(home, fd, 0L, 0L);
-  if (moved < 0L) {
-    return 1L;
-  }
-  long at = 0L;
-  while (at < total) {
-    long want = total - at;
-    if (want > cap) { want = cap; }
-    if (obr::proc::readInto(home, fd, at, buf, want) != 0L) {
-      return 1L;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got <= 0L) {
-      return 1L;
-    }
-    if (got > want) { got = want; }
-    if (memory::scanv(buf, got, state, 0L) != 0L) {
-      return 2L;
-    }
-    at = at + got;
-  }
-  return 0L;
-}
-
-/* 从描述符当前位置一次读完判类。返回 0 成功（*outClass 写出），1 读错误。
-   buffer 为 16×ioOctets()*8 位（4 MiB），readInto 直达；普通文件短读即 EOF，
-   不再多打一次空读；UTF-8 状态跨块保留到 EOF。
-   seekable=1 的普通文件先用快的非可打印字节扫描：整份纯 ASCII 时不必逐块
-   跑 scanv；首次出现高位/控制字节再回到文件头补齐状态，之后照常续扫。 */
-deRfun classifyFd(long home, long fd, long* outClass, long seekable): long {
-  long cap = seekable == 1L ? obr::proc::ioOctets() * 16L : obr::proc::ioOctets();
-  long buf = obr::proc::alloc(home, cap * 8L);
-  if (buf == 0L) {
-    return 1L;
-  }
-  long state = 0L;
-  long useScanv = seekable == 1L ? 0L : 1L;
-  if (useScanv == 1L) {
-    state = obr::proc::alloc(home, 12L * 64L);
-    if (state == 0L) {
-      obr::proc::free(home, buf, cap * 8L);
-      return 1L;
-    }
-    zeroScanvState(state);
-  }
-  long offset = 0L;
+/* Preserve the directory across short reads, including non-seekable input.
+   All streams are drained to EOF; only the UTF-8 scan may finish early. */
+deRfun classifyFd(long fd, long* outClass): long {
+  long cap = obr::stream::MaxBytes;
+  long buf = obr::mem::alloc(cap);
+  if (buf == 0L) { return 1L; }
+  array[long, 12] state;
+  for (int i = 0; i < 12; i = i + 1) { state[i] = 0L; }
+  long stateAt = (long)&state[0];
   long total = 0L;
+  array[long, 44] header;
+  long prefix = (long)&header[0];
   long nonPrintable = 0L;
-  long utf8Ok = 1L;
-  long reading = 1L;
-  long failed = 0L;
-  while (reading == 1L) {
-    if (obr::proc::readInto(home, fd, offset, buf, cap) != 0L) {
-      failed = 1L;
-      reading = 0L;
-    } else {
-      long n = obr::proc::slot(home, 320L);
-      if (n < 0L) {
-        failed = 1L;
-        reading = 0L;
-      } else if (n == 0L) {
-        reading = 0L;
-      } else {
-        if (n > cap) {
-          n = cap;
-        }
-        total = total + n;
-        if (useScanv == 0L) {
-          long bad = memory::scan(buf, n, 4L, 0L);
-          if (bad > 0L) {
-            nonPrintable = nonPrintable + bad;
-            state = obr::proc::alloc(home, 12L * 64L);
-            if (state == 0L) {
-              failed = 1L;
-              reading = 0L;
-            } else {
-              zeroScanvState(state);
-              long rs = restartScanv(home, fd, buf, cap, total, state);
-              if (rs == 1L) {
-                failed = 1L;
-                reading = 0L;
-              } else if (rs == 2L) {
-                utf8Ok = 0L;
-              }
-              useScanv = 1L;
-            }
-          }
-        } else if (utf8Ok == 1L) {
-          if (seekable == 1L) {
-            if (memory::scanv(buf, n, state, 0L) != 0L) {
-              utf8Ok = 0L;
-            }
-          } else {
-            nonPrintable = nonPrintable + memory::scan(buf, n, 4L, 0L);
-            if (memory::scanv(buf, n, state, 0L) != 0L) {
-              utf8Ok = 0L;
-            }
-          }
-        }
-        if (failed == 0L) {
-          offset = offset + n;
-          if (seekable == 1L && n < cap) {
-            reading = 0L;
-          }
-        }
-      }
+  boolean valid = true;
+  long got = obr::stream::read(fd, buf, cap);
+  while (got > 0L) {
+    if (got > cap || total > 0x7fffffffffffffffL - got) { got = -1L; break; }
+    if (total < ZbinProbeBytes) {
+      long part = ZbinProbeBytes - total;
+      if (part > got) { part = got; }
+      memory::move(prefix + total, buf, part);
     }
+    total = total + got;
+    if (total >= 4L && memory::load32(prefix) == 0x4e49425aL) { valid = false; }
+    if (valid) {
+      nonPrintable = nonPrintable + memory::scan(buf, got, 4L, 0L);
+      valid = memory::scanv(buf, got, stateAt, 0L) == 0L;
+    }
+    got = obr::stream::read(fd, buf, cap);
   }
+  obr::mem::free(buf, cap);
+  if (got < 0L) { return 1L; }
   long cls = 4L;
-  if (failed == 0L) {
-    if (total == 0L) {
-      cls = 1L;
-    } else if (utf8Ok == 1L) {
-      long need = 0L;
-      long scalars = total;
-      if (state != 0L) {
-        need = memory::load64(state + 8L * 64L);
-        scalars = memory::load64(state + 3L * 64L);
-      }
-      if (need == 0L) {
-        if (nonPrintable == 0L) {
-          cls = 2L;
-        } else if (total > scalars) {
-          cls = 3L;
-        }
-      }
-    }
+  if (total == 0L) { cls = 1L; }
+  else if (total >= 4L && memory::load32(prefix) == 0x4e49425aL) {
+    cls = 4L + zbinKind(prefix, total < ZbinProbeBytes ? total : ZbinProbeBytes, total);
   }
-  obr::proc::free(home, buf, cap * 8L);
-  if (state != 0L) {
-    obr::proc::free(home, state, 12L * 64L);
-  }
-  if (failed != 0L) {
-    return 1L;
+  else if (valid && state[8] == 0L) {
+    if (nonPrintable == 0L) { cls = 2L; }
+    else if (total > state[3]) { cls = 3L; }
   }
   *outClass = cls;
   return 0L;
 }
 
-/* mime 为 1 时只写已经分出的那几类。magic 的 MIME 不在这里编。 */
 deRfun typeText(long kind, long mime): string {
+  if (kind >= 5L && kind <= 9L) {
+    string role = "executable";
+    if (kind == 6L) { role = "shared"; }
+    if (kind == 7L) { role = "driver"; }
+    if (kind == 8L) { role = "object"; }
+    if (kind == 9L) { role = "archive"; }
+    if (mime == 1L) { return "application/x-zeros-zbin-" + role; }
+    return "ZerOS ZAP Binary (ZBIN), version 1, " + role;
+  }
   if (mime == 1L) {
     if (kind == 0L) {
       return "inode/directory";
@@ -258,57 +149,53 @@ deRfun typeText(long kind, long mime): string {
   return "data";
 }
 
-deRfun emitLine(long home, string label, long kind, long brief, long mime, string sep): void {
+deRfun emitLine(string label, long kind, long brief, long mime, string sep): void {
   if (brief == 0L) {
-    obr::print::text(home, label + sep);
+    obr::stdout::text(label + sep);
   }
-  obr::print::text(home, typeText(kind, mime) + "\n");
+  obr::stdout::text(typeText(kind, mime) + "\n");
 }
 
 /* 路径放进服务用的计数字符串。放不下或打不开都按没有这个文件。 */
-deRfun describePath(long home, string path, long dry, long brief, long mime, string sep, long* failed): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    missPath(home, path);
+deRfun describePath(string path, long dry, long brief, long mime, string sep, long* failed): long {
+  obr::abi::Meta meta;
+  if (obr::abi::statPath(path, &meta) != 0L) {
+    missPath(path);
     *failed = 1L;
     return 0L;
   }
-  if (obr::proc::stat(home) != 0L) {
-    missPath(home, path);
-    *failed = 1L;
-    return 0L;
-  }
-  long kind = obr::proc::slot(home, 128L);
-  long size = obr::proc::slot(home, 192L);
+  long kind = meta.kind;
+  long size = meta.size;
   if (isDir(kind) == 1L) {
-    emitLine(home, path, 0L, brief, mime, sep);
+    emitLine(path, 0L, brief, mime, sep);
     return 0L;
   }
   if (dry == 1L) {
-    emitLine(home, path, classifyDry(size), brief, mime, sep);
+    emitLine(path, classifyDry(size), brief, mime, sep);
     return 0L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    missPath(home, path);
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
+    missPath(path);
     *failed = 1L;
     return 0L;
   }
-  long fd = obr::proc::slot(home, 192L);
   long cls = 4L;
-  if (classifyFd(home, fd, &cls, 1L) != 0L) {
-    obr::proc::close(home, fd);
-    err(home, "file: read error\n");
+  if (classifyFd(fd, &cls) != 0L) {
+    obr::stream::close(fd);
+    err("file: read error\n");
     return 1L;
   }
-  obr::proc::close(home, fd);
-  emitLine(home, path, cls, brief, mime, sep);
+  if (obr::stream::close(fd) != 0L) { err("file: read error\n"); return 1L; }
+  emitLine(path, cls, brief, mime, sep);
   return 0L;
 }
 
-deRfun describeStdin(long home, long dry, long brief, long mime, string sep): long {
+deRfun describeStdin(long dry, long brief, long mime, string sep): long {
   long cls = 4L;
   if (dry == 0L) {
-    if (classifyFd(home, 0L, &cls, 0L) != 0L) {
-      err(home, "file: read error\n");
+    if (classifyFd(0L, &cls) != 0L) {
+      err("file: read error\n");
       return 1L;
     }
   }
@@ -317,14 +204,14 @@ deRfun describeStdin(long home, long dry, long brief, long mime, string sep): lo
     label = "";
   }
   if (brief == 0L) {
-    obr::print::text(home, label + sep);
+    obr::stdout::text(label + sep);
   }
-  obr::print::text(home, typeText(cls, mime) + "\n");
+  obr::stdout::text(typeText(cls, mime) + "\n");
   return 0L;
 }
 
 /* 名字文件里一行一个路径。空行跳过。End 是读完，不是失败。 */
-deRfun pourNames(long home, string listPath, long dry, long brief, long mime, string sep, long* failed): long {
+deRfun pourNames(string listPath, long dry, long brief, long mime, string sep, long* failed): long {
   long at = 0L;
   long reading = 1L;
   while (reading == 1L) {
@@ -337,12 +224,12 @@ deRfun pourNames(long home, string listPath, long dry, long brief, long mime, st
       reading = 0L;
       var[obr::file::Status] status = (obr::file::Status)caught.code;
       if (status != obr::file::Status::End) {
-        missPath(home, listPath);
+        missPath(listPath);
         *failed = 1L;
       }
     }
     if (got == 1L && length(line) > 0) {
-      if (describePath(home, line, dry, brief, mime, sep, failed) != 0L) {
+      if (describePath(line, dry, brief, mime, sep, failed) != 0L) {
         return 1L;
       }
     }
@@ -361,7 +248,6 @@ deRfun takesValue(string word): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long count = (long)length(args);
   long index = 1L;
   long ended = 0L;
@@ -378,8 +264,8 @@ deRfun main(array[string] args): int {
       index = index + 1L;
       ended = 1L;
     } else if (word == "-h" || word == "--help") {
-      obr::print::text(home, "usage: file [-b|--brief] [-d] [-i|--mime] [-L|--dereference] [-P|--no-dereference] [-f|--files-from names] [-F|--separator sep] [-m file] [-M file] [-h|--help] [--] [file...]\n");
-      return stop(home, 0L);
+      obr::stdout::text("usage: file [-b|--brief] [-d] [-i|--mime] [-L|--dereference] [-P|--no-dereference] [-f|--files-from names] [-F|--separator sep] [-m file] [-M file] [-h|--help] [--] [file...]\n");
+      return stop(0L);
     } else if (word == "-d") {
       dry = 1L;
       index = index + 1L;
@@ -395,8 +281,8 @@ deRfun main(array[string] args): int {
     } else if (takesValue(word) == 1L) {
       index = index + 1L;
       if (index >= count) {
-        err(home, "file: option requires an argument\n");
-        return stop(home, 1L);
+        err("file: option requires an argument\n");
+        return stop(1L);
       }
       string value = args[(int)index];
       if (word == "-F" || word == "--separator") {
@@ -409,37 +295,39 @@ deRfun main(array[string] args): int {
       }
       index = index + 1L;
     } else if (length(word) >= 2 && (long)word[0] == 45L) {
-      err(home, "file: invalid option\n");
-      return stop(home, 1L);
+      err("file: invalid option\n");
+      return stop(1L);
     } else {
       ended = 1L;
     }
   }
   if (magic == 1L) {
-    err(home, "file: magic file not used\n");
+    err("file: magic file not used\n");
   }
   long failed = 0L;
   int cursor = 0;
   while (cursor < listN) {
-    if (pourNames(home, lists[cursor], dry, brief, mime, sep, &failed) != 0L) {
-      return stop(home, 1L);
+    if (pourNames(lists[cursor], dry, brief, mime, sep, &failed) != 0L) {
+      return stop(1L);
     }
     cursor = cursor + 1;
   }
   if (index >= count && listN == 0) {
-    if (describeStdin(home, dry, brief, mime, sep) != 0L) {
-      return stop(home, 1L);
+    if (describeStdin(dry, brief, mime, sep) != 0L) {
+      return stop(1L);
     }
   }
   while (index < count) {
     string path = args[(int)index];
-    if (describePath(home, path, dry, brief, mime, sep, &failed) != 0L) {
-      return stop(home, 1L);
+    if (path == "-") {
+      if (describeStdin(dry, brief, mime, sep) != 0L) { return stop(1L); }
+    } else if (describePath(path, dry, brief, mime, sep, &failed) != 0L) {
+      return stop(1L);
     }
     index = index + 1L;
   }
   if (failed == 1L || magic == 1L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

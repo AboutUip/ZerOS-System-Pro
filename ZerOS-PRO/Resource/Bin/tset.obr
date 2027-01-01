@@ -19,18 +19,14 @@
    -m 要按波特率选类型，没有波特率。
    -r 要报告擦除字符，没有这个字符可报，所以和 -s 一样只写类型名。
    --version 没有命令版本字符串。
-   obr.env.args 和 obr.env.env 的清单都写了 ../text/num.obr，obrc 报
-   「清单路径不能包含 ..」，所以这里不 import 它们。
-   取词仍按 args 的规则。没有类型操作数时，从参数块里已发布的那一截读 TERM，
-   条数在 +64，长度从 +8448 起，八位组从 +82176 起，和 obr.env.env 是同一块。
-   读不到或值为空就用 zeros。这里不假装调用了 obr::env::get。 */
+   无类型操作数时通过 obr.env.env 查询 TERM；未设置或为空时使用 zeros。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.env.env;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.text.text;
 
 deRfun stop(long code): int {
@@ -39,23 +35,15 @@ deRfun stop(long code): int {
 }
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail missed) {
-    long code = missed.code;
-    if (code == 0L) {
-      return;
-    }
-  }
+  obr::stderr::write(text);
 }
 
 deRfun help(): int {
-  long home = obr::proc::home();
-  if (obr::print::text(home, "usage: tset [-I] [-Q] [-q] [-r] [-s] [-e char] [-i char] [-k char] [-m mapping] [-h] [--help] [--] [-] [type]\n") != 0L) {
+  if (obr::stdout::text("usage: tset [-I] [-Q] [-q] [-r] [-s] [-e char] [-i char] [-k char] [-m mapping] [-h] [--help] [--] [-] [type]\n") != 0L) {
     err("tset: write error\n");
     return stop(1L);
   }
-  if (obr::print::flush(home) != 0L) {
+  if (obr::stdout::flush() != 0L) {
     err("tset: write error\n");
     return stop(1L);
   }
@@ -70,56 +58,23 @@ deRfun hold(string text): void {
   }
 }
 
-/* 参数块和 obr.env.env 用的是同一截。模块清单链不进来，所以在这里读 TERM。 */
-deRfun termOf(long home): string {
-  long base = obr::proc::args(home);
-  long entries = obr::oct::le64(base + 64L);
-  if (entries < 1L || entries > 128L) {
+/* 从当前进程的环境读取 TERM。 */
+deRfun termOf(): string {
+  try {
+    string term = obr::env::get("TERM")?;
+    return term == "" ? "zeros" : term;
+  } catch (fail missing) {
     return "zeros";
   }
-  long filled = 0L;
-  long cursor = 0L;
-  while (cursor < entries) {
-    long len = obr::oct::le64(base + 8448L + cursor * 64L);
-    if (len < 0L || filled + len > 16384L) {
-      return "zeros";
-    }
-    long ok = 0L;
-    string row = obr::text::decode(base + 82176L + filled * 8L, len, &ok);
-    if (ok == 1L && length(row) >= 5 && (long)row[0] == 84L && (long)row[1] == 69L && (long)row[2] == 82L && (long)row[3] == 77L && (long)row[4] == 61L) {
-      string value = "";
-      int at = 5;
-      int n = length(row);
-      while (at < n) {
-        value = value + row[at];
-        at = at + 1;
-      }
-      if (value == "") {
-        return "zeros";
-      }
-      return value;
-    }
-    if (ok != 1L) {
-      return "zeros";
-    }
-    filled = filled + len;
-    cursor = cursor + 1L;
-  }
-  return "zeros";
 }
 
 /* obr.fs.file 里的 move 这条 obrc 编不成。打开路径能打开就算库里有这个类型。 */
-deRfun known(long home, string name): long {
-  if (obr::text::put(obr::proc::path(home), "/usr/share/terminfo/" + name) == 0L) {
-    if (obr::proc::open(home, 0L) == 0L) {
-      obr::proc::close(home, obr::proc::slot(home, 192L));
-      return 1L;
-    }
-  }
-  if (name == "zeros" || name == "console") {
-    return 1L;
-  }
-  return 0L;
+deRfun known(string name): long {
+  if (name == "zeros" || name == "console") { return 1L; }
+  long fd = obr::stream::open("/usr/share/terminfo/" + name, obr::stream::OpenRead);
+  if (fd < 0L) { return 0L; }
+  obr::stream::close(fd);
+  return 1L;
 }
 
 deRfun main(array[string] args): int {
@@ -157,25 +112,24 @@ deRfun main(array[string] args): int {
     }
     index = index + 1;
   }
-  long home = obr::proc::home();
   if (have == 0) {
-    term = termOf(home);
+    term = termOf();
   }
   long width = obr::text::span(term);
   if (width < 0L || width > 256L) {
     err("tset: invalid terminal name\n");
     return stop(1L);
   }
-  if (known(home, term) == 0L) {
+  if (known(term) == 0L) {
     err("tset: terminal type is not defined\n");
     return stop(1L);
   }
   if (show == 1L) {
-    if (obr::print::text(home, term + "\n") != 0L) {
+    if (obr::stdout::text(term + "\n") != 0L) {
       err("tset: write error\n");
       return stop(1L);
     }
-    if (obr::print::flush(home) != 0L) {
+    if (obr::stdout::flush() != 0L) {
       err("tset: write error\n");
       return stop(1L);
     }

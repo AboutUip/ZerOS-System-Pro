@@ -2,7 +2,7 @@
  * @file PublishKeyboard.ts
  * @desc 浏览器键盘事件进入 ZKP2 线格式队列，再交给主板输入环。
  *       物理键按 USB HID usage + 修饰位发送 KeyDown/KeyUp/KeyRepeat；
- *       beforeinput 的 insertText 和 IME 组合输入发送 TextCommit/ComposePreview/ComposeClear，
+ *       画布的文本和 IME 组合输入发送 TextCommit/ComposePreview/ComposeClear，
  *       不再逐字符等待固定 5 槽固件环，也不经过旧 ZKP2 七字包。
  */
 
@@ -21,7 +21,6 @@ export namespace ZerOS {
     export namespace Display {
       const EventKindDown = KindRoot.Hardware.Keyboard.EventKindDown;
       const EventKindUp = KindRoot.Hardware.Keyboard.EventKindUp;
-      const EventKindPress = KindRoot.Hardware.Keyboard.EventKindPress;
       const page = MotherboardRoot.Hardware.Motherboard.Motherboard;
       const traceInstant = TracePageRoot.Hardware.Diagnostics.traceInstant;
       const perfMark = PerfProbeRoot.Hardware.Diagnostics.perfMark;
@@ -37,11 +36,12 @@ export namespace ZerOS {
       const Zkp2Status = InputProtocolRoot.Hardware.Keyboard.Zkp2Status;
       const serializeKeyboardEvent = InputProtocolRoot.Hardware.Keyboard.serializeKeyboardEvent;
       const hidUsageOfCode = LayoutRoot.Hardware.Keyboard.hidUsageOfCode;
-      const keypadUsage = LayoutRoot.Hardware.Keyboard.keypadUsage;
       type KeyboardHostCounters = BridgeRoot.Hardware.Keyboard.HostKeyboardCounters;
       type KeyboardSnapshotResult = InputProtocolRoot.Hardware.Keyboard.KeyboardSnapshotResult;
 
       const protocolQueue = new KeyboardHostQueue();
+      const sendToBoard = (bytes: Uint8Array): void => { page.PublishKeyboardWire(bytes); };
+      let publishFrame = sendToBoard;
 
       function emitAccepted(result: { readonly status: number; readonly accepted: number }): void {
         if (result.status === Zkp2Status.Ok && result.accepted === 1) {
@@ -53,7 +53,7 @@ export namespace ZerOS {
             } catch {
               continue;
             }
-            page.PublishKeyboardWire(bytes);
+            publishFrame(bytes);
           }
           return;
         }
@@ -77,35 +77,6 @@ export namespace ZerOS {
           modifiers += 8;
         }
         return modifiers;
-      }
-
-      // 按住小键盘键时切换 NumLock 或 Shift，松开仍需配对按下时发布的 usage。
-      const heldKeypad = new Map<string, number>();
-      function eventUsage(kind: number, event: KeyboardEvent): number | null {
-        if (!event.code.startsWith("Numpad")) return hidUsageOfCode(event.code);
-        const held = heldKeypad.get(event.code);
-        if (kind === EventKindUp) {
-          heldKeypad.delete(event.code);
-          return held ?? keypadUsage(event.code, event.key);
-        }
-        if (event.repeat && held !== undefined) return held;
-        const usage = keypadUsage(event.code, event.key);
-        if (usage !== null) heldKeypad.set(event.code, usage);
-        return usage;
-      }
-
-      function recordProtocolKey(kind: number, event: KeyboardEvent, usage: number): boolean {
-        if (kind === EventKindPress) {
-          return false;
-        }
-        const action = kind === EventKindUp
-          ? Zkp2Action.KeyUp
-          : event.repeat
-            ? Zkp2Action.KeyRepeat
-            : Zkp2Action.KeyDown;
-        const result = protocolQueue.key(action, usage, eventModifiers(event));
-        emitAccepted(result);
-        return result.status === Zkp2Status.Ok && result.accepted === 1;
       }
 
       function recordTextCommit(text: string): void {
@@ -133,9 +104,6 @@ export namespace ZerOS {
         emitAccepted(protocolQueue.composeClear());
       }
 
-      /** 刚处理过的字符按下。紧随其后的同文 beforeinput 不再发第二遍。 */
-      let keydownText: string | null = null;
-      let composing = false;
       let sequenceHint = 0;
 
       function nextSequenceHint(): number {
@@ -146,56 +114,20 @@ export namespace ZerOS {
         return sequenceHint;
       }
 
-      function publishInsertedText(event: InputEvent): void {
-        if (event.inputType !== "insertText" || typeof event.data !== "string" || event.data.length === 0) {
-          return;
-        }
-        const characters = Array.from(event.data);
-        const prior = keydownText;
-        keydownText = null;
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        if (composing) {
-          return;
-        }
-        if (prior !== null && characters.length === 1 && characters[0] === prior) {
-          return;
-        }
-        recordTextCommit(event.data);
-      }
-
-      function publishCompositionPreview(event: CompositionEvent): void {
-        if (typeof event.data !== "string") {
-          return;
-        }
-        recordComposePreview(event.data);
-      }
-
-      /** 截住这次键盘事件并按 ZKP2 发布。页面上的其它监听不再看见它。 */
-      function publish(kind: number, event: KeyboardEvent): void {
-        event.preventDefault();
-        event.stopPropagation();
-        if (composing) {
-          return;
-        }
-        /* 只有按下/连按产生字形与输入；松开只更新协议按下快照。 */
-        const usage = eventUsage(kind, event);
-        if (usage === null) return;
-        const accepted = recordProtocolKey(kind, event, usage);
-        if (!accepted && kind !== EventKindUp) {
-          return;
-        }
+      function publishKey(action: number, usage: number, modifiers: number): boolean {
+        const result = protocolQueue.key(action, usage, modifiers);
+        emitAccepted(result);
+        if (result.status !== Zkp2Status.Ok || result.accepted !== 1) return false;
         const id = nextSequenceHint();
-        if (kind === EventKindDown) {
+        if (action !== Zkp2Action.KeyUp) {
           noteProbeInput(id);
-        }
-        perfMark(PerfProbeKind.PageKey, id, kind, usage, 0);
-        perfCounter(PerfProbeKind.PageKey);
-        if (kind !== EventKindUp) {
           traceInstant(TraceOp.Input, TraceLayer.Host, -1, id, usage);
         }
+        const kind = action === Zkp2Action.KeyUp ? EventKindUp : EventKindDown;
+        perfMark(PerfProbeKind.PageKey, id, kind, usage, 0);
+        perfCounter(PerfProbeKind.PageKey);
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.KeyboardPage, usage);
+        return true;
       }
 
       /** ZKP2 队列计数，用于宿主诊断与测试。 */
@@ -208,73 +140,126 @@ export namespace ZerOS {
         return protocolQueue.snapshot();
       }
 
-      /**
-       * 接上键盘监听。必须在本页封印之前调用。
-       * IME 组合输入用 compositionstart/update/end 转成协议事件，不再逐键等待固定环。
-       */
-      export function publishKeyboard(): void {
-        const host = globalThis as typeof globalThis & { ZerOSFeedText?: (text: string) => Promise<number> };
-        host.ZerOSFeedText = (text: string): Promise<number> => {
-          const count = Array.from(text).length;
-          recordTextCommit(text);
-          return Promise.resolve(count);
+      interface CanvasEditContext extends EventTarget {
+        readonly text: string;
+        updateText(start: number, end: number, text: string): void;
+        updateSelection(start: number, end: number): void;
+      }
+
+      /** 直接在画布上接收原生文本和输入法事件。 */
+      export function publishKeyboard(surface: HTMLCanvasElement, send = sendToBoard): void {
+        publishFrame = send;
+        const Context = (window as Window & { EditContext?: new () => CanvasEditContext }).EditContext;
+        const context = typeof Context === "function" ? new Context() : null;
+        surface.tabIndex = 0;
+        surface.spellcheck = false;
+        surface.style.outline = "none";
+        surface.style.caretColor = "transparent";
+        if (context !== null) Object.assign(surface, { editContext: context });
+        else surface.contentEditable = "plaintext-only";
+        surface.focus({ preventScroll: true });
+        const held = new Map<string, number>();
+        let composing = false;
+        let pasteKey: string | null = null;
+        const active = (): boolean => !document.hidden && document.hasFocus() && document.activeElement === surface;
+        const clearText = (): void => {
+          if (context !== null) {
+            context.updateText(0, context.text.length, "");
+            context.updateSelection(0, 0);
+          } else if (surface.hasChildNodes()) surface.replaceChildren();
         };
-        window.addEventListener("compositionstart", (): void => {
-          composing = true;
-          keydownText = null;
+
+        const editor: EventTarget = context ?? surface;
+        editor.addEventListener("compositionstart", (event): void => {
+          composing = event.isTrusted && active();
         }, true);
-        window.addEventListener("compositionupdate", (event: Event): void => {
-          composing = true;
-          keydownText = null;
-          publishCompositionPreview(event as CompositionEvent);
+        editor.addEventListener("compositionupdate", (event): void => {
+          if (context === null && event.isTrusted && composing && active()) recordComposePreview((event as CompositionEvent).data);
         }, true);
-        window.addEventListener("compositionend", (event: Event): void => {
-          const data = (event as CompositionEvent).data;
+        editor.addEventListener("compositionend", (event): void => {
+          if (!event.isTrusted || !composing || !active()) return;
           composing = false;
-          keydownText = null;
-          if (typeof data === "string" && data.length > 0) {
-            recordTextCommit(data);
-          } else {
-            recordComposeClear();
+          const text = (event as CompositionEvent).data;
+          clearText();
+          recordComposeClear();
+          if (text.length > 0) recordTextCommit(text);
+        }, true);
+        context?.addEventListener("textupdate", (event): void => {
+          if (!event.isTrusted || !active()) return;
+          const text = context.text;
+          if (composing) {
+            if (text.length > 0) recordComposePreview(text);
+            return;
           }
+          clearText();
+          if (pasteKey === null && text.length > 0) recordTextCommit(text);
         }, true);
-        window.addEventListener("beforeinput", (event: Event): void => {
-          publishInsertedText(event as InputEvent);
-        }, true);
-        // 仅消费用户发起的粘贴事件。正文经 TextCommit 到客机；过滤控制序列，
-        // 避免剪贴板中的 ESC 提前退出粘贴模式。普通 Ctrl-V 保留给编辑器的块选择。
-        window.addEventListener("paste", (event: ClipboardEvent): void => {
-          const value = event.clipboardData?.getData("text/plain");
-          if (value === undefined || value.length === 0 || composing) return;
+        window.addEventListener("beforeinput", (event: InputEvent): void => {
+          if (!event.isTrusted || !active() || event.target !== surface || pasteKey !== null) return;
+          if (context !== null) {
+            if (event.inputType === "insertText" || event.inputType === "insertCompositionText") event.stopImmediatePropagation();
+            return;
+          }
+          if (composing || event.isComposing) {
+            // Don't let the display seal cancel native composition updates.
+            if (event.inputType === "insertCompositionText") event.stopImmediatePropagation();
+            return;
+          }
           event.preventDefault();
-          event.stopPropagation();
-          const text = Array.from(value.replace(/\r\n?/gu, "\n")).filter((c) => {
-            const code = c.codePointAt(0) ?? 0;
-            return code === 9 || code === 10 || (code >= 32 && code !== 127);
-          }).join("");
-          recordTextCommit(`\u001b[200~${text}\u001b[201~`);
+          // IME commits belong to compositionend, not insertCompositionText / insertFromComposition.
+          if (event.inputType === "insertText" && event.data !== null && event.data.length > 0) {
+            recordTextCommit(event.data);
+          }
         }, true);
         window.addEventListener("keydown", (event: KeyboardEvent): void => {
-          if ((event.code === "KeyV" && (event.metaKey || (event.ctrlKey && event.shiftKey)))
-            || (event.code === "Insert" && event.shiftKey)) return;
-          if (composing) {
-            event.preventDefault();
-            event.stopPropagation();
-            return;
+          if (!active() || !event.isTrusted) return;
+          const textModifiers = !event.metaKey && (!(event.ctrlKey || event.altKey) || event.getModifierState("AltGraph"));
+          const editing = textModifiers && (composing || event.isComposing || event.key === "Dead" || event.key === "Process"
+            || Array.from(event.key).length === 1);
+          // Let Chromium dispatch paste. Only the guest decides whether to request ZCB1 data.
+          pasteKey = (event.ctrlKey || event.metaKey) && !event.altKey && event.code === "KeyV" ? event.code : null;
+          if (!editing && pasteKey === null) event.preventDefault();
+          event.stopPropagation();
+          const usage = hidUsageOfCode(event.code);
+          if (usage === null || event.repeat !== held.has(event.code)) return;
+          if (publishKey(event.repeat ? Zkp2Action.KeyRepeat : Zkp2Action.KeyDown, usage, eventModifiers(event))) {
+            held.set(event.code, usage);
           }
-          const chars = Array.from(event.key);
-          keydownText = chars.length === 1 ? event.key : null;
-          queueMicrotask((): void => {
-            keydownText = null;
-          });
-          publish(EventKindDown, event);
         }, true);
         window.addEventListener("keyup", (event: KeyboardEvent): void => {
-          if (composing) {
-            return;
-          }
-          publish(EventKindUp, event);
+          if (!event.isTrusted) return;
+          if (event.code === pasteKey) pasteKey = null;
+          const usage = held.get(event.code);
+          if (usage === undefined) return;
+          held.delete(event.code);
+          publishKey(Zkp2Action.KeyUp, usage, eventModifiers(event));
         }, true);
+        const reset = (): void => {
+          // A focus reset cancels unfinished input. Deliver the cancellation
+          // before the synthetic releases so they cannot complete a gesture.
+          if (composing || held.size !== 0) recordComposeClear();
+          for (const [code, usage] of held) {
+            held.delete(code);
+            let modifiers = 0;
+            for (const down of held.values()) {
+              if (down >= 0xe0 && down <= 0xe7) modifiers |= [2, 1, 4, 8][down & 3] ?? 0;
+            }
+            publishKey(Zkp2Action.KeyUp, usage, modifiers);
+          }
+          composing = false;
+          pasteKey = null;
+          clearText();
+        };
+        surface.addEventListener("blur", reset);
+        window.addEventListener("blur", (event) => { if (event.target === window) reset(); });
+        window.addEventListener("mousedown", (event) => {
+          if (event.target instanceof HTMLCanvasElement) {
+            event.preventDefault();
+            if (document.activeElement !== surface) surface.focus({ preventScroll: true });
+          }
+        });
+        window.addEventListener("pagehide", reset);
+        document.addEventListener("visibilitychange", () => { if (document.hidden) reset(); });
       }
     }
   }

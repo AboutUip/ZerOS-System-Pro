@@ -1,0 +1,30 @@
+import kabi;
+import proc;
+import audit;
+import session;
+
+deRfun kabiQuery(long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  *used = 0L;
+  if (op != 106L && op != 107L) { return 2L; }
+  if (pid != procCurrentPid() || procState(pid) != 1L || procIsRestrictedDriver(pid) != 0L
+      || procSupervised(pid)) { return 3L; }
+  if (op == 107L && (procUid(pid) != 0L || procEuid(pid) != 0L || procGid(pid) < 0L
+      || procGid(pid) != procEgid(pid) || procCap(pid, CapFsEtc) != 1L)) { return 3L; }
+  if (kabiLoad(sq + 40L) != 0L || input != (op == 106L ? 8L : 16L)) { return 1L; }
+  long first = 0L; long index = 0L;
+  kabiCopy(sq + 48L, 0L, (long)&first, 8L, false);
+  if (op == 107L) {
+    if (first < 1L || first > 3L) { return 1L; }
+    kabiCopy(sq + 48L, 8L, (long)&index, 8L, false);
+  }
+  long need = op == 106L ? 48L : 64L;
+  if (room < need) { *used = need; return 11L; }
+  if (kabiExpired(sq)) { return 13L; }
+  long status = 0L;
+  if (op == 106L) { status = procKabiSample(pid, first, buf); }
+  else if (first == 1L) { status = auditAccounting(index, buf); }
+  else if (first == 2L) { status = sessionAccounting(index, buf); }
+  else { status = wtmpAccounting(index, buf); }
+  if (status == 0L) { *used = need; }
+  return kabiStatus(status);
+}

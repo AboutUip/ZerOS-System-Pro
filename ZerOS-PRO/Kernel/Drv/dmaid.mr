@@ -1,9 +1,9 @@
 /* 只公布 ZDMA2 这一窗的身份：32 位 MAGIC 是不是 ZBAR。
-   窗口字节基址是 DmaWindow.BarBaseBytes 3762421760，位址是它乘 8。
+   窗口基址使用 DmaWindow.BarBaseBytes。
    MAGIC 的字节偏移是 BarRegister.Magic，即 0。不另排一套地址。
    不写寄存器，不排描述符环，不敲门铃，不打开 DMA_ENABLE，不动 HEAD、TAIL、IOMMU，也不登记 IRQ。
    zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
-   线性位地址按 volatile int* 的约定，相邻八位组隔 8 位。座位若改基址，这个位地址必须一起改。
+   线性字节地址按 volatile int* 的约定，相邻八位组隔 1 B。座位若改基址，这个字节地址必须一起改。
 
    1. 结果
    2. 窗口
@@ -16,10 +16,10 @@ enum DmaidResult: long {
   Closed = -5
 }
 
-/* 字节基址 3762421760 乘 8。Octet 是相邻八位组的位距。 */
+/* 字节基址 9663807488。寄存器偏移以字节计。 */
 enum DmaidMmio: long {
-  BarBase = 77310459904L,
-  Octet = 8
+  BarBase = 9663807488L,
+  Octet = 1
 }
 
 /* 字节偏移相对窗口起点。这一刀只读 MAGIC。 */

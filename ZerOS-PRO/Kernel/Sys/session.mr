@@ -3,15 +3,23 @@ deRfun sessionInit(): long;
 deRfun sessionAdd(long pid, long uid, long ttyNode, long sid): long;
 /* 同一 uid 的登录会话上限跟随控制台槽容量（初始 8，可随 consoleReserve 增长）。 */
 deRfun sessionUidLimit(): long;
-/* 已登录会话中的本地终端，不消耗新的登录许可。 */
-deRfun sessionTerminal(long pid, long uid, long ttyNode, long sid): long;
-/* ???????????????? uid? */
+/* 认证事务在发布凭证前预留记录；发布后通过 sessionIdentityChanged 确认。 */
 deRfun sessionSetUid(long pid, long uid): long;
 deRfun sessionRemove(long pid): long;
+/* 86–88：内核字节地址，直接返回 Wire 状态。 */
+deRfun sessionStreams(long pid, long op, long buf, long input, long room, long* used): long;
+deRfun sessionPtyClosed(long id): void;
+deRfun sessionIdentityChanged(long pid): void;
+deRfun sessionOwnerGone(long owner): void;
+deRfun sessionStreamBound(long table, long fd): boolean;
 deRfun sessionCount(): long;
 deRfun sessionUidCount(long uid): long;
-/* 0..7 槽；address*8 起写 7 个字：pid/uid/tty/sid/state/start/end。 */
+/* 从字节地址 address 起写 7 个字：pid/uid/tty/sid/state/start/end。 */
 deRfun sessionRead(long index, long address): long;
 deRfun wtmpCount(): long;
-/* index 是事件序号；address*8 起写 6 个字：pid/uid/tty/state/time/seq。 */
+/* index 是事件序号；从字节地址 address 起写 6 个字：pid/uid/tty/state/time/seq。 */
 deRfun wtmpRead(long index, long address): long;
+/* 107: count plus seven words; active slots are compacted. Times use the
+   existing schedClock() ticks (nominally 1 ms), as in sessionRead/wtmpRead. */
+deRfun sessionAccounting(long index, long address): long;
+deRfun wtmpAccounting(long index, long address): long;

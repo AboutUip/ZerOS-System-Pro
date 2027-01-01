@@ -1,0 +1,7 @@
+/* Internal ZKABI2 transport shared by niclib and the netlib-local adapter. */
+import nic;
+deRfun ncAttach(string linkName, long rxQueues, long txQueues, long timeoutMs, NicChannelInfo* info): long;
+deRfun ncLink(long* mtu, long* mac, long* internal): long;
+deRfun ncSend(long queue, long address, long bytes, boolean batch): long;
+deRfun ncReceive(long queue, long address, long capacity, long wait, boolean batch): long;
+deRfun ncClose(): long;

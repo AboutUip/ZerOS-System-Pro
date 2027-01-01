@@ -2,12 +2,12 @@
    The kernel owns the controlling terminal and validates the one-use token. */
 #VERSION 2
 #DYN
-import memory;
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.abi.core;
 import obr.term.termio;
 import obr.text.text;
 import userlib;
+
+const string SystemPath = "/bin:/os:/kernel:/app";
 
 struct Options {
   string target;
@@ -19,13 +19,10 @@ struct Options {
   long login;
 }
 
-deRfun stop(long code): int {
-  long got = obr::exit::once(code);
-  return (int)got;
-}
+deRfun stop(long code): int { return (int)code; }
 
-deRfun errorExit(long home, string detail): int {
-  ubErr(home, "sudo: " + detail + "\n");
+deRfun errorExit(string detail): int {
+  ubErr("sudo: " + detail + "\n");
   return stop(1L);
 }
 
@@ -146,75 +143,37 @@ deRfun policy(string rules, string caller, string target, string path, string* l
   return result;
 }
 
-deRfun findHash(string shadow, string caller): string {
-  int start = 0;
-  while (start < length(shadow)) {
-    int end = start;
-    while (end < length(shadow) && (long)shadow[end] != 10L) { end++; }
-    string row = ubTrimLine(shadow.sub(start, end - start));
-    if (ubFieldOf(row, 0L) == caller) { return ubFieldOf(row, 1L); }
-    start = end + 1;
-  }
-  return "";
+deRfun executable(string path): boolean {
+  obr::abi::Meta meta;
+  return obr::abi::statPath(path, &meta) == 0L && meta.kind == 1L;
 }
 
-/* userlib transports octets, whereas command-line strings contain Unicode scalars.
-   The same octets must reach stat, sudoers, argv and execve. */
-deRfun argumentBytes(long home, string value): string {
-  long scratch = obr::proc::bytes(home);
-  long n = obr::text::encode(scratch, 8192L, value);
-  if (n < 1L) { return ""; }
-  if (n == (long)length(value)) { return value; }
-  return ubReadStringBits(scratch, n);
-}
-
-deRfun resolveCommand(long home, string name): string {
+deRfun resolveCommand(string name): string {
   if (length(name) == 0 || length(name) > 8191) { return ""; }
   if (ubFind(name, "/", 0L) >= 0L) {
-    ubPathPut(home, name);
-    if (ubPathKind(home) == 1L) { return name; }
+    if (executable(name)) { return name; }
     return "";
   }
-  string dirs = "/bin:/os:/kernel";
   long i = 0L;
-  while (i < 3L) {
-    string candidate = ubFieldOf(dirs, i) + "/" + name;
+  while (true) {
+    string dir = ubFieldOf(SystemPath, i);
+    if (length(dir) == 0) { break; }
+    string candidate = dir + "/" + name;
     if (length(candidate) <= 8191) {
-      ubPathPut(home, candidate);
-      if (ubPathKind(home) == 1L) { return candidate; }
+      if (executable(candidate)) { return candidate; }
     }
     i++;
   }
   return "";
 }
 
-/* Read a single line without copying it to stdout or consuming command input.
-   Reject overlong input instead of authenticating a truncated prefix. */
-deRfun readSecret(long home, long tty): string {
-  string secret = "";
-  long overflow = 0L;
-  while (1L == 1L) {
-    if (obr::proc::read(home, 0L, 0L, 1L) != 0L || obr::proc::slot(home, 320L) < 1L) { return ""; }
-    long ch = memory::loadOctet(obr::proc::bytes(home)) & 255L;
-    if (ch == 10L || ch == 13L) { break; }
-    if (tty == 1L && (ch == 8L || ch == 127L)) {
-      if (length(secret) > 0) { secret = secret.sub(0, length(secret) - 1); }
-    } else if (length(secret) < 128 && ch != 0L) {
-      secret = secret + (char)ch;
-    } else { overflow = 1L; }
-  }
-  if (overflow != 0L) { return ""; }
-  return secret;
-}
-
-deRfun authenticate(long home, string caller, Options* opt): long {
+deRfun authenticate(string caller, Options* opt): long {
   if (opt.nonInteractive == 1L) {
-    ubErr(home, "sudo: a password is required\n");
+    ubErr("sudo: a password is required\n");
     return 0L;
   }
-  string shadow = "";
-  if (ubReadAccount(home, 2L, 16000L, &shadow) != 0L) { return 0L; }
-  string hash = findHash(shadow, caller);
+  string hash = "";
+  if (ubRecord(2L, caller, &hash) != 0L) { return 0L; }
   if (length(hash) < 16 || hash[0] == '!' || hash[0] == '*') { return 0L; }
   long tty = 0L;
   long saved = 0L;
@@ -225,7 +184,7 @@ deRfun authenticate(long home, string caller, Options* opt): long {
     }
   } catch (fail e) { return 0L; }
   if (tty == 0L && opt.stdinPassword == 0L) {
-    ubErr(home, "sudo: a terminal is required to read the password; use -S to read from standard input\n");
+    ubErr("sudo: a terminal is required to read the password; use -S to read from standard input\n");
     return 0L;
   }
   int attempt = 0;
@@ -235,73 +194,53 @@ deRfun authenticate(long home, string caller, Options* opt): long {
         long old = obr::termio::setMode(0L, saved & -3L)?;
       } catch (fail e) { return 0L; }
     }
-    ubErr(home, "[sudo] password for " + caller + ": ");
-    string secret = readSecret(home, tty);
+    ubErr("[sudo] password for " + caller + ": ");
+    string secret = ubLine(128L, tty);
     if (tty == 1L) {
       try {
         long old = obr::termio::setMode(0L, saved)?;
       } catch (fail e) { return 0L; }
-      ubErr(home, "\n");
+      ubErr("\n");
     }
     if (length(secret) == 0) { return 0L; }
     if (ubVerifyPassword(secret, hash) == 1L) { return 1L; }
     attempt++;
-    if (attempt < 3) { ubErr(home, "Sorry, try again.\n"); }
+    if (attempt < 3) { ubErr("Sorry, try again.\n"); }
   }
   return 0L;
 }
 
-deRfun prepareEnv(long home, string target, string dir, string shell, string caller, long uid, long gid, string command): void {
+deRfun prepareEnv(string target, string dir, string shell, string caller, long uid, long gid, string command): array[string] {
   string cwd = "";
-  if (obr::proc::getcwd(home) == 0L) {
-    long size = obr::proc::slot(home, 256L);
-    if (size > 0L && size <= 8192L) { cwd = ubReadStringBits(obr::proc::bytes(home), size); }
-  }
-  ubArgsClear(home);
-  long base = obr::proc::args(home);
-  long used = 0L;
-  ubEnvAdd(base, 0L, &used, "PATH", "/bin:/os:/kernel");
-  ubEnvAdd(base, 1L, &used, "HOME", dir);
-  ubEnvAdd(base, 2L, &used, "USER", target);
-  ubEnvAdd(base, 3L, &used, "LOGNAME", target);
-  ubEnvAdd(base, 4L, &used, "SHELL", shell);
-  ubEnvAdd(base, 5L, &used, "SUDO_USER", caller);
-  ubEnvAdd(base, 6L, &used, "SUDO_UID", ubDec(uid));
-  ubEnvAdd(base, 7L, &used, "SUDO_GID", ubDec(gid));
-  long count = 8L;
-  if (length(cwd) > 0 && used + (long)length(cwd) + 4L <= 8192L) {
-    ubEnvAdd(base, count, &used, "PWD", cwd);
-    count++;
-  }
-  if (used + (long)length(command) + 13L <= 8192L) {
-    ubEnvAdd(base, count, &used, "SUDO_COMMAND", command);
-    count++;
-  }
-  memory::store64(count, base + 64L);
-  memory::store64(used, base + 192L);
+  long rc = obr::abi::cwd(&cwd);
+  array[string] env = new array[string](rc == 0L ? 10 : 9);
+  env[0] = "PATH=" + SystemPath; env[1] = "HOME=" + dir; env[2] = "USER=" + target;
+  env[3] = "LOGNAME=" + target; env[4] = "SHELL=" + shell; env[5] = "SUDO_USER=" + caller;
+  env[6] = "SUDO_UID=" + ubDec(uid); env[7] = "SUDO_GID=" + ubDec(gid);
+  env[8] = "SUDO_COMMAND=" + command;
+  if (rc == 0L) { env[9] = "PWD=" + cwd; }
+  return env;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   Options opt;
   int first = parseOptions(args, &opt);
-  if (first == -3) { ubSay(home, "ZerOS sudo (no credential cache)\n"); return stop(0L); }
+  if (first == -3) { ubSay("ZerOS sudo (no credential cache)\n"); return stop(0L); }
   if (first < 0) {
     string usage = "usage: sudo -h | -V\n       sudo [-HnS] [-u user] [--] command [arg ...]\n       sudo [-nS] [-u user] -l [command [arg ...]]\n       sudo [-nS] [-u user] -v | -s | -i\n";
     if (first == -2) {
-      ubSay(home, usage + "  -n  never prompt    -S  read password from stdin    -H  reset HOME (default)\n  -l  list or check permissions    -v  validate without caching\n  -s  start shell    -i  start shell in target home    -u  run as user or #uid\n");
+      ubSay(usage + "  -n  never prompt    -S  read password from stdin    -H  reset HOME (default)\n  -l  list or check permissions    -v  validate without caching\n  -s  start shell    -i  start shell in target home    -u  run as user or #uid\n");
       return stop(0L);
     }
-    ubErr(home, usage);
+    ubErr(usage);
     return stop(1L);
   }
-  if (obr::proc::ident(home) != 0L) { return errorExit(home, "cannot read identity"); }
-  long uid = obr::proc::slot(home, 128L);
-  long gid = obr::proc::slot(home, 192L);
+  long pid = 0L; long parent = 0L; long thread = 0L; long uid = 0L; long gid = 0L;
+  if (obr::abi::identity(&pid, &parent, &thread, &uid, &gid) != 0L) { return errorExit("cannot read identity"); }
   string caller = "";
   long primary = 0L;
   string callerDir = "";
-  if (ubLookupUid(home, uid, &caller, &primary, &callerDir) != 0L) { return errorExit(home, "unknown invoking user"); }
+  if (ubLookupUid(uid, &caller, &primary, &callerDir) != 0L) { return errorExit("unknown invoking user"); }
   string target = opt.target;
   long runUid = 0L;
   long runGid = 0L;
@@ -310,33 +249,33 @@ deRfun main(array[string] args): int {
   if (target[0] == '#') {
     long number = 0L;
     if (length(target) > 11 || ubParseDec(target.sub(1, length(target) - 1), &number) != 1L
-        || ubLookupUid(home, number, &target, &runGid, &dir) != 0L) { return errorExit(home, "unknown user"); }
+        || ubLookupUid(number, &target, &runGid, &dir) != 0L) { return errorExit("unknown user"); }
   }
-  if (argumentBytes(home, target) != target) { return errorExit(home, "unknown user"); }
-  if (ubLookupName(home, target, &runUid, &runGid, &dir, &shell) != 0L) { return errorExit(home, "unknown user"); }
+  if (obr::text::span(target) != (long)length(target)) { return errorExit("unknown user"); }
+  if (ubLookupName(target, &runUid, &runGid, &dir, &shell) != 0L) { return errorExit("unknown user"); }
   string path = "";
   if (opt.shell == 1L || opt.login == 1L) {
-    if (length(shell) == 0 || shell[0] != '/') { return errorExit(home, "invalid shell"); }
-    path = resolveCommand(home, shell);
+    if (length(shell) == 0 || shell[0] != '/') { return errorExit("invalid shell"); }
+    path = resolveCommand(shell);
   } else if (first < length(args)) {
-    path = resolveCommand(home, argumentBytes(home, args[first]));
+    path = resolveCommand(args[first]);
   }
   if (path == "" && (first < length(args) || opt.shell == 1L || opt.login == 1L)) {
-    return errorExit(home, "command not found");
+    return errorExit("command not found");
   }
   string listing = "    (ALL) ALL\n";
   if (uid != 0L) {
     string rules = "";
     listing = "";
-    if (ubReadAccount(home, 4L, 16000L, &rules) != 0L) { return errorExit(home, "cannot read sudoers"); }
+    if (ubRecord(4L, "", &rules) != 0L) { return errorExit("cannot read sudoers"); }
     long allow = policy(rules, caller, target, path, &listing);
-    if (allow == 0L) { return errorExit(home, "command not permitted as " + target); }
-    if (allow == 1L && authenticate(home, caller, &opt) != 1L) { return errorExit(home, "authentication failed"); }
+    if (allow == 0L) { return errorExit("command not permitted as " + target); }
+    if (allow == 1L && authenticate(caller, &opt) != 1L) { return errorExit("authentication failed"); }
   }
   if (opt.validate == 1L) { return stop(0L); }
   if (opt.list == 1L) {
-    if (path == "") { ubSay(home, "User " + caller + " may run the following commands on zeros:\n" + listing); }
-    else { ubSay(home, path + "\n"); }
+    if (path == "") { ubSay("User " + caller + " may run the following commands on zeros:\n" + listing); }
+    else { ubSay(path + "\n"); }
     return stop(0L);
   }
   int count = length(args) - first;
@@ -346,17 +285,17 @@ deRfun main(array[string] args): int {
   string command = path;
   int i = 1;
   while (i < count) {
-    argv[i] = argumentBytes(home, args[first + i]);
-    if (length(argv[i]) == 0 && length(args[first + i]) != 0) { return errorExit(home, "invalid argument"); }
+    argv[i] = args[first + i];
+    if (length(argv[i]) == 0 && length(args[first + i]) != 0) { return errorExit("invalid argument"); }
     command = command + " " + argv[i];
     i++;
   }
   if (uid != 0L || runUid != uid || runGid != gid) {
-    long token = ubMint(home, runUid, runGid, 2L);
-    if (token <= 0L || ubCommit(home, token) != 0L) { return errorExit(home, "cannot switch user"); }
+    long token = ubMint(runUid, runGid, 2L);
+    if (token <= 0L || ubCommit(token) != 0L) { return errorExit("cannot switch user"); }
   }
-  if (opt.login == 1L && ubChdir(home, dir) != 0L) { return errorExit(home, "cannot enter home directory"); }
-  prepareEnv(home, target, dir, shell, caller, uid, gid, command);
-  ubExecCommand(home, path, argv, 1L);
-  return errorExit(home, "cannot execute " + path);
+  if (opt.login == 1L && obr::abi::chdir(dir) != 0L) { return errorExit("cannot enter home directory"); }
+  array[string] env = prepareEnv(target, dir, shell, caller, uid, gid, command);
+  obr::abi::exec(path, argv, env);
+  return errorExit("cannot execute " + path);
 }

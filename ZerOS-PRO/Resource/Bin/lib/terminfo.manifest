@@ -1,0 +1,2 @@
+module terminfo
+impl terminfo.obr

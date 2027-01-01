@@ -1,9 +1,10 @@
-/* Helpers for the statically linked TCP client. TCP uses home + 262144 for delivery.
-   Keep outgoing data in the first 8 KiB of the byte window. */
+/* TCP client helpers. Input and output are byte spans. */
+#DYN
+import obr.abi.core;
+import obr.fs.stream;
 import net;
 import tcp;
-import dns;
-import obr.proc.proc;
+import netlib;
 import obr.proc.exit;
 import obr.text.text;
 
@@ -21,43 +22,44 @@ deRfun cliNumber(string word, long limit): long {
   return n;
 }
 
-deRfun cliWrite(long home, long fd, long offset, long address, long count): long {
-  long done = 0L;
-  while (done < count) {
-    if (obr::proc::writeFrom(home, fd, offset + done, address + done * 8L, count - done) != 0L) { return -1L; }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote <= 0L || wrote > count - done) { return -1L; }
-    done += wrote;
-  }
-  return 0L;
+deRfun cliWrite(long fd, long address, long count): long {
+  return obr::abi::writeAll(fd, address, count) == count ? 0L : -1L;
 }
 
-deRfun cliMessage(long home, long fd, string msg): void {
-  long buf = obr::proc::bytes(home);
-  long count = obr::text::encode(buf, 8192L, msg);
-  if (count > 0L) { cliWrite(home, fd, 0L, buf, count); }
+deRfun cliMessage(long fd, string msg): void {
+  obr::stream::writeText(fd, msg);
 }
 
-deRfun cliExit(long home, long code, string msg): int {
+deRfun cliExit(long code, string msg): int {
   if (length(msg) > 0) {
-    if (code == 0L) { cliMessage(home, 1L, msg); }
-    else { cliMessage(home, 2L, msg); }
+    if (code == 0L) { cliMessage(1L, msg); }
+    else { cliMessage(2L, msg); }
   }
-  obr::exit::once(code);
   return (int)code;
 }
 
-deRfun cliConnect(long home, string host, long port, long timeout, long numeric): long {
-  NetConfig cfg = net::load(home, "/etc/network.conf");
-  if (cfg.ok != 1L || net::ready(home, cfg) != 0L) { return -2L; }
-  long buf = obr::proc::bytes(home);
+deRfun cliConnect(string host, long port, long timeout, long numeric): long {
+  NetConfig cfg = net::load("/etc/network.conf");
+  if (cfg.ok != 1L || net::ready(cfg) != 0L) { return -2L; }
+  array[long, 32] storage;
+  long buf = (long)&storage[0];
   long n = obr::text::encode(buf, 253L, host);
   if (n < 1L) { return -7L; }
   long ip = 0L;
-  if (net::parseIpText(buf, n, &ip) == 0L) {
-    if (numeric == 1L || dns::resolve(home, cfg, host, timeout, &ip) < 1L) { return -7L; }
+  boolean literal = net::parseIpText(buf, n, &ip) != 0L;
+  if (!literal && numeric == 1L) { return -7L; }
+  if (!literal || cfg.dhcp == 1L) {
+    if (netlib::start(timeout) != 0L) { return -2L; }
+    if (!literal && netlib::resolve(host, timeout, &ip) != 0L) { return -7L; }
+    NetState state;
+    netlib::snapshot(&state);
+    cfg.ip = state.ip;
+    cfg.mac = state.mac;
+    cfg.prefix = state.prefix;
+    cfg.gateway = state.gateway;
+    cfg.dns = state.dns;
   }
-  return tcp::connect(home, cfg, ip, port, timeout);
+  return tcp::connect(cfg, ip, port, timeout);
 }
 
 deRfun cliFailure(long status): string {

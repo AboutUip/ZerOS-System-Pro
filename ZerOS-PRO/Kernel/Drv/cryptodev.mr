@@ -1,2 +1,8 @@
-/* SVC 176：仅在调用进程的窗口内原地交换一个 ZCR1 帧。 */
-deRfun cryptoOffer(long pid, long home): long;
+/* Endpoint 10. Addresses refer to already-validated kernel staging, in bytes.
+   Forward -0x40000000 - required unchanged from read for KABI SMALL. */
+deRfun cryptoChannelOpen(long pid, long rights): long;
+deRfun cryptoChannelClose(long pid, long fd): long;
+deRfun cryptoChannelReady(long pid, long fd, long mask): long;
+deRfun cryptoChannelRead(long pid, long fd, long address, long count): long;
+deRfun cryptoChannelWrite(long pid, long fd, long address, long count): long;
+deRfun cryptoChannelRevoke(long pid): long;

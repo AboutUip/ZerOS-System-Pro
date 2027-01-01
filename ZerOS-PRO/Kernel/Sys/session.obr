@@ -1,13 +1,24 @@
 /* 记录会话的生存期；不在这里派生进程或处理键盘。 */
 import session;
+import proc;
 import console;
 import machine;
 import memory;
-import sched;
+import clk;
+import fd;
+import ptty;
+import terminals;
+import devicebus;
+import Share;
+import kabi;
 
 class SessionEnt {
   long pid;
   long uid;
+  long generation;
+  long ownerGeneration;
+  long gid;
+  long owner;
   long ttyNode;
   long sid;
   long state;
@@ -28,6 +39,7 @@ class WtmpEnt {
 deRfun sessionSlots(long need): array[SessionEnt] {
   static array[SessionEnt] table = new array[SessionEnt](4L);
   long cap = (long)length(table);
+  if (need <= cap && table[0L] != null) { return table; }
   if (need > cap) {
     long next = cap;
     while (next < need) { next = next * 2L; }
@@ -70,15 +82,26 @@ deRfun wtmpState(long mode, long value): long {
   return total;
 }
 
-deRfun wtmpAppend(long pid, long uid, long ttyNode, long state): void {
+/* Reject backwards samples at ns precision, including within one ms. A
+   failed read never moves this watermark or changes a session transition. */
+private deRfun sessionEventMs(): long {
+  static long latestNs = 0L;
+  long now = 0L;
+  if (clkMonotonic(&now) != 0L || now < latestNs) { return -1L; }
+  latestNs = now;
+  return now / 1000000L;
+}
+
+private deRfun wtmpAppend(long pid, long uid, long ttyNode, long state, long atMs): void {
   array[WtmpEnt] table = wtmpSlots();
   long total = wtmpState(0L, 0L);
+  if (total == 0x7FFFFFFFFFFFFFFFL) { return; }
   long slot = total % 256L;
   table[slot].pid = pid;
   table[slot].uid = uid;
   table[slot].ttyNode = ttyNode;
   table[slot].state = state;
-  table[slot].at = schedClock();
+  table[slot].at = atMs;
   table[slot].seq = total;
   wtmpState(1L, total + 1L);
 }
@@ -187,30 +210,35 @@ deRfun sessionUidLimit(): long {
 }
 
 deRfun sessionAdd(long pid, long uid, long ttyNode, long sid): long {
-  if (pid < 1L) {
+  if (pid < 1L || uid < 0L || ttyNode < 0L || sid < 1L) {
     return -22L;
   }
   if (sessionUidCount(uid) >= sessionUidLimit()) {
     return -23L;
   }
-  return sessionTerminal(pid, uid, ttyNode, sid);
-}
-
-deRfun sessionTerminal(long pid, long uid, long ttyNode, long sid): long {
-  if (pid < 1L) { return -22L; }
   long cap = consoleCapacity();
   array[SessionEnt] table = sessionSlots(cap);
   long index = 0L;
   while (index < cap) {
+    if (table[index].state == 1L && table[index].pid == pid) { return -17L; }
+    index++;
+  }
+  index = 0L;
+  while (index < cap) {
     if (table[index].state != 1L) {
       table[index].pid = pid;
       table[index].uid = uid;
+      table[index].owner = 0L;
+      table[index].generation = 0L;
+      table[index].ownerGeneration = 0L;
+      table[index].gid = -1L;
       table[index].ttyNode = ttyNode;
       table[index].sid = sid;
       table[index].state = 1L;
-      table[index].startMs = schedClock();
+      long atMs = sessionEventMs();
+      table[index].startMs = atMs;
       table[index].endMs = 0L;
-      wtmpAppend(pid, uid, ttyNode, 1L);
+      wtmpAppend(pid, uid, ttyNode, 1L, atMs);
       return index;
     }
     index = index + 1L;
@@ -220,32 +248,66 @@ deRfun sessionTerminal(long pid, long uid, long ttyNode, long sid): long {
 
 deRfun sessionSetUid(long pid, long uid): long {
   if (pid < 1L || uid < 0L) { return -22L; }
+  long tty = procCtty(pid);
+  long sid = procSid(pid);
+  /* procCommitIdentity reserves this entry immediately before publishing
+     credentials. The old uid/gid are still installed at this point. */
+  if (procState(pid) != 1L || sid <= 0L || tty < 0L) { return -13L; }
+  long owner = 0L;
+  if (tty >= PtyFirstNode) {
+    long id = tty - PtyFirstNode;
+    long slot = terminalOf(pid);
+    if (slot >= 0L && pttyController(id) == sid && pttyGetFg(id) == procPgid(pid)
+        && terminalOwns(sid) && terminalOf(sid) == slot && pttyCreatedBy(id, sid)) { owner = sid; }
+  }
   long cap = consoleCapacity();
   array[SessionEnt] table = sessionSlots(cap);
   long index = 0L;
-  while (index < cap) {
-    if (table[index].state == 1L && table[index].pid == pid) {
-      table[index].uid = uid;
-      return 0L;
+  while (index < cap && (table[index].state != 1L || table[index].pid != pid)) { index++; }
+  if (index == cap) {
+    index = sessionAdd(pid, uid, tty, sid);
+    if (index < 0L) { return index; }
+  } else {
+    SessionEnt old = table[index];
+    if (old.uid != uid && sessionUidCount(uid) >= sessionUidLimit()) { return -23L; }
+    sessionEndGrant(old);
+    if (old.uid != uid || old.ttyNode != tty || old.sid != sid) {
+      long atMs = sessionEventMs();
+      wtmpAppend(pid, old.uid, old.ttyNode, 2L, atMs);
+      old.uid = uid; old.ttyNode = tty; old.sid = sid; old.startMs = atMs;
+      wtmpAppend(pid, uid, tty, 1L, atMs);
     }
-    index = index + 1L;
   }
-  return -2L;
+  table[index].owner = owner;
+  table[index].gid = -1L;
+  table[index].generation = procGeneration(pid);
+  table[index].ownerGeneration = owner > 0L ? procGeneration(owner) : 0L;
+  return 0L;
 }
 
 deRfun sessionRemove(long pid): long {
+  long oldTty = procCtty(pid);
+  if (oldTty >= PtyFirstNode && oldTty < PtyNodeLimit && procState(pid) != 1L) {
+    pttyJobDeparture(oldTty - PtyFirstNode, pid);
+  }
   long cap = consoleCapacity();
   array[SessionEnt] table = sessionSlots(cap);
+  long slot = terminalOf(pid);
+  if (slot >= 0L && consoleOwnerAt(slot) == pid) { sessionOwnerGone(pid); }
   long index = 0L;
   while (index < cap) {
     if (table[index].state == 1L && table[index].pid == pid) {
+      sessionEndGrant(table[index]);
       table[index].state = 2L;
-      table[index].endMs = schedClock();
-      wtmpAppend(table[index].pid, table[index].uid, table[index].ttyNode, 2L);
+      long atMs = sessionEventMs();
+      table[index].endMs = atMs;
+      wtmpAppend(table[index].pid, table[index].uid, table[index].ttyNode, 2L, atMs);
       return 0L;
     }
     index = index + 1L;
   }
+  /* Membership was checked before procExit unlinked the live subject.
+     Only an actual login grant needs revocation in this post-exit pass. */
   return -1L;
 }
 
@@ -283,14 +345,38 @@ deRfun sessionRead(long index, long address): long {
     return -22L;
   }
   array[SessionEnt] table = sessionSlots(cap);
-  long base = address * 8L;
-  memory::store64(table[index].pid, base);
-  memory::store64(table[index].uid, base + 8L * 8L);
-  memory::store64(table[index].ttyNode, base + 16L * 8L);
-  memory::store64(table[index].sid, base + 24L * 8L);
-  memory::store64(table[index].state, base + 32L * 8L);
-  memory::store64(table[index].startMs, base + 40L * 8L);
-  memory::store64(table[index].endMs, base + 48L * 8L);
+  sessionWriteRecord(table[index], address);
+  return 0L;
+}
+
+private deRfun sessionWriteRecord(SessionEnt item, long dest): void {
+  memory::store64(item.pid, dest);
+  memory::store64(item.uid, dest + 8L);
+  memory::store64(item.ttyNode, dest + 16L);
+  memory::store64(item.sid, dest + 24L);
+  memory::store64(item.state, dest + 32L);
+  memory::store64(item.startMs, dest + 40L);
+  memory::store64(item.endMs, dest + 48L);
+}
+
+deRfun sessionAccounting(long index, long address): long {
+  if (index < -1L) { return -2L; }
+  long cap = consoleCapacity();
+  array[SessionEnt] table = sessionSlots(cap);
+  long count = 0L;
+  SessionEnt chosen = null;
+  for (long i = 0L; i < cap; i++) {
+    SessionEnt item = table[i];
+    if (item.state != 1L) { continue; }
+    if (index == count) { chosen = item; }
+    count++;
+  }
+  if (index == -1L) { memory::repeat(address + 8L, 0L, 56L); }
+  else {
+    if (chosen == null) { return -2L; }
+    sessionWriteRecord(chosen, address + 8L);
+  }
+  memory::store64(count, address);
   return 0L;
 }
 
@@ -300,17 +386,289 @@ deRfun wtmpCount(): long {
 
 deRfun wtmpRead(long index, long address): long {
   long total = wtmpCount();
-  if (index < 0L || index >= total) {
+  if (index < 0L || index >= total || index < total - 256L) {
     return -22L;
   }
   array[WtmpEnt] table = wtmpSlots();
   long slot = index % 256L;
-  long base = address * 8L;
-  memory::store64(table[slot].pid, base);
-  memory::store64(table[slot].uid, base + 8L * 8L);
-  memory::store64(table[slot].ttyNode, base + 16L * 8L);
-  memory::store64(table[slot].state, base + 24L * 8L);
-  memory::store64(table[slot].at, base + 32L * 8L);
-  memory::store64(table[slot].seq, base + 40L * 8L);
+  wtmpWriteRecord(table[slot], address);
+  return 0L;
+}
+
+private deRfun wtmpWriteRecord(WtmpEnt item, long dest): void {
+  memory::store64(item.pid, dest);
+  memory::store64(item.uid, dest + 8L);
+  memory::store64(item.ttyNode, dest + 16L);
+  memory::store64(item.state, dest + 24L);
+  memory::store64(item.at, dest + 32L);
+  memory::store64(item.seq, dest + 40L);
+}
+
+deRfun wtmpAccounting(long index, long address): long {
+  long total = wtmpCount();
+  if (index == -1L) { memory::repeat(address + 8L, 0L, 56L); }
+  else {
+    if (index < 0L || index >= total) { return -2L; }
+    if (index < total - 256L) { return -116L; }
+    WtmpEnt item = wtmpSlots()[index % 256L];
+    if (item.seq != index) { return -116L; }
+    wtmpWriteRecord(item, address + 8L);
+    memory::store64(0L, address + 56L);
+  }
+  memory::store64(total, address);
+  return 0L;
+}
+
+/* Pending pairs live in an unpublished table. Once taken we keep only the
+   generation-bearing handles, so a frontend close really releases its OFD. */
+class SessionStream {
+  long owner;
+  long ownerGeneration;
+  long login;
+  long uid;
+  long gid;
+  long pty;
+  long channel;
+  long table;
+  long send;
+  long receive;
+  boolean taken;
+}
+
+deRfun sessionPairs(long need): array[SessionStream] {
+  static array[SessionStream] pairs = new array[SessionStream](8L);
+  long cap = (long)length(pairs);
+  if (need > cap && cap < MachineFileCount / 2L) {
+    array[SessionStream] next = new array[SessionStream](cap * 2L);
+    for (long i = 0L; i < cap; i++) { next[i] = pairs[i]; }
+    pairs = next;
+  }
+  return pairs;
+}
+
+deRfun sessionStreamBound(long table, long fd): boolean {
+  array[SessionStream] pairs = sessionPairs(0L);
+  for (long i = 0L; i < (long)length(pairs); i++) {
+    SessionStream pair = pairs[i];
+    if (pair != null && pair.taken && pair.table == table && procGeneration(pair.owner) == pair.ownerGeneration) {
+      long handle = fdHandle(table, fd);
+      if (handle >= 0L && (handle == pair.send || handle == pair.receive)) { return true; }
+    }
+  }
+  return false;
+}
+
+deRfun sessionDropPair(long index): void {
+  array[SessionStream] pairs = sessionPairs(0L);
+  SessionStream pair = pairs[index];
+  pairs[index] = null;
+  if (!pair.taken) { fdTableFree(pair.table); return; }
+  if (procGeneration(pair.owner) != pair.ownerGeneration || procFdTable(pair.owner) != pair.table) { return; }
+  long send = fdResolveHandle(pair.table, pair.send);
+  long receive = fdResolveHandle(pair.table, pair.receive);
+  if (send >= 0L) { fdClose(pair.table, send); }
+  if (receive >= 0L) { fdClose(pair.table, receive); }
+}
+
+deRfun sessionEndGrant(SessionEnt entry): void {
+  if (entry.owner <= 0L) { return; }
+  entry.owner = 0L;
+  array[SessionStream] pairs = sessionPairs(0L);
+  for (long i = 0L; i < (long)length(pairs); i++) {
+    if (pairs[i] != null && pairs[i].login == entry.pid) { sessionDropPair(i); }
+  }
+  deviceChannelPtyChanged(entry.ttyNode - PtyFirstNode);
+}
+
+deRfun sessionOwnerGone(long owner): void {
+  if (owner <= 0L) { return; }
+  array[SessionEnt] entries = sessionSlots(consoleCapacity());
+  for (long i = 0L; i < (long)length(entries); i++) {
+    if (entries[i].owner == owner) { sessionEndGrant(entries[i]); }
+  }
+}
+
+deRfun sessionPtyClosed(long id): void {
+  if (id < 0L) { return; }
+  array[SessionEnt] entries = sessionSlots(consoleCapacity());
+  for (long i = 0L; i < (long)length(entries); i++) {
+    if (entries[i].ttyNode == PtyFirstNode + id) { sessionEndGrant(entries[i]); }
+  }
+}
+
+deRfun sessionMatches(SessionEnt entry, long pid): boolean {
+  return entry.owner > 0L && entry.state == 1L && procState(pid) == 1L
+      && entry.generation > 0L && entry.generation == procGeneration(entry.pid)
+      && entry.ownerGeneration > 0L && entry.ownerGeneration == procGeneration(entry.owner)
+      && entry.sid == procSid(pid) && entry.ttyNode == procCtty(pid)
+      && terminalOf(pid) == terminalOf(entry.owner)
+      && procUid(pid) == entry.uid && procEuid(pid) == entry.uid
+      && entry.gid >= 0L && procGid(pid) == entry.gid && procEgid(pid) == entry.gid;
+}
+
+deRfun sessionIdentityChanged(long pid): void {
+  if (pid <= 0L) { return; }
+  long slot = terminalOf(pid);
+  if (slot >= 0L && consoleOwnerAt(slot) == pid && !terminalOwns(pid)) { terminalExec(pid); }
+  array[SessionEnt] entries = sessionSlots(consoleCapacity());
+  for (long i = 0L; i < (long)length(entries); i++) {
+    SessionEnt entry = entries[i];
+    if (entry.owner > 0L && entry.pid == pid) {
+      /* A calls this after the credential transaction has published both
+         real and effective ids. Until then a reserved login grants nothing. */
+      if (entry.gid < 0L) { entry.gid = procGid(pid); }
+      if (!sessionMatches(entry, pid)) { sessionEndGrant(entry); }
+    }
+  }
+  long tty = procCtty(pid);
+  if (tty >= PtyFirstNode && tty < PtyNodeLimit) { pttyJobIdentity(tty - PtyFirstNode, pid); }
+  if (tty >= PtyFirstNode && tty < PtyNodeLimit && pttyController(tty - PtyFirstNode) == procSid(pid)
+      && pttyGetFg(tty - PtyFirstNode) == procPgid(pid)) {
+    deviceChannelPtyChanged(tty - PtyFirstNode);
+  }
+}
+
+/* A matching numeric uid alone cannot authenticate a sibling. Walk to the
+   nearest live login, including an in-place exec of that login itself. */
+deRfun sessionLogin(long pid, long owner, long tty): long {
+  array[SessionEnt] entries = sessionSlots(consoleCapacity());
+  long parent = pid;
+  long left = procCapacity();
+  while (parent > 0L && parent != owner && left > 0L) {
+    for (long i = 0L; i < (long)length(entries); i++) {
+      SessionEnt entry = entries[i];
+      if (entry.state == 1L && entry.pid == parent) {
+        if (entry.owner != owner || entry.ttyNode != tty || !sessionMatches(entry, parent)
+            || !sessionMatches(entry, pid)) { return 0L; }
+        return parent;
+      }
+    }
+    if (procSid(parent) != owner || terminalOf(parent) != terminalOf(owner)) { return 0L; }
+    parent = procPpid(parent);
+    left--;
+  }
+  return 0L;
+}
+
+deRfun sessionForeground(long id, long owner, long required): long {
+  long group = pttyGetFg(id);
+  if (group <= 0L) { return 0L; }
+  long login = 0L;
+  boolean found = required == 0L;
+  long member = procGroupFirst(group);
+  while (member > 0L) {
+    if (procState(member) == 1L) {
+      if (procPgid(member) != group) { return 0L; }
+      long subject = sessionLogin(member, owner, PtyFirstNode + id);
+      if (subject <= 0L || (login > 0L && login != subject)) { return 0L; }
+      login = subject;
+      if (member == required) { found = true; }
+    }
+    member = procGroupNext(member);
+  }
+  return found ? login : 0L;
+}
+
+deRfun sessionOffer(long owner, long login, long id, long channel, long table, long buf): long {
+  long send = fdResolveHandle(table, kabiLoad(buf + 16L));
+  long receive = fdResolveHandle(table, kabiLoad(buf + 24L));
+  if (send < 0L || receive < 0L) { return 9L; }
+  long a = fdPipeOf(table, send);
+  long b = fdPipeOf(table, receive);
+  if (a <= 0L || b <= 0L || a == b) { return 1L; }
+  if (fdCheckIo(table, send, true, false, 0L, 0L) != 0L
+      || fdCheckIo(table, receive, false, false, 0L, 0L) != 0L) { return 3L; }
+  array[SessionStream] pairs = sessionPairs(0L);
+  long free = (long)length(pairs);
+  for (long i = 0L; i < (long)length(pairs); i++) {
+    SessionStream pair = pairs[i];
+    if (pair == null) { if (free > i) { free = i; } continue; }
+    if (!pair.taken && pair.pty == id && pair.channel == channel) { return 8L; }
+    long outFd = pair.taken ? fdResolveHandle(pair.table, pair.send) : 0L;
+    long inFd = pair.taken ? fdResolveHandle(pair.table, pair.receive) : 1L;
+    if (outFd < 0L && inFd < 0L) { if (free > i) { free = i; } continue; }
+    long x = fdPipeOf(pair.table, outFd);
+    long y = fdPipeOf(pair.table, inFd);
+    if (a == x || a == y || b == x || b == y) { return 8L; }
+  }
+  pairs = sessionPairs(free + 1L);
+  if (free >= (long)length(pairs)) { return 6L; }
+  long held = fdTableAlloc();
+  if (held < 0L) { return 6L; }
+  if (fdTransfer(table, send, held, 0L) < 0L || fdTransfer(table, receive, held, 1L) < 0L) {
+    fdTableFree(held);
+    return 6L;
+  }
+  SessionStream pair = new SessionStream();
+  pair.owner = owner; pair.login = login; pair.pty = id; pair.channel = channel;
+  pair.ownerGeneration = procGeneration(owner);
+  pair.uid = procUid(login); pair.gid = procGid(login);
+  pair.table = held; pair.taken = false;
+  pairs[free] = pair;
+  deviceChannelNotify(owner);
+  return 0L;
+}
+
+deRfun sessionTake(SessionStream pair, long table, long buf, long* used): long {
+  /* Serialized supervisor: reserve two unused targets before taking either
+     reference. Never overwrite an existing descriptor or publish half a pair. */
+  long limit = fdWireLimit(pair.owner);
+  long send = 3L;
+  while (send < limit && fdUsed(table, send) != 0L) { send++; }
+  long receive = send + 1L;
+  while (receive < limit && fdUsed(table, receive) != 0L) { receive++; }
+  if (receive >= limit || fdWireUsed(table) > limit - 2L) { return 6L; }
+  if (fdTransfer(pair.table, 0L, table, send) < 0L) { return 6L; }
+  if (fdTransfer(pair.table, 1L, table, receive) < 0L) { fdClose(table, send); return 6L; }
+  long a = fdHandle(table, send);
+  long b = fdHandle(table, receive);
+  if (a < 0L || b < 0L) { fdClose(table, send); fdClose(table, receive); return 6L; }
+  long held = pair.table;
+  pair.table = table; pair.send = a; pair.receive = b; pair.taken = true;
+  fdTableFree(held);
+  kabiStore(buf, a); kabiStore(buf + 8L, b); kabiStore(buf + 16L, procUid(pair.login));
+  *used = 24L;
+  return 0L;
+}
+
+deRfun sessionStreams(long pid, long op, long buf, long input, long room, long* used): long {
+  *used = 0L;
+  if (op < 86L || op > 88L) { return 2L; }
+  if (buf <= 0L || input != (op == 86L ? 32L : (op == 87L ? 16L : 8L)) || room < 0L) { return 1L; }
+  long channel = op == 88L ? 0L : kabiLoad(buf + 8L);
+  if (op != 88L && (channel < 1L || channel > 65535L)) { return 1L; }
+  if (pid < 1L || procState(pid) != 1L || procIsRestrictedDriver(pid) != 0L) { return 3L; }
+  long slot = terminalOf(pid);
+  if (slot < 0L || slot != consoleVisible(-1L)) { return 3L; }
+  long owner = consoleOwnerAt(slot);
+  if (!terminalOwns(owner) || consoleFgAt(slot) != procPgid(owner)
+      || (op != 86L && pid != owner) || procSid(pid) != owner) { return 3L; }
+  long table = procFdTable(pid);
+  long fd = fdResolveHandle(table, kabiLoad(buf));
+  if (fd < 0L) { return 9L; }
+  long id = fdPty(table, fd, op == 86L ? 2L : 1L);
+  if (id < 0L || !pttyCreatedBy(id, owner) || pttyController(id) != owner) { return 3L; }
+  long events = pttyEvents(id, 1L);
+  if (events < 0L || events >= 4L) { return 9L; }
+  SessionStream pending = null;
+  if (op == 87L) {
+    array[SessionStream] pairs = sessionPairs(0L);
+    for (long i = 0L; i < (long)length(pairs); i++) {
+      SessionStream pair = pairs[i];
+      if (pair != null && !pair.taken && pair.pty == id && pair.channel == channel && pair.owner == owner) {
+        pending = pair; break;
+      }
+    }
+    if (pending == null) { return 10L; }
+  }
+  long login = sessionForeground(id, owner, op == 86L ? pid : 0L);
+  if (login == 0L || (pending != null && (pending.login != login || pending.uid != procUid(login)
+      || pending.gid != procGid(login) || pending.ownerGeneration != procGeneration(owner)))) { return 3L; }
+  if (op == 86L) { return sessionOffer(owner, login, id, channel, table, buf); }
+  long need = op == 87L ? 24L : 16L;
+  if (room < need) { *used = need; return 11L; }
+  if (op == 87L) { return sessionTake(pending, table, buf, used); }
+  kabiStore(buf, procUid(login)); kabiStore(buf + 8L, procGid(login));
+  *used = 16L;
   return 0L;
 }

@@ -1,45 +1,39 @@
 /* One TCP connection. stdin is a blocking stream on ZerOS. */
 #VERSION 2
 #DYN
+import obr.fs.stream;
 import net;
 import tcp;
 import netcli;
-import obr.proc.proc;
 import obr.proc.exit;
 import obr.text.text;
 
-deRfun relay(long home, long conn, long timeout, long receiveOnly, long sendOnly): long {
-  long input = 0L;
-  long output = 0L;
-  long buf = obr::proc::bytes(home);
+deRfun relay(long conn, long timeout, long receiveOnly, long sendOnly): long {
+  array[long, 1024] storage;
+  long buf = (long)&storage[0];
   while (receiveOnly == 0L) {
-    if (obr::proc::readInto(home, 0L, input, buf, 8192L) != 0L) { return -10L; }
-    long n = obr::proc::slot(home, 320L);
+    long n = obr::stream::read(0L, buf, 8192L);
     if (n == 0L) { break; }
     if (n < 0L || n > 8192L) { return -10L; }
-    long sent = tcp::sendTimeout(home, conn, buf, n, timeout);
+    long sent = tcp::sendTimeout(conn, buf, n, timeout);
     if (sent != 0L) { return sent; }
-    input += n;
     /* Deliver replies already queued by the ACK loop before reading more. */
     while (sendOnly == 0L) {
-      long got = tcp::recv(home, conn, 0L);
+      long got = tcp::recv(conn, 0L);
       if (got == -4L) { break; }
       if (got <= 0L) { return got; }
-      if (cliWrite(home, 1L, output, home + 262144L, got) != 0L) { return -10L; }
-      output += got;
+      if (cliWrite(1L, tcp::received(conn), got) != 0L) { return -10L; }
     }
   }
   while (sendOnly == 0L) {
-    long got = tcp::recv(home, conn, timeout);
+    long got = tcp::recv(conn, timeout);
     if (got <= 0L) { return got; }
-    if (cliWrite(home, 1L, output, home + 262144L, got) != 0L) { return -10L; }
-    output += got;
+    if (cliWrite(1L, tcp::received(conn), got) != 0L) { return -10L; }
   }
   return 0L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   string usage = "usage: nc [-dnv] [-w seconds] [--send-only] host port\n       nc -l [-dv] [-w seconds] port\n  -d receive only, -n numeric address, -v verbose, -l accept one client\n";
   long timeout = 30000L;
   long listen = 0L;
@@ -53,7 +47,7 @@ deRfun main(array[string] args): int {
     if (length(item) < 2 || item[0] != '-') { break; }
     i++;
     if (item == "--") { break; }
-    if (item == "--help" || item == "-h") { return cliExit(home, 0L, usage); }
+    if (item == "--help" || item == "-h") { return cliExit(0L, usage); }
     if (item == "--send-only") { sendOnly = 1L; continue; }
     int j = 1;
     while (j < length(item)) {
@@ -68,29 +62,29 @@ deRfun main(array[string] args): int {
         if (j < length(item)) { value = item.sub(j, length(item) - j); }
         else if (i < length(args)) { value = args[i]; i++; }
         timeout = cliNumber(value, 86400L) * 1000L;
-        if (timeout <= 0L) { return cliExit(home, 1L, usage); }
+        if (timeout <= 0L) { return cliExit(1L, usage); }
         break;
-      } else { return cliExit(home, 1L, usage); }
+      } else { return cliExit(1L, usage); }
     }
   }
-  if ((long)(length(args) - i) != 2L - listen || receiveOnly + sendOnly > 1L) { return cliExit(home, 1L, usage); }
+  if ((long)(length(args) - i) != 2L - listen || receiveOnly + sendOnly > 1L) { return cliExit(1L, usage); }
   long port = cliNumber(args[length(args) - 1], 65535L);
-  if (port < 1L) { return cliExit(home, 1L, "nc: invalid port\n"); }
+  if (port < 1L) { return cliExit(1L, "nc: invalid port\n"); }
   long conn = -2L;
   if (listen == 1L) {
-    NetConfig cfg = net::load(home, "/etc/network.conf");
-    if (cfg.ok == 1L && net::ready(home, cfg) == 0L) {
-      if (verbose == 1L) { cliMessage(home, 2L, "nc: listening\n"); }
-      conn = tcp::accept(home, cfg, port, timeout);
+    NetConfig cfg = net::load("/etc/network.conf");
+    if (cfg.ok == 1L && net::ready(cfg) == 0L) {
+      if (verbose == 1L) { cliMessage(2L, "nc: listening\n"); }
+      conn = tcp::accept(cfg, port, timeout);
     }
   } else {
-    conn = cliConnect(home, args[i], port, timeout, numeric);
+    conn = cliConnect(args[i], port, timeout, numeric);
   }
-  if (conn < 0L) { return cliExit(home, 1L, "nc: " + cliFailure(conn)); }
-  if (verbose == 1L) { cliMessage(home, 2L, "nc: connected\n"); }
-  long status = relay(home, conn, timeout, receiveOnly, sendOnly);
-  tcp::closeTimeout(home, conn, 0L);
-  if (status == -10L) { return cliExit(home, 1L, "nc: local I/O error\n"); }
-  if (status < 0L) { return cliExit(home, 1L, "nc: " + cliFailure(status)); }
-  return cliExit(home, 0L, "");
+  if (conn < 0L) { return cliExit(1L, "nc: " + cliFailure(conn)); }
+  if (verbose == 1L) { cliMessage(2L, "nc: connected\n"); }
+  long status = relay(conn, timeout, receiveOnly, sendOnly);
+  tcp::closeTimeout(conn, 0L);
+  if (status == -10L) { return cliExit(1L, "nc: local I/O error\n"); }
+  if (status < 0L) { return cliExit(1L, "nc: " + cliFailure(status)); }
+  return cliExit(0L, "");
 }

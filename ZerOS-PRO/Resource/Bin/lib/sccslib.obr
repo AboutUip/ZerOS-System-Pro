@@ -10,69 +10,51 @@
      ^AI <sid>      （delta 正文段开始）
      <正文行...>
      ^AE            （段结束）
-   本子集：SID 只支持 1.n 递增（release 1）；正文段按 delta 顺序拼接即当前版本；
+   本子集：SID 只支持 1.n 递增（release 1）；每个 SID 的正文段保存该版完整内容；
    删除段（^AD）不支持（如实注明）；flags/users 仅登记回写。
    p-file（get -e 活动记录）：每行 `<旧sid> <新sid> <user> <yymmdd> <hh:mm:ss>`。
    g-file：get 无 -p 时写去 s. 前缀的同名文件。
-   状态块 st 布局（位）：+0 文件长度 +64 delta 数 +128 错误码 +192 注释长
-   +256 注释（256 八位组）+2304 用户段文本（128 八位组）+3328 用户段长
-   +3392 标志段文本（128 八位组）+4416 标志段长
-   delta 表 8192 起：每条 1536 位：sid 长 0、sid 64(16 八位组)、日期 192(8)、
-   时间 320(8)、用户长 448、用户 512(32 八位组)、serial 768、pred 长 832、
-   pred 896(16 八位组)、正文偏移 1024、正文长 1088。64 条 → 至 98304。 */
+   状态块保存文件长度、delta 数、错误码及注释、用户段和标志段。
+   delta 表从字节偏移 1024 开始，每项 192 B，最多 64 项；字段含 SID、日期、时间、用户、
+   serial、前驱和正文范围。 */
 #DYN
+import obr.abi.core;
+import obr.mem.heap;
+import obr.fs.stream;
 import memory;
 import obr.sys.oct;
-import obr.proc.proc;
-import time;
-import arg;
 import binutil;
+import time;
 
 deRfun deltaAt(long st, long i): long {
-  return st + 8192L + i * 1536L;
+  return st + 1024L + i * 192L;
 }
 
-deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
-  plant(home, pathAt, pathLen);
-  if (obr::proc::open(home, 0L) != 0L) {
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
+deRfun sccsLoad(long st, long buf, long pathAt, long pathLen): long {
+  long fd = obr::abi::openBytes(pathAt, pathLen, obr::stream::OpenRead);
+  if (fd < 0L) { return 1L; }
   long total = 0L;
   while (total < 65536L) {
-    long ask = 65536L - total;
-    if (ask > obr::proc::ioOctets()) {
-      ask = obr::proc::ioOctets();
-    }
-    if (obr::proc::read(home, fd, total, ask) != 0L) {
-      break;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got <= 0L) {
-      break;
-    }
-    if (got > ask) {
-      got = ask;
-    }
-    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
-    total = total + got;
-    if (got < ask) {
-      break;
-    }
+    long got = obr::stream::readInto(fd, total, buf + total, 65536L - total);
+    if (got < 0L) { obr::stream::close(fd); return 1L; }
+    if (got == 0L) { break; }
+    total += got;
   }
-  obr::proc::close(home, fd);
+  long extra = 0L;
+  long excess = total == 65536L ? obr::stream::readInto(fd, total, (long)&extra, 1L) : 0L;
+  if (obr::stream::close(fd) != 0L || excess != 0L) { return 1L; }
   memory::store64(total, st);
-  memory::store64(0L, st + 64L);
-  memory::store64(0L, st + 128L);
-  memory::store64(0L, st + 192L);
-  memory::store64(0L, st + 3328L);
-  memory::store64(0L, st + 4416L);
+  memory::store64(0L, st + 8L);
+  memory::store64(0L, st + 16L);
+  memory::store64(0L, st + 24L);
+  memory::store64(0L, st + 416L);
+  memory::store64(0L, st + 552L);
   /* 逐行解析。 */
   long pos = 0L;
   long dcount = 0L;
   while (pos < total) {
     long start = pos;
-    while (pos < total && byteAt(buf + pos * 8L) != 10L) {
+    while (pos < total && byteAt(buf + pos) != 10L) {
       pos = pos + 1L;
     }
     long len = pos - start;
@@ -82,7 +64,7 @@ deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
     if (len < 1L) {
       continue;
     }
-    long o = byteAt(buf + start * 8L);
+    long o = byteAt(buf + start);
     if (o != 1L) {
       /* 正文行（在 ^AI 段外不该出现，容忍跳过）。 */
       continue;
@@ -90,70 +72,72 @@ deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
     if (len < 2L) {
       continue;
     }
-    long tag = byteAt(buf + (start + 1L) * 8L);
-    if (tag == 73L && len >= 3L && byteAt(buf + (start + 2L) * 8L) != 32L) {
+    long tag = byteAt(buf + (start + 1L));
+    if (tag == 73L && len >= 3L && byteAt(buf + (start + 2L)) != 32L) {
       /* ^AI<注释> */
       long n = len - 2L;
       if (n > 256L) {
         n = 256L;
       }
-      obr::oct::copy(buf + (start + 2L) * 8L, st + 256L, n);
-      memory::store64(n, st + 192L);
+      obr::oct::copy(buf + (start + 2L), st + 32L, n);
+      memory::store64(n, st + 24L);
     } else if (tag == 100L && len >= 3L) {
       /* ^Ad D<sid> date time user serial pred */
       if (dcount >= 64L) {
-        memory::store64(2L, st + 128L);
+        memory::store64(2L, st + 16L);
         return 1L;
       }
       long e = deltaAt(st, dcount);
-      long p = start + 4L;
+      long p = start + 2L;
+      if (byteAt(buf + p) == 32L) { p += 1L; }
+      if (p < start + len && byteAt(buf + p) == 68L) { p += 1L; }
       /* sid */
       long s0 = p;
-      while (p < start + len && byteAt(buf + p * 8L) != 32L) {
+      while (p < start + len && byteAt(buf + p) != 32L) {
         p = p + 1L;
       }
       long sidLen = p - s0;
-      if (sidLen < 1L || sidLen > 16L) {
-        memory::store64(3L, st + 128L);
+      if (sidLen < 1L || sidLen > 16L || p + 18L >= start + len) {
+        memory::store64(3L, st + 16L);
         return 1L;
       }
       memory::store64(sidLen, e);
-      obr::oct::copy(buf + s0 * 8L, e + 64L, sidLen);
+      obr::oct::copy(buf + s0, e + 8L, sidLen);
       /* date */
       p = p + 1L;
-      obr::oct::copy(buf + p * 8L, e + 192L, 8L);
+      obr::oct::copy(buf + p, e + 24L, 8L);
       p = p + 9L;
-      obr::oct::copy(buf + p * 8L, e + 320L, 8L);
+      obr::oct::copy(buf + p, e + 40L, 8L);
       p = p + 9L;
       /* user */
       s0 = p;
-      while (p < start + len && byteAt(buf + p * 8L) != 32L) {
+      while (p < start + len && byteAt(buf + p) != 32L) {
         p = p + 1L;
       }
       long ul = p - s0;
       if (ul > 32L) {
         ul = 32L;
       }
-      memory::store64(ul, e + 448L);
-      obr::oct::copy(buf + s0 * 8L, e + 512L, ul);
+      memory::store64(ul, e + 56L);
+      obr::oct::copy(buf + s0, e + 64L, ul);
       /* serial */
       p = p + 1L;
       long serial = 0L;
       long digits = 0L;
-      while (p < start + len && byteAt(buf + p * 8L) >= 48L && byteAt(buf + p * 8L) <= 57L) {
-        serial = serial * 10L + byteAt(buf + p * 8L) - 48L;
+      while (p < start + len && byteAt(buf + p) >= 48L && byteAt(buf + p) <= 57L) {
+        serial = serial * 10L + byteAt(buf + p) - 48L;
         p = p + 1L;
         digits = digits + 1L;
       }
       if (digits < 1L) {
-        memory::store64(3L, st + 128L);
+        memory::store64(3L, st + 16L);
         return 1L;
       }
-      memory::store64(serial, e + 768L);
+      memory::store64(serial, e + 96L);
       /* pred */
       p = p + 1L;
       s0 = p;
-      while (p < start + len && byteAt(buf + p * 8L) != 32L) {
+      while (p < start + len && byteAt(buf + p) != 32L) {
         p = p + 1L;
       }
       long pl = p - s0;
@@ -163,37 +147,39 @@ deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
       if (pl > 16L) {
         pl = 16L;
       }
-      memory::store64(pl, e + 832L);
-      obr::oct::copy(buf + s0 * 8L, e + 896L, pl);
-      memory::store64(0L, e + 1024L);
-      memory::store64(0L, e + 1088L);
+      memory::store64(pl, e + 104L);
+      obr::oct::copy(buf + s0, e + 112L, pl);
+      memory::store64(0L, e + 128L);
+      memory::store64(0L, e + 136L);
       dcount = dcount + 1L;
-    } else if (tag == 65L && len >= 3L && byteAt(buf + (start + 2L) * 8L) == 32L) {
-      /* ^AI <sid>：正文段开始，挂到最后登记的 delta。 */
-      if (dcount > 0L) {
-        long e = deltaAt(st, dcount - 1L);
-        memory::store64(pos, e + 1024L);
-        /* 找 ^AE 段结束。 */
+    } else if ((tag == 73L || tag == 65L) && len >= 4L) {
+      long sid = start + 2L;
+      if (tag == 65L && byteAt(buf + sid) == 73L) { sid += 1L; }
+      if (byteAt(buf + sid) != 32L) { continue; }
+      sid += 1L;
+      memory::store64(dcount, st + 8L);
+      long index = sccsFind(st, buf + sid, start + len - sid);
+      if (index >= 0L) {
+        long e = deltaAt(st, index);
+        memory::store64(pos, e + 128L);
         long bodyEnd = pos;
+        long terminator = -1L;
         while (bodyEnd < total) {
           long s2 = bodyEnd;
-          while (bodyEnd < total && byteAt(buf + bodyEnd * 8L) != 10L) {
+          while (bodyEnd < total && byteAt(buf + bodyEnd) != 10L) {
             bodyEnd = bodyEnd + 1L;
           }
           long l2 = bodyEnd - s2;
           if (bodyEnd < total) {
             bodyEnd = bodyEnd + 1L;
           }
-          if (l2 == 2L && byteAt(buf + s2 * 8L) == 1L && byteAt(buf + (s2 + 1L) * 8L) == 69L) {
+          if (l2 == 2L && byteAt(buf + s2) == 1L && byteAt(buf + (s2 + 1L)) == 69L) {
+            terminator = s2;
             break;
           }
         }
-        long blen = bodyEnd - pos;
-        /* 去掉末尾 ^AE 行（2+1 八位组）。 */
-        if (blen >= 3L) {
-          blen = blen - 3L;
-        }
-        memory::store64(blen, e + 1088L);
+        if (terminator < 0L) { return 1L; }
+        memory::store64(terminator - pos, e + 136L);
         pos = bodyEnd;
       }
     } else if (tag == 117L) {
@@ -201,36 +187,38 @@ deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
       long n = 0L;
       while (pos < total && n < 128L) {
         long s2 = pos;
-        while (pos < total && byteAt(buf + pos * 8L) != 10L) {
+        while (pos < total && byteAt(buf + pos) != 10L) {
           pos = pos + 1L;
         }
         long l2 = pos - s2;
         if (pos < total) {
           pos = pos + 1L;
         }
-        if (l2 == 2L && byteAt(buf + s2 * 8L) == 1L && byteAt(buf + (s2 + 1L) * 8L) == 85L) {
+        if (l2 == 2L && byteAt(buf + s2) == 1L && byteAt(buf + (s2 + 1L)) == 85L) {
           break;
         }
-        obr::oct::copy(buf + s2 * 8L, st + 2304L + n * 8L, l2 + 1L);
-        n = n + l2 + 1L;
+        long lineBytes = pos - s2;
+        if (lineBytes > 128L - n) { return 1L; }
+        obr::oct::copy(buf + s2, st + 288L + n, lineBytes);
+        n += lineBytes;
       }
-      memory::store64(n, st + 3328L);
+      memory::store64(n, st + 416L);
     } else if (tag == 102L) {
       /* ^Af flag 行。 */
-      long n = memory::load64(st + 4416L);
-      if (n + len + 1L < 128L) {
-        obr::oct::copy(buf + start * 8L, st + 3392L + n * 8L, len + 1L);
-        memory::store64(n + len + 1L, st + 4416L);
+      long n = memory::load64(st + 552L);
+      if (pos - start <= 128L - n) {
+        obr::oct::copy(buf + start, st + 424L + n, pos - start);
+        memory::store64(n + pos - start, st + 552L);
       }
     }
   }
-  memory::store64(dcount, st + 64L);
+  memory::store64(dcount, st + 8L);
   return 0L;
 }
 
 /* 找 sid（文本）对应的 delta 序号，找不到 -1；空 sid 取最新。 */
 deRfun sccsFind(long st, long sidAt, long sidLen): long {
-  long n = memory::load64(st + 64L);
+  long n = memory::load64(st + 8L);
   if (sidLen == 0L) {
     return n - 1L;
   }
@@ -241,7 +229,7 @@ deRfun sccsFind(long st, long sidAt, long sidLen): long {
       long same = 1L;
       long c = 0L;
       while (c < sidLen) {
-        if (byteAt(e + 64L + c * 8L) != byteAt(sidAt + c * 8L)) {
+        if (byteAt(e + 8L + c) != byteAt(sidAt + c)) {
           same = 0L;
         }
         c = c + 1L;
@@ -255,196 +243,167 @@ deRfun sccsFind(long st, long sidAt, long sidLen): long {
   return -1L;
 }
 
-/* 取 sid 的版本正文：拼接 serial<=目标 的插入段（子集口径）。
-   out 缓冲接收，返回长度；-1 出错。 */
+/* admin 和 delta 写入完整版本，不能把前代的正文再拼到所选 SID 前面。 */
 deRfun sccsBody(long st, long buf, long index, long out): long {
-  if (index < 0L) {
-    return -1L;
-  }
-  long limit = memory::load64(deltaAt(st, index) + 768L);
-  long total = 0L;
-  long i = 0L;
-  long n = memory::load64(st + 64L);
-  while (i < n) {
-    long e = deltaAt(st, i);
-    if (memory::load64(e + 768L) <= limit) {
-      long at = memory::load64(e + 1024L);
-      long len = memory::load64(e + 1088L);
-      if (len > 0L) {
-        obr::oct::copy(buf + at * 8L, out + total * 8L, len);
-        total = total + len;
-      }
-    }
-    i = i + 1L;
-  }
-  return total;
+  if (index < 0L || index >= memory::load64(st + 8L)) { return -1L; }
+  long entry = deltaAt(st, index);
+  long at = memory::load64(entry + 128L);
+  long len = memory::load64(entry + 136L);
+  if (at <= 0L || len < 0L || len > memory::load64(st) - at) { return -1L; }
+  if (len > 0L) { obr::oct::copy(buf + at, out, len); }
+  return len;
 }
 
 /* 重写 s 文件：头 + delta 表 + 正文段（从 buf 的正文偏移按原样回写）。 */
-deRfun sccsSave(long home, long st, long buf, long pathAt, long pathLen): long {
-  plant(home, pathAt, pathLen);
-  if (obr::proc::open(home, 1L) != 0L) {
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long out = obr::proc::alloc(home, 65536L * 8L);
+deRfun sccsSave(long st, long buf, long pathAt, long pathLen): long {
+  long out = obr::mem::alloc(131072L);
+  if (out == 0L) { return 1L; }
+  defer obr::mem::free(out, 131072L);
   long at = 0L;
   /* ^AI 注释 */
-  memory::storeOctet(1L, out + at * 8L);
-  memory::storeOctet(73L, out + (at + 1L) * 8L);
+  memory::storeOctet(1L, out + at);
+  memory::storeOctet(73L, out + (at + 1L));
   at = at + 2L;
-  long n = memory::load64(st + 192L);
-  obr::oct::copy(st + 256L, out + at * 8L, n);
+  long n = memory::load64(st + 24L);
+  obr::oct::copy(st + 32L, out + at, n);
   at = at + n;
-  memory::storeOctet(10L, out + at * 8L);
+  memory::storeOctet(10L, out + at);
   at = at + 1L;
   /* ^As */
-  memory::storeOctet(1L, out + at * 8L);
-  memory::storeOctet(115L, out + (at + 1L) * 8L);
+  memory::storeOctet(1L, out + at);
+  memory::storeOctet(115L, out + (at + 1L));
   at = at + 2L;
   at = putText(out, at, " 000000/00000/00000");
-  memory::storeOctet(10L, out + at * 8L);
+  memory::storeOctet(10L, out + at);
   at = at + 1L;
   /* delta 表 */
-  long count = memory::load64(st + 64L);
+  long count = memory::load64(st + 8L);
   long i = 0L;
   while (i < count) {
     long e = deltaAt(st, i);
-    memory::storeOctet(1L, out + at * 8L);
-    memory::storeOctet(100L, out + (at + 1L) * 8L);
-    at = at + 2L;
+    memory::storeOctet(1L, out + at);
+    memory::storeOctet(100L, out + (at + 1L));
+    at += 2L;
     at = putText(out, at, " D");
     long sl = memory::load64(e);
-    obr::oct::copy(e + 64L, out + at * 8L, sl);
+    obr::oct::copy(e + 8L, out + at, sl);
     at = at + sl;
-    memory::storeOctet(32L, out + at * 8L);
+    memory::storeOctet(32L, out + at);
     at = at + 1L;
-    obr::oct::copy(e + 192L, out + at * 8L, 8L);
+    obr::oct::copy(e + 24L, out + at, 8L);
     at = at + 8L;
-    memory::storeOctet(32L, out + at * 8L);
+    memory::storeOctet(32L, out + at);
     at = at + 1L;
-    obr::oct::copy(e + 320L, out + at * 8L, 8L);
+    obr::oct::copy(e + 40L, out + at, 8L);
     at = at + 8L;
-    memory::storeOctet(32L, out + at * 8L);
+    memory::storeOctet(32L, out + at);
     at = at + 1L;
-    long ul = memory::load64(e + 448L);
-    obr::oct::copy(e + 512L, out + at * 8L, ul);
+    long ul = memory::load64(e + 56L);
+    obr::oct::copy(e + 64L, out + at, ul);
     at = at + ul;
-    memory::storeOctet(32L, out + at * 8L);
+    memory::storeOctet(32L, out + at);
     at = at + 1L;
-    at = putNum(out, at, memory::load64(e + 768L));
-    memory::storeOctet(32L, out + at * 8L);
+    at = putNum(out, at, memory::load64(e + 96L));
+    memory::storeOctet(32L, out + at);
     at = at + 1L;
-    long pl = memory::load64(e + 832L);
-    obr::oct::copy(e + 896L, out + at * 8L, pl);
+    long pl = memory::load64(e + 104L);
+    obr::oct::copy(e + 112L, out + at, pl);
     at = at + pl;
-    memory::storeOctet(10L, out + at * 8L);
+    memory::storeOctet(10L, out + at);
     at = at + 1L;
     i = i + 1L;
   }
   /* ^At */
-  memory::storeOctet(1L, out + at * 8L);
-  memory::storeOctet(116L, out + (at + 1L) * 8L);
-  memory::storeOctet(10L, out + (at + 2L) * 8L);
+  memory::storeOctet(1L, out + at);
+  memory::storeOctet(116L, out + (at + 1L));
+  memory::storeOctet(10L, out + (at + 2L));
   at = at + 3L;
   /* 用户段 */
-  n = memory::load64(st + 3328L);
+  n = memory::load64(st + 416L);
   if (n > 0L) {
-    obr::oct::copy(st + 2304L, out + at * 8L, n);
+    obr::oct::copy(st + 288L, out + at, n);
     at = at + n;
   } else {
     /* 手写 ^Au 与 ^AU 两行。 */
-    memory::storeOctet(1L, out + at * 8L);
-    memory::storeOctet(117L, out + (at + 1L) * 8L);
-    memory::storeOctet(10L, out + (at + 2L) * 8L);
-    memory::storeOctet(1L, out + (at + 3L) * 8L);
-    memory::storeOctet(85L, out + (at + 4L) * 8L);
-    memory::storeOctet(10L, out + (at + 5L) * 8L);
+    memory::storeOctet(1L, out + at);
+    memory::storeOctet(117L, out + (at + 1L));
+    memory::storeOctet(10L, out + (at + 2L));
+    memory::storeOctet(1L, out + (at + 3L));
+    memory::storeOctet(85L, out + (at + 4L));
+    memory::storeOctet(10L, out + (at + 5L));
     at = at + 6L;
   }
   /* 标志段 */
-  n = memory::load64(st + 4416L);
+  n = memory::load64(st + 552L);
   if (n > 0L) {
-    obr::oct::copy(st + 3392L, out + at * 8L, n);
+    obr::oct::copy(st + 424L, out + at, n);
     at = at + n;
-    memory::storeOctet(1L, out + at * 8L);
-    memory::storeOctet(84L, out + (at + 1L) * 8L);
-    memory::storeOctet(10L, out + (at + 2L) * 8L);
+    memory::storeOctet(1L, out + at);
+    memory::storeOctet(84L, out + (at + 1L));
+    memory::storeOctet(10L, out + (at + 2L));
     at = at + 3L;
   } else {
-    memory::storeOctet(1L, out + at * 8L);
-    memory::storeOctet(84L, out + (at + 1L) * 8L);
-    memory::storeOctet(10L, out + (at + 2L) * 8L);
+    memory::storeOctet(1L, out + at);
+    memory::storeOctet(84L, out + (at + 1L));
+    memory::storeOctet(10L, out + (at + 2L));
     at = at + 3L;
   }
   /* 空行 + 正文段 */
-  memory::storeOctet(10L, out + at * 8L);
+  memory::storeOctet(10L, out + at);
   at = at + 1L;
   i = 0L;
   while (i < count) {
     long e = deltaAt(st, i);
-    memory::storeOctet(1L, out + at * 8L);
-    memory::storeOctet(65L, out + (at + 1L) * 8L);
-    memory::storeOctet(73L, out + (at + 2L) * 8L);
-    memory::storeOctet(32L, out + (at + 3L) * 8L);
+    memory::storeOctet(1L, out + at);
+    memory::storeOctet(65L, out + (at + 1L));
+    memory::storeOctet(73L, out + (at + 2L));
+    memory::storeOctet(32L, out + (at + 3L));
     at = at + 4L;
     long sl = memory::load64(e);
-    obr::oct::copy(e + 64L, out + at * 8L, sl);
+    obr::oct::copy(e + 8L, out + at, sl);
     at = at + sl;
-    memory::storeOctet(10L, out + at * 8L);
+    memory::storeOctet(10L, out + at);
     at = at + 1L;
-    long blen = memory::load64(e + 1088L);
-    long bpos = memory::load64(e + 1024L);
+    long blen = memory::load64(e + 136L);
+    long bpos = memory::load64(e + 128L);
     if (blen > 0L) {
-      obr::oct::copy(buf + bpos * 8L, out + at * 8L, blen);
+      if (blen > 65536L - at) { return 1L; }
+      obr::oct::copy(buf + bpos, out + at, blen);
       at = at + blen;
     }
-    memory::storeOctet(1L, out + at * 8L);
-    memory::storeOctet(69L, out + (at + 1L) * 8L);
-    memory::storeOctet(10L, out + (at + 2L) * 8L);
+    memory::storeOctet(1L, out + at);
+    memory::storeOctet(69L, out + (at + 1L));
+    memory::storeOctet(10L, out + (at + 2L));
     at = at + 3L;
     i = i + 1L;
   }
-  long off = 0L;
-  while (off < at) {
-    long chunk = at - off;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    if (obr::proc::writeFrom(home, fd, off, out + off * 8L, chunk) != 0L) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L || wrote > chunk) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    off = off + wrote;
-  }
-  obr::proc::close(home, fd);
-  return 0L;
+  if (at > 65536L) { return 1L; }
+  long fd = obr::abi::openBytes(pathAt, pathLen, obr::stream::OpenWrite);
+  if (fd < 0L) { return 1L; }
+  long written = obr::stream::writeAll(fd, 0L, out, at);
+  long closed = obr::stream::close(fd);
+  return written == at && closed == 0L ? 0L : 1L;
 }
 
 /* 校验 s 文件形状（供 val）。返回 0 有效、非 0 错误码。 */
 deRfun sccsCheck(long st): long {
-  if (memory::load64(st + 128L) != 0L) {
+  if (memory::load64(st + 16L) != 0L) {
     return 2L;
   }
-  if (memory::load64(st + 64L) < 1L) {
+  if (memory::load64(st + 8L) < 1L) {
     return 3L;
   }
-  if (memory::load64(st + 192L) < 0L) {
+  if (memory::load64(st + 24L) < 0L) {
     return 4L;
   }
   return 0L;
 }
 
-/* 把当前时钟（服务 30，Unix 纪元毫秒）写成 SCCS 时间字段：yy/mm/dd hh:mm:ss
+/* 把当前时钟（Unix 纪元毫秒）写成 SCCS 时间字段：yy/mm/dd hh:mm:ss
    到 out（16 八位组）。1970 起算，闰年按公历。 */
-deRfun sccsNow(long home, long out): long {
-  time::clock(home);
-  long ms = obr::proc::slot(home, 128L);
+deRfun sccsNow(long out): long {
+  long ms = 0L;
+  if (time::now(&ms) != 0L) { return -1L; }
   if (ms < 0L) {
     ms = 0L;
   }
@@ -506,23 +465,22 @@ deRfun sccsNow(long home, long out): long {
   long minute = (tod % 3600L) / 60L;
   long second = tod % 60L;
   long yy = year % 100L;
-  /* yy/mm/dd 写 out 起 8 个八位组；hh:mm:ss 写 out+128 起 8 个（状态块时间字段
-     在 320，与日期字段 192 隔 128；中间空位不写，避免把邻近字段冲掉）。 */
+  /* Date at out, time at out + 16, each eight bytes. */
   memory::storeOctet(48L + yy / 10L, out);
-  memory::storeOctet(48L + yy % 10L, out + 8L);
-  memory::storeOctet(47L, out + 16L);
-  memory::storeOctet(48L + month / 10L, out + 24L);
-  memory::storeOctet(48L + month % 10L, out + 32L);
-  memory::storeOctet(47L, out + 40L);
-  memory::storeOctet(48L + dom / 10L, out + 48L);
-  memory::storeOctet(48L + dom % 10L, out + 56L);
-  memory::storeOctet(48L + hour / 10L, out + 128L);
-  memory::storeOctet(48L + hour % 10L, out + 136L);
-  memory::storeOctet(58L, out + 144L);
-  memory::storeOctet(48L + minute / 10L, out + 152L);
-  memory::storeOctet(48L + minute % 10L, out + 160L);
-  memory::storeOctet(58L, out + 168L);
-  memory::storeOctet(48L + second / 10L, out + 176L);
-  memory::storeOctet(48L + second % 10L, out + 184L);
+  memory::storeOctet(48L + yy % 10L, out + 1L);
+  memory::storeOctet(47L, out + 2L);
+  memory::storeOctet(48L + month / 10L, out + 3L);
+  memory::storeOctet(48L + month % 10L, out + 4L);
+  memory::storeOctet(47L, out + 5L);
+  memory::storeOctet(48L + dom / 10L, out + 6L);
+  memory::storeOctet(48L + dom % 10L, out + 7L);
+  memory::storeOctet(48L + hour / 10L, out + 16L);
+  memory::storeOctet(48L + hour % 10L, out + 17L);
+  memory::storeOctet(58L, out + 18L);
+  memory::storeOctet(48L + minute / 10L, out + 19L);
+  memory::storeOctet(48L + minute % 10L, out + 20L);
+  memory::storeOctet(58L, out + 21L);
+  memory::storeOctet(48L + second / 10L, out + 22L);
+  memory::storeOctet(48L + second % 10L, out + 23L);
   return 17L;
 }

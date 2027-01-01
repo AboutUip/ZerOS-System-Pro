@@ -1,0 +1,114 @@
+import obr.zcp3;
+import memory;
+
+struct Sq {
+  long endpoint; long generation; long queue; long tag;
+  long op; long object; long input; long inputs;
+  long output; long outputs; long deadline; long reply;
+}
+struct Cq {
+  long endpoint; long generation; long queue; long tag;
+  long status; long used; long detail; long timestamp;
+}
+struct Pair { long a; long n; long b; long m; }
+
+deRfun main(): int {
+  long entry = memory::load64(obr::zcp3::threadBase());
+  long binding = memory::load64(entry + 32L);
+  array[long] values = new array[long](1048576L);
+  values[0] = 41L;
+  values[1048575] = 42L;
+  long x = 0L;
+  long y = 0x123400L;
+  Pair input;
+  input.a = (long)&values[0]; input.n = 8L;
+  input.b = (long)&values[1048575]; input.m = 8L;
+  Pair output;
+  output.a = (long)&x; output.n = 8L; output.b = (long)&y; output.m = 8L;
+  Sq sq;
+  Cq cq;
+  sq.endpoint = memory::load64(binding);
+  sq.generation = memory::load64(binding + 8L);
+  sq.queue = memory::load64(binding + 16L);
+  sq.tag = 1L; sq.op = 9876L; sq.object = 0L;
+  sq.input = (long)&input; sq.inputs = 2L;
+  sq.output = (long)&output; sq.outputs = 2L;
+  sq.deadline = 0L; sq.reply = (long)&cq;
+  long status = obr::zcp3::svc((long)&sq);
+  if (status == 0L && cq.used == 8L && x == 0L) {
+    /* Fork resumes after the submitting svc. The same SQ virtual address is
+       still leased by the suspended parent. */
+    values[0] = 91L;
+    sq.tag = 2L; sq.op = 9991L;
+    obr::zcp3::svc((long)&sq);
+    return 12;
+  }
+  if (values[0] != 41L) { return 13; }
+  if (status != 0L || cq.tag != 1L || cq.used != 9L || x <= 0L || x % 4096L != 0L || y != 0x12342cL) { return 1; }
+  long mapped = x;
+  long tail = mapped + 3145728L - 8L;
+  if (memory::load64(tail) != 0L) { return 5; }
+  memory::store64(123L, tail);
+  if (obr::zcp3::svc((long)&sq) != 1L || cq.used != 0L) { return 4; }
+  sq.tag = 2L;
+  input.a = tail; sq.inputs = 1L; sq.output = 0L; sq.outputs = 0L;
+  sq.op = 9877L;
+  status = obr::zcp3::svc((long)&sq);
+  if (status != 2L || cq.status != 2L || cq.used != 0L) { return 2; }
+  sq.tag = 3L; sq.input = 0L; sq.inputs = 0L; sq.output = (long)&output; sq.outputs = 2L;
+  sq.op = 9878L;
+  status = obr::zcp3::svc((long)&sq);
+  if (status != 4L || cq.status != 4L || cq.used != 0L || x != mapped || y != 0x12342cL) { return 3; }
+  if (memory::load64(tail) != 123L) { return 6; }
+  sq.tag = 4L; sq.op = 9879L; sq.output = 0L; sq.outputs = 0L;
+  status = obr::zcp3::svc((long)&sq);
+  if (status != 0L || memory::load64(tail) != 0L) { return 7; }
+  sq.tag = 5L; sq.op = 9880L;
+  status = obr::zcp3::svc((long)&sq);
+  if (status != 4L || cq.status != 4L || cq.used != 0L) { return 8; }
+  sq.tag = 6L; sq.op = 9881L;
+  status = obr::zcp3::svc((long)&sq);
+  if (status != 31L || cq.status != 31L || cq.used != 0L) { return 9; }
+  sq.tag = 7L; sq.op = 9882L;
+  if (obr::zcp3::svc((long)&sq) != 0L) { return 14; }
+  /* Submit one high control span at a time with everything else in the
+     original window. The supervisor must never see a virtual pointer. */
+  long highCq = mapped + 96L;
+  long pair = mapped + 160L;
+  long data = mapped + 256L;
+  memory::store64(0x12345678L, data);
+  sq.tag = 8L; sq.op = 9883L; sq.reply = highCq;
+  if (obr::zcp3::svc((long)&sq) != 0L || memory::load64(highCq + 24L) != 8L) { return 15; }
+  sq.tag = 9L; sq.reply = (long)&cq;
+  memory::move(mapped, (long)&sq, 96L);
+  if (obr::zcp3::svc(mapped) != 0L || cq.tag != 9L) { return 16; }
+  sq.tag = 10L; sq.input = pair; sq.inputs = 1L;
+  memory::store64((long)&values[0], pair); memory::store64(8L, pair + 8L);
+  if (obr::zcp3::svc((long)&sq) != 0L || cq.tag != 10L) { return 17; }
+  sq.tag = 11L; sq.input = 0L; sq.inputs = 0L; sq.output = pair; sq.outputs = 1L;
+  memory::store64((long)&x, pair);
+  if (obr::zcp3::svc((long)&sq) != 0L || x != 111L) { return 18; }
+  sq.tag = 12L; sq.output = (long)&output; output.a = tail;
+  if (obr::zcp3::svc((long)&sq) != 0L || memory::load64(tail) != 112L) { return 19; }
+  /* High SQ, CQ, both tables and scattered data. The first output spans
+     three bytes, so a five-byte reply must preserve the second suffix. */
+  sq.tag = 13L; sq.input = pair; sq.inputs = 2L; sq.output = pair + 32L; sq.outputs = 2L; sq.reply = highCq;
+  memory::store64(data, pair); memory::store64(4L, pair + 8L);
+  memory::store64(tail, pair + 16L); memory::store64(8L, pair + 24L);
+  memory::store64(data + 8L, pair + 32L); memory::store64(3L, pair + 40L);
+  memory::store64(data + 24L, pair + 48L); memory::store64(8L, pair + 56L);
+  memory::store64(0x665544L, data + 24L);
+  memory::move(mapped, (long)&sq, 96L);
+  if (obr::zcp3::svc(mapped) != 0L || memory::load64(highCq + 40L) != 5L
+      || memory::load64(data + 8L) != 0x332211L || memory::load64(data + 24L) != 0x667788L) { return 20; }
+  memory::store64(14L, mapped + 24L);
+  if (obr::zcp3::svc(mapped) != 4L || memory::load64(highCq + 32L) != 4L
+      || memory::load64(data + 8L) != 0x332211L || memory::load64(data + 24L) != 0x667788L) { return 21; }
+  /* An explicitly granted input may point into the read-only entry snapshot.
+     Its physical source was changed after publication and must stay untouched. */
+  sq.tag = 15L; sq.op = 9884L; sq.input = (long)&input; sq.inputs = 1L;
+  input.a = binding; input.n = 8L;
+  sq.output = 0L; sq.outputs = 0L; sq.reply = (long)&cq;
+  obr::zcp3::svc((long)&sq);
+  return 0;
+}

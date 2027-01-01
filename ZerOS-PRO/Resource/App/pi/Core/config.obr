@@ -1,9 +1,9 @@
 /* Non-secret settings are portable. Credentials require private files; a CLI
    endpoint override must never inherit credentials from the original config. */
 import pi;
-import keystore;
 import obr.env.env;
-import obr.proc.proc;
+import obr.fs.stream;
+import obr.sys.status;
 import obr.text.text;
 import obr.text.json;
 import obr.text.num;
@@ -116,7 +116,7 @@ deRfun piValidate(PiConfig* c): boolean {
   string url = c.endpoint;
   if (length(url) < 8 || c.model == "") { return false; }
   boolean secure = url.sub(0, 8) == "https://";
-  if (!secure && (url.sub(0, 7) != "http://" || c.authHeader != "")) { return false; }
+  if (!secure && (url.sub(0, 7) != "http://" || c.authHeader != "" || (!c.omitHeaders && length(c.names) != 0))) { return false; }
   int start = secure ? 8 : 7;
   if (length(url) <= start || url[start] == '/' || url[start] == '?') { return false; }
   for (char c1 in url) {
@@ -182,6 +182,26 @@ deRfun piConfigObject(PiConfig* c, string source): boolean {
   return true;
 }
 
+/* Only the account's own default settings may opt in to unattended jobs.
+   Require an unchanged open file, not just a mode on a pathname. A portable
+   --config file can lower permissions but never grant them. */
+private deRfun piPrivatePolicy(string home, string path, long fd, obr::abi::Meta* opened): boolean {
+  if (home == "" || home[0] != '/' || opened.mode != 384L || opened.object <= 0L) { return false; }
+  long uid = -1L; long gid = -1L; long effective = -1L; long group = -1L;
+  if (obr::abi::credentials(&uid, &gid, &effective, &group) != 0L || uid < 0L || gid < 0L || uid != effective
+      || gid != group || opened.uid != uid) { return false; }
+  obr::abi::Meta folder;
+  if (obr::abi::statPath(home, &folder) != 0L || folder.kind != 2L || folder.uid != uid || (long)(folder.mode & 18L) != 0L) { return false; }
+  if (obr::abi::statPath(home + "/.pi", &folder) != 0L || folder.kind != 2L || folder.uid != uid || folder.mode != 448L) { return false; }
+  obr::abi::ExtendedMeta actual; obr::abi::ExtendedMeta current;
+  if (obr::abi::statExtended(fd, "", &actual) != 0L || obr::abi::statExtended(-1L, path, &current) != 0L) { return false; }
+  return actual.basic.kind == 1L && current.basic.kind == 1L && actual.dev == current.dev && actual.nlink == 1L && current.nlink == 1L
+    && actual.basic.object == opened.object && current.basic.object == opened.object && actual.generation == current.generation
+    && actual.basic.uid == uid && current.basic.uid == uid && actual.basic.mode == 384L && current.basic.mode == 384L
+    && actual.basic.size == opened.size && current.basic.size == opened.size
+    && actual.basic.modified == opened.modified && current.basic.modified == opened.modified;
+}
+
 deRfun piSetup(Pi* p, string path, boolean required): boolean {
   p.cfg.names = new list[string]();
   p.cfg.values = new list[string]();
@@ -201,8 +221,8 @@ deRfun piSetup(Pi* p, string path, boolean required): boolean {
   p.cfg.timeout = 120000L;
   p.cfg.tools = true;
   p.cfg.stream = true;
+  string dir = "";
   if (!required) {
-    string dir = "";
     try { dir = obr::env::get("HOME"); } catch (fail missing) { return true; }
     if (dir == "" || dir[0] != '/') { return true; }
     path = dir + "/.pi/config.json";
@@ -212,36 +232,43 @@ deRfun piSetup(Pi* p, string path, boolean required): boolean {
     if (obr::abi::cwd(&cwd) != 0L) { return false; }
     path = cwd + (cwd == "/" ? "" : "/") + path;
   }
-  if (path == "" || obr::text::span(path) > 4096L || obr::text::put(obr::proc::path(p.home), path) != 0L) { return false; }
-  long status = obr::proc::stat(p.home);
-  if (status == 2L && !required) { return true; }
-  if (status != 0L) { return false; }
+  if (path == "" || obr::text::span(path) > 4096L) { return false; }
+  obr::abi::Meta expected;
+  long status = obr::abi::statPath(path, &expected);
+  if (status == (long)obr::status::Status::Missing && !required) { return true; }
+  if (status != 0L || expected.kind != 1L || expected.size < 2L || expected.size > 8192L) { return false; }
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) { return false; }
+  obr::abi::Meta actual;
+  long checked = obr::abi::statHandle(fd, &actual);
+  if (checked != 0L || actual.kind != 1L || actual.object != expected.object || actual.size != expected.size
+      || actual.modified != expected.modified || actual.uid != expected.uid || actual.mode != expected.mode) {
+    obr::stream::close(fd);
+    return false;
+  }
   p.cfg.path = path;
-  long kind = obr::proc::slot(p.home, 128L);
-  long size = obr::proc::slot(p.home, 192L);
-  if ((kind != 1L && kind != 5L) || size < 2L || size > 8192L) { return false; }
-  if (obr::proc::open(p.home, 0L) != 0L) { return false; }
-  long fd = obr::proc::slot(p.home, 192L);
+  long size = actual.size;
   long got = 0L;
-  long buf = obr::proc::bytes(p.home);
+  array[long, 1025] scratch;
+  long buf = (long)&scratch[0];
   while (got < size) {
-    if (obr::proc::readInto(p.home, fd, got, buf + got * 8L, size - got) != 0L) { break; }
-    long step = obr::proc::slot(p.home, 320L);
+    long step = obr::stream::read(fd, buf + got, size - got);
     if (step < 1L || step > size - got) { break; }
     got += step;
   }
-  if (obr::proc::close(p.home, fd) != 0L || got != size) { return false; }
+  long tail = got == size ? obr::stream::read(fd, buf + size, 1L) : -1L;
+  if (tail != 0L) { obr::stream::close(fd); memory::repeat(buf, 0L, 8193L); return false; }
   long ok = 0L;
   string source = obr::text::decode(buf, got, &ok);
   memory::repeat(buf, 0L, got);
-  if (ok != 1L || !piConfigObject(&p.cfg, source)) { return false; }
-  if (p.cfg.apiKey != "" || p.cfg.keyFile != "" || p.cfg.configAllowed || p.cfg.ca != "" || p.cfg.remember) {
-    p.cfg.privateConfig = piKeyPrivate(path);
-    if (!p.cfg.privateConfig && (p.cfg.apiKey != "" || p.cfg.keyFile != "" || p.cfg.remember)) {
-      p.keyLoadError = true; return false;
-    }
-    if (!p.cfg.privateConfig && p.cfg.ca != "") { p.skipKeyLoad = true; }
-    if (!p.cfg.privateConfig && p.cfg.configAllowed) { p.cfg.policy = PiAsk; p.unsafeAllow = true; }
+  boolean parsed = ok == 1L && piConfigObject(&p.cfg, source);
+  boolean approved = parsed && p.cfg.configAllowed && !required && piPrivatePolicy(dir, path, fd, &actual);
+  if (obr::stream::close(fd) != 0L || !parsed) { return false; }
+  if (p.cfg.apiKey != "" || p.cfg.keyFile != "" || p.cfg.ca != "" || p.cfg.proxy != "") {
+    p.cfg.apiKey = "";
+    p.keyLoadError = true;
+    return false;
   }
+  if (p.cfg.configAllowed && !approved) { p.cfg.policy = PiAsk; p.unsafeAllow = true; }
   return true;
 }

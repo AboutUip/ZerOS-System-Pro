@@ -1,5 +1,5 @@
 /* 用已经打开的 UDP 查一个名字的 IPv4。
-   函数体在 dns.obr。地址都是 ZMP2 位地址，相邻八位组隔 8 位。
+   函数体在 dns.obr。地址都是 字节地址。
    不做这些事：不打开网卡，不配置线，不发 DHCP，不解析 A 以外的记录，
    也不自己组以太网帧。查询经 net::udpSend 发出，应答经 net::udpRecv 取回。 */
 
@@ -16,8 +16,8 @@ const long QueryId = 4660L;
 const long Public = 8L * 16777216L + 8L * 65536L + 8L * 256L + 8L;
 /* DNS 报文协议上限是 16 位长度 65535；不再按 512 字节截小查询。 */
 const long PayloadMax = 65535L;
-/* resolve 把查询写在调用者窗口的这个位偏移。躲开发送帧、接收帧和 UDP 回拷。 */
-const long QueryAt = 212992L;
+/* resolve 把查询写在调用者窗口的这个字节偏移。躲开发送帧、接收帧和 UDP 回拷。 */
+const long QueryAt = 26624L;
 
 /* 把 name 编成一条 A 查询，写到 buffer。id 是事务号，必须落在 0 到 65535。
    标志只置 RD，问题一个，类型 A，类 IN。不写压缩指针。
@@ -26,7 +26,7 @@ const long QueryAt = 212992L;
    失败时 buffer 一个八位组都不改。 */
 deRfun encode(long buffer, string name, long id): long;
 
-/* 从一段 UDP 载荷里读应答。payload 是第一个八位组的位地址，length 是八位组数。
+/* 从一段 UDP 载荷里读应答。payload 是第一个八位组的字节地址，length 是八位组数。
    事务号必须等于 id。QR 必须是应答。问题名和 name 相同，不区分大小写。
    只接受答案区里类型 A、类 IN、数据长度正好 4 的记录，写出第一份 IPv4。
    成功返回 0。报文结构合法但没有这样的记录时返回 1，*ip 保持原样。

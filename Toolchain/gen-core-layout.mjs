@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 /* Core layout example profile.
    Reads the core-topology example profile MachineSpec.cores.json +
    BringupSpec.cores.json and emits cores-only constants. Never writes the
-   main MachineLayout/ApBoot/Layout files. Supports --check and --root=<repo>. */
+   main MachineLayout/ApBoot files. Supports --check and --root=<repo>. */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -20,14 +20,13 @@ const machinePath = path.join(root, "ZerOS-PRO/Hardware/Machine/MachineSpec.core
 const bringupPath = path.join(root, "ZerOS-PRO/Hardware/Machine/BringupSpec.cores.json");
 const tsPath = path.join(root, "ZerOS-PRO/Hardware/Machine/MachineLayout.cores.generated.ts");
 const apPath = path.join(root, "ZerOS-PRO/Hardware/Machine/ApBoot.cores.generated.ts");
-const hppPath = path.join(root, "Compiler/ObrCompiler/src/codegen/Layout.cores.generated.hpp");
 const spikePath = path.join(devRoot, "Debug/cores/layout-spike.json");
 
 function fail(message) {
   throw new Error(`[core-layout] ${message}`);
 }
 function integer(value, field, min = 0) {
-  if (!Number.isInteger(value) || value < min) fail(`${field} must be integer >= ${min}, got ${String(value)}`);
+  if (!Number.isSafeInteger(value) || value < min) fail(`${field} must be a safe integer >= ${min}, got ${String(value)}`);
   return value;
 }
 function align(value, alignment, field) {
@@ -65,10 +64,10 @@ if (users.length < 1 || users.some((item) => item < 1 || item >= coreCount)) {
 }
 const expectedUsers = users;
 
-const dataFloorBits = integer(machine.dataFloorBits, "dataFloorBits", 1);
-const slotBits = integer(machine.slotBits, "slotBits", 1);
-if (slotBits % 8 !== 0) fail("slotBits must be byte-aligned");
+const dataFloorBits = align(integer(machine.dataFloorBits, "dataFloorBits", 1), 8, "dataFloorBits");
+const slotBits = align(integer(machine.slotBits, "slotBits", 1), 8, "slotBits");
 const slotBytes = slotBits / 8;
+if (!Number.isSafeInteger(dataFloorBits + coreCount * slotBits)) fail("core slot range exceeds safe integer precision");
 
 const tvbr = bringup.tvbr;
 if (tvbr === null || typeof tvbr !== "object") fail("tvbr must be an object");
@@ -258,19 +257,6 @@ export namespace ZerOS {
   }
 }
 `;
-const hpp = `// @generated cores C++ layout. Source: MachineSpec.cores.json / BringupSpec.cores.json; specs ${machineHash} / ${bringupHash}.
-#pragma once
-#include <cstdint>
-namespace obr::cores {
-constexpr std::uint64_t kSlotBits = ${fmt(slotBits).replace("n", "")}ULL;
-constexpr std::uint64_t kKcpuReserveBits = ${fmt(reserveBits).replace("n", "")}ULL;
-constexpr std::uint64_t kUserWindowBits = ${fmt(userWindowBits).replace("n", "")}ULL;
-constexpr std::uint64_t kRecordBaseBytes = ${recordBaseBytes}ULL;
-constexpr std::uint64_t kRecordStrideBytes = ${recordStride}ULL;
-constexpr std::uint64_t kTvbrBaseBytes = ${tvbrBaseBytes}ULL;
-constexpr std::uint64_t kTvbrStrideBytes = ${tvbrStrideBytes}ULL;
-}
-`;
 
 const spike = {
   schema: "zeros.cores.layout-spike/1",
@@ -302,7 +288,6 @@ function emit(file, text) {
 }
 emit(tsPath, ts);
 emit(apPath, apTs);
-emit(hppPath, hpp);
 /* The spike report is local evidence, not a repository artifact. --check must not
    fail just because a clean clone has no local workspace yet. */
 if (!checkOnly) emit(spikePath, `${JSON.stringify(spike, null, 2)}\n`);

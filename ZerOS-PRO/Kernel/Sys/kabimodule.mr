@@ -1,0 +1,1 @@
+deRfun kabiModule(long core, long pid, long op, long sq, long input, long room, long buf, long* used): long;

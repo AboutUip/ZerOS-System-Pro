@@ -1,0 +1,4 @@
+/* Header plus at most six ordered, non-archive directory entries. */
+const long ZbinProbeBytes = 352L;
+deRfun zbinKind(long base, long available, long actual): long;
+deRfun zbinRead(long fd, long offset, long dest, long bytes): long;

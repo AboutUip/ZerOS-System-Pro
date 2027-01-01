@@ -6,41 +6,35 @@ import dmaq;
 import dmacopy;
 
 /* 队列寄存器和门铃都是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。 */
-private deRfun dmacopyBit(long byteOffset): long {
+private deRfun dmacopyAddress(long byteOffset): long {
   long base = (long)DmaidMmio::BarBase;
-  long step = (long)DmaidMmio::Octet;
-  return base + byteOffset * step;
+  return base + byteOffset;
 }
 
 private deRfun dmacopyWord(long byteOffset, long value): void {
-  volatile int* cell = (volatile int*)dmacopyBit(byteOffset);
+  volatile int* cell = (volatile int*)dmacopyAddress(byteOffset);
   *cell = (int)value;
 }
 
 private deRfun dmacopyWordAt(long byteOffset): long {
-  volatile int* cell = (volatile int*)dmacopyBit(byteOffset);
+  volatile int* cell = (volatile int*)dmacopyAddress(byteOffset);
   long raw = (long)(*cell);
   return raw & (long)DmaidWord::Mask;
 }
 
-/* 环和缓冲不在 BAR 里。字节地址乘 8 才是线性位地址，和 MMIO 用的是同一档八位组距。 */
-private deRfun dmacopyMem(long byteAddress): long {
-  return byteAddress * (long)DmaidMmio::Octet;
-}
-
 private deRfun dmacopyMem32(long byteAddress, long value): void {
-  volatile int* cell = (volatile int*)dmacopyMem(byteAddress);
+  volatile int* cell = (volatile int*)byteAddress;
   *cell = (int)value;
 }
 
 private deRfun dmacopyMem32At(long byteAddress): long {
-  volatile int* cell = (volatile int*)dmacopyMem(byteAddress);
+  volatile int* cell = (volatile int*)byteAddress;
   long raw = (long)(*cell);
   return raw & (long)DmaidWord::Mask;
 }
 
 private deRfun dmacopyMem64(long byteAddress, long value): void {
-  volatile long* cell = (volatile long*)dmacopyMem(byteAddress);
+  volatile long* cell = (volatile long*)byteAddress;
   *cell = value;
 }
 

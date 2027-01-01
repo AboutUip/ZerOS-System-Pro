@@ -9,6 +9,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { startServer } from "../Server/serve.mjs";
 
 const require = createRequire(import.meta.url);
 const esbuild = require("../../../../Toolchain/node_modules/esbuild/lib/main.js");
@@ -16,8 +17,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const bundlePath = path.join(os.tmpdir(), `zeros-nas-runtime-${String(process.pid)}.mjs`);
 const built = await esbuild.build({
   stdin: {
-    contents: `export { ZerOS as Runtime } from "./Bootstrap/NasRuntime";
-      export { startServer } from "./Server/serve.mjs";`,
+    contents: `export { ZerOS as Runtime } from "./Bootstrap/NasRuntime";`,
     resolveDir: path.resolve(here, ".."),
     sourcefile: "nas-e2e-entry.ts",
   },
@@ -29,7 +29,7 @@ const built = await esbuild.build({
   logLevel: "silent",
 });
 assert.ok(built.outputFiles === undefined || built.outputFiles.length === 0);
-const module = await import(pathToFileURL(bundlePath).href);
+const module = { ...await import(pathToFileURL(bundlePath).href), startServer };
 
 test("客机运行时 list/release 快照往返", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-nas-e2e-"));
@@ -88,58 +88,67 @@ test("客机运行时 list/release 快照往返", async () => {
     })()], [4]);
     assert.equal(small.status, 11);
     assert.equal(small.detail, 8);
-    const statReply = await runtime.queueCall(1, 6, 0, [new Uint8Array(Buffer.from("/a.txt"))], [48]);
+    const text = (value) => {
+      const bytes = Buffer.from(value);
+      const count = Buffer.alloc(8);
+      count.writeBigUInt64LE(BigInt(bytes.length));
+      return Buffer.concat([count, bytes]);
+    };
+    const statReply = await runtime.queueCall(1, 6, 0, [text("/a.txt")], [48]);
     assert.equal(statReply.status, 0);
     assert.equal(statReply.used, 48);
     const statView = new DataView(statReply.result.buffer, statReply.result.byteOffset, statReply.result.byteLength);
     assert.equal(statView.getBigUint64(0, true), 1n);
     assert.equal(statView.getBigUint64(8, true), 1n);
-    const smallStat = await runtime.queueCall(1, 6, 0, [new Uint8Array(Buffer.from("/a.txt"))], [8]);
+    const smallStat = await runtime.queueCall(1, 6, 0, [text("/a.txt")], [8]);
     assert.equal(smallStat.status, 11);
     assert.equal(smallStat.detail, 48);
-    const missingStat = await runtime.queueCall(1, 6, 0, [new Uint8Array(Buffer.from("/nope"))], [48]);
+    const missingStat = await runtime.queueCall(1, 6, 0, [text("/nope")], [48]);
     assert.equal(missingStat.status, 10);
     const u64 = (value) => {
       const word = Buffer.alloc(8);
       word.writeBigUInt64LE(BigInt(value), 0);
       return word;
     };
-    const openRead = await runtime.queueCall(1, 1, 0, [new Uint8Array(Buffer.concat([u64(0), Buffer.from("/a.txt")]))], [8]);
+    const openRead = await runtime.queueCall(1, 1, 0, [new Uint8Array(Buffer.concat([u64(1), text("/a.txt")]))], [8]);
     assert.equal(openRead.status, 0);
     assert.equal(openRead.used, 8);
     const readHandle = new DataView(openRead.result.buffer, openRead.result.byteOffset, openRead.result.byteLength).getBigUint64(0, true);
+    const statfd = await runtime.queueCall(1, 22, 0, [u64(readHandle)], [56]);
+    assert.deepEqual([statfd.status, statfd.used], [0, 56]);
+    assert.deepEqual(Buffer.from(statfd.result.subarray(8)), Buffer.from(statReply.result));
     const readReq = Buffer.concat([u64(readHandle), u64(0), u64(1)]);
     const readReply = await runtime.queueCall(1, 2, 0, [new Uint8Array(readReq)], [4]);
     assert.equal(readReply.status, 0);
     assert.equal(readReply.used, 1);
     assert.equal(Buffer.from(readReply.result).toString("utf8"), "a");
     assert.equal((await runtime.queueCall(1, 5, 0, [new Uint8Array(u64(readHandle))], [])).status, 0);
-    const openWrite = await runtime.queueCall(1, 1, 0, [new Uint8Array(Buffer.concat([u64(1), Buffer.from("/w.txt")]))], [8]);
+    const openWrite = await runtime.queueCall(1, 1, 0, [new Uint8Array(Buffer.concat([u64(22), text("/w.txt")]))], [8]);
     assert.equal(openWrite.status, 0);
     const writeHandle = new DataView(openWrite.result.buffer, openWrite.result.byteOffset, openWrite.result.byteLength).getBigUint64(0, true);
-    const writeReq = Buffer.concat([u64(writeHandle), u64(0), Buffer.from("hello")]);
+    const writeReq = Buffer.concat([u64(writeHandle), u64(0), u64(5), Buffer.from("hello")]);
     const writeReply = await runtime.queueCall(1, 3, 0, [new Uint8Array(writeReq)], [8]);
     assert.equal(writeReply.status, 0);
     assert.equal(new DataView(writeReply.result.buffer, writeReply.result.byteOffset, writeReply.result.byteLength).getBigUint64(0, true), 5n);
     assert.equal((await runtime.queueCall(1, 5, 0, [new Uint8Array(u64(writeHandle))], [])).status, 0);
     assert.equal(fs.readFileSync(path.join(root, "w.txt"), "utf8"), "hello");
-    const openRw = await runtime.queueCall(1, 1, 0, [new Uint8Array(Buffer.concat([u64(2), Buffer.from("/w.txt")]))], [8]);
+    const openRw = await runtime.queueCall(1, 1, 0, [new Uint8Array(Buffer.concat([u64(3), text("/w.txt")]))], [8]);
     assert.equal(openRw.status, 0);
     const rwHandle = new DataView(openRw.result.buffer, openRw.result.byteOffset, openRw.result.byteLength).getBigUint64(0, true);
     assert.equal((await runtime.queueCall(1, 13, 0, [new Uint8Array(Buffer.concat([u64(rwHandle), u64(2)]))], [])).status, 0);
     assert.equal((await runtime.queueCall(1, 4, 0, [new Uint8Array(u64(rwHandle))], [])).status, 0);
     assert.equal((await runtime.queueCall(1, 5, 0, [new Uint8Array(u64(rwHandle))], [])).status, 0);
     assert.equal(fs.readFileSync(path.join(root, "w.txt"), "utf8"), "he");
-    assert.equal((await runtime.queueCall(1, 9, 0, [new Uint8Array(Buffer.from("/d"))], [])).status, 0);
-    const renameInput = Buffer.concat([u64(6), Buffer.from("/w.txt"), Buffer.from("/d/w.txt")]);
+    assert.equal((await runtime.queueCall(1, 9, 0, [u64(0o755), text("/d")], [])).status, 0);
+    const renameInput = Buffer.concat([text("/w.txt"), text("/d/w.txt")]);
     assert.equal((await runtime.queueCall(1, 11, 0, [new Uint8Array(renameInput)], [])).status, 0);
-    assert.equal((await runtime.queueCall(1, 14, 0, [new Uint8Array(Buffer.from("/d"))], [])).status, 0);
-    const movedStat = await runtime.queueCall(1, 6, 0, [new Uint8Array(Buffer.from("/d/w.txt"))], [48]);
+    assert.equal((await runtime.queueCall(1, 14, 0, [text("/d")], [])).status, 0);
+    const movedStat = await runtime.queueCall(1, 6, 0, [text("/d/w.txt")], [48]);
     assert.equal(movedStat.status, 0);
     assert.equal(new DataView(movedStat.result.buffer, movedStat.result.byteOffset, movedStat.result.byteLength).getBigUint64(8, true), 2n);
-    const metaInput = Buffer.concat([u64(0o600), u64(0), u64(0), u64(1700000000000), Buffer.from("/d/w.txt")]);
+    const metaInput = Buffer.concat([u64(0o600), u64(0), u64(0), u64(1700000000000000123n), text("/d/w.txt")]);
     assert.equal((await runtime.queueCall(1, 12, 0, [new Uint8Array(metaInput)], [])).status, 0);
-    const listInput = Buffer.concat([u64(0), u64(0), u64(4096), Buffer.from("/d")]);
+    const listInput = Buffer.concat([u64(0), u64(0), u64(4096), text("/d")]);
     const listed = await runtime.queueCall(1, 7, 0, [new Uint8Array(listInput)], [32]);
     assert.equal(listed.status, 11);
     assert.ok(listed.detail > 24);
@@ -148,17 +157,21 @@ test("客机运行时 list/release 快照往返", async () => {
     const listView = new DataView(listed2.result.buffer, listed2.result.byteOffset, listed2.result.byteLength);
     const snapshot = listView.getBigUint64(0, true);
     assert.equal(snapshot > 0n, true);
+    assert.equal(listView.getBigUint64(8, true), 1n);
+    assert.equal(listView.getBigUint64(16, true), 1n);
+    assert.equal(listView.getBigInt64(24 + 9, true), 1700000000000000123n);
+    assert.equal(Buffer.from(listed2.result.subarray(24 + 31)).toString(), "w.txt");
     assert.equal(await (async () => {
       const rel = await runtime.queueCall(1, 8, 0, [new Uint8Array(u64(snapshot))], []);
       return rel.status;
     })(), 0);
-    const q2 = await runtime.queueCall(2, 6, 0, [new Uint8Array(Buffer.from("/d/w.txt"))], [48]);
+    const q2 = await runtime.queueCall(2, 6, 0, [text("/d/w.txt")], [48]);
     assert.equal(q2.status, 0);
     assert.equal(new DataView(q2.result.buffer, q2.result.byteOffset, q2.result.byteLength).getBigUint64(8, true), 2n);
-    const q8 = await runtime.queueCall(8, 6, 0, [new Uint8Array(Buffer.from("/d/w.txt"))], [48]);
+    const q8 = await runtime.queueCall(8, 6, 0, [text("/d/w.txt")], [48]);
     assert.equal(q8.status, 0);
-    assert.equal((await runtime.queueCall(1, 10, 0, [new Uint8Array(Buffer.from("/d/w.txt"))], [])).status, 0);
-    assert.equal((await runtime.queueCall(1, 10, 0, [new Uint8Array(Buffer.from("/d"))], [])).status, 0);
+    assert.equal((await runtime.queueCall(1, 10, 0, [text("/d/w.txt")], [])).status, 0);
+    assert.equal((await runtime.queueCall(1, 10, 0, [text("/d")], [])).status, 0);
   } finally {
     module.Runtime.Hardware.Nas.closeNasService();
     await started.close();

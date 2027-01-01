@@ -13,10 +13,11 @@
    输入只读前 262144 个八位组。-n 只接受 1 到 64。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.sys.oct;
-import obr.proc.proc;
-import obr.proc.exit;
 import obr.env.args;
 import obr.text.text;
 import obr.text.num;
@@ -26,17 +27,13 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
+  return (int)code;
 }
 
-deRfun sayErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun usage(): string {
@@ -50,7 +47,7 @@ deRfun positive(long at, long len, long* out): long {
   long value = 0L;
   long cursor = 0L;
   while (cursor < len) {
-    long bit = u8(at + cursor * 8L);
+    long bit = u8(at + cursor);
     if (bit < 48L || bit > 57L) {
       return 0L;
     }
@@ -67,19 +64,19 @@ deRfun positive(long at, long len, long* out): long {
 deRfun parseRepeat(long at, long len, long* bodyLen, long* reps): long {
   *bodyLen = len;
   *reps = 1L;
-  if (len < 3L || u8(at + (len - 1L) * 8L) != 125L) {
+  if (len < 3L || u8(at + (len - 1L)) != 125L) {
     return 1L;
   }
   long close = len - 1L;
   long open = close - 1L;
-  while (open > 0L && u8(at + open * 8L) != 123L) {
+  while (open > 0L && u8(at + open) != 123L) {
     open = open - 1L;
   }
   if (open < 1L) {
     return 1L;
   }
   long num = 0L;
-  if (positive(at + (open + 1L) * 8L, close - open - 1L, &num) == 0L) {
+  if (positive(at + (open + 1L), close - open - 1L, &num) == 0L) {
     return 0L;
   }
   *bodyLen = open;
@@ -91,12 +88,12 @@ deRfun matchHere(long line, long len, long pos, long pat, long plen): long {
   if (pos >= plen) {
     return 1L;
   }
-  long bit = u8(pat + pos * 8L);
+  long bit = u8(pat + pos);
   if (bit == 92L) {
     if (pos + 1L >= plen) {
       return 0L;
     }
-    long lit = u8(pat + (pos + 1L) * 8L);
+    long lit = u8(pat + (pos + 1L));
     if (len < 1L || u8(line) != lit) {
       return 0L;
     }
@@ -117,7 +114,7 @@ deRfun matchHere(long line, long len, long pos, long pat, long plen): long {
   if (bit == 91L) {
     long cursor = pos + 1L;
     long neg = 0L;
-    if (cursor < plen && u8(pat + cursor * 8L) == 94L) {
+    if (cursor < plen && u8(pat + cursor) == 94L) {
       neg = 1L;
       cursor = cursor + 1L;
     }
@@ -126,11 +123,11 @@ deRfun matchHere(long line, long len, long pos, long pat, long plen): long {
       return 0L;
     }
     long ch = u8(line);
-    while (cursor < plen && u8(pat + cursor * 8L) != 93L) {
-      long lo = u8(pat + cursor * 8L);
+    while (cursor < plen && u8(pat + cursor) != 93L) {
+      long lo = u8(pat + cursor);
       cursor = cursor + 1L;
-      if (cursor < plen && u8(pat + cursor * 8L) == 45L && cursor + 1L < plen && u8(pat + (cursor + 1L) * 8L) != 93L) {
-        long hi = u8(pat + (cursor + 1L) * 8L);
+      if (cursor < plen && u8(pat + cursor) == 45L && cursor + 1L < plen && u8(pat + (cursor + 1L)) != 93L) {
+        long hi = u8(pat + (cursor + 1L));
         if (ch >= lo && ch <= hi) {
           found = 1L;
         }
@@ -141,7 +138,7 @@ deRfun matchHere(long line, long len, long pos, long pat, long plen): long {
         }
       }
     }
-    if (cursor >= plen || u8(pat + cursor * 8L) != 93L) {
+    if (cursor >= plen || u8(pat + cursor) != 93L) {
       return 0L;
     }
     if (neg == 1L) {
@@ -157,7 +154,7 @@ deRfun matchHere(long line, long len, long pos, long pat, long plen): long {
     long star = pos + 1L;
     long cursor = 0L;
     while (cursor <= len) {
-      if (matchHere(line + cursor * 8L, len - cursor, star, pat, plen) == 1L) {
+      if (matchHere(line + cursor, len - cursor, star, pat, plen) == 1L) {
         return 1L;
       }
       cursor = cursor + 1L;
@@ -176,7 +173,7 @@ deRfun lineMatch(long line, long len, long pat, long plen): long {
   if (plen > 0L && u8(pat) == 94L) {
     start = 1L;
   }
-  if (end > start && u8(pat + (end - 1L) * 8L) == 36L) {
+  if (end > start && u8(pat + (end - 1L)) == 36L) {
     end = end - 1L;
   }
   if (start >= end) {
@@ -191,7 +188,7 @@ deRfun lineMatch(long line, long len, long pat, long plen): long {
   return 0L;
 }
 
-deRfun readFile(long home, long fd, long buf, long max, long* size): long {
+deRfun readFile(long fd, long buf, long max, long* size): long {
   long total = 0L;
   long offset = 0L;
   while (total < max) {
@@ -199,19 +196,22 @@ deRfun readFile(long home, long fd, long buf, long max, long* size): long {
     if (room > 4096L) {
       room = 4096L;
     }
-    if (obr::proc::read(home, fd, offset, room) != 0L) {
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
+    long n = fd == 0L ? obr::stream::read(fd, buf + total, room)
+        : obr::stream::readInto(fd, offset, buf + total, room);
     if (n < 0L) {
       return 1L;
     }
     if (n == 0L) {
       break;
     }
-    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, n);
     total = total + n;
     offset = offset + n;
+  }
+  if (total == max) {
+    long extra = 0L;
+    long got = fd == 0L ? obr::stream::read(fd, (long)&extra, 1L)
+        : obr::stream::readInto(fd, offset, (long)&extra, 1L);
+    if (got != 0L) { return 1L; }
   }
   *size = total;
   return 0L;
@@ -227,7 +227,7 @@ deRfun offsetAfterLine(long data, long size, long lineNum): long {
       }
       return -1L;
     }
-    if (u8(data + index * 8L) == 10L) {
+    if (u8(data + index) == 10L) {
       line = line + 1L;
       if (line == lineNum) {
         return index + 1L;
@@ -245,7 +245,7 @@ deRfun findLineMatch(long data, long size, long pat, long plen, long fromLine, l
   while (index <= size) {
     if (line >= fromLine) {
       long len = index - start;
-      if (lineMatch(data + start * 8L, len, pat, plen) == 1L) {
+      if (lineMatch(data + start, len, pat, plen) == 1L) {
         *lineOut = line;
         return 1L;
       }
@@ -253,7 +253,7 @@ deRfun findLineMatch(long data, long size, long pat, long plen, long fromLine, l
     if (index == size) {
       break;
     }
-    if (u8(data + index * 8L) == 10L) {
+    if (u8(data + index) == 10L) {
       line = line + 1L;
       start = index + 1L;
     }
@@ -273,7 +273,7 @@ deRfun lineOffset(long data, long size, long wantLine): long {
     if (index == size) {
       break;
     }
-    if (u8(data + index * 8L) == 10L) {
+    if (u8(data + index) == 10L) {
       line = line + 1L;
       start = index + 1L;
     }
@@ -336,45 +336,21 @@ deRfun removePiece(string name): void {
   }
 }
 
-deRfun writeSeg(long home, string name, long data, long start, long end, long silent): long {
-  if (obr::text::put(obr::proc::path(home), name) != 0L) {
+deRfun writeSeg(string name, long data, long start, long end, long silent): long {
+  long fd = obr::stream::open(name, obr::stream::OpenWrite);
+  if (fd < 0L) {
     return 1L;
   }
-  if (obr::proc::open(home, 1L) != 0L) {
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
   long todo = end - start;
-  long done = 0L;
-  while (done < todo) {
-    long chunk = todo - done;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(data + (start + done) * 8L, obr::proc::bytes(home), chunk);
-    if (obr::proc::write(home, fd, done, chunk) != 0L) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      obr::proc::close(home, fd);
-      return 1L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    done = done + wrote;
-  }
-  obr::proc::close(home, fd);
+  long wrote = obr::stream::writeAll(fd, 0L, data + start, todo);
+  if (obr::stream::close(fd) != 0L || wrote != todo) { return 1L; }
   if (silent == 0L) {
-    obr::print::text(home, " " + name);
+    obr::stdout::text(" " + name);
   }
   return 0L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long keep = 0L;
   long silent = 0L;
   long width = 2L;
@@ -387,15 +363,15 @@ deRfun main(array[string] args): int {
     try {
       item = obr::args::at(args, (long)index)?;
     } catch (fail e) {
-      sayErr(home, "csplit: missing operand\n");
-      return stop(home, 1L);
+      sayErr("csplit: missing operand\n");
+      return stop(1L);
     }
     if (obr::text::same(item, "--") == 1L) {
       index = index + 1;
       ended = 1;
     } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
-      obr::print::text(home, usage());
-      return stop(home, 0L);
+      obr::stdout::text(usage());
+      return stop(0L);
     } else if (length(item) >= 2 && item[0] == '-') {
       if (obr::text::same(item, "-k") == 1L) {
         keep = 1L;
@@ -406,21 +382,21 @@ deRfun main(array[string] args): int {
       } else if (obr::text::same(item, "-f") == 1L) {
         index = index + 1;
         if (index >= count) {
-          sayErr(home, "csplit: option requires an argument\n");
-          return stop(home, 1L);
+          sayErr("csplit: option requires an argument\n");
+          return stop(1L);
         }
         try {
           prefix = obr::args::at(args, (long)index)?;
         } catch (fail e) {
-          sayErr(home, "csplit: option requires an argument\n");
-          return stop(home, 1L);
+          sayErr("csplit: option requires an argument\n");
+          return stop(1L);
         }
         index = index + 1;
       } else if (obr::text::same(item, "-n") == 1L) {
         index = index + 1;
         if (index >= count) {
-          sayErr(home, "csplit: option requires an argument\n");
-          return stop(home, 1L);
+          sayErr("csplit: option requires an argument\n");
+          return stop(1L);
         }
         long num = 0L;
         int bad = 0;
@@ -430,14 +406,14 @@ deRfun main(array[string] args): int {
           bad = 1;
         }
         if (bad == 1 || num < 1L || num > 64L) {
-          sayErr(home, "csplit: invalid number\n");
-          return stop(home, 1L);
+          sayErr("csplit: invalid number\n");
+          return stop(1L);
         }
         width = num;
         index = index + 1;
       } else {
-        sayErr(home, "csplit: invalid option\n");
-        return stop(home, 1L);
+        sayErr("csplit: invalid option\n");
+        return stop(1L);
       }
     } else {
       ended = 1;
@@ -447,58 +423,54 @@ deRfun main(array[string] args): int {
   try {
     ops = obr::args::rest(args, (long)index)?;
   } catch (fail e) {
-    sayErr(home, "csplit: missing operand\n");
-    return stop(home, 1L);
+    sayErr("csplit: missing operand\n");
+    return stop(1L);
   }
   if (length(ops) < 1) {
-    sayErr(home, "csplit: missing operand\n");
-    return stop(home, 1L);
+    sayErr("csplit: missing operand\n");
+    return stop(1L);
   }
   if (length(ops) < 2) {
-    sayErr(home, "csplit: missing pattern\n");
-    return stop(home, 1L);
+    sayErr("csplit: missing pattern\n");
+    return stop(1L);
   }
-  long memBits = 262144L * 8L;
-  long mem = obr::proc::alloc(home, memBits);
-  long patBuf = obr::proc::alloc(home, 8192L * 8L);
+  long capacity = 262144L;
+  long mem = obr::mem::alloc(capacity);
+  long patBuf = obr::mem::alloc(8192L);
   if (mem == 0L || patBuf == 0L) {
-    sayErr(home, "csplit: out of memory\n");
-    return stop(home, 1L);
+    sayErr("csplit: out of memory\n");
+    return stop(1L);
   }
-  if (obr::text::put(obr::proc::path(home), ops[0]) != 0L) {
-    sayErr(home, "csplit: cannot open input\n");
-    return stop(home, 1L);
+  long fd = obr::stream::open(ops[0], obr::stream::OpenRead);
+  if (fd < 0L) {
+    sayErr("csplit: cannot open input\n");
+    return stop(1L);
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    sayErr(home, "csplit: cannot open input\n");
-    return stop(home, 1L);
-  }
-  long fd = obr::proc::slot(home, 192L);
   long fSize = 0L;
-  if (readFile(home, fd, mem, 262144L, &fSize) != 0L) {
-    obr::proc::close(home, fd);
-    sayErr(home, "csplit: read error\n");
-    return stop(home, 1L);
+  if (readFile(fd, mem, 262144L, &fSize) != 0L) {
+    obr::stream::close(fd);
+    sayErr("csplit: read error\n");
+    return stop(1L);
   }
-  obr::proc::close(home, fd);
+  obr::stream::close(fd);
   array[long] cuts = new array[long](64);
   long ncut = 0L;
   if (addCut(cuts, &ncut, 0L) != 0L) {
-    sayErr(home, "csplit: too many splits\n");
-    return stop(home, 1L);
+    sayErr("csplit: too many splits\n");
+    return stop(1L);
   }
   long failed = 0L;
   int pat = 1;
   while (pat < length(ops) && failed == 0L) {
     long plen = obr::text::encode(patBuf, 8192L, ops[pat]);
     if (plen < 0L) {
-      sayErr(home, "csplit: invalid pattern\n");
+      sayErr("csplit: invalid pattern\n");
       failed = 1L;
     } else {
       long bodyLen = plen;
       long reps = 1L;
       if (parseRepeat(patBuf, plen, &bodyLen, &reps) == 0L) {
-        sayErr(home, "csplit: invalid pattern\n");
+        sayErr("csplit: invalid pattern\n");
         failed = 1L;
       } else {
         long rep = 0L;
@@ -506,30 +478,30 @@ deRfun main(array[string] args): int {
           if (bodyLen > 0L && u8(patBuf) >= 48L && u8(patBuf) <= 57L) {
             long num = 0L;
             if (positive(patBuf, bodyLen, &num) == 0L) {
-              sayErr(home, "csplit: invalid pattern\n");
+              sayErr("csplit: invalid pattern\n");
               failed = 1L;
             } else {
               long off = offsetAfterLine(mem, fSize, num);
               if (off < 0L) {
-                sayErr(home, "csplit: line number out of range\n");
+                sayErr("csplit: line number out of range\n");
                 failed = 1L;
               } else if (addCut(cuts, &ncut, off) != 0L) {
-                sayErr(home, "csplit: too many splits\n");
+                sayErr("csplit: too many splits\n");
                 failed = 1L;
               }
             }
           } else if (bodyLen > 1L && u8(patBuf) == 47L) {
             long close = 1L;
-            while (close < bodyLen && u8(patBuf + close * 8L) != 47L) {
+            while (close < bodyLen && u8(patBuf + close) != 47L) {
               close = close + 1L;
             }
             if (close >= bodyLen) {
-              sayErr(home, "csplit: invalid pattern\n");
+              sayErr("csplit: invalid pattern\n");
               failed = 1L;
             } else {
               long line = 0L;
               if (findLineMatch(mem, fSize, patBuf + 8L, close - 1L, 1L, &line) == 0L) {
-                sayErr(home, "csplit: no match\n");
+                sayErr("csplit: no match\n");
                 failed = 1L;
               } else {
                 long off = lineOffset(mem, fSize, line);
@@ -537,23 +509,23 @@ deRfun main(array[string] args): int {
                   off = 0L;
                 }
                 if (addCut(cuts, &ncut, off) != 0L) {
-                  sayErr(home, "csplit: too many splits\n");
+                  sayErr("csplit: too many splits\n");
                   failed = 1L;
                 }
               }
             }
           } else if (bodyLen > 1L && u8(patBuf) == 37L) {
             long close = 1L;
-            while (close < bodyLen && u8(patBuf + close * 8L) != 37L) {
+            while (close < bodyLen && u8(patBuf + close) != 37L) {
               close = close + 1L;
             }
             if (close >= bodyLen) {
-              sayErr(home, "csplit: invalid pattern\n");
+              sayErr("csplit: invalid pattern\n");
               failed = 1L;
             } else {
               long line = 0L;
               if (findLineMatch(mem, fSize, patBuf + 8L, close - 1L, 1L, &line) == 0L) {
-                sayErr(home, "csplit: no match\n");
+                sayErr("csplit: no match\n");
                 failed = 1L;
               } else {
                 long off = offsetAfterLine(mem, fSize, line);
@@ -561,13 +533,13 @@ deRfun main(array[string] args): int {
                   off = fSize;
                 }
                 if (addCut(cuts, &ncut, off) != 0L) {
-                  sayErr(home, "csplit: too many splits\n");
+                  sayErr("csplit: too many splits\n");
                   failed = 1L;
                 }
               }
             }
           } else {
-            sayErr(home, "csplit: invalid pattern\n");
+            sayErr("csplit: invalid pattern\n");
             failed = 1L;
           }
           rep = rep + 1L;
@@ -577,15 +549,15 @@ deRfun main(array[string] args): int {
     pat = pat + 1;
   }
   if (failed == 1L) {
-    obr::proc::free(home, mem, memBits);
-    obr::proc::free(home, patBuf, 8192L * 8L);
-    return stop(home, 1L);
+    obr::mem::free(mem, capacity);
+    obr::mem::free(patBuf, 8192L);
+    return stop(1L);
   }
   if (addCut(cuts, &ncut, fSize) != 0L) {
-    sayErr(home, "csplit: too many splits\n");
-    obr::proc::free(home, mem, memBits);
-    obr::proc::free(home, patBuf, 8192L * 8L);
-    return stop(home, 1L);
+    sayErr("csplit: too many splits\n");
+    obr::mem::free(mem, capacity);
+    obr::mem::free(patBuf, 8192L);
+    return stop(1L);
   }
   sortCuts(cuts, ncut);
   long seq = 0L;
@@ -593,8 +565,8 @@ deRfun main(array[string] args): int {
   int pieces = (int)ncut;
   while (c + 1 < pieces) {
     string name = prefix + digits(seq, width);
-    if (writeSeg(home, name, mem, cuts[c], cuts[c + 1], silent) != 0L) {
-      sayErr(home, "csplit: write error\n");
+    if (writeSeg(name, mem, cuts[c], cuts[c + 1], silent) != 0L) {
+      sayErr("csplit: write error\n");
       if (keep == 0L) {
         long rm = 0L;
         while (rm <= seq) {
@@ -602,17 +574,17 @@ deRfun main(array[string] args): int {
           rm = rm + 1L;
         }
       }
-      obr::proc::free(home, mem, memBits);
-      obr::proc::free(home, patBuf, 8192L * 8L);
-      return stop(home, 1L);
+      obr::mem::free(mem, capacity);
+      obr::mem::free(patBuf, 8192L);
+      return stop(1L);
     }
     seq = seq + 1L;
     c = c + 1;
   }
   if (silent == 0L) {
-    obr::print::text(home, "\n");
+    obr::stdout::text("\n");
   }
-  obr::proc::free(home, mem, memBits);
-  obr::proc::free(home, patBuf, 8192L * 8L);
-  return stop(home, 0L);
+  obr::mem::free(mem, capacity);
+  obr::mem::free(patBuf, 8192L);
+  return stop(0L);
 }

@@ -1,0 +1,5 @@
+/* A has validated SQ/IO spans. buf and sq are byte addresses. */
+deRfun kabiThread(long core, long pid, long op, long sq, long buf): long;
+deRfun kabiThreadForget(long pid): void;
+deRfun kabiThreadReserved(long tid): boolean;
+deRfun kabiThreadDropSlot(long tid, long slot): long;

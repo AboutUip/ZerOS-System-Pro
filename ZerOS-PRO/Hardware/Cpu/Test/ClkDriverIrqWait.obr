@@ -7,7 +7,7 @@ import obr.sys.os;
 
 deRfun main(): int {
   long guard = 0L;
-  long at = (long)ClkIrqMark::Base + (long)ClkIrqMark::Mark * 64L;
+  long at = (long)ClkIrqMark::Base + (long)ClkIrqMark::Mark * 8L;
   while (memory::load64(at) == 0L) {
     guard = guard + 1L;
     if (guard > 4096L) {

@@ -1,0 +1,51 @@
+#VERSION 2
+#DYN
+import editor;
+import memory;
+import obr.abi.core;
+import obr.clipboard;
+import obr.text.text;
+
+private deRfun clipReady(Vim* v): boolean {
+  if (v.clipboard == null) {
+    v.clipboard = (long*)storage(obr::clipboard::stateBytes());
+    if (v.clipboard != null) { obr::clipboard::init(v.clipboard); }
+  }
+  if (v.clipboard == null) { problem(v, "E342: No clipboard memory"); return false; }
+  return true;
+}
+
+private deRfun clipFinish(Vim* v, long buffer, long size): long {
+  long now = 0L; long wall = 0L;
+  long status = obr::abi::clock(&now, &wall);
+  if (status < 0L) { obr::clipboard::cancel(v.clipboard); return status; }
+  return obr::clipboard::finishUntil(v.clipboard, buffer, size, now + 10000000000L);
+}
+
+deRfun clipRead(Vim* v): string {
+  if (!clipReady(v)) { return ""; }
+  long cap = obr::clipboard::maxTextBytes();
+  long buffer = storage(cap);
+  if (buffer == 0L) { problem(v, "E342: No clipboard memory"); return ""; }
+  defer memory::free((byte*)buffer);
+  long rc = obr::clipboard::beginRead(v.clipboard, cap);
+  if (rc >= 0L) { rc = clipFinish(v, buffer, cap); }
+  if (rc < 0L) { problem(v, "E353: Clipboard read failed (" + number((int)rc) + ")"); return ""; }
+  long ok = 0L;
+  string text = obr::text::decode(buffer, rc, &ok);
+  if (ok == 0L) { problem(v, "E353: Invalid clipboard text"); return ""; }
+  return text;
+}
+
+deRfun clipWrite(Vim* v, string text): void {
+  if (!clipReady(v)) { return; }
+  long n = obr::text::span(text);
+  if (n < 0L || n > obr::clipboard::maxTextBytes()) { problem(v, "E353: Clipboard limit exceeded"); return; }
+  long buffer = storage(n > 0L ? n : 1L);
+  if (buffer == 0L) { problem(v, "E342: No clipboard memory"); return; }
+  defer memory::free((byte*)buffer);
+  if (obr::text::encode(buffer, n, text) != n) { problem(v, "E353: Invalid clipboard text"); return; }
+  long rc = obr::clipboard::beginWrite(v.clipboard, buffer, n);
+  if (rc >= 0L) { rc = clipFinish(v, 0L, 0L); }
+  if (rc < 0L) { problem(v, "E353: Clipboard write failed (" + number((int)rc) + ")"); }
+}

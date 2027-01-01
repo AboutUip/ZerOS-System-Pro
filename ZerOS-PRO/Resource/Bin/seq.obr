@@ -12,15 +12,12 @@
    -s 和 --separator 的下一项是分隔，缺省是换行。最后一个数后面仍是换行。
    -w 和 --equal-width 按起点和终点十进制里更宽的那个补前导 0，减号留在零前面。
    写出失败写 seq: write error。不关闭描述符 0。
-   库做不到、因此没有的：-f 和 --format（obr.text.fmt 编进程序时编译器报
-   「无法编码 move r3, r0, r1, r2」，这里不链它）；小数和指数（obr.text.num 只收整数）；
-   --version（obr.fs、obr.text、obr.proc、obr.env、obr.stat 没有版本字符串）。
-   当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。
+   不支持 -f / --format、小数、指数或 --version。
+
 */
 #DYN
-import obr.sys.print;
-import obr.sys.oct;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
 import obr.text.num;
 
@@ -28,20 +25,8 @@ deRfun usage(): string {
   return "usage: seq [-h|--help] [-s|--separator SEP] [-w|--equal-width] [--] [FIRST [INCREMENT]] LAST\n";
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  long base = obr::proc::bytes(home);
-  while (index < count) {
-    char ch = text[(int)index];
-    long bit = ch;
-    obr::oct::put(base + index * 8L, 0L, bit);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
@@ -52,9 +37,9 @@ deRfun stop(long code): int {
   return 1;
 }
 
-deRfun help(long home): int {
-  obr::print::text(home, usage());
-  obr::print::flush(home);
+deRfun help(): int {
+  obr::stdout::text(usage());
+  obr::stdout::flush();
   return stop(0L);
 }
 
@@ -122,17 +107,17 @@ deRfun parseWord(string word, long* out): long {
   }
 }
 
-deRfun show(long home, string text): long {
-  if (obr::print::text(home, text) != 0L) {
-    writeErr(home, "seq: write error\n");
+deRfun show(string text): long {
+  if (obr::stdout::text(text) != 0L) {
+    writeErr("seq: write error\n");
     return 1L;
   }
   return 0L;
 }
 
-deRfun showByte(long home, long octet): long {
-  if (obr::print::byte(home, octet) != 0L) {
-    writeErr(home, "seq: write error\n");
+deRfun showByte(long octet): long {
+  if (obr::stdout::byte(octet) != 0L) {
+    writeErr("seq: write error\n");
     return 1L;
   }
   return 0L;
@@ -161,22 +146,22 @@ deRfun decimalWidth(long value): long {
 
 /* 直接逐位写入标准输出缓冲，不再为每个数拼字符串：
    旧版每个数字在 64 KiB 旧堆上分配字符盒与拼接串，长序列会越界覆盖客堆里的打印缓冲。 */
-deRfun emitOne(long home, long value, long equal, long width): long {
+deRfun emitOne(long value, long equal, long width): long {
   if (value == lowestLong()) {
-    if (showByte(home, 45L) != 0L) {
+    if (showByte(45L) != 0L) {
       return 1L;
     }
     if (equal == 1L) {
       long zeros = width - 20L;
       while (zeros > 0L) {
-        if (showByte(home, 48L) != 0L) {
+        if (showByte(48L) != 0L) {
           return 1L;
         }
         zeros = zeros - 1L;
       }
     }
-    if (obr::print::text(home, "9223372036854775808") != 0L) {
-      writeErr(home, "seq: write error\n");
+    if (obr::stdout::text("9223372036854775808") != 0L) {
+      writeErr("seq: write error\n");
       return 1L;
     }
     return 0L;
@@ -197,13 +182,13 @@ deRfun emitOne(long home, long value, long equal, long width): long {
       probe = probe / 10L;
     }
   }
-  if (neg == 1L && showByte(home, 45L) != 0L) {
+  if (neg == 1L && showByte(45L) != 0L) {
     return 1L;
   }
   if (equal == 1L) {
     long zeros = width - digits - neg;
     while (zeros > 0L) {
-      if (showByte(home, 48L) != 0L) {
+      if (showByte(48L) != 0L) {
         return 1L;
       }
       zeros = zeros - 1L;
@@ -215,7 +200,7 @@ deRfun emitOne(long home, long value, long equal, long width): long {
   }
   while (div >= 1L) {
     long digit = (mag / div) % 10L;
-    if (showByte(home, digit + 48L) != 0L) {
+    if (showByte(digit + 48L) != 0L) {
       return 1L;
     }
     if (div == 1L) {
@@ -226,7 +211,7 @@ deRfun emitOne(long home, long value, long equal, long width): long {
   return 0L;
 }
 
-deRfun emitSeq(long home, long start, long step, long last, string sep, long equal, long width): long {
+deRfun emitSeq(long start, long step, long last, string sep, long equal, long width): long {
   if (step > 0L) {
     if (start > last) {
       return 0L;
@@ -237,7 +222,7 @@ deRfun emitSeq(long home, long start, long step, long last, string sep, long equ
   long lowest = lowestLong();
   long current = start;
   while (1L == 1L) {
-    if (emitOne(home, current, equal, width) != 0L) {
+    if (emitOne(current, equal, width) != 0L) {
       return 1L;
     }
     long more = 0L;
@@ -268,11 +253,11 @@ deRfun emitSeq(long home, long start, long step, long last, string sep, long equ
       }
     }
     if (more == 1L) {
-      if (show(home, sep) != 0L) {
+      if (show(sep) != 0L) {
         return 1L;
       }
     } else {
-      if (show(home, "\n") != 0L) {
+      if (show("\n") != 0L) {
         return 1L;
       }
       return 0L;
@@ -282,7 +267,6 @@ deRfun emitSeq(long home, long start, long step, long last, string sep, long equ
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long equal = 0L;
   string sep = "\n";
   int count = length(args);
@@ -294,14 +278,14 @@ deRfun main(array[string] args): int {
       index = index + 1;
       opt = 0L;
     } else if (word == "-h" || word == "--help") {
-      return help(home);
+      return help();
     } else if (word == "-w" || word == "--equal-width") {
       equal = 1L;
       index = index + 1;
     } else if (word == "-s" || word == "--separator") {
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "seq: missing operand\n");
+        writeErr("seq: missing operand\n");
         return stop(1L);
       }
       sep = args[index];
@@ -320,14 +304,14 @@ deRfun main(array[string] args): int {
     long value = 0L;
     if (integerText(word) == 0L) {
       if (leadDash(word) == 1L) {
-        writeErr(home, "seq: invalid option\n");
+        writeErr("seq: invalid option\n");
       } else {
-        writeErr(home, "seq: invalid number\n");
+        writeErr("seq: invalid number\n");
       }
       return stop(1L);
     }
     if (parseWord(word, &value) == 0L) {
-      writeErr(home, "seq: invalid number\n");
+      writeErr("seq: invalid number\n");
       return stop(1L);
     }
     if (found == 0) {
@@ -337,14 +321,14 @@ deRfun main(array[string] args): int {
     } else if (found == 2) {
       v2 = value;
     } else {
-      writeErr(home, "seq: too many arguments\n");
+      writeErr("seq: too many arguments\n");
       return stop(1L);
     }
     found = found + 1;
     cursor = cursor + 1;
   }
   if (found == 0) {
-    writeErr(home, "seq: missing operand\n");
+    writeErr("seq: missing operand\n");
     return stop(1L);
   }
   long start = 1L;
@@ -359,7 +343,7 @@ deRfun main(array[string] args): int {
     last = v2;
   }
   if (found == 3 && step == 0L) {
-    writeErr(home, "seq: invalid increment\n");
+    writeErr("seq: invalid increment\n");
     return stop(1L);
   }
   long width = 0L;
@@ -371,11 +355,11 @@ deRfun main(array[string] args): int {
       width = w1;
     }
   }
-  if (emitSeq(home, start, step, last, sep, equal, width) != 0L) {
+  if (emitSeq(start, step, last, sep, equal, width) != 0L) {
     return stop(1L);
   }
-  if (obr::print::flush(home) != 0L) {
-    writeErr(home, "seq: write error\n");
+  if (obr::stdout::flush() != 0L) {
+    writeErr("seq: write error\n");
     return stop(1L);
   }
   return stop(0L);

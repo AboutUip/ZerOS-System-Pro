@@ -18,13 +18,13 @@
    退出用 obr.proc.exit 的 once。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.env.args;
-import obr.fs.fd;
-import obr.fs.file;
-import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
 import obr.text.find;
+import memory;
 import obr.text.fmt;
 import obr.text.num;
 import obr.text.text;
@@ -48,39 +48,35 @@ struct Page {
 }
 
 deRfun halt(long code): int {
-  obr::exit::once(code);
   return (int)code;
 }
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail ignored) {
-  }
+  obr::stderr::write(text);
 }
 
-deRfun say(long home, string text): long {
-  if (obr::print::text(home, text) != 0L) {
+deRfun say(string text): long {
+  if (obr::stdout::text(text) != 0L) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun usage(long home): int {
-  say(home, "usage: nl [-p] [-b type] [-d delim] [-f type] [--header-numbering type] [-i incr] [-l num] [-n format] [-s sep] [-v startnum] [-w width] [--] [file]\n");
-  say(home, "  -h, --help                         print this help and exit\n");
-  say(home, "  -p, --no-renumber                  do not reset the line number at a page section\n");
-  say(home, "  -b, --body-numbering type          a, t, n, or p followed by a literal\n");
-  say(home, "  -d, --section-delimiter delim      one or two delimiter characters\n");
-  say(home, "  -f, --footer-numbering type        a, t, n, or p followed by a literal\n");
-  say(home, "  --header-numbering type            a, t, n, or p followed by a literal\n");
-  say(home, "  -i, --line-increment incr          add this after each numbered line\n");
-  say(home, "  -l, --join-blank-lines num         number every num blank lines\n");
-  say(home, "  -n, --number-format format         ln, rn, or rz\n");
-  say(home, "  -s, --number-separator sep         first character separates the number\n");
-  say(home, "  -v, --starting-line-number start   first line number\n");
-  say(home, "  -w, --number-width width           width from 0 to 256\n");
-  obr::print::flush(home);
+deRfun usage(): int {
+  say("usage: nl [-p] [-b type] [-d delim] [-f type] [--header-numbering type] [-i incr] [-l num] [-n format] [-s sep] [-v startnum] [-w width] [--] [file]\n");
+  say("  -h, --help                         print this help and exit\n");
+  say("  -p, --no-renumber                  do not reset the line number at a page section\n");
+  say("  -b, --body-numbering type          a, t, n, or p followed by a literal\n");
+  say("  -d, --section-delimiter delim      one or two delimiter characters\n");
+  say("  -f, --footer-numbering type        a, t, n, or p followed by a literal\n");
+  say("  --header-numbering type            a, t, n, or p followed by a literal\n");
+  say("  -i, --line-increment incr          add this after each numbered line\n");
+  say("  -l, --join-blank-lines num         number every num blank lines\n");
+  say("  -n, --number-format format         ln, rn, or rz\n");
+  say("  -s, --number-separator sep         first character separates the number\n");
+  say("  -v, --starting-line-number start   first line number\n");
+  say("  -w, --number-width width           width from 0 to 256\n");
+  obr::stdout::flush();
   return halt(0L);
 }
 
@@ -244,14 +240,14 @@ deRfun applyDelim(Page* page, long delim, long start): void {
   page.blankRun = 0L;
 }
 
-deRfun emit(long home, Page* page, string line, long start): long {
+deRfun emit(Page* page, string line, long start): long {
   long delim = isDelim(page, line);
   if (delim != 0L) {
     applyDelim(page, delim, start);
     return 0L;
   }
   if (blankTick(page, line) == 1L && shouldNumber(page, line) == 1L) {
-    if (say(home, numberText(page)) != 0L) {
+    if (say(numberText(page)) != 0L) {
       err("nl: write error\n");
       return 1L;
     }
@@ -259,140 +255,74 @@ deRfun emit(long home, Page* page, string line, long start): long {
     if (length(mark) > 0) {
       mark = mark.sub(0, 1);
     }
-    if (say(home, mark) != 0L) {
+    if (say(mark) != 0L) {
       err("nl: write error\n");
       return 1L;
     }
     page.number = page.number + page.incr;
   }
-  if (say(home, line) != 0L) {
+  if (say(line) != 0L) {
     err("nl: write error\n");
     return 1L;
   }
-  if (say(home, "\n") != 0L) {
+  if (say("\n") != 0L) {
     err("nl: write error\n");
     return 1L;
   }
   return 0L;
 }
 
-deRfun nlAt(string text): int {
-  int n = length(text);
-  int i = 0;
-  while (i < n) {
-    if (text[i] == '\n') {
-      return i;
-    }
-    i = i + 1;
-  }
-  return -1;
+deRfun emitBytes(Page* page, long addr, long count, long start): long {
+  if (count > 0L && memory::loadOctet(addr + count - 1L) == 13L) { count = count - 1L; }
+  long valid = 0L;
+  string line = obr::text::decode(addr, count, &valid);
+  if (valid != 1L) { err("nl: invalid UTF-8\n"); return 1L; }
+  if (length(line) > 8192) { err("nl: line too long\n"); return 1L; }
+  return emit(page, line, start);
 }
 
-deRfun stripCr(string line): string {
-  int n = length(line);
-  if (n > 0 && line[n - 1] == '\r') {
-    return line.sub(0, n - 1);
-  }
-  return line;
-}
-
-deRfun readSome(long home, long fd, string* out): long {
-  if (obr::proc::read(home, fd, 0L, obr::proc::ioOctets()) != 0L) {
-    return 1L;
-  }
-  long n = obr::proc::slot(home, 320L);
-  if (n < 0L) {
-    return 1L;
-  }
-  if (n == 0L) {
-    *out = "";
-    return 2L;
-  }
-  if (n > obr::proc::ioOctets()) {
-    n = obr::proc::ioOctets();
-  }
-  long ok = 0L;
-  *out = obr::text::decode(obr::proc::bytes(home), n, &ok);
-  if (ok == 0L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun fromStdin(long home, Page* page, long start): long {
-  string pending = "";
-  long eof = 0L;
-  while (eof == 0L) {
-    string chunk = "";
-    long status = readSome(home, 0L, &chunk);
-    if (status == 1L) {
-      err("nl: read error\n");
-      return 1L;
+deRfun fromStream(Page* page, long fd, long start): long {
+  long cap = 32769L;
+  long buffer = obr::mem::alloc(cap);
+  if (buffer == 0L) { err("nl: out of memory\n"); return 1L; }
+  defer obr::mem::free(buffer, cap);
+  long used = 0L;
+  long scanned = 0L;
+  while (true) {
+    if (used == cap) { err("nl: line too long\n"); return 1L; }
+    long got = obr::stream::read(fd, buffer + used, cap - used);
+    if (got < 0L) { err("nl: read error\n"); return 1L; }
+    if (got == 0L) {
+      if (used == 0L) { return 0L; }
+      return emitBytes(page, buffer, used, start);
     }
-    if (status == 2L) {
-      eof = 1L;
-    } else {
-      pending = pending + chunk;
-    }
-    int at = nlAt(pending);
-    while (at >= 0) {
-      string line = stripCr(pending.sub(0, at));
-      int drop = at + 1;
-      int rest = length(pending) - drop;
-      pending = pending.sub(drop, rest);
-      if (emit(home, page, line, start) != 0L) {
-        return 1L;
+    used = used + got;
+    long lineStart = 0L;
+    while (scanned < used) {
+      if (memory::loadOctet(buffer + scanned) == 10L) {
+        if (emitBytes(page, buffer + lineStart, scanned - lineStart, start) != 0L) { return 1L; }
+        lineStart = scanned + 1L;
       }
-      at = nlAt(pending);
+      scanned = scanned + 1L;
     }
-    if (length(pending) > 8192) {
-      err("nl: line too long\n");
-      return 1L;
-    }
-  }
-  if (length(pending) > 0) {
-    if (emit(home, page, stripCr(pending), start) != 0L) {
-      return 1L;
+    if (lineStart > 0L) {
+      used = used - lineStart;
+      if (used > 0L) { memory::move(buffer, buffer + lineStart, used); }
+      scanned = used;
     }
   }
-  return 0L;
+  return 1L;
 }
 
-deRfun fromFile(long home, Page* page, string path, long start): long {
-  long at = 0L;
-  while (1L == 1L) {
-    string line = "";
-    long done = 0L;
-    try {
-      line = obr::file::line(path, at);
-    } catch (fail ended) {
-      var[obr::file::Status] status = (obr::file::Status)ended.code;
-      if (status == obr::file::Status::End) {
-        done = 1L;
-      } else if (status == obr::file::Status::Missing || status == obr::file::Status::NotFile) {
-        err("nl: " + path + ": No such file or directory\n");
-        return 1L;
-      } else {
-        err("nl: read error\n");
-        return 1L;
-      }
-    }
-    if (done == 1L) {
-      return 0L;
-    }
-    if (length(line) > 8192) {
-      err("nl: line too long\n");
-      return 1L;
-    }
-    if (emit(home, page, line, start) != 0L) {
-      return 1L;
-    }
-  }
-  return 0L;
+deRfun fromFile(Page* page, string path, long start): long {
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) { err("nl: " + path + ": No such file or directory\n"); return 1L; }
+  long status = fromStream(page, fd, start);
+  if (obr::stream::close(fd) != 0L) { return 1L; }
+  return status;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   Page page;
   page.sect = 0L;
   page.body = "t";
@@ -426,7 +356,7 @@ deRfun main(array[string] args): int {
       index = index + 1L;
       ended = 1L;
     } else if (item == "-h" || item == "--help") {
-      return usage(home);
+      return usage();
     } else if (item == "-p" || item == "--no-renumber") {
       page.keep = 1L;
       index = index + 1L;
@@ -581,15 +511,15 @@ deRfun main(array[string] args): int {
   }
   long status = 0L;
   if (count == 0) {
-    status = fromStdin(home, &page, start);
+    status = fromStream(&page, 0L, start);
   } else if (ops[0] == "-") {
-    status = fromStdin(home, &page, start);
+    status = fromStream(&page, 0L, start);
   } else {
-    status = fromFile(home, &page, ops[0], start);
+    status = fromFile(&page, ops[0], start);
   }
   if (status != 0L) {
     return halt(1L);
   }
-  obr::print::flush(home);
+  obr::stdout::flush();
   return halt(0L);
 }

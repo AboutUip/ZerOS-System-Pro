@@ -1,23 +1,21 @@
-/* 客机文件边界。读取成功才发布新文档；写入检查外部变更、短写和关闭状态。
-   字节窗与后续系统调用共用，所以不能在一次尚未消费完的读中再做路径查询。 */
+/* ZKABI2 file boundary; no shared syscall window. */
 import editor;
 import memory;
-import obr.proc.proc;
+import obr.abi.core;
 import obr.text.text;
-import obr.fs.ops;
-import obr.proc.id;
-import obr.env.env;
+
+const long FileBlock = 262144L;
 
 deRfun absolute(Vim* v, string path): string {
   if (path == "") { return ""; }
   if (path == "~" || part(path, 0, 2) == "~/") {
-    try { path = obr::env::get("HOME") + tail(path, 1); } catch (fail error) { return path; }
+    string home = "";
+    if (obr::abi::envGet("HOME", &home) != 0L) { return path; }
+    path = home + tail(path, 1);
   }
   if (code(path, 0) != 47) {
-    if (obr::proc::getcwd(v.home) != 0L) { return path; }
-    long ok = 0L;
-    string cwd = obr::text::decode(obr::proc::bytes(v.home), obr::proc::slot(v.home, 256L), &ok);
-    if (ok == 0L) { return path; }
+    string cwd = "";
+    if (obr::abi::cwd(&cwd) != 0L) { return path; }
     path = cwd + "/" + path;
   }
   list[string] names = new list[string]();
@@ -31,43 +29,60 @@ deRfun absolute(Vim* v, string path): string {
   for (string name in names) { result = result + "/" + name; }
   return result == "" ? "/" : result;
 }
-deRfun inspectPath(long home, string path): long {
-  if (obr::text::span(path) > 8192L || has(path, 0) || obr::text::put(obr::proc::path(home), path) != 0L) { return -1L; }
-  long status = obr::proc::stat(home);
-  if (status != 0L) { return status; }
-  long kind = obr::proc::slot(home, 128L);
-  if (kind != 1L && kind != 5L) { return -1L; }
-  return 0L;
+deRfun inspectPath(string path): long {
+  obr::abi::ExtendedMeta meta;
+  long status = obr::abi::statExtended(-1L, path, &meta);
+  return status == 0L && meta.basic.kind != 1L ? -22L : status;
 }
-deRfun loadBody(long home, long fd, Document* d): boolean {
-  long buf = obr::proc::bytes(home);
+private deRfun sameData(obr::abi::ExtendedMeta* a, obr::abi::ExtendedMeta* b): boolean {
+  return a.dev == b.dev && a.basic.object == b.basic.object && a.basic.kind == b.basic.kind
+    && a.basic.size == b.basic.size && a.basic.modified == b.basic.modified;
+}
+private deRfun samePublishedFile(obr::abi::ExtendedMeta* a, obr::abi::ExtendedMeta* b): boolean {
+  return sameData(a, b) && a.nlink == b.nlink && a.generation == b.generation
+    && a.basic.mode == b.basic.mode && a.basic.uid == b.basic.uid && a.basic.gid == b.basic.gid && a.context == b.context;
+}
+deRfun sameFile(obr::abi::ExtendedMeta* a, obr::abi::ExtendedMeta* b): boolean {
+  return samePublishedFile(a, b) && a.changed == b.changed;
+}
+private deRfun markRecoveryChanged(Vim* v, Document* d): boolean {
+  d.ownsRecovery = false;
+  d.recoveryConflict = true;
+  d.recoveryChanged = true;
+  problem(v, "E325: Recovery file changed");
+  return false;
+}
+private deRfun singleLink(obr::abi::ExtendedMeta* meta): boolean {
+  return meta.basic.kind == 1L && meta.basic.size >= 0L && meta.nlink == 1L;
+}
+deRfun sourceUnchanged(Document* d): boolean {
+  if (d.file == 0L) { return true; }
+  obr::abi::ExtendedMeta meta;
+  return obr::abi::statExtended(d.file, "", &meta) == 0L && meta.basic.object == d.originalObject
+    && meta.dev == d.originalDev && meta.basic.size == d.originalBytes && meta.basic.modified == d.originalStamp;
+}
+deRfun loadBody(long fd, Document* d): boolean {
+  static long buf = storage(65540L);
+  if (buf == 0L) { return false; }
   long offset = 0L;
   long carry = 0L;
-  long prefix = 0L;
   array[long] chars = new array[long](256);
   int used = 0;
   boolean firstChar = true;
   boolean dos = false;
   boolean unix = false;
   while (true) {
-    if (obr::proc::read(home, fd, offset, 262144L - carry) != 0L) { return false; }
-    long got = obr::proc::slot(home, 320L);
-    if (got == 0L) { break; }
-    if (got < 0L || got + carry > 262144L) { return false; }
-    // 下一次 read 总从窗首写，跨窗的至多三个前缀字节暂存于栈上的一个字。
-    long start = buf;
-    if (carry > 0L) {
-      memory::move(buf + carry * 8L, buf, got);
-      memory::move(buf, (long)&prefix, carry);
-    }
+    if (offset == d.size) { break; }
+    long got = obr::abi::readInto(fd, offset, buf + carry, d.size - offset);
+    if (got <= 0L || got > d.size - offset) { return false; }
     long total = got + carry;
     offset += got;
     long i = 0L;
     while (i < total) {
-      long cp = memory::loadOctet(start + i * 8L) & 255L;
+      long cp = memory::loadOctet(buf + i) & 255L;
       if (cp < 128L) { i += 1L; }
       else {
-        long next = obr::text::next(start, total, i, &cp);
+        long next = obr::text::next(buf, total, i, &cp);
         if (next < 0L) {
           if (total - i > 3L) { return false; }
           break;
@@ -96,7 +111,7 @@ deRfun loadBody(long home, long fd, Document* d): boolean {
       }
     }
     carry = total - i;
-    if (carry > 0L) { memory::move((long)&prefix, start + i * 8L, carry); }
+    if (carry > 0L) { memory::move(buf, buf + i, carry); }
   }
   if (carry != 0L || offset != d.size) { return false; }
   if (used == 0 && length(d.lines) == 0) { d.eol = true; d.emptyFile = true; }
@@ -106,19 +121,14 @@ deRfun loadBody(long home, long fd, Document* d): boolean {
   return true;
 }
 deRfun readDoc(Vim* v, string path, boolean allowNew): Document* {
-  long home = v.home;
-  long status = path == "" ? 2L : inspectPath(home, path);
-  if (status != 0L && !(allowNew && status == 2L)) {
+  obr::abi::ExtendedMeta meta;
+  long status = path == "" ? -2L : obr::abi::statExtended(-1L, path, &meta);
+  if ((status == 0L && (meta.basic.kind != 1L || meta.basic.size < 0L)) || (status != 0L && !(allowNew && status == -2L))) {
     problem(v, "E484: Cannot open " + path);
     return null;
   }
-  long size = obr::proc::slot(home, 192L);
-  long stamp = obr::proc::slot(home, 576L);
-  long dev = obr::proc::slot(home, 704L);
-  long ino = obr::proc::slot(home, 768L);
-  long address = storage(sizeof(Document));
+  long address = storage(sizeof(Document) / 8L);
   if (address <= 0L) { problem(v, "E342: Out of memory"); return null; }
-  memory::repeat(address, 0L, sizeof(Document) / 8L);
   Document* d = (Document*)address;
   d.path = path;
   d.tabstop = v.opt.tabstop; d.shiftwidth = v.opt.shiftwidth;
@@ -136,24 +146,34 @@ deRfun readDoc(Vim* v, string path, boolean allowNew): Document* {
   d.folds = new map[int,int]();
   d.size = -1L;
   d.recoveryPath = "";
-  if (status == 2L) {
+  if (status == -2L) {
     d.lines.push("");
     d.eol = true;
     d.emptyFile = true;
     if (path != "") { tell(v, "[New File] " + path); }
     return d;
   }
-  d.size = size;
-  d.stamp = stamp;
-  d.device = dev;
-  d.inode = ino;
-  if (obr::proc::open(home, 0L) != 0L) { problem(v, "E212: Cannot open " + path); return null; }
-  long fd = obr::proc::slot(home, 192L);
-  boolean indexed = size > 65536L;
-  boolean ok = indexed ? indexLarge(d, home, fd) : loadBody(home, fd, d);
-  if ((!indexed || !ok) && obr::proc::close(home, fd) != 0L) { ok = false; }
+  long fd = obr::abi::open(path, 1L);
+  if (fd < 0L) { memory::free((byte*)d); problem(v, "E212: Cannot open " + path); return null; }
+  obr::abi::ExtendedMeta opened;
+  boolean ok = obr::abi::statExtended(fd, "", &opened) == 0L && sameFile(&meta, &opened);
+  d.size = meta.basic.size;
+  d.stamp = meta.basic.modified;
+  d.inode = meta.basic.object;
+  d.device = meta.dev;
+  d.originalStamp = d.stamp;
+  d.originalDev = d.device;
+  boolean indexed = d.size > 65536L;
+  if (ok) { ok = indexed ? indexLarge(d, fd) : loadBody(fd, d); }
+  if (ok) {
+    obr::abi::ExtendedMeta refreshed;
+    ok = obr::abi::statExtended(fd, "", &refreshed) == 0L && sameFile(&opened, &refreshed);
+  }
+  if (d.file == 0L && obr::abi::close(fd) != 0L) { ok = false; }
   if (!ok) {
-    problem(v, "E513: Read failed or invalid UTF-8");
+    releaseSource(d);
+    memory::free((byte*)d);
+    problem(v, "E513: Read failed, source changed or invalid UTF-8");
     return null;
   }
   if (d.indexedBytes < d.originalBytes) { tell(v, path + "  [Ctrl-G for line count]"); }
@@ -161,78 +181,78 @@ deRfun readDoc(Vim* v, string path, boolean allowNew): Document* {
   return d;
 }
 
-deRfun flushBytes(long home, long fd, long offset, long n): boolean {
-  long buf = obr::proc::bytes(home);
+deRfun flushBytes(long buf, long fd, long offset, long n): boolean {
   while (n > 0L) {
-    if (obr::proc::write(home, fd, offset, n) != 0L) { return false; }
-    long sent = obr::proc::slot(home, 320L);
+    long sent = obr::abi::writeFrom(fd, offset, buf, n);
     if (sent <= 0L || sent > n) { return false; }
     n -= sent;
     offset += sent;
-    if (n > 0L) { memory::move(buf, buf + sent * 8L, n); }
+    buf += sent;
   }
   return true;
 }
-deRfun emitText(long home, long fd, string text): void {
-  long n = obr::text::encode(obr::proc::bytes(home), 262144L, text);
-  if (n > 0L) { flushBytes(home, fd, 0L, n); }
+// ServiceWire caps each vector list at 1 MiB, including the 8-byte result
+// or 24-byte positioned-write header. Reuse the flushed output block; a
+// failed staging read leaves the display cache and source index untouched.
+private deRfun copyRange(long source, long begin, long end, long target, long offset, long buf): boolean {
+  while (begin < end) {
+    long count = end - begin;
+    if (count > FileBlock) { count = FileBlock; }
+    long got = obr::abi::readInto(source, begin, buf, count);
+    if (got <= 0L || got > count || !flushBytes(buf, target, offset, got)) { return false; }
+    begin += got; offset += got;
+  }
+  return true;
 }
-deRfun writeBody(long home, long fd, Document* d, int a, int b, boolean append, out long bytes): boolean {
+deRfun emitText(long fd, string text): void {
+  obr::abi::writeText(fd, text);
+}
+deRfun writeBody(long fd, long offset, Document* d, int a, int b, boolean append, out long bytes): boolean {
   bytes = 0L;
   int rows = lineCount(d);
   if (d.readFailed) { return false; }
-  long buf = obr::proc::bytes(home);
+  static long buf = storage(FileBlock);
+  if (buf == 0L) { return false; }
   long used = 0L;
-  long offset = 0L;
+  long initial = offset;
   if (d.bom && a == 0 && !append) { used = obr::text::encode(buf, 3L, "" + (char)65279); }
   for (int i = a; i <= b; i++) {
     if (d.file > 0L && !d.convertFormat && (int)d.crlf == (int)d.originalDos) {
       int source = 0;
       int n = low(b - i + 1, originalSpan(d, i, source));
       if (n > 0) {
-        if (!flushBytes(home, fd, offset, used)) { return false; }
+        if (!flushBytes(buf, fd, offset, used)) { return false; }
         offset += used; used = 0L;
         long start = originalOffset(d, source);
         long end = originalOffset(d, source + n);
         boolean hasBreak = source + n < d.originalRows || d.originalEnd;
         boolean wantBreak = i + n < rows || d.eol;
         if (hasBreak && !wantBreak) { end -= end - start >= 2L && originalByte(d, end - 2L) == 13L ? 2L : 1L; }
-        if (!copyOriginal(d, fd, offset, start, end)) { return false; }
+        if (start < 0L || end < start || end > d.originalBytes || d.readFailed
+            || !copyRange(d.file, start, end, fd, offset, buf)) { return false; }
         offset += end - start;
         if (wantBreak && !hasBreak) {
           if (d.crlf) { memory::storeOctet(13L, buf); used++; }
-          memory::storeOctet(10L, buf + used * 8L); used++;
+          memory::storeOctet(10L, buf + used); used++;
         }
         i += n - 1; continue;
       }
     }
     string s = rowAt(d, i);
     if (d.readFailed) { return false; }
-    long scalars = memory::load64((long)&s) + 64L;
-    for (int j = 0; j < length(s); j += 32768) {
-      if (used > 131070L) {
-        if (!flushBytes(home, fd, offset, used)) { return false; }
+    long cursor = 0L;
+    while (cursor < (long)length(s)) {
+      long got = obr::text::encodeChunk(buf + used, FileBlock - used, s, &cursor);
+      if (got < 0L) { return false; }
+      used += got;
+      if (cursor < (long)length(s)) {
+        if (!flushBytes(buf, fd, offset, used)) { return false; }
         offset += used;
         used = 0L;
       }
-      // 每块最多 32768 个标量，剩余空间足够最坏的四字节编码。ASCII
-      // 直接写，遇到多字节标量再把块内余段交给严格的 UTF-8 编码器。
-      int end = low(length(s), j + 32768);
-      int at = j;
-      while (at < end) {
-        int cp = (int)memory::load32(scalars + (long)at * 32L);
-        if (cp >= 128 || cp < 0) { break; }
-        memory::storeOctet(cp, buf + used * 8L);
-        used++; at++;
-      }
-      if (at < end) {
-        long got = obr::text::encode(buf + used * 8L, 262144L - used, part(s, at, end));
-        if (got < 0L) { return false; }
-        used += got;
-      }
     }
     if (used > 262142L) {
-      if (!flushBytes(home, fd, offset, used)) { return false; }
+      if (!flushBytes(buf, fd, offset, used)) { return false; }
       offset += used;
       used = 0L;
     }
@@ -243,19 +263,72 @@ deRfun writeBody(long home, long fd, Document* d, int a, int b, boolean append, 
         if (originalSpan(d, i, original) == 0) { original = i; }
         if (original >= 0 && original < length(d.endings)) { dos = d.endings[original] == 1; }
       }
-      if (dos) { memory::storeOctet(13L, buf + used * 8L); used += 1L; }
-      memory::storeOctet(10L, buf + used * 8L);
+      if (dos) { memory::storeOctet(13L, buf + used); used += 1L; }
+      memory::storeOctet(10L, buf + used);
       used += 1L;
     }
   }
-  bytes = offset + used;
-  return flushBytes(home, fd, offset, used);
+  bytes = offset - initial + used;
+  return !d.readFailed && flushBytes(buf, fd, offset, used);
 }
-/* 以可独占创建的 0700 子目录保留暂存名。同卷 rename 是唯一提交点。
-   失败时即使暂存区无法清理也不截断原文件；原对象已更换时中止提交。 */
-deRfun discardStage(string temp, string dir): void {
-  try { obr::ops::remove(temp); } catch (fail ignored) { }
-  try { obr::ops::remove(dir); } catch (fail ignored) { }
+/* The temporary file lives in the destination directory. Rename publishes
+   the file and removes its temporary name in the same operation. */
+private deRfun openWriteStage(Vim* v, string path, string parent, string* temp, long* originalMask): long {
+  const string hex = "0123456789abcdef";
+  string prefix = parent + (parent == "/" ? "" : "/") + ".vim-write-";
+  array[byte, 16] nonce;
+  for (int attempt = 0; attempt < 16; attempt++) {
+    if (obr::abi::randomInto((long)&nonce[0], 16L) != 16L) {
+      problem(v, "E212: Cannot stage write for " + path + ": random name unavailable");
+      return -1L;
+    }
+    string candidate = prefix;
+    for (int i = 0; i < 16; i++) {
+      int octet = (int)nonce[i] & 255;
+      candidate = candidate + hex[octet / 16] + hex[octet % 16];
+    }
+    if (candidate == path) { candidate = candidate + "-stage"; }
+    long mask = obr::abi::umask(63L);
+    if (mask < 0L) {
+      problem(v, "E212: Cannot stage write for " + path + ": cannot set private creation mode");
+      return -1L;
+    }
+    long fd = obr::abi::open(candidate, 2L + 4L + 8L);
+    if (obr::abi::umask(mask) < 0L) {
+      if (fd >= 0L) { obr::abi::close(fd); }
+      problem(v, "E212: Cannot stage write for " + path + ": cannot restore creation mode; check " + candidate);
+      return -1L;
+    }
+    if (fd >= 0L) { *temp = candidate; *originalMask = mask; return fd; }
+    // Neither EXISTS nor LOST grants ownership of the candidate.
+    if (fd != -17L) {
+      problem(v, "E212: Cannot stage write for " + path + ": open status " + number((int)fd) + " at " + candidate);
+      return -1L;
+    }
+  }
+  problem(v, "E212: Cannot stage write for " + path + ": temporary names already exist");
+  return -1L;
+}
+private deRfun discardStage(string temp, obr::abi::ExtendedMeta* owned, boolean* cleanup): void {
+  if (!*cleanup) { return; }
+  obr::abi::ExtendedMeta current;
+  if (obr::abi::statExtended(-1L, temp, &current) == 0L && sameFile(owned, &current)) {
+    obr::abi::removeChecked(temp, 13L, owned.basic.object, owned.basic.modified);
+  }
+}
+private deRfun copyAppend(string path, obr::abi::ExtendedMeta* original, long target): boolean {
+  long fd = obr::abi::open(path, 1L);
+  if (fd < 0L) { return false; }
+  obr::abi::ExtendedMeta meta;
+  boolean ok = obr::abi::statExtended(fd, "", &meta) == 0L && sameFile(original, &meta);
+  static long buf = storage(FileBlock);
+  if (buf == 0L) { ok = false; }
+  if (ok) { ok = copyRange(fd, 0L, original.basic.size, target, 0L, buf); }
+  if (ok) {
+    obr::abi::ExtendedMeta refreshed;
+    ok = obr::abi::statExtended(fd, "", &refreshed) == 0L && sameFile(&meta, &refreshed);
+  }
+  return obr::abi::close(fd) == 0L && ok;
 }
 deRfun writeDoc(Vim* v, Document* d, string path, int a, int b, boolean force, boolean append): boolean {
   return writeTarget(v, d, path, a, b, force, append, false);
@@ -263,23 +336,20 @@ deRfun writeDoc(Vim* v, Document* d, string path, int a, int b, boolean force, b
 deRfun writeTarget(Vim* v, Document* d, string path, int a, int b, boolean force, boolean append, boolean delta): boolean {
   if (path == "") { problem(v, "E32: No file name"); return false; }
   boolean full = !delta && b + 1 == lineCount(d) && a == 0;
-  if (d.readFailed) { problem(v, "E513: Read error; refusing to write partial data"); return false; }
-  long home = v.home;
-  long status = inspectPath(home, path);
+  if (d.readFailed || !sourceUnchanged(d)) { problem(v, "E513: Read error or source changed; refusing partial data"); return false; }
+  obr::abi::ExtendedMeta before;
+  long status = obr::abi::statExtended(-1L, path, &before);
   boolean same = path == d.path;
-  long oldSize = status == 0L ? obr::proc::slot(home, 192L) : 0L;
-  long mode = obr::proc::slot(home, 256L);
-  long uid = obr::proc::slot(home, 320L);
-  long gid = obr::proc::slot(home, 384L);
-  long stamp = obr::proc::slot(home, 576L);
-  long device = obr::proc::slot(home, 704L);
-  long inode = obr::proc::slot(home, 768L);
-  long links = obr::proc::slot(home, 832L);
-  if (path == d.recoveryPath && d.ownsRecovery && (status != 0L || d.recoveryDevice != device || d.recoveryId != inode
-      || d.recoverySize != oldSize || d.recoveryStamp != stamp)) {
-    d.recoveryConflict = true; problem(v, "E325: Recovery file changed"); return false;
+  boolean recovery = path == d.recoveryPath;
+  if (recovery && (status == 0L || status == -2L)) {
+    if (d.ownsRecovery ? (status == -2L || !sameFile(&d.recoveryMeta, &before)) : status == 0L) {
+      return markRecoveryChanged(v, d);
+    }
   }
-  if (status != 0L && status != 2L) { problem(v, "E212: Invalid write target"); return false; }
+  if ((status != 0L && status != -2L) || (status == 0L && (before.basic.kind != 1L || before.basic.size < 0L))) {
+    problem(v, "E212: Invalid write target"); return false;
+  }
+  if (status == 0L && !singleLink(&before)) { problem(v, "E166: Cannot replace a file without exactly one link"); return false; }
   for (Document* other in v.docs) {
     if (other != d && !other.closed && other.path == path && dirty(other)) {
       problem(v, "E139: Target is another modified buffer");
@@ -290,72 +360,104 @@ deRfun writeTarget(Vim* v, Document* d, string path, int a, int b, boolean force
     if (same && d.readonly) { problem(v, "E45: 'readonly' option is set"); return false; }
     if (same && !full && !append) { problem(v, "E140: Use ! to write partial buffer"); return false; }
     if (!append && status == 0L && (!same || d.size < 0L)) { problem(v, "E13: File exists (add ! to override)"); return false; }
-    if (same && d.size >= 0L && (status != 0L || d.size != oldSize || d.stamp != stamp || d.device != device || d.inode != inode)) {
+    if (same && d.size >= 0L && (status != 0L || d.size != before.basic.size || d.stamp != before.basic.modified
+        || d.inode != before.basic.object || d.device != before.dev)) {
       problem(v, "E325: File changed on disk (add ! to override)");
       return false;
     }
   }
-  if (status == 0L && !append && (links > 1L || obr::proc::slot(home, 128L) == 5L)) {
-    problem(v, "E166: Linked file; use :write with a new name"); return false;
-  }
-  if (status == 0L && !force && (long)(mode & 146L) == 0L) { problem(v, "E505: File is read-only"); return false; }
-  string dir = "";
-  string target = path;
-  if (!append) {
-    int slash = length(path) - 1;
-    while (slash >= 0 && code(path, slash) != 47) { slash--; }
-    static int serial = 0;
-    serial++;
-    dir = part(path, 0, slash + 1) + ".vim-write-" + number((int)obr::id::pid()) + "-" + number(serial);
-    try {
-      if (status == 0L) { obr::ops::access(path, 2L); }
-      obr::ops::makeDirectoryMode(dir, 448L);
-    } catch (fail err) { problem(v, "E212: Cannot stage write for " + path); return false; }
-    target = dir + "/data";
-  }
-  if (obr::text::span(target) > 8192L || obr::text::put(obr::proc::path(home), target) != 0L || obr::proc::open(home, append ? 3L : 1L) != 0L) {
-    if (!append) { discardStage(target, dir); }
-    problem(v, "E212: Cannot write " + path); return false;
-  }
-  long fd = obr::proc::slot(home, 192L);
+  if (status == 0L && !force && (long)(before.basic.mode & 146L) == 0L) { problem(v, "E505: File is read-only"); return false; }
+  if (status == 0L && obr::abi::access(path, 2L) != 0L) { problem(v, "E505: Target is not writable"); return false; }
+  int slash = length(path) - 1;
+  while (slash >= 0 && code(path, slash) != 47) { slash--; }
+  string parent = slash < 0 ? "." : (slash == 0 ? "/" : part(path, 0, slash));
+  string target = "";
+  long stageMask = 0L;
+  long fd = openWriteStage(v, path, parent, &target, &stageMask);
+  if (fd < 0L) { return false; }
+  obr::abi::ExtendedMeta staged;
+  boolean cleanup = false;
+  defer discardStage(target, &staged, &cleanup);
+  long base = append && status == 0L ? before.basic.size : 0L;
   long bytes = 0L;
-  boolean ok = delta ? writeDelta(home, fd, d, bytes) : writeBody(home, fd, d, a, b, append, bytes);
-  if (obr::proc::close(home, fd) != 0L || !ok || inspectPath(home, target) != 0L || obr::proc::slot(home, 192L) != bytes + (append ? oldSize : 0L)) {
-    if (!append) { discardStage(target, dir); }
-    problem(v, append ? "E514: Append incomplete" : "E514: Write failed; original unchanged"); return false;
+  boolean ok = base == 0L || copyAppend(path, &before, fd);
+  if (ok) { ok = delta ? writeDelta(fd, base, d, bytes) : writeBody(fd, base, d, a, b, append, bytes); }
+  if (ok) { ok = obr::abi::statExtended(fd, "", &staged) == 0L && singleLink(&staged) && staged.basic.size == base + bytes; }
+  if (ok) {
+    if (status == 0L && before.context != "" && before.context != staged.context) {
+      ok = obr::abi::setContext(target, before.context) == 0L;
+    }
+    long mode = status == 0L ? (long)(before.basic.mode & 511L) : (recovery ? 384L : 438L - (long)(438L & stageMask));
+    long uid = status == 0L ? before.basic.uid : staged.basic.uid;
+    long gid = status == 0L ? before.basic.gid : staged.basic.gid;
+    long mask = (mode == staged.basic.mode ? 0L : 1L) + (uid == staged.basic.uid ? 0L : 2L) + (gid == staged.basic.gid ? 0L : 4L);
+    if (ok && mask != 0L) {
+      ok = obr::abi::updateMetadata(fd, mask, (long)(mask & 1L) != 0L ? mode : 0L, (long)(mask & 2L) != 0L ? uid : 0L,
+        (long)(mask & 4L) != 0L ? gid : 0L, 0L, 0L, "") == 0L;
+    }
   }
-  if (!append) {
-    long newUid = obr::proc::slot(home, 320L);
-    long newGid = obr::proc::slot(home, 384L);
-    try {
-      if (status == 0L) {
-        if (uid != newUid || gid != newGid) { obr::ops::chown(target, uid, gid); }
-        obr::ops::chmod(target, mode & 511L);
-      } else if (path == d.recoveryPath) { obr::ops::chmod(target, 384L); }
-      if (inspectPath(home, path) != status || (status == 0L && (oldSize != obr::proc::slot(home, 192L)
-          || stamp != obr::proc::slot(home, 576L) || device != obr::proc::slot(home, 704L) || inode != obr::proc::slot(home, 768L)
-          || links != obr::proc::slot(home, 832L) || mode != obr::proc::slot(home, 256L)
-          || uid != obr::proc::slot(home, 320L) || gid != obr::proc::slot(home, 384L)))) {
-        discardStage(target, dir); problem(v, "E325: File changed during write"); return false;
-      }
-      obr::ops::rename(target, path);
-    } catch (fail err) { discardStage(target, dir); problem(v, "E514: Cannot commit " + path); return false; }
-    try { obr::ops::remove(dir); } catch (fail ignored) { }
+  if (ok) { ok = obr::abi::flush(fd) == 0L; }
+  cleanup = obr::abi::statExtended(fd, "", &staged) == 0L && singleLink(&staged);
+  ok = ok && cleanup && staged.basic.size == base + bytes && sourceUnchanged(d);
+  if (obr::abi::close(fd) != 0L || !ok) { problem(v, "E514: Stage failed; original unchanged"); return false; }
+  obr::abi::ExtendedMeta after;
+  if (obr::abi::statExtended(-1L, target, &after) != 0L || !sameFile(&staged, &after)) {
+    cleanup = false;
+    problem(v, "E514: Stage changed; original unchanged"); return false;
   }
-  if (inspectPath(home, path) != 0L || obr::proc::slot(home, 192L) != bytes + (append ? oldSize : 0L)) {
-    problem(v, "E513: Cannot verify written file size");
+  long seen = obr::abi::statExtended(-1L, path, &after);
+  if (seen != 0L && seen != -2L) { problem(v, "E514: Cannot verify write target"); return false; }
+  if (seen != status || (status == 0L && !sameFile(&before, &after))) {
+    if (recovery) { return markRecoveryChanged(v, d); }
+    problem(v, "E325: File changed during write"); return false;
+  }
+  long rename = status == 0L ? obr::abi::renameChecked(target, path, 6L, before.basic.object, before.basic.modified)
+    : obr::abi::renameChecked(target, path, 5L, 0L, 0L);
+  if (rename == -116L || rename == -17L) {
+    if (recovery) { return markRecoveryChanged(v, d); }
+    problem(v, "E325: File changed during write"); return false;
+  }
+  if (rename != 0L && rename != -67L) { problem(v, "E514: Cannot commit " + path); return false; }
+  // On success the source name is gone. On LOST it may still hold the
+  // staged bytes; preserve it rather than guessing or retrying publication.
+  cleanup = false;
+  boolean durable = obr::abi::syncDirectory(parent) == 0L;
+  seen = obr::abi::statExtended(-1L, path, &after);
+  // Rename itself can change ctime. The remaining published fields should
+  // match the staged object; keep the new ctime for subsequent checks.
+  if (seen != 0L || !(recovery ? samePublishedFile(&staged, &after) : sameData(&staged, &after))) {
+    if (recovery) {
+      boolean unchanged = seen == status && (seen == -2L || (seen == 0L && sameFile(&before, &after)));
+      if ((seen == 0L || seen == -2L) && (rename == 0L || !unchanged)) { return markRecoveryChanged(v, d); }
+      d.ownsRecovery = false;
+      d.recoveryUnconfirmed = true;
+    }
+    problem(v, rename == -67L ? "E514: Commit outcome unknown; staged path: " + target
+      : "E514: File replaced; target identity not confirmed: " + path);
     return false;
   }
+  if (recovery) {
+    d.ownsRecovery = true;
+    d.recoveryMeta = after;
+  }
   if (!append && full && (same || d.path == "")) {
+    // A zero-pause Escape/:wq can reach here before the normal input-loop checkpoint.
+    if (!durable) { checkpoint(v, true); }
     d.path = path;
-    d.size = obr::proc::slot(home, 192L);
-    d.stamp = obr::proc::slot(home, 576L);
-    d.device = obr::proc::slot(home, 704L);
-    d.inode = obr::proc::slot(home, 768L);
+    d.size = after.basic.size;
+    d.stamp = after.basic.modified;
+    d.inode = after.basic.object;
+    d.device = after.dev;
     d.saved = d.head;
     d.diskHead = d.head;
-    removeRecovery(v, d);
+    d.keepRecovery = !durable;
+    if (durable) { removeRecovery(v, d); }
   }
-  tell(v, path + "  " + number(b - a + 1) + "L written");
+  if (durable) { tell(v, path + "  " + number(b - a + 1) + "L written"); }
+  else {
+    string warning = "W514: " + path + " written; directory sync failed, durability not confirmed";
+    tell(v, warning);
+    if (path != d.recoveryPath) { v.writeWarning = warning; }
+  }
   return true;
 }

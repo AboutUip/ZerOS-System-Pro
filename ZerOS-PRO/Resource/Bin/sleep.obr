@@ -20,7 +20,7 @@ deRfun usage(): string {
 }
 
 deRfun stop(long code): int {
-  if (obr::stdout::flush() < 0L) {
+  if (obr::stdout::flush() != 0L) {
     obr::stderr::write("sleep: write error\n");
     if (code == 0L) {
       code = 1L;

@@ -1,0 +1,21 @@
+import imeindex;
+
+struct ImeCompose {
+    ImeIndex* index;
+    long key; long pageRows; long heap; long heapCap; long pageSize;
+    long keyLen; long page; long count; long total;
+    long side; long lo; long exactHi; long hi; long used; long consumed;
+    long probes; long ranges;
+}
+
+deRfun imeComposeBytes(long pageSize, long heapCap): long;
+deRfun imeComposeStart(ImeCompose* c, long scratch, long pageSize, long heapCap): long;
+deRfun imeComposeAttach(ImeCompose* c, ImeIndex* idx): long;
+deRfun imeComposeSet(ImeCompose* c, long keys, long len): long;
+deRfun imeComposeKey(ImeCompose* c, long ascii): long;
+deRfun imeComposeBackspace(ImeCompose* c): long;
+deRfun imeComposeNext(ImeCompose* c): long;
+deRfun imeComposePrev(ImeCompose* c): long;
+deRfun imeComposeCandidate(ImeCompose* c, long slot, long* length): long;
+deRfun imeComposeSelect(ImeCompose* c, long slot, long out, long capacity): long;
+deRfun imeComposeCancel(ImeCompose* c): void;

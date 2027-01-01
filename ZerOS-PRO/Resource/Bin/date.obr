@@ -1,27 +1,26 @@
 /* POSIX date。形式是 date [-u] [-r file] [+format]，以及 date [-u] mmddHHMM[[cc]yy]。
    一项一个参数。不把短旗标粘成一项，不认 --name=value。值是下一项。下标 0 是程序名。
    单独一项 -- 之后是操作数。-h 和 --help 把用法写到标准输出，然后退出 0。
-   这次补上的旗标：-r file。修改时间用 obr.fs.item 的 look，取纪元毫秒。
+   -r file 显示文件修改时间。数字操作数按 UTC 解释，通过时间模块设置系统时钟。
    还不能做，库也做不到，这里不假装：
    时区换算。obr.env.env 能读 TZ 的名字，obr.time 没有时区表。数字始终按 UTC。
    -u 或者没有 TZ 时 %Z 是 UTC。读到 TZ 时 %Z 写出这个名字，%z 仍是 +0000。
-   设置系统时间。设置操作数仍按 mmddHHMM[[cc]yy] 检查。
-   obr.time.clock 只读调度毫秒，不能写入。墙上时间用 obr.proc.proc 的 clock。
-   euid 不是 0 写 date: permission denied。euid 是 0 写 date: cannot set clock。
    GNU 的 -d、-s、-I、-R 不做。没有任意日期文法和 RFC 3339。
    +format 只接受 POSIX date 那一页的转换，以及 E、O 修饰。E 和 O 退回没有修饰的转换。
    不接受标志、宽度、精度，也不接受 %F、%s。名字用固定英文。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stderr;
+import obr.abi.core;
+import obr.sys.status;
+import obr.sys.stdout;
 import obr.proc.exit;
-import obr.proc.id;
 import obr.env.args;
 import obr.env.env;
 import obr.text.text;
 import obr.text.num;
 import obr.fs.item;
+import time;
 
 struct Clock {
   long year;
@@ -36,17 +35,14 @@ struct Clock {
   long offset;
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun sayErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun usage(): string {
@@ -634,11 +630,11 @@ deRfun paint(Clock* c, string zone, string format): string {
   return out;
 }
 
-deRfun readMs(long home, long* ms): long {
-  if (obr::proc::clock(home) != 0L) {
-    return 1L;
-  }
-  *ms = obr::proc::slot(home, 128L);
+deRfun readMs(long* ms): long {
+  long sec = 0L;
+  long nanos = 0L;
+  if (obr::abi::realtime(&sec, &nanos) != 0L) { return 1L; }
+  *ms = sec * 1000L + nanos / 1000000L;
   return 0L;
 }
 
@@ -664,19 +660,18 @@ deRfun zoneName(long utc): string {
   return tz;
 }
 
-deRfun showNow(long home, string format, string zone, long ms): int {
+deRfun showNow(string format, string zone, long ms): int {
   Clock c;
   fillClock(&c, ms);
   string text = paint(&c, zone, format) + "\n";
-  if (obr::print::text(home, text) != 0L) {
-    sayErr(home, "date: write error\n");
-    return stop(home, 1L);
+  if (obr::stdout::text(text) != 0L) {
+    sayErr("date: write error\n");
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long utc = 0L;
   long sawFile = 0L;
   string file = "";
@@ -688,15 +683,15 @@ deRfun main(array[string] args): int {
     try {
       item = obr::args::at(args, (long)index)?;
     } catch (fail e) {
-      sayErr(home, "date: invalid option\n");
-      return stop(home, 1L);
+      sayErr("date: invalid option\n");
+      return stop(1L);
     }
     if (obr::text::same(item, "--") == 1L) {
       index = index + 1;
       ended = 1;
     } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
-      obr::print::text(home, usage());
-      return stop(home, 0L);
+      obr::stdout::text(usage());
+      return stop(0L);
     } else if (length(item) >= 2 && item[0] == '-') {
       if (obr::text::same(item, "-u") == 1L) {
         utc = 1L;
@@ -704,20 +699,20 @@ deRfun main(array[string] args): int {
       } else if (obr::text::same(item, "-r") == 1L) {
         index = index + 1;
         if (index >= count) {
-          sayErr(home, "date: option requires an argument\n");
-          return stop(home, 1L);
+          sayErr("date: option requires an argument\n");
+          return stop(1L);
         }
         try {
           file = obr::args::at(args, (long)index)?;
         } catch (fail e) {
-          sayErr(home, "date: option requires an argument\n");
-          return stop(home, 1L);
+          sayErr("date: option requires an argument\n");
+          return stop(1L);
         }
         sawFile = 1L;
         index = index + 1;
       } else {
-        sayErr(home, "date: invalid option\n");
-        return stop(home, 1L);
+        sayErr("date: invalid option\n");
+        return stop(1L);
       }
     } else {
       ended = 1;
@@ -727,12 +722,12 @@ deRfun main(array[string] args): int {
   try {
     ops = obr::args::rest(args, (long)index)?;
   } catch (fail e) {
-    sayErr(home, "date: too many arguments\n");
-    return stop(home, 1L);
+    sayErr("date: too many arguments\n");
+    return stop(1L);
   }
   if (length(ops) > 1) {
-    sayErr(home, "date: too many arguments\n");
-    return stop(home, 1L);
+    sayErr("date: too many arguments\n");
+    return stop(1L);
   }
   string zone = zoneName(utc);
   if (length(ops) == 0) {
@@ -742,21 +737,21 @@ deRfun main(array[string] args): int {
         obr::item::Item info = obr::item::look(file)?;
         ms = info.modify;
       } catch (fail e) {
-        sayErr(home, "date: " + file + ": No such file or directory\n");
-        return stop(home, 1L);
+        sayErr("date: " + file + ": No such file or directory\n");
+        return stop(1L);
       }
-    } else if (readMs(home, &ms) != 0L) {
-      sayErr(home, "date: cannot read clock\n");
-      return stop(home, 1L);
+    } else if (readMs(&ms) != 0L) {
+      sayErr("date: cannot read clock\n");
+      return stop(1L);
     }
-    return showNow(home, "%a %b %e %H:%M:%S %Z %Y", zone, ms);
+    return showNow("%a %b %e %H:%M:%S %Z %Y", zone, ms);
   }
   string operand = ops[0];
   if (length(operand) > 0 && operand[0] == '+') {
     string format = operand.sub(1, length(operand) - 1);
     if (formatOk(format) == 0L) {
-      sayErr(home, "date: invalid format\n");
-      return stop(home, 1L);
+      sayErr("date: invalid format\n");
+      return stop(1L);
     }
     long ms = 0L;
     if (sawFile == 1L) {
@@ -764,22 +759,22 @@ deRfun main(array[string] args): int {
         obr::item::Item info = obr::item::look(file)?;
         ms = info.modify;
       } catch (fail e) {
-        sayErr(home, "date: " + file + ": No such file or directory\n");
-        return stop(home, 1L);
+        sayErr("date: " + file + ": No such file or directory\n");
+        return stop(1L);
       }
-    } else if (readMs(home, &ms) != 0L) {
-      sayErr(home, "date: cannot read clock\n");
-      return stop(home, 1L);
+    } else if (readMs(&ms) != 0L) {
+      sayErr("date: cannot read clock\n");
+      return stop(1L);
     }
-    return showNow(home, format, zone, ms);
+    return showNow(format, zone, ms);
   }
   if (sawFile == 1L) {
-    sayErr(home, "date: too many arguments\n");
-    return stop(home, 1L);
+    sayErr("date: too many arguments\n");
+    return stop(1L);
   }
   if (dateOk(operand) == 0L) {
-    sayErr(home, "date: invalid date\n");
-    return stop(home, 1L);
+    sayErr("date: invalid date\n");
+    return stop(1L);
   }
   long month = twoAt(operand, 0);
   long day = twoAt(operand, 2);
@@ -787,9 +782,9 @@ deRfun main(array[string] args): int {
   long year = 0L;
   if (n == 8) {
     long ms = 0L;
-    if (readMs(home, &ms) != 0L) {
-      sayErr(home, "date: cannot read clock\n");
-      return stop(home, 1L);
+    if (readMs(&ms) != 0L) {
+      sayErr("date: cannot read clock\n");
+      return stop(1L);
     }
     Clock now;
     fillClock(&now, ms);
@@ -805,13 +800,20 @@ deRfun main(array[string] args): int {
     year = twoAt(operand, 8) * 100L + twoAt(operand, 10);
   }
   if (day > monthDays(month, year, 1L)) {
-    sayErr(home, "date: invalid date\n");
-    return stop(home, 1L);
+    sayErr("date: invalid date\n");
+    return stop(1L);
   }
-  if (obr::id::euid() != 0L) {
-    sayErr(home, "date: permission denied\n");
-    return stop(home, 1L);
+  long hour = twoAt(operand, 4);
+  long minute = twoAt(operand, 6);
+  long ms = (daysFromCivil(year, month, day) * 86400L + hour * 3600L + minute * 60L) * 1000L;
+  long status = time::set(ms);
+  if (status != 0L) {
+    if (status == (long)obr::status::Status::Denied || status == (long)obr::status::Status::Guarded) {
+      sayErr("date: permission denied\n");
+    } else {
+      sayErr("date: cannot set clock: " + obr::status::reason(status) + "\n");
+    }
+    return stop(1L);
   }
-  sayErr(home, "date: cannot set clock\n");
-  return stop(home, 1L);
+  return showNow("%a %b %e %H:%M:%S %Z %Y", zone, ms);
 }

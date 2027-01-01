@@ -4,9 +4,15 @@ struct PiTerminal {
   string output;
   string error;
   boolean truncated;
+  // Only start grants read/write access. A run can retain an object solely
+  // for cleanup; it must never masquerade as an interactive session.
+  boolean interactive;
+  string reason;
   long session;
+  long object;
   string cwd;
   long master;
+  long slave;
   string sessionCwd;
   long utf8Tail;
   string protectedConfig;
@@ -18,4 +24,5 @@ deRfun piTermInit(PiTerminal* t): void;
 deRfun piTermProtect(PiTerminal* t, string config, string external): boolean;
 deRfun piTermRun(PiTerminal* t, string command, string cwd, long timeoutMs): void;
 deRfun piTermClose(PiTerminal* t): void;
+deRfun piTermActive(PiTerminal* t): boolean;
 deRfun piTermInteract(PiTerminal* t, string action, string input, long waitMs): void;

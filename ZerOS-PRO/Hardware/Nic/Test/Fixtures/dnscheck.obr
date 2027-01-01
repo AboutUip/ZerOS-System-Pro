@@ -1,0 +1,365 @@
+import dns;
+import memory;
+/* DNS wire encode/decode, malformed answers and compression checks. */
+deRfun DnsPacketAt(): long {
+  static array[long] data = new array[long](8192L);
+  return (long)&data[0];
+}
+deRfun DnsEncodeAt(): long {
+  static array[long] data = new array[long](1024L);
+  return (long)&data[0];
+}
+
+/* 4 MiB 的字节地址。代码在文件头后面，栈在 8 MiB 之后，中间这段夹具专用。 */
+/* 查询编码的缓冲，离报文 512 个八位组，两边不会盖住。 */
+
+private deRfun ckPeek(long base, long offset): long {
+  return memory::loadOctet(base + offset) & 255L;
+}
+
+private deRfun ckPoke(long base, long offset, long value): void {
+  memory::storeOctet(value & 255L, base + offset);
+}
+
+private deRfun ckFill(long base, long count, long value): void {
+  long index = 0L;
+  while (index < count) {
+    ckPoke(base, index, value);
+    index = index + 1L;
+  }
+}
+
+private deRfun ckClear(long base): void {
+  ckFill(base, 80L, 0L);
+}
+
+/* 头 12 个八位组。事务号用 dns::QueryId，这样夹具和驱动锁的是同一个数。 */
+private deRfun ckHeader(long base, long flagsHi, long flagsLo, long answers): void {
+  ckPoke(base, 0L, dns::QueryId / 256L);
+  ckPoke(base, 1L, dns::QueryId % 256L);
+  ckPoke(base, 2L, flagsHi);
+  ckPoke(base, 3L, flagsLo);
+  ckPoke(base, 4L, 0L);
+  ckPoke(base, 5L, 1L);
+  ckPoke(base, 6L, 0L);
+  ckPoke(base, 7L, answers);
+  ckPoke(base, 8L, 0L);
+  ckPoke(base, 9L, 0L);
+  ckPoke(base, 10L, 0L);
+  ckPoke(base, 11L, 0L);
+}
+
+/* example.com 的问题，从 at 起。返回写完类型和类之后的偏移。 */
+private deRfun ckQuestion(long base, long at): long {
+  ckPoke(base, at, 7L);
+  ckPoke(base, at + 1L, 101L);
+  ckPoke(base, at + 2L, 120L);
+  ckPoke(base, at + 3L, 97L);
+  ckPoke(base, at + 4L, 109L);
+  ckPoke(base, at + 5L, 112L);
+  ckPoke(base, at + 6L, 108L);
+  ckPoke(base, at + 7L, 101L);
+  ckPoke(base, at + 8L, 3L);
+  ckPoke(base, at + 9L, 99L);
+  ckPoke(base, at + 10L, 111L);
+  ckPoke(base, at + 11L, 109L);
+  ckPoke(base, at + 12L, 0L);
+  ckPoke(base, at + 13L, 0L);
+  ckPoke(base, at + 14L, 1L);
+  ckPoke(base, at + 15L, 0L);
+  ckPoke(base, at + 16L, 1L);
+  return at + 17L;
+}
+
+/* 一条用指针指回偏移 12 的 A 记录。四个数是 IPv4 的四个八位组。 */
+private deRfun ckAnswer(long base, long at, long a, long b, long c, long d): long {
+  ckPoke(base, at, 192L);
+  ckPoke(base, at + 1L, 12L);
+  ckPoke(base, at + 2L, 0L);
+  ckPoke(base, at + 3L, 1L);
+  ckPoke(base, at + 4L, 0L);
+  ckPoke(base, at + 5L, 1L);
+  ckPoke(base, at + 6L, 0L);
+  ckPoke(base, at + 7L, 0L);
+  ckPoke(base, at + 8L, 0L);
+  ckPoke(base, at + 9L, 60L);
+  ckPoke(base, at + 10L, 0L);
+  ckPoke(base, at + 11L, 4L);
+  ckPoke(base, at + 12L, a);
+  ckPoke(base, at + 13L, b);
+  ckPoke(base, at + 14L, c);
+  ckPoke(base, at + 15L, d);
+  return at + 16L;
+}
+
+/* 一份能解析的应答：example.com 的 A 记录 93.184.216.34。返回八位组数 45。 */
+private deRfun ckGood(): long {
+  ckClear(DnsPacketAt());
+  ckHeader(DnsPacketAt(), 129L, 128L, 1L);
+  ckQuestion(DnsPacketAt(), 12L);
+  ckAnswer(DnsPacketAt(), 29L, 93L, 184L, 216L, 34L);
+  return 45L;
+}
+
+/* 期望 read 拒绝，并且不改 host。host 先放 99，成功路径不会写出这个数。 */
+private deRfun ckRejected(long length, long code): long {
+  long host = 99L;
+  long status = dns::read(DnsPacketAt(), length, dns::QueryId, "example.com", &host);
+  if (status != -7L || host != 99L) {
+    return code;
+  }
+  return 0L;
+}
+
+private deRfun ckCut(): long {
+  ckGood();
+  return ckRejected(11L, 1L);
+}
+
+private deRfun ckLoop(): long {
+  ckClear(DnsPacketAt());
+  ckHeader(DnsPacketAt(), 129L, 128L, 0L);
+  /* 偏移 12 的指针指向 12 自己。 */
+  ckPoke(DnsPacketAt(), 12L, 192L);
+  ckPoke(DnsPacketAt(), 13L, 12L);
+  return ckRejected(14L, 2L);
+}
+
+private deRfun ckShortA(): long {
+  ckGood();
+  /* 数据长度从 4 改成 3。后面的四个八位组还在，但不能当成 IPv4。 */
+  ckPoke(DnsPacketAt(), 40L, 3L);
+  return ckRejected(45L, 3L);
+}
+
+private deRfun ckWrongId(): long {
+  ckGood();
+  ckPoke(DnsPacketAt(), 0L, 0L);
+  ckPoke(DnsPacketAt(), 1L, 1L);
+  return ckRejected(45L, 4L);
+}
+
+private deRfun ckQueryFlag(): long {
+  ckGood();
+  /* 0x0100：RD 还在，QR 被清掉，于是这是一条查询。 */
+  ckPoke(DnsPacketAt(), 2L, 1L);
+  ckPoke(DnsPacketAt(), 3L, 0L);
+  return ckRejected(45L, 5L);
+}
+
+private deRfun ckGoodRead(): long {
+  long length = ckGood();
+  long want = 93L * 16777216L + 184L * 65536L + 216L * 256L + 34L;
+  long host = 99L;
+  long status = dns::read(DnsPacketAt(), length, dns::QueryId, "example.com", &host);
+  if (status != 0L || host != want) {
+    return 6L;
+  }
+  host = 99L;
+  status = dns::read(DnsPacketAt(), length, dns::QueryId, "Example.COM", &host);
+  if (status != 0L || host != want) {
+    return 6L;
+  }
+  return 0L;
+}
+
+private deRfun ckOverread(): long {
+  ckGood();
+  /* 45 个八位组里，A 记录的四个地址八位组从 41 起。只交出 43 个，尾上两个不算。 */
+  return ckRejected(43L, 9L);
+}
+
+private deRfun ckCname(): long {
+  ckClear(DnsPacketAt());
+  ckHeader(DnsPacketAt(), 129L, 128L, 1L);
+  ckQuestion(DnsPacketAt(), 12L);
+  ckPoke(DnsPacketAt(), 29L, 192L);
+  ckPoke(DnsPacketAt(), 30L, 12L);
+  ckPoke(DnsPacketAt(), 31L, 0L);
+  ckPoke(DnsPacketAt(), 32L, 5L);
+  ckPoke(DnsPacketAt(), 33L, 0L);
+  ckPoke(DnsPacketAt(), 34L, 1L);
+  ckPoke(DnsPacketAt(), 35L, 0L);
+  ckPoke(DnsPacketAt(), 36L, 0L);
+  ckPoke(DnsPacketAt(), 37L, 0L);
+  ckPoke(DnsPacketAt(), 38L, 60L);
+  ckPoke(DnsPacketAt(), 39L, 0L);
+  ckPoke(DnsPacketAt(), 40L, 6L);
+  ckPoke(DnsPacketAt(), 41L, 1L);
+  ckPoke(DnsPacketAt(), 42L, 97L);
+  ckPoke(DnsPacketAt(), 43L, 3L);
+  ckPoke(DnsPacketAt(), 44L, 99L);
+  ckPoke(DnsPacketAt(), 45L, 111L);
+  ckPoke(DnsPacketAt(), 46L, 109L);
+  ckPoke(DnsPacketAt(), 47L, 0L);
+  long host = 99L;
+  long status = dns::read(DnsPacketAt(), 48L, dns::QueryId, "example.com", &host);
+  if (status != 1L || host != 99L) {
+    return 10L;
+  }
+  return 0L;
+}
+
+private deRfun ckFirstA(): long {
+  ckClear(DnsPacketAt());
+  ckHeader(DnsPacketAt(), 129L, 128L, 2L);
+  ckQuestion(DnsPacketAt(), 12L);
+  long at = ckAnswer(DnsPacketAt(), 29L, 1L, 2L, 3L, 4L);
+  ckAnswer(DnsPacketAt(), at, 5L, 6L, 7L, 8L);
+  long want = 1L * 16777216L + 2L * 65536L + 3L * 256L + 4L;
+  long host = 99L;
+  long status = dns::read(DnsPacketAt(), 61L, dns::QueryId, "example.com", &host);
+  if (status != 0L || host != want) {
+    return 11L;
+  }
+  return 0L;
+}
+
+private deRfun ckEncodeReject(): long {
+  ckFill(DnsEncodeAt(), 32L, 90L);
+  if (dns::encode(DnsEncodeAt(), "", dns::QueryId) != -7L) {
+    return 8L;
+  }
+  if (dns::encode(DnsEncodeAt(), "example..com", dns::QueryId) != -7L) {
+    return 8L;
+  }
+  if (dns::encode(DnsEncodeAt(), ".example.com", dns::QueryId) != -7L) {
+    return 8L;
+  }
+  if (dns::encode(DnsEncodeAt(), "example.com.", dns::QueryId) != -7L) {
+    return 8L;
+  }
+  if (dns::encode(DnsEncodeAt(), "-example.com", dns::QueryId) != -7L) {
+    return 8L;
+  }
+  if (dns::encode(DnsEncodeAt(), "example-.com", dns::QueryId) != -7L) {
+    return 8L;
+  }
+  if (dns::encode(DnsEncodeAt(), "ex ample.com", dns::QueryId) != -7L) {
+    return 8L;
+  }
+  if (dns::encode(DnsEncodeAt(), "example.com", -1L) != -7L) {
+    return 8L;
+  }
+  long index = 0L;
+  while (index < 32L) {
+    if (ckPeek(DnsEncodeAt(), index) != 90L) {
+      return 8L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+private deRfun ckEncode(): long {
+  long wrote = dns::encode(DnsEncodeAt(), "example.com", dns::QueryId);
+  if (wrote != 29L) {
+    return 7L;
+  }
+  if (ckPeek(DnsEncodeAt(), 0L) != dns::QueryId / 256L) {
+    return 7L;
+  }
+  if (ckPeek(DnsEncodeAt(), 1L) != dns::QueryId % 256L) {
+    return 7L;
+  }
+  if (ckPeek(DnsEncodeAt(), 2L) != 1L || ckPeek(DnsEncodeAt(), 3L) != 0L) {
+    return 7L;
+  }
+  if (ckPeek(DnsEncodeAt(), 5L) != 1L || ckPeek(DnsEncodeAt(), 12L) != 7L) {
+    return 7L;
+  }
+  string name = "example";
+  long index = 0L;
+  while (index < 7L) {
+    if (ckPeek(DnsEncodeAt(), 13L + index) != (long)name[index]) {
+      return 7L;
+    }
+    index = index + 1L;
+  }
+  if (ckPeek(DnsEncodeAt(), 20L) != 3L) {
+    return 7L;
+  }
+  string tail = "com";
+  index = 0L;
+  while (index < 3L) {
+    if (ckPeek(DnsEncodeAt(), 21L + index) != (long)tail[index]) {
+      return 7L;
+    }
+    index = index + 1L;
+  }
+  if (ckPeek(DnsEncodeAt(), 24L) != 0L || ckPeek(DnsEncodeAt(), 26L) != 1L || ckPeek(DnsEncodeAt(), 28L) != 1L) {
+    return 7L;
+  }
+  return 0L;
+}
+
+/* 全部夹具。任何一项失败就返回它的编号，后面的不再做。不碰网卡。 */
+private deRfun ckRun(): long {
+  long failed = ckCut();
+  if (failed != 0L) {
+    return failed;
+  }
+  failed = ckLoop();
+  if (failed != 0L) {
+    return failed;
+  }
+  failed = ckShortA();
+  if (failed != 0L) {
+    return failed;
+  }
+  failed = ckWrongId();
+  if (failed != 0L) {
+    return failed;
+  }
+  failed = ckQueryFlag();
+  if (failed != 0L) {
+    return failed;
+  }
+  failed = ckOverread();
+  if (failed != 0L) {
+    return failed;
+  }
+  failed = ckCname();
+  if (failed != 0L) {
+    return failed;
+  }
+  failed = ckFirstA();
+  if (failed != 0L) {
+    return failed;
+  }
+  failed = ckGoodRead();
+  if (failed != 0L) {
+    return failed;
+  }
+  failed = ckEncodeReject();
+  if (failed != 0L) {
+    return failed;
+  }
+  failed = ckEncode();
+  if (failed != 0L) return failed;
+  long base = DnsPacketAt();
+  ckHeader(base, 129L, 128L, 140L);
+  long at = ckQuestion(base, 12L);
+  for (long i = 0L; i < 139L; i++) {
+    long type = at + 3L;
+    at = ckAnswer(base, at, 1L, 2L, 3L, 4L);
+    ckPoke(base, type, 16L); /* skip non-A record */
+  }
+  at = ckAnswer(base, at, 93L, 184L, 216L, 34L);
+  long host = 0L;
+  if (dns::read(base, at, dns::QueryId, "example.com", &host) != 0L || host != 1572395042L) return 23L;
+  ckHeader(base, 129L, 128L, 2L);
+  at = ckQuestion(base, 12L);
+  ckAnswer(base, at, 0L, 0L, 0L, 0L);
+  ckPoke(base, at + 2L, 255L); /* private-use type with opaque RDATA */
+  ckPoke(base, at + 3L, 0L);
+  long skip = 65535L - at - 12L - 16L;
+  ckPoke(base, at + 10L, skip / 256L);
+  ckPoke(base, at + 11L, skip % 256L);
+  at = ckAnswer(base, at + 12L + skip, 93L, 184L, 216L, 34L);
+  if (at != 65535L || dns::read(base, at, dns::QueryId, "example.com", &host) != 0L || host != 1572395042L) return 24L;
+  if (dns::read(base, at + 1L, dns::QueryId, "example.com", &host) != -7L) return 25L;
+  return 0L;
+}
+
+deRfun main(): long { return ckRun(); }

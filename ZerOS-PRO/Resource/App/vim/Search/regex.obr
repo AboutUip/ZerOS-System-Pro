@@ -127,7 +127,8 @@ deRfun rxExpression(Regex* r, int depth): void {
 }
 deRfun regexCompile(Vim* v, string pattern): Regex* {
   if (v.regex == null) {
-    long bits = storage(sizeof(Regex)); memory::repeat(bits, 0L, sizeof(Regex) / 8L);
+    long bits = storage(sizeof(Regex) / 8L);
+    if (bits == 0L) { problem(v, "E342: No regex memory"); return null; }
     v.regex = (Regex*)bits;
   }
   Regex* r = v.regex;

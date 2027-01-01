@@ -3,24 +3,23 @@
 #DYN
 import pi;
 import ui;
-import keystore;
 import terminal;
-import netlib;
 import obr.mem.arena;
-import obr.proc.proc;
-import obr.proc.signal;
+import obr.abi.core;
+import obr.fs.stream;
+import obr.sys.status;
 import obr.proc.exit;
 import obr.text.num;
 import obr.text.text;
-import obr.term.termio;
+import keystore;
+import memory;
 
-const string PiUsage = "Usage / 用法: /app/pi [--config FILE] [--base-url URL | --endpoint URL] [--model ID]\n  [--lang zh|en] [--permission ask|allow|deny] [--expand-tools | --collapse-tools]\n  [--fullscreen | --inline] [--no-animation] [--no-auth] [--no-stream] [--no-tools]\n  [--timeout SECONDS] [--stats]    ~/.pi/config.json   /key save\n";
-const string PiHelp = "/model ID        switch model and clear context\n/endpoint URL    change endpoint and detach the current key\n/key             hidden input for this session\n/key save        enter a key and save it privately\n/key forget      delete the saved key for this endpoint\n/permission ask|allow|deny   confirm, allow all or disable terminal calls\n/details on|off  show commands and results (Ctrl+O)\n/lang zh|en      switch language\n/fullscreen on|off   switch interface\n/animation on|off    toggle activity indicator\n/config          settings and context\n/stream on|off   streaming responses\n/tools on|off    ask before running or turn tools off\n/stats on|off    request timings\n/stop            close the PTY\n/clear           clear conversation and close the PTY\n/exit    leave Pi    Ctrl+C cancel    // send a literal slash\n";
-const string PiHelpZh = "/model ID        切换模型并清空对话\n/endpoint URL    更换完整地址，解除当前密钥绑定\n/key             隐藏输入本次会话密钥\n/key save        隐藏输入并保存密钥\n/key forget      删除当前接口的已保存密钥\n/permission ask|allow|deny   逐次询问、全部放行、禁用终端\n/details on|off  展开或折叠工具调用（Ctrl+O）\n/lang zh|en      切换界面语言\n/fullscreen on|off   切换全屏与行内模式\n/animation on|off    开关等待动画\n/config          查看设置和上下文\n/stream on|off   开关流式回复\n/tools on|off    启用逐次询问或关闭终端\n/stats on|off    开关耗时统计\n/stop            关闭交互终端\n/clear           清空对话并关闭交互终端\n/exit  退出    Ctrl+C  取消    //  发送以斜杠开头的消息\n";
+const string PiUsage = "Usage / 用法: /app/pi [--config FILE] [--base-url URL | --endpoint URL] [--model ID]\n  [--lang zh|en] [--permission ask|allow|deny] [--expand-tools | --collapse-tools]\n  [--fullscreen | --inline] [--no-animation] [--no-auth] [--no-stream] [--no-tools]\n  [--timeout SECONDS] [--stats]    ~/.pi/config.json   /key save | /key session\n";
+const string PiHelp = "/model ID        switch model and clear context\n/endpoint URL    change endpoint and detach the current key\n/key             hidden input (saved if remember_key is on)\n/key session     use a key for this session only\n/key save        save a key in a private record\n/key forget      clear the key and remove its private record\n/permission ask|allow|deny   confirm, allow all or disable terminal calls\n/details on|off  show commands and results (Ctrl+O)\n/lang zh|en      switch language\n/fullscreen on|off   switch interface\n/animation on|off    toggle activity indicator\n/config          settings and context\n/stream on|off   streaming responses\n/tools on|off    ask before running or turn tools off\n/stats on|off    request timings\n/stop            close the PTY\n/clear           clear conversation and close the PTY\n/exit    leave Pi    Ctrl+C cancel    // send a literal slash\n";
+const string PiHelpZh = "/model ID        切换模型并清空对话\n/endpoint URL    更换完整地址，解除当前密钥绑定\n/key             隐藏输入（开启 remember_key 时保存）\n/key session     密钥仅用于本次会话\n/key save        将密钥保存至私有记录\n/key forget      清除密钥并移除私有记录\n/permission ask|allow|deny   逐次询问、全部放行、禁用终端\n/details on|off  展开或折叠工具调用（Ctrl+O）\n/lang zh|en      切换界面语言\n/fullscreen on|off   切换全屏与行内模式\n/animation on|off    开关等待动画\n/config          查看设置和上下文\n/stream on|off   开关流式回复\n/tools on|off    启用逐次询问或关闭终端\n/stats on|off    开关耗时统计\n/stop            关闭交互终端\n/clear           清空对话并关闭交互终端\n/exit  退出    Ctrl+C  取消    //  发送以斜杠开头的消息\n";
 
-deRfun piOut(long home, long fd, string text): void {
-  long n = obr::text::encode(obr::proc::bytes(home), 8192L, text);
-  if (n > 0L) { obr::proc::write(home, fd, 0L, n); }
+deRfun piOut(long fd, string text): void {
+  obr::stream::writeText(fd, text);
 }
 
 deRfun piArgs(Pi* p, array[string] args): int {
@@ -28,13 +27,13 @@ deRfun piArgs(Pi* p, array[string] args): int {
   string config = "";
   boolean required = false;
   if (length(args) >= 2) {
-    if (args[1] == "--help" || args[1] == "-h") { piOut(p.home, 1L, PiUsage + PiHelpZh + PiHelp); return 0; }
-    if (args[1] == "--version") { piOut(p.home, 1L, "Pi 2.0 (ZerOS) | Chat Completions | netlib/2\n"); return 0; }
+    if (args[1] == "--help" || args[1] == "-h") { piOut(1L, PiUsage + PiHelpZh + PiHelp); return 0; }
+    if (args[1] == "--version") { piOut(1L, "Pi 2.0 (ZerOS) | Chat Completions | netlib/2\n"); return 0; }
     if (args[1] == "--config" && length(args) >= 3) { config = args[2]; required = true; index = 3; }
   }
   if (!piSetup(p, config, required)) {
-    if (p.keyLoadError) { piOut(p.home, 2L, "pi: 密钥配置须归本人并设为 0600 / Private config required (chmod 600).\n"); }
-    else { piOut(p.home, 2L, "pi: 配置错误。auth_header 只填写请求头名，密钥使用 /key save。\npi: invalid configuration. Use a header name for auth_header and /key save for the key.\n"); }
+    if (p.keyLoadError) { piOut(2L, "pi: 此系统不支持私有凭据或自定义信任配置 / Private credential or custom trust configuration is unavailable.\n"); }
+    else { piOut(2L, "pi: 配置错误。auth_header 只填写请求头名，密钥使用 /key。\npi: invalid configuration. Use a header name for auth_header and /key to enter a key.\n"); }
     return 2;
   }
   boolean changed = false;
@@ -61,7 +60,6 @@ deRfun piArgs(Pi* p, array[string] args): int {
         changed = true;
         // Discard the config's credentials and trust settings. The private
         // store can still supply a key for this exact HTTPS URL and header.
-        p.skipKeyLoad = false;
         p.cfg.omitHeaders = true;
         p.cfg.authHeader = "Authorization";
         p.cfg.ca = ""; p.cfg.proxy = "";
@@ -74,11 +72,12 @@ deRfun piArgs(Pi* p, array[string] args): int {
       else { return 2; }
     } else { return 2; }
   }
-  if (anonymous) { p.cfg.authHeader = ""; p.skipKeyLoad = true; p.cfg.remember = false; }
+  if (anonymous) { p.cfg.authHeader = ""; p.cfg.remember = false; }
   if (overridePolicy >= 0) { p.cfg.policy = overridePolicy; p.unsafeAllow = false; }
   if (noTools) { p.cfg.policy = PiDeny; p.unsafeAllow = false; }
   p.cfg.tools = p.cfg.policy != PiDeny;
-  if (!piValidate(&p.cfg)) { piOut(p.home, 2L, p.cfg.zh ? "pi: 接口地址无效，使用 HTTP 需明确指定 --no-auth\n" : "pi: invalid endpoint; HTTP requires explicit --no-auth\n"); return 2; }
+  if (!piValidate(&p.cfg)) { piOut(2L, p.cfg.zh ? "pi: 接口地址无效，使用 HTTP 需明确指定 --no-auth\n" : "pi: invalid endpoint; HTTP requires explicit --no-auth\n"); return 2; }
+  if (p.cfg.remember && !piKeyAvailable()) { piOut(2L, "pi: Private credential storage is unavailable.\n"); return 2; }
   return -1;
 }
 
@@ -89,91 +88,60 @@ deRfun piPublicUrl(string url): string {
 
 deRfun piSync(Pi* p): void {
   p.screen.zh = p.cfg.zh;
-  p.screen.policy = p.cfg.policy;
+  p.screen.policy = p.toolAccess ? p.cfg.policy : PiDeny;
   p.screen.animate = p.cfg.animate;
   p.screen.showKey = p.cfg.authHeader != "";
   p.screen.hasKey = p.key != "";
-  p.screen.keySource = p.keySource;
+  p.screen.savedKey = p.keySaved;
+
   p.screen.model = p.cfg.model;
   p.screen.endpoint = piPublicUrl(p.cfg.endpoint);
   p.screen.redraw = true;
-}
-
-deRfun piReadKey(Pi* p): void {
-  p.key = ""; p.keySource = 0; p.keyLoadError = false;
-  if (p.skipKeyLoad || p.cfg.authHeader == "") { return; }
-  long status = 2L;
-  if (!p.cfg.omitHeaders && p.cfg.apiKey != "") { p.key = p.cfg.apiKey; p.keySource = 3; return; }
-  if (!p.cfg.omitHeaders && p.cfg.keyFile != "") {
-    status = piKeyReadFile(p.cfg.keyFile, &p.key);
-    if (status == 0L) { p.keySource = 4; }
-    else { p.keyLoadError = true; }
-  } else {
-    status = piKeyLoad(p.cfg.endpoint, p.cfg.authHeader, &p.key);
-    if (status == 0L) { p.keySource = 2; }
-    else if (status < 0L) { p.keyLoadError = true; }
-  }
 }
 
 deRfun piProtect(Pi* p): void {
   p.toolAccess = piTermProtect(&p.term, p.cfg.path, p.cfg.keyFile);
 }
 
-deRfun piSaveKey(Pi* p): boolean {
-  if (p.key == "" || p.cfg.authHeader == "") { return false; }
-  piTermClose(&p.term);
-  long code = piKeySave(p.cfg.endpoint, p.cfg.authHeader, p.key);
-  piProtect(p);
-  if (code == 0L) {
-    p.keySource = 2;
-    piUiNote(&p.screen, "info", p.cfg.zh ? "密钥已保存在 ~/.pi/credentials.json（明文，权限 600）" : "Key saved in ~/.pi/credentials.json (plaintext, mode 600)");
-    return true;
-  }
-  piUiNote(&p.screen, "error", p.cfg.zh ? "保存失败，仅本次生效。请检查 ~/.pi 权限 700 和凭据文件权限 600。" : "Save failed. Session only. Check ~/.pi (700) and credentials.json (600).");
-  return false;
-}
-
 deRfun piForgetKey(Pi* p): void {
-  piTermClose(&p.term);
   piForgetNetwork(p);
-  p.key = ""; p.keySource = 0;
-  long rc = p.cfg.authHeader == "" ? 2L : piKeyRemove(p.cfg.endpoint, p.cfg.authHeader);
-  piProtect(p);
+  p.key = ""; p.keyEndpoint = ""; p.keySaved = false;
   piSync(p);
-  if (rc < 0L) { piUiNote(&p.screen, "error", p.cfg.zh ? "已清除内存密钥，凭据文件无法更新。" : "Session key cleared. Could not update credentials file."); }
-  else { piUiNote(&p.screen, "info", p.cfg.zh ? "已忘记当前接口密钥。外部文件和配置中的密钥请自行移除。" : "Key forgotten. Remove any external or inline key separately."); }
+  if (p.cfg.authHeader != "" && piKeyAvailable()) {
+    long removed = piKeyRemove(p.cfg.endpoint, p.cfg.authHeader);
+    if (removed == 0L || removed == (long)obr::status::Status::Missing) {
+      piUiNote(&p.screen, "info", p.cfg.zh ? "已清除会话和私有记录中的密钥。" : "Session key cleared; no private record remains.");
+    } else { piUiNote(&p.screen, "error", p.cfg.zh ? "会话密钥已清除；无法确认私有记录已删除。" : "Session key cleared; private record removal not confirmed."); }
+    return;
+  }
+  piUiNote(&p.screen, "info", p.cfg.zh ? "已清除本次会话密钥；未访问凭据文件。" : "Session key cleared; no credential file was accessed.");
+  if (p.cfg.authHeader != "") {
+    piUiNote(&p.screen, "info", p.cfg.zh ? "私有记录服务不可用，未删除记录。" : "Private record service unavailable; no record was removed.");
+  }
 }
 
-deRfun piSetKey(Pi* p, boolean explicit, boolean save): boolean {
+deRfun piSetKey(Pi* p, boolean save): boolean {
   if (p.cfg.authHeader == "") { piUiNote(&p.screen, "info", p.cfg.zh ? "当前接口未启用鉴权" : "Authentication disabled"); return false; }
-  string key = "";
-  string prompt = save ? (p.cfg.zh ? "保存 API 密钥（隐藏输入，明文存储）: " : "Save API key (hidden input, plaintext file): ") : (p.cfg.zh ? "API 密钥（隐藏输入）: " : "API key: ");
-  long mode = piUiBegin(&p.screen, prompt, true);
-  if (mode < 0L) { return false; }
-  boolean ready = p.ready;
-  long before = piNow(p);
-  boolean started = save || piConnect(p);
-  long networkMs = piNow(p) - before;
-  if (piUiFinish(&p.screen, prompt, true, mode, &key) != 1L || piCancel() || key == "") { return false; }
-  if (!ready && !save && started && p.cfg.stats) { piUiNote(&p.screen, "usage", (p.cfg.zh ? "网络就绪 " : "Network ready in ") + obr::num::text(networkMs) + " ms"); }
-  if (!piKeyValid(key)) { piUiNote(&p.screen, "error", p.cfg.zh ? "密钥格式无效" : "Invalid API key format"); return false; }
-  p.key = key; p.keySource = 1;
-  if (save) { piSaveKey(p); }
-  piSync(p);
-  if (!started) { piUiError(p, p.failure); return explicit; }
-  // Do not stack a TLS handshake onto a slow link/DHCP initialization.
-  // Defer that handshake to the first request when the link took >1 s.
-  if (explicit && !save && networkMs <= 1000L) {
-    piUiBusy(&p.screen, 2);
-    piWarm(p);
-    piUiBusy(&p.screen, 0);
+  if (save && !piKeyAvailable()) {
+    piUiNote(&p.screen, "error", p.cfg.zh ? "当前系统不能安全保存凭据。" : "Private credential storage is unavailable.");
+    return false;
   }
+  string key = "";
+  if (piUiReadKey(&p.screen, save, &key) != 1L) { return false; }
+  if (!piKeyValid(key)) { piUiNote(&p.screen, "error", p.cfg.zh ? "密钥格式无效" : "Invalid API key format"); return false; }
+  if (save && piKeySave(p.cfg.endpoint, p.cfg.authHeader, key) != 0L) {
+    piUiNote(&p.screen, "error", p.cfg.zh ? "无法确认私有记录已保存。" : "Private record save not confirmed.");
+    return false;
+  }
+  piForgetNetwork(p);
+  p.key = key;
+  p.keyEndpoint = p.cfg.endpoint;
+  p.keySaved = save;
+  piSync(p);
+  if (save) { piUiNote(&p.screen, "info", p.cfg.zh ? "已保存至私有记录。" : "Key saved in a private record."); }
   return true;
 }
-
 deRfun piNewSession(Pi* p): void {
-  piTermClose(&p.term);
-  piTermInit(&p.term);
   piProtect(p);
   piUiClearHistory(&p.screen);
   piClear(p);
@@ -183,14 +151,13 @@ deRfun piNewSession(Pi* p): void {
 deRfun piDescribe(Pi* p): void {
   piUiNote(&p.screen, "info", p.cfg.model + "  " + piPublicUrl(p.cfg.endpoint));
   if (p.cfg.zh) {
-    string key = p.cfg.authHeader == "" ? "免鉴权" : (p.key == "" ? "未设置" : (p.keySource == 2 ? "已保存" : (p.keySource == 3 ? "配置文件" : (p.keySource == 4 ? "外部文件" : "本次会话"))));
+    string key = p.cfg.authHeader == "" ? "免鉴权" : (p.key == "" ? "未设置" : (p.keySaved ? "已保存" : "本次会话"));
     piUiPrint(&p.screen, "密钥 " + key + "  |  权限 " + piPermissions(p) + "  |  工具详情 " + (p.screen.expanded ? "展开" : "折叠") +
       "  |  流式 " + (p.cfg.stream ? "开" : "关") + "  |  动画 " + (p.cfg.animate ? "开" : "关") + "\n" +
       "超时 " + obr::num::text(p.cfg.timeout / 1000L) + " 秒  |  统计 " + (p.cfg.stats ? "开" : "关") + "  |  " + obr::num::text((long)p.turns) + " 轮对话  |  " + obr::num::text(p.bytes) + " 字节上下文\n");
     return;
   }
-  string auth = p.cfg.authHeader == "" ? "off" : (p.key == "" ? "unset" : "set");
-  if (p.key != "" && p.keySource >= 2) { auth = p.keySource == 2 ? "saved" : (p.keySource == 3 ? "config" : "file"); }
+  string auth = p.cfg.authHeader == "" ? "off" : (p.key == "" ? "unset" : (p.keySaved ? "saved" : "session"));
   piUiPrint(&p.screen, "key " + auth + " | stream " + (p.cfg.stream ? "on" : "off") + " | tools " + piPermissions(p) +
     " | timeout " + obr::num::text(p.cfg.timeout / 1000L) + " s | stats " + (p.cfg.stats ? "on" : "off") + "\n" +
     "details " + (p.screen.expanded ? "expanded" : "collapsed") + " | animation " + (p.cfg.animate ? "on" : "off") + " | " +
@@ -199,14 +166,18 @@ deRfun piDescribe(Pi* p): void {
 
 deRfun piPolicy(Pi* p, int next): void {
   if (next < 0) { piUiNote(&p.screen, "info", "/permission ask | allow | deny"); return; }
+  if (next != PiDeny && !p.toolAccess) { piUiError(p, "Protected terminal execution is unavailable"); return; }
   if (next == PiAllow && p.cfg.policy != PiAllow) {
     if (!piUiFreshInput(&p.screen)) { piUiError(p, "Cannot verify fresh terminal input"); return; }
-    piUiNote(&p.screen, "warning", p.cfg.zh ? "全部放行：模型将以当前用户权限自动执行命令，可修改文件、联网并回传输出。" : "Allow all: the model can modify files, use the network and send command output without further prompts.");
+    piUiNote(&p.screen, "warning", p.cfg.zh ? "全部放行：模型可自动执行受限命令，修改获准访问的文件并回传输出。" : "Allow all: the model can run restricted commands, modify permitted files and send output without further prompts.");
     string answer = "";
     if (piUiRead(&p.screen, p.cfg.zh ? "本次会话全部放行？[y/N] " : "Allow all for this session? [y/N] ", true, &answer) != 1L ||
-        (answer != "y" && answer != "Y") || (p.screen.full && (p.screen.columns < 24 || p.screen.rows < 9)) || piCancel()) { piUiNote(&p.screen, "info", p.cfg.zh ? "权限保持不变" : "Permissions unchanged"); return; }
+        (answer != "y" && answer != "Y") || (p.screen.full && (p.screen.columns < 24 || p.screen.rows < 9)) || piCancel(p)) { piUiNote(&p.screen, "info", p.cfg.zh ? "权限保持不变" : "Permissions unchanged"); return; }
   }
-  if (next != p.cfg.policy) { piTermClose(&p.term); piTermInit(&p.term); piProtect(p); }
+  if (next != p.cfg.policy) {
+    piProtect(p);
+    if (next != PiDeny && !p.toolAccess) { piUiError(p, "Protected terminal execution is unavailable"); return; }
+  }
   p.cfg.policy = next; p.cfg.tools = next != PiDeny;
   piSync(p);
   piUiNote(&p.screen, "info", (p.cfg.zh ? "终端权限：" : "Terminal permission: ") + piPermissions(p));
@@ -227,7 +198,12 @@ deRfun piCommand(Pi* p, string line): void {
   }
   if (op == "config" || (op == "model" && value == "")) { piDescribe(p); return; }
   if (op == "clear" || op == "new") { piNewSession(p); if (!p.screen.full) { piUiNote(&p.screen, "info", p.cfg.zh ? "对话已清空" : "Conversation cleared"); } return; }
-  if (op == "stop") { piTermClose(&p.term); piTermInit(&p.term); piProtect(p); piUiNote(&p.screen, "info", p.cfg.zh ? "已关闭交互终端" : "Terminal closed"); return; }
+  if (op == "stop") {
+    piProtect(p);
+    if (piTermActive(&p.term)) { piUiError(p, "Terminal cleanup not confirmed"); }
+    else { piUiNote(&p.screen, "info", p.cfg.zh ? "已关闭交互终端" : "Terminal closed"); }
+    return;
+  }
   if (op == "permission" || op == "permissions" || op == "权限") { piPolicy(p, piPermission(value)); return; }
   if (op == "lang" || op == "language" || op == "语言") {
     if (piOption(&p.cfg, "language", value)) { piSync(p); piUiNote(&p.screen, "info", p.cfg.zh ? "已切换为中文" : "Language: English"); }
@@ -256,8 +232,7 @@ deRfun piCommand(Pi* p, string line): void {
     if (save && !p.cfg.omitHeaders && (p.cfg.apiKey != "" || p.cfg.keyFile != "")) {
       piUiNote(&p.screen, "error", p.cfg.zh ? "请先移除配置中的 api_key 或 api_key_file。" : "Remove api_key or api_key_file from the config first."); return;
     }
-    if (value == "save" && p.keySource == 1 && p.key != "") { piSaveKey(p); piSync(p); return; }
-    if (piSetKey(p, true, save) && !save) { piUiNote(&p.screen, "info", p.cfg.zh ? "密钥仅在本次会话生效" : "Key set for this endpoint and session"); }
+    if (piSetKey(p, save) && !save) { piUiNote(&p.screen, "info", p.cfg.zh ? "密钥仅在本次会话生效" : "Key set for this endpoint and session"); }
     return;
   }
   if (op == "endpoint") {
@@ -265,12 +240,11 @@ deRfun piCommand(Pi* p, string line): void {
     string extra = p.cfg.extra;
     if (piOption(&p.cfg, op, value) && piValidate(&p.cfg)) {
       piForgetNetwork(p);
+      p.key = ""; p.keyEndpoint = ""; p.keySaved = false;
       piNewSession(p);
-      p.skipKeyLoad = false;
       p.cfg.omitHeaders = true;
       p.cfg.remember = false; p.cfg.ca = ""; p.cfg.proxy = "";
       if (p.cfg.policy == PiAllow) { p.cfg.policy = PiAsk; }
-      piReadKey(p);
       piSync(p);
       piDescribe(p);
       return;
@@ -287,70 +261,152 @@ deRfun piCommand(Pi* p, string line): void {
   piUiNote(&p.screen, "error", p.cfg.zh ? "命令或参数无效，输入 /help 查看帮助。" : "Unknown command or invalid value. Use /help.");
 }
 
+// Snapshot the variable-length state that can change between prompts. The
+// fixed edit buffer, grid, configuration lists and wire arenas predate mark.
+private deRfun piPack(array[long] storage, int pos, string value): int {
+  if (pos < 0 || length(value) >= length(storage) - pos) { return -1; }
+  storage[pos++] = (long)length(value);
+  for (char c in value) { storage[pos++] = (long)c; }
+  return pos;
+}
+
+private deRfun piUnpack(array[long] storage, int* pos, array[long] scratch): string {
+  int at = *pos;
+  int size = (int)storage[at];
+  *pos = at + 1 + size;
+  if (size == 0) { return ""; }
+  memory::move((long)&scratch[0], (long)&storage[at + 1], (long)size * 8L);
+  return obr::text::from(scratch, size);
+}
+
+private deRfun piPromptLoop(Pi* p): void {
+  // Force both lazy width tables into the long-lived heap before any rewind.
+  piWidth(128640);
+  array[long] storage = new array[long](49152);
+  array[long] scratch = new array[long](32768);
+  // Also wipe the retained copies on EOF, termination or a failed checkpoint.
+  defer memory::repeat((long)&storage[0], 0L, (long)length(storage) * 8L);
+  defer memory::repeat((long)&scratch[0], 0L, (long)length(scratch) * 8L);
+  string cwd = p.term.cwd;
+  long mark = memory::heapMark();
+  if (mark <= 0L) { p.screen.inputFailed = true; return; }
+  while (!p.quit && !p.screen.terminated && !p.screen.inputFailed) {
+    piPromptOnce(p);
+    if (p.key != "" && p.keyEndpoint != p.cfg.endpoint) { p.key = ""; p.keySaved = false; piSync(p); }
+    int pos = piPack(storage, 0, p.cfg.endpoint);
+    pos = piPack(storage, pos, p.cfg.model);
+    pos = piPack(storage, pos, p.key);
+    for (int i = 0; i < length(p.screen.history); i++) {
+      pos = piPack(storage, pos, p.screen.history[i]); p.screen.history[i] = "";
+    }
+    p.key = ""; p.keyEndpoint = ""; p.failure = "";
+    p.cfg.endpoint = ""; p.cfg.model = "";
+    p.screen.endpoint = ""; p.screen.model = ""; p.screen.draft = "";
+    p.term.cwd = cwd; p.term.sessionCwd = piTermActive(&p.term) ? cwd : "";
+    p.term.output = ""; p.term.error = "";
+    if (!piRewind(p, mark) || pos < 0) { p.screen.inputFailed = true; break; }
+    if (p.quit || p.screen.terminated || p.screen.inputFailed) { break; }
+    mark = memory::heapMark();
+    if (mark <= 0L) { p.screen.inputFailed = true; break; }
+    pos = 0;
+    p.cfg.endpoint = piUnpack(storage, &pos, scratch);
+    p.cfg.model = piUnpack(storage, &pos, scratch);
+    p.key = piUnpack(storage, &pos, scratch);
+    if (p.key != "") { p.keyEndpoint = p.cfg.endpoint; }
+    for (int i = 0; i < length(p.screen.history); i++) { p.screen.history[i] = piUnpack(storage, &pos, scratch); }
+    p.screen.model = p.cfg.model; p.screen.endpoint = piPublicUrl(p.cfg.endpoint);
+    memory::repeat((long)&storage[0], 0L, (long)pos * 8L);
+    memory::repeat((long)&scratch[0], 0L, (long)length(scratch) * 8L);
+  }
+}
+
+private deRfun piPromptOnce(Pi* p): void {
+  string line = "";
+  long result = piUiReadMessage(&p.screen, &line);
+  if (result == 0L) { p.quit = true; return; }
+  if (result < 1L || line == "") { return; }
+  if (line[0] == '/') {
+    if (length(line) == 1 || line[1] != '/') { piCommand(p, line); return; }
+    line = line.sub(1, length(line) - 1);
+  }
+  if (p.cfg.authHeader != "" && p.key == "" && !piSetKey(p, p.cfg.remember)) { return; }
+  long mode = piMode(&p.screen, 0L);
+  if (mode < 0L) { piUiError(p, "Cannot enter PTY input mode"); p.quit = true; return; }
+  p.requestActive = true;
+  p.screen.cancelled = false;
+  boolean completed = piChat(p, line);
+  p.requestActive = false;
+  if (piMode(&p.screen, mode) < 0L) { piUiError(p, "Cannot restore PTY mode"); p.quit = true; return; }
+  if (p.screen.cancelled) { piUiNote(&p.screen, "info", piLocal(p, "Cancelled")); }
+  else if (!completed) { piUiError(p, p.failure); }
+}
+
 deRfun piLoop(Pi* p): int {
-  try {
-    if (!obr::termio::isTerminal(0L) || !obr::termio::isTerminal(1L)) { piOut(p.home, 2L, p.cfg.zh ? "pi: 需要交互终端\n" : "pi: interactive terminal required\n"); return 2; }
-    obr::signal::hand(2L);
-    obr::signal::hand(15L);
-  } catch (fail missing) { piOut(p.home, 2L, p.cfg.zh ? "pi: 终端或信号不可用\n" : "pi: terminal or signals unavailable\n"); return 1; }
-  piReadKey(p);
-  p.history = obr::proc::alloc(p.home, PiContextBytes * 8L);
-  if (p.history <= 0L) { piOut(p.home, 2L, p.cfg.zh ? "pi: 会话内存不足\n" : "pi: no space for context\n"); return 1; }
+  long cols = 0L; long rows = 0L; long flags = 0L; long foreground = 0L;
+  if (obr::abi::terminal(0L, &cols, &rows, &flags, &foreground) != 0L ||
+      obr::abi::terminal(1L, &cols, &rows, &flags, &foreground) != 0L) {
+    piOut(2L, "pi: interactive PTY required\n");
+    return 2;
+  }
+  long interrupt = obr::abi::signalAction(2L, 2L);
+  if (interrupt < 0L && interrupt != (long)obr::status::Status::NotImplemented) { return 1; }
+  long terminate = obr::abi::signalAction(15L, 2L);
+  if (terminate < 0L && terminate != (long)obr::status::Status::NotImplemented) {
+    if (interrupt >= 0L) { obr::abi::signalAction(2L, interrupt); }
+    return 1;
+  }
+  defer piRestoreSignals(interrupt, terminate);
+  if (obr::arena::init(&p.arena, PiContextBytes * 3L) != 0L) { piOut(2L, "pi: no space for context\n"); return 1; }
+  p.history = obr::arena::take(&p.arena, PiContextBytes);
+  p.current = obr::arena::take(&p.arena, PiContextBytes);
+  p.batch = obr::arena::take(&p.arena, PiContextBytes);
+  if (p.batch <= 0L) { obr::arena::finish(&p.arena); piOut(2L, p.cfg.zh ? "pi: 会话内存不足\n" : "pi: no space for context\n"); return 1; }
+  p.groupSizes = new array[long](PiSlots + 1);
+  p.idBuckets = new array[long](1024);
   piClear(p);
   piTermInit(&p.term);
   piProtect(p);
   piUiInit(&p.screen);
+  if (p.screen.io == 0L) { obr::arena::finish(&p.arena); piOut(2L, "pi: no space for PTY buffers\n"); return 1; }
   piSync(p);
   p.screen.expanded = p.cfg.expanded;
   if (p.cfg.full && !piUiScreen(&p.screen, true)) { p.cfg.full = false; }
-  p.roots = new array[string](160);
   p.sizes = new array[long](64);
-  p.eventBuffer = new array[long](PiEventBytes);
-  p.screen.edit = new array[long](32768);
-  p.screen.gapEnd = length(p.screen.edit);
-  obr::arena::checkpoint(&p.arena);
   piUiBanner(&p.screen, p.cfg.model, piPublicUrl(p.cfg.endpoint));
-  if (p.unsafeAllow) { piUiNote(&p.screen, "error", p.cfg.zh ? "配置文件权限须为 600 才能自动放行，已回退到逐次询问。" : "Allow all requires a private config (chmod 600). Using ask first."); }
-  if (p.keyLoadError) { piUiNote(&p.screen, "error", p.cfg.zh ? "密钥未加载，请检查 ~/.pi 权限 700 和密钥文件权限 600。" : "Key unavailable. Check ~/.pi (700) and key file (600)."); }
-  if (!p.toolAccess) { piUiError(p, "Terminal access unavailable"); }
-  if (p.cfg.policy == PiAllow && !p.screen.full) { piUiNote(&p.screen, "tool", p.cfg.zh ? "全部放行：自动执行终端命令并发送结果。" : "ALLOW ALL: automatic terminal execution and output sharing."); }
-  int status = 0;
-  while (!p.quit) {
-    p.current = "";
-    if (!piCollect(p, null)) { piUiError(p, p.failure); status = 1; break; }
-    if ((long)(obr::signal::pending() & 32768L) != 0L) { status = 143; break; }
-    if (piCancel()) {
-      try { obr::signal::clear(2L); } catch (fail unavailable) { status = 130; break; }
-      piUiNote(&p.screen, "info", piLocal(p, "Cancelled"));
+  if (p.cfg.authHeader != "" && piKeyAvailable()) {
+    long loaded = piKeyLoad(p.cfg.endpoint, p.cfg.authHeader, &p.key);
+    if (loaded == 0L) { p.keyEndpoint = p.cfg.endpoint; p.keySaved = true; piSync(p); }
+    else if (loaded != (long)obr::status::Status::Missing) {
+      piUiNote(&p.screen, "error", p.cfg.zh ? "私有记录无法读取；请使用 /key。" : "Private record could not be loaded; use /key.");
     }
-    string line = "";
-    long result = piUiRead(&p.screen, "pi > ", false, &line);
-    if (result == 0L && !piCancel()) { break; }
-    if (result < 1L || piCancel() || line == "") { continue; }
-    if (line[0] == '/') {
-      if (length(line) == 1 || line[1] != '/') { piCommand(p, line); continue; }
-      line = line.sub(1, length(line) - 1);
-    }
-    if (p.cfg.authHeader != "" && p.key == "" && !piSetKey(p, false, p.cfg.remember)) { continue; }
-    if (!piChat(p, line) && !piCancel()) { piUiError(p, p.failure); }
   }
+  if (p.unsafeAllow) { piUiNote(&p.screen, "error", p.cfg.zh ? "自动放行需要当前账号的私有默认配置（目录 700、文件 600），已回退到逐次询问。" : "Allow all requires your private default config (directory 700, file 600). Using ask first."); }
+  if (!p.toolAccess && p.cfg.tools) { piUiError(p, "Protected terminal execution is unavailable"); }
+  piPromptLoop(p);
   p.key = "";
+  p.keyEndpoint = "";
+  p.keySaved = false;
   piTermClose(&p.term);
   piForgetNetwork(p);
   piUiClose(&p.screen);
   piClear(p);
-  obr::proc::free(p.home, p.history, PiContextBytes * 8L);
-  obr::arena::finish(&p.arena);
-  return status;
+  long released = obr::arena::finish(&p.arena);
+  if (p.screen.terminated) { return 143; }
+  return p.screen.outputFailed || p.screen.inputFailed || piTermActive(&p.term) || released != 0L ? 1 : 0;
+}
+
+private deRfun piRestoreSignals(long interrupt, long terminate): void {
+  if (interrupt >= 0L) { obr::abi::signalAction(2L, interrupt); }
+  if (terminate >= 0L) { obr::abi::signalAction(15L, terminate); }
 }
 
 deRfun main(array[string] args): int {
   Pi p;
-  p.home = obr::proc::home();
-  int status = 1;
-  if (obr::arena::init(&p.arena, netlib::WorkspaceBytes, 2621440L) == 0L) { status = piArgs(&p, args); }
-  else { piOut(p.home, 2L, "pi: process arena unavailable; update the kernel\n"); }
-  if (status == 2) { piOut(p.home, 2L, PiUsage); }
+  p.key = "";
+  p.keyEndpoint = "";
+  p.keySaved = false;
+  int status = piArgs(&p, args);
+  if (status == 2) { piOut(2L, PiUsage); }
   if (status < 0) { status = piLoop(&p); }
   obr::exit::once((long)status);
   return status;

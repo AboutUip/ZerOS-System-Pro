@@ -1,0 +1,78 @@
+import kabimodule;
+import kabi;
+import loader;
+import dynbind;
+import imagecheck;
+import proc;
+import entry;
+import vfs;
+import memory;
+import obr.sys.os;
+
+/* The normalized basename supplies the module identity. Only a final .zdll
+   is removed; admission is always by the opened object's ZBIN role. */
+deRfun kabiBindModule(long core, long pid, long sq, long path): long {
+  long end = path + kabiLoad(path - 8L);
+  long name = end;
+  while (name > path && memory::loadOctet(name - 1L) != 47L) { name--; }
+  long n = end - name;
+  if (n >= 5L && memory::loadOctet(end - 5L) == 46L
+      && memory::loadOctet(end - 4L) == 122L && memory::loadOctet(end - 3L) == 100L
+      && memory::loadOctet(end - 2L) == 108L && memory::loadOctet(end - 1L) == 108L) {
+    n -= 5L;
+  }
+  if (n <= 0L || imagecheckModuleName(name, 0L, n) == 0L) { return -22L; }
+  long size = 0L;
+  long base = loaderImageAt();
+  long status = loaderReadModule(pid, path - 8L, base, &size);
+  if (status != 0L) { return status; }
+  long count = dynbindPlan(core, size, base, ImagecheckRoleLibrary, false, pid);
+  if (count < 0L) { return count; }
+  /* No cancellation point between the first attach and the consuming commit. */
+  if (kabiExpired(sq)) { return -110L; }
+  status = dynbindAttach(core, count);
+  if (status != 0L) { return status; }
+  long handle = obr::os::moduleCommit(core, base, size, name, n);
+  if (handle > 0L) {
+    loaderCacheCommit(base, size, ImagecheckRoleLibrary);
+    dynbindCache(count);
+  }
+  return handle;
+}
+
+deRfun kabiModule(long core, long pid, long op, long sq, long input, long room, long buf, long* used): long {
+  *used = 0L;
+  if (op != 42L && op != 43L) { return 2L; }
+  if (pid <= 0L || procIsRestrictedDriver(pid) != 0L) { return 3L; }
+  if (room < 8L) { *used = 8L; return 11L; }
+  long header = op == 42L ? 8L : 16L;
+  if (input <= header) { return 1L; }
+  if (kabiExpired(sq)) { return 13L; }
+  kabiCopy(sq + 48L, 0L, buf, header, false);
+  long n = kabiLoad(buf + header - 8L);
+  if (n != input - header) { return 1L; }
+  if (op == 42L && n > VfsPathMax) { return 22L; }
+  if (op == 43L && n > loaderImageBudget()) { return 25L; }
+  long capacity = op == 42L ? VfsPathWorkBytes : n;
+  long work = kabiAlloc(capacity);
+  if (work == 0L) { return 6L; }
+  defer kabiFree(work, capacity);
+  long result = 0L;
+  if (op == 42L) {
+    long path = kabiPath(pid, sq, header, n, work);
+    if (path < 0L) { return kabiStatus(path); }
+    if (kabiLoad(work) != 0L) { return 18L; }
+    result = kabiBindModule(core, pid, sq, path);
+  } else {
+    long module = kabiLoad(buf);
+    if (module <= 0L) { return 1L; }
+    kabiCopy(sq + 48L, header, work, n, false);
+    if (procEntryTextOk(work, n) == 0L) { return 1L; }
+    result = obr::os::moduleSymbol(core, module, work, n);
+  }
+  if (result == 0L) { return 14L; }
+  if (result < 0L) { return kabiStatus(result); }
+  kabiStore(buf, result);
+  *used = 8L;
+  return 0L;
+}

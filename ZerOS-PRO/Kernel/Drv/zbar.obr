@@ -80,7 +80,8 @@ deRfun zbarInit(): long {
 }
 
 deRfun zbarRegister(long base, long length, long flags): long {
-  if (base < 0L || (base % 4096L) != 0L || length < 1L || flags < 0L || flags > 15L) {
+  if (base < 0L || (base % 4096L) != 0L || length < 1L || base > 0x7FFFFFFFFFFFFFFFL - length
+      || flags < 0L || flags > 15L) {
     return -22L;
   }
   array[ZbarEnt] table = zbarSlots();

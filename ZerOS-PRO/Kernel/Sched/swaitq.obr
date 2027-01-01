@@ -9,7 +9,8 @@ import memory;
 const long SWQ_SLOT_WORDS = 7L;        /* queue,tid,seq,deadline,state,prev,next */
 const long SWQ_INITIAL_SLOTS = 64L;
 const long SWQ_INITIAL_QUEUES = 8L;
-const long SWQ_META_WORDS = 3L;        /* head,tail,waiting per queue */
+const long SWQ_META_WORDS = 4L;        /* head,tail,waiting,ready hint per queue */
+const long SWQ_M_READY = 3L;
 
 const long SWQ_EMPTY = 0L;
 const long SWQ_CLAIMED = 1L;
@@ -192,23 +193,17 @@ deRfun swqReset(): void {
     words[index] = 0L;
     index = index + 1L;
   }
-  long queues = swqQueueCapacity();
   array[long] seqs = swqSeqsFor(0L);
   array[long] meta = swqMetaFor(0L);
-  long queue = 0L;
-  while (queue < queues) {
-    seqs[queue] = 0L;
-    long field = 0L;
-    while (field < SWQ_META_WORDS) {
-      meta[queue * SWQ_META_WORDS + field] = 0L;
-      field = field + 1L;
-    }
-    queue = queue + 1L;
-  }
+  for (long queue = 0L; queue < (long)length(seqs); queue++) { seqs[queue] = 0L; }
+  for (long field = 0L; field < (long)length(meta); field++) { meta[field] = 0L; }
   array[long] freeState = swqFreeState();
   freeState[0L] = 0L;
   freeState[1L] = 0L;
   freeState[2L] = 0L;
+  array[long] ready = swqReadyState();
+  ready[0L] = 0L;
+  ready[1L] = 0L;
   swqEpochState(1L, swqEpochState(0L, 0L) + 1L);
 }
 
@@ -239,8 +234,10 @@ deRfun swqBumpSeq(long queue): long {
   if (queue < 0L) {
     return -22L;
   }
-  swqSeqsFor(queue + 1L)[queue] = swqSeq(queue) + 1L;
-  return swqSeq(queue);
+  array[long] seqs = swqSeqsFor(queue + 1L);
+  long next = seqs[queue] + 1L;
+  seqs[queue] = next;
+  return next;
 }
 
 deRfun swqLinkTail(long queue, long slot): void {
@@ -310,12 +307,11 @@ deRfun swqFreeSlot(long slot): void {
     swqMetaAdd(queue, 2L, -1L);
   }
   swqUnlink(queue, slot);
-  words = swqSlotsFor(0L);
-  long field = 0L;
-  while (field < SWQ_SLOT_WORDS) {
-    words[base + field] = 0L;
-    field = field + 1L;
-  }
+  words[base + SWQ_F_QUEUE] = 0L;
+  words[base + SWQ_F_TID] = 0L;
+  words[base + SWQ_F_SEQ] = 0L;
+  words[base + SWQ_F_DEADLINE] = 0L;
+  words[base + SWQ_F_STATE] = SWQ_EMPTY;
   array[long] freeState = swqFreeState();
   if (freeState[2L] > 0L) {
     freeState[2L] = freeState[2L] - 1L;
@@ -371,13 +367,8 @@ deRfun swqClaimSlot(): long {
     swqSlotsFor(slots + 1L);
   }
   array[long] claimed = swqSlotsFor(chosen + 1L);
-  long base = chosen * SWQ_SLOT_WORDS;
-  long field = 0L;
-  while (field < SWQ_SLOT_WORDS) {
-    claimed[base + field] = 0L;
-    field = field + 1L;
-  }
-  claimed[base + SWQ_F_STATE] = SWQ_CLAIMED;
+  /* swqWait fills the record before publishing it on the queue. */
+  claimed[chosen * SWQ_SLOT_WORDS + SWQ_F_STATE] = SWQ_CLAIMED;
   freeState[2L] = freeState[2L] + 1L;
   return chosen;
 }
@@ -426,9 +417,7 @@ deRfun swqWait(long queue, long tid, long expected): long {
   if (queue < 0L || tid < 0L) {
     return -22L;
   }
-  swqSeqsFor(queue + 1L);
-  swqMetaFor(queue + 1L);
-  if (swqSeq(queue) != expected) {
+  if (swqSeqsFor(queue + 1L)[queue] != expected) {
     return 1L;
   }
   long slot = swqClaimSlot();
@@ -482,10 +471,10 @@ deRfun swqWake(long queue, long count): long {
   if (count == 0L) {
     return 0L;
   }
-  long enc = swqMetaRead(queue, 0L);
-  if (enc == 0L) {
-    return 0L;
-  }
+  array[long] meta = swqMetaFor(0L);
+  long at = queue * SWQ_META_WORDS;
+  if (at >= (long)length(meta) || meta[at + 2L] == 0L) { return 0L; }
+  long enc = meta[at];
   long woken = 0L;
   long cap = swqSlotCapacity();
   array[long] words = swqSlotsFor(0L);
@@ -499,7 +488,7 @@ deRfun swqWake(long queue, long count): long {
     if (words[base + SWQ_F_STATE] == SWQ_WAITING) {
       words[base + SWQ_F_STATE] = SWQ_WAKING;
       words[base + SWQ_F_STATE] = SWQ_WOKEN;
-      swqMetaAdd(queue, 2L, -1L);
+      meta[at + 2L] = meta[at + 2L] - 1L;
       woken = woken + 1L;
     }
     enc = nextEnc;
@@ -868,7 +857,7 @@ deRfun swqEventQueue(long which, long id): long {
 }
 
 deRfun swqReadyState(): array[long] {
-  static array[long] state = new array[long](3L);
+  static array[long] state = new array[long](2L);
   return state;
 }
 
@@ -900,6 +889,9 @@ deRfun swqMarkReady(long queue): void {
   if (queue < 0L) {
     return;
   }
+  array[long] meta = swqMetaFor(queue + 1L);
+  long flag = queue * SWQ_META_WORDS + SWQ_M_READY;
+  if (meta[flag] != 0L) { return; }
   array[long] state = swqReadyState();
   long head = state[0L];
   long tail = state[1L];
@@ -924,8 +916,8 @@ deRfun swqMarkReady(long queue): void {
     }
   }
   list[tail] = queue;
+  meta[flag] = 1L;
   state[1L] = tail + 1L;
-  state[2L] = state[2L] + 1L;
 }
 
 deRfun swqReadyNext(): long {
@@ -939,6 +931,7 @@ deRfun swqReadyNext(): long {
   }
   array[long] list = swqReadyListFor(0L);
   long queue = list[head];
+  swqMetaFor(0L)[queue * SWQ_META_WORDS + SWQ_M_READY] = 0L;
   head = head + 1L;
   if (head >= tail) {
     state[0L] = 0L;

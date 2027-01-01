@@ -1,7 +1,6 @@
 /* /app/vim 的启动与退出。命令行只收集文件和启动命令，实际编辑交给按键状态机。 */
 import editor;
-import obr.proc.proc;
-import obr.env.env;
+import obr.abi.core;
 
 deRfun prepare(Vim* v): void {
   v.docs = new list[Document*]();
@@ -17,6 +16,7 @@ deRfun prepare(Vim* v): void {
   v.inserted = new list[long]();
   v.insertKeys = new list[long]();
   v.pendingText = new list[long]();
+  v.paste = new list[long]();
   v.mappings = new map[string,string]();
   v.imappings = new map[string,string]();
   v.remap = new map[string,int]();
@@ -38,6 +38,7 @@ deRfun prepare(Vim* v): void {
   v.repeat = "";
   v.keys = "";
   v.message = "";
+  v.writeWarning = "";
   v.lastShell = "";
   v.vars = new map[string,string]();
   v.userCommands = new map[string,string]();
@@ -56,6 +57,7 @@ deRfun runEditor(Vim* v, array[string] args): int {
   boolean operands = false;
   boolean readonly = false;
   int layout = 0;
+  boolean diff = false;
   string rc = "";
   boolean specified = false;
   boolean batch = false;
@@ -70,10 +72,10 @@ deRfun runEditor(Vim* v, array[string] args): int {
     }
     if (!operands && code(arg, 0) == 45) {
       if (arg == "-h" || arg == "--help") {
-        emitText(v.home, 1L, "Usage: vim [-R] [-r] [-n] [-es] [-o|-O|-p|-d] [-u vimrc] [-t tag] [-c command] [+command] [--] [file ...]\n");
+        emitText(1L, "Usage: vim [-R] [-r] [-n] [-es] [-o|-O|-p|-d] [-u vimrc] [-t tag] [-c command] [+command] [--] [file ...]\n");
         return 0;
       }
-      if (arg == "--version") { emitText(v.home, 1L, "ZerOS Vim / Obr 2  +diff +multi_byte +windows +cmdline_compl +quickfix -vim9script\n"); return 0; }
+      if (arg == "--version") { emitText(1L, "ZerOS Vim / ZBIN  +diff +multi_byte +windows +cmdline_compl +quickfix -vim9script\n"); return 0; }
       if (arg == "-R") { readonly = true; continue; }
       if (arg == "-n") { v.opt.swapfile = false; continue; }
       if (arg == "-es" || arg == "-Es") { batch = true; v.opt.swapfile = false; continue; }
@@ -81,7 +83,7 @@ deRfun runEditor(Vim* v, array[string] args): int {
       if (arg == "-t" && i + 1 < length(args)) { i++; commands.push("tag " + args[i]); continue; }
       if (arg == "-o" || arg == "-O" || arg == "-p" || arg == "-d") {
         layout = arg == "-p" ? 3 : (arg == "-o" ? 1 : 2);
-        if (arg == "-d") { v.opt.diff = true; }
+        if (arg == "-d") { diff = true; }
         continue;
       }
       if ((arg == "-c" || arg == "-u") && i + 1 < length(args)) {
@@ -90,7 +92,7 @@ deRfun runEditor(Vim* v, array[string] args): int {
         else { specified = true; rc = args[i]; }
         continue;
       }
-      emitText(v.home, 2L, "vim: invalid argument: " + arg + "\n");
+      emitText(2L, "vim: invalid argument: " + arg + "\n");
       return 2;
     }
     files.push(arg);
@@ -103,27 +105,33 @@ deRfun runEditor(Vim* v, array[string] args): int {
     for (Document* other in v.docs) { if (other.path == name) { exists = true; } }
     if (exists) { continue; }
     Document* d = readDoc(v, name, true);
-    if (d == null) { emitText(v.home, 2L, "vim: " + v.message + "\n"); return 1; }
+    if (d == null) { emitText(2L, "vim: " + v.message + "\n"); return 1; }
     d.readonly = readonly;
     v.docs.push(d);
   }
   v.doc = v.docs[0];
   if (!newView(v, false, false)) { return 1; }
+  v.win.diff = diff;
   if (layout != 0) {
     for (int j = 1; j < length(v.docs); j++) {
       if (!newView(v, layout == 2, layout == 3)) { return 1; }
+      v.win.diff = diff;
       useDoc(v, v.docs[j]);
     }
     focus(v, v.views[0]);
   }
   if (!batch) {
     initScreen(v);
-    if (v.screen == 0L) { emitText(v.home, 2L, v.message + "\n"); return 1; }
+    if (!v.alternateScreen) {
+      if (!v.detached) { emitText(2L, v.message + "\n"); }
+      return 1;
+    }
   }
   if (!specified) {
-    try { rc = obr::env::get("HOME") + "/.vimrc"; } catch (fail ignored) { rc = ""; }
+    string home = "";
+    if (obr::abi::envGet("HOME", &home) == 0L) { rc = home + "/.vimrc"; }
   }
-  if (rc != "" && rc != "NONE" && rc != "NORC" && (specified || inspectPath(v.home, rc) == 0L)) {
+  if (rc != "" && rc != "NONE" && rc != "NORC" && (specified || inspectPath(rc) == 0L)) {
     beginEdit(v);
     execute(v, "source " + rc);
   }
@@ -137,14 +145,15 @@ deRfun runEditor(Vim* v, array[string] args): int {
   }
   if (batch) {
     flushTyping(v);
-    if (v.error || v.mode == Confirm) { emitText(v.home, 2L, "vim: " + v.message + "\n"); return 1; }
+    if (v.writeWarning != "") { emitText(2L, "vim: " + v.writeWarning + "\n"); }
+    if (v.error || v.mode == Confirm) { emitText(2L, "vim: " + v.message + "\n"); return 1; }
     if (!v.quit) { closeView(v, false, true); }
-    if (!v.quit) { emitText(v.home, 2L, "vim: " + v.message + "\n"); return 1; }
+    if (!v.quit) { emitText(2L, "vim: " + v.message + "\n"); return 1; }
     return 0;
   }
   if (!v.error && !v.quit) { vimEvent(v, "VimEnter"); }
   while (!v.quit) {
-    if (v.grid && !syncScreen(v)) { v.failed = true; break; }
+    if (!syncScreen(v) || !notifyInput(v)) { v.failed = true; break; }
     draw(v);
     if (v.failed) { break; }
     if (!input(v)) { break; }
@@ -154,18 +163,19 @@ deRfun runEditor(Vim* v, array[string] args): int {
   if (v.quit) { for (Document* d in v.docs) { removeRecovery(v, d); } }
   else { checkpoint(v, true); }
   leaveScreen(v);
-  if (v.failed) { emitText(v.home, 2L, "vim: " + (v.error ? v.message : "terminal I/O failed") + "\n"); return 1; }
+  if (!v.detached && v.writeWarning != "") { emitText(2L, "vim: " + v.writeWarning + "\n"); }
+  if (v.failed) {
+    if (!v.detached) { emitText(2L, "vim: " + (v.error ? v.message : "terminal I/O failed") + "\n"); }
+    return 1;
+  }
   if (!v.quit) {
     for (Document* d in v.docs) {
-      if (!d.closed && dirty(d)) { emitText(v.home, 2L, "vim: input closed with unsaved changes\n"); return 1; }
+      if (!d.closed && dirty(d)) { emitText(2L, "vim: input closed with unsaved changes\n"); return 1; }
     }
   }
   return 0;
 }
 deRfun main(array[string] args): int {
   Vim editor;
-  editor.home = obr::proc::home();
-  int status = runEditor(&editor, args);
-  obr::proc::exit(editor.home, status);
-  return status;
+  return runEditor(&editor, args);
 }

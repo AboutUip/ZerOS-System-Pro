@@ -1,17 +1,38 @@
-/* MemInfo 和 top 共用页分配器与进程窗口账本。窗口可换核，不按核心号推断大小。 */
+/* The serialized supervisor reserves image windows before publication and
+   OS 49 backing before installation. Neither uses the VM page bitmap. */
 import charge;
 import vm;
-import proc;
+import machine;
 
-deRfun chargePages(): long {
-  long taken = vmTotalPages() - vmFreePages();
-  if (taken < 0L) {
-    taken = 0L;
-  }
-  taken = taken + procWindowPages();
+/* Only the usable task pool can fund new allocations. This excludes the
+   supervisor, image stage, scratch, loader cache and reserved RAM tail. */
+deRfun chargeCapacity(): long {
+  long pool = (MachineTaskPoolLimitBytes - MachineTaskPoolUsableOriginBytes) / MachineVmPageBytes;
   long total = vmTotalPages();
-  if (taken > total) {
-    taken = total;
-  }
-  return taken;
+  return total < pool ? total : pool;
+}
+
+private deRfun chargeHeld(long delta): long {
+  static long held = 0L;
+  held += delta;
+  return held;
+}
+
+deRfun chargeAvailable(): long {
+  long free = vmFreePages(); long total = vmTotalPages();
+  if (free < 0L || free > total) { return 0L; }
+  long available = chargeCapacity() - (total - free) - chargeHeld(0L);
+  return available > 0L ? available : 0L;
+}
+
+deRfun chargePages(): long { return vmTotalPages() - chargeAvailable(); }
+
+deRfun chargeReserve(long pages): boolean {
+  if (pages < 0L || pages > chargeAvailable()) { return false; }
+  chargeHeld(pages);
+  return true;
+}
+
+deRfun chargeRelease(long pages): void {
+  if (pages > 0L && pages <= chargeHeld(0L)) { chargeHeld(-pages); }
 }

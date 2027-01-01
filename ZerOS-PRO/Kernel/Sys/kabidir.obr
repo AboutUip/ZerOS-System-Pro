@@ -1,0 +1,326 @@
+/* Freeze complete (meta,name) records at the first request. The backing
+   arena, rather than the output page, limits a snapshot. Release the NAS
+   cursor before returning to userspace. */
+import kabi;
+import memory;
+import vfs;
+import Share;
+import proc;
+import fd;
+import fsmeta;
+import nasfd;
+import obr.sys.nas;
+import obr.text.text;
+
+class KabiDirectory {
+  long owner;
+  long generation;
+  long device;
+  long inode;
+  long version;
+  long id;
+  long cursor;
+  long path;
+  long head;
+  long tail;
+  long next;
+}
+
+private deRfun kabiOwnsDirectory(KabiDirectory dir, long pid): boolean {
+  if (dir == null || pid <= 0L || dir.owner != pid) { return false; }
+  if (dir.generation == 0L) { return !procSupervised(pid); }
+  return procSupervised(pid) && procGeneration(pid) == dir.generation && pid == procCurrentPid();
+}
+
+deRfun kabiDirectories(long need): array[KabiDirectory] {
+  static array[KabiDirectory] dirs = new array[KabiDirectory](8L);
+  long cap = (long)length(dirs);
+  if (need > cap) {
+    array[KabiDirectory] grown = new array[KabiDirectory](cap * 2L);
+    for (long i = 0L; i < cap; i++) { grown[i] = dirs[i]; }
+    dirs = grown;
+  }
+  return dirs;
+}
+
+deRfun kabiDropDir(KabiDirectory dir): void {
+  long item = dir.head;
+  while (item != 0L) {
+    long next = kabiLoad(item);
+    kabiFree(item, (dir.generation == 0L ? 72L : 80L) + kabiLoad(item + 64L));
+    item = next;
+  }
+  if (dir.path != 0L) { kabiFree(dir.path, kabiLoad(dir.path) + 8L); }
+  dir.owner = 0L; dir.path = 0L; dir.id = 0L; dir.head = 0L; dir.tail = 0L; dir.next = 0L; dir.cursor = 0L;
+  dir.generation = 0L; dir.device = 0L; dir.inode = 0L; dir.version = 0L;
+}
+
+deRfun kabiRelease(long pid, long snapshot): long {
+  array[KabiDirectory] dirs = kabiDirectories(0L);
+  for (long i = 0L; i < (long)length(dirs); i++) {
+    if (kabiOwnsDirectory(dirs[i], pid) && dirs[i].id == snapshot) {
+      kabiDropDir(dirs[i]); return 0L;
+    }
+  }
+  return 9L;
+}
+
+deRfun kabiReleaseAll(long pid): void {
+  array[KabiDirectory] dirs = kabiDirectories(0L);
+  for (long i = 0L; i < (long)length(dirs); i++) {
+    if (dirs[i] != null && dirs[i].owner == pid) { kabiDropDir(dirs[i]); }
+  }
+}
+
+deRfun kabiNameOrder(long a, long b): long {
+  long left = kabiLoad(a); long right = kabiLoad(b);
+  for (long i = 0L; i < left && i < right; i++) {
+    long x = memory::loadOctet(a + 8L + i) & 255L;
+    long y = memory::loadOctet(b + 8L + i) & 255L;
+    if (x != y) { return x - y; }
+  }
+  return left - right;
+}
+
+/* One link word before each packed wire record. NAS records are inserted
+   first, so a same-named static fallback never replaces an overlay. */
+deRfun kabiInsert(KabiDirectory dir, long item): void {
+  long previous = 0L; long current = dir.head;
+  /* Already sorted NAS pages append in one comparison. */
+  if (dir.tail != 0L && kabiNameOrder(dir.tail + 64L, item + 64L) < 0L) {
+    previous = dir.tail; current = 0L;
+  }
+  while (current != 0L) {
+    long order = kabiNameOrder(item + 64L, current + 64L);
+    if (order == 0L) { kabiFree(item, 72L + kabiLoad(item + 64L)); return; }
+    if (order < 0L) { break; }
+    previous = current; current = kabiLoad(current);
+  }
+  kabiStore(item, current);
+  if (current == 0L) { dir.tail = item; }
+  if (previous == 0L) { dir.head = item; } else { kabiStore(previous, item); }
+}
+
+/* The parent and all ancestors have passed nasManagedStat. List64 supplies
+   the exact final name, but lacks dev/ino, link count, label and generation.
+   One extended stat per candidate fills those gaps. Never merge a static
+   fallback into a managed snapshot, even when an overlay is filtered out. */
+private deRfun kabiManagedChild(KabiDirectory dir, long child, long stat): long {
+  long pid = dir.owner; long n = kabiLoad(child);
+  memory::storeOctet(0L, child + 8L + n);
+  if (!managedName(child, n) || procFileDenied(pid, child, 0L, 0L, -1L)) { return 3L; }
+  if (fmStatNas(-1L, child, stat) != 0L) { return 9L; }
+  if (kabiLoad(stat + 72L) != dir.device || !nasManagedVisible(pid, child, stat)) { return 3L; }
+  if (!fdGuardVisible(procFdTable(pid), child, dir.device, kabiLoad(stat), kabiLoad(stat + 88L), stat + 360L)) { return 3L; }
+  return 0L;
+}
+
+private deRfun kabiDirectoryIdentity(KabiDirectory dir, long path, long stat): boolean {
+  return fmStatNas(-1L, path - 8L, stat) == 0L && kabiLoad(stat + 8L) == 2L
+      && kabiLoad(stat) == dir.inode && kabiLoad(stat + 72L) == dir.device && kabiLoad(stat + 88L) == dir.version
+      && nasManagedVisible(dir.owner, path - 8L, stat);
+}
+
+const long KabiManagedWork = VfsPathMax * 2L + 384L + VfsNameMax + 8L;
+
+deRfun kabiFreezeNas(KabiDirectory dir, long path, long raw, long child, long* token): long {
+  long cursor = 0L;
+  boolean managed = dir.generation != 0L;
+  long stat = child + VfsPathMax + 16L;
+  long previous = stat + 360L + VfsPathMax;
+  long expected = -1L;
+  long prefix = kabiLoad(path - 8L);
+  if (prefix < 1L || prefix > VfsPathMax) { return 22L; }
+  long separator = prefix > 1L ? 1L : 0L;
+  memory::move(child + 8L, path, prefix);
+  while (1) {
+    long id = 0L; long next = 0L; long end = 0L; long total = 0L; long body = 0L;
+    long status = obr::nas::listAt(path - 8L, *token, cursor, 32768L, span[byte](raw, 32793L), &id, &next, &end, &total, &body);
+    if (status != 0L) { return kabiNasStatus(status); }
+    if (*token != 0L && *token != id) { return 9L; }
+    *token = id;
+    if (managed) {
+      if (expected < 0L) { expected = total; }
+      if (expected != total || total < 0L || end != (next == total ? 1L : 0L)) { return 14L; }
+    }
+    if (id <= 0L || next > total || next < cursor || (end == 0L && next == cursor) || body < 0L || body > 32768L) { return 14L; }
+    long at = raw + 25L;
+    while (body > 0L) {
+      if (body < 31L) { return 14L; }
+      long n = memory::load16(at + 29L) & 65535L;
+      if (n < 1L || n > body - 31L) { return 14L; }
+      if (n > VfsNameMax || n > VfsPathMax - prefix - separator) { return 22L; }
+      long pos = 0L;
+      while (pos < n) {
+        long scalar = 0L;
+        pos = obr::text::next(at + 31L, n, pos, &scalar);
+        if (pos < 0L || scalar == 0L || scalar == 47L) { return 14L; }
+      }
+      if (n <= 2L && memory::span(at + 31L, n, 46L, 46L) == n) { return 14L; }
+      if (managed) {
+        /* NAS pages are ordered by UTF-8 bytes. Reject duplicate or out of
+           order names across pages as well as inside a single page. */
+        kabiStore(child, n); memory::move(child + 8L, at + 31L, n);
+        if (cursor > 0L && kabiNameOrder(previous, child) >= 0L) { return 9L; }
+        memory::move(previous, child, n + 8L);
+        memory::move(child + 8L, path, prefix);
+      }
+      if (separator != 0L) { memory::storeOctet(47L, child + 8L + prefix); }
+      kabiStore(child, prefix + separator + n);
+      memory::move(child + 8L + prefix + separator, at + 31L, n);
+      if (managed) {
+        long admitted = kabiManagedChild(dir, child, stat);
+        if (admitted == 3L) { cursor++; body -= 31L + n; at += 31L + n; continue; }
+        if (admitted != 0L) { return admitted; }
+      } else if (procFileDenied(dir.owner, child, 0L, 0L, -1L)) {
+        cursor++; body -= 31L + n; at += 31L + n; continue;
+      }
+      long allocation = (managed ? 80L : 72L) + n;
+      long item = kabiAlloc(allocation);
+      if (item == 0L) { return 6L; }
+      /* list64 lacks ino. Verify the identity lookup matches the frozen
+         metadata; a change during construction invalidates the snapshot. */
+      long meta = 0L;
+      if (managed) {
+        memory::move(item + 8L, stat, 56L);
+        kabiStore(item + 72L + n, kabiLoad(stat + 88L));
+      } else { meta = kabiNasMeta(child, item + 8L, -1L, -1L); }
+      if (meta != 0L || kabiLoad(item + 16L) != memory::loadOctet(at)
+          || kabiLoad(item + 24L) != kabiLoad(at + 1L) || kabiLoad(item + 32L) != kabiLoad(at + 9L)
+          || kabiLoad(item + 40L) != memory::load32(at + 17L)
+          || kabiLoad(item + 48L) != memory::load32(at + 21L)
+          || kabiLoad(item + 56L) != memory::load32(at + 25L)) {
+        kabiFree(item, allocation); return 9L;
+      }
+      kabiStore(item + 32L, kabiLoad(at + 9L));
+      kabiStore(item + 64L, n);
+      memory::move(item + 72L, at + 31L, n);
+      kabiInsert(dir, item);
+      cursor++; body -= 31L + n; at += 31L + n;
+    }
+    if (cursor != next) { return 14L; }
+    if (end == 1L) {
+      if (managed && !kabiDirectoryIdentity(dir, path, stat)) { return 9L; }
+      return cursor == total ? 0L : 14L;
+    }
+  }
+  return 14L;
+}
+
+deRfun kabiFreeze(KabiDirectory dir, long pid, long path): long {
+  long bytes = kabiLoad(path - 8L) + 8L;
+  dir.path = kabiAlloc(bytes);
+  if (dir.path == 0L) { return 6L; }
+  memory::move(dir.path, path - 8L, bytes);
+  boolean managed = dir.generation != 0L;
+  if (managed || nasPermitPath(path - 8L, pid, procCapsEffective(pid), 5L) == 0L) {
+    long size = 32808L + (managed ? KabiManagedWork : VfsPathMax + 8L);
+    long raw = kabiAlloc(size);
+    if (raw == 0L) { return 6L; }
+    long token = 0L;
+    long status = kabiFreezeNas(dir, path, raw, raw + 32808L, &token);
+    if (token > 0L && obr::nas::release(token) != 0L && managed) { status = 9L; }
+    if (managed) { memory::repeat(raw, 0L, size); }
+    kabiFree(raw, size);
+    if (status != 0L) { return status; }
+  }
+  if (managed) { dir.next = dir.head; return 0L; }
+  long parent = vfsResolveUser(procCwd(pid), path);
+  if (parent >= 0L) {
+    for (long index = 0L; index < vfsCapacity(); index++) {
+      long node = vfsChildAt(parent, index);
+      if (node < 0L) { break; }
+      if (vfsKind(node) != 1L && vfsKind(node) != 2L && vfsKind(node) != 7L) { continue; }
+      if (procFileDenied(pid, 0L, 0L, 0L, node)) { continue; }
+      long n = vfsNameCount(node);
+      if (n <= 0L || n > VfsNameMax) { return 14L; }
+      long item = kabiAlloc(72L + n);
+      if (item == 0L) { return 6L; }
+      long status = kabiNodeMeta(node, item + 8L);
+      if (status != 0L) { kabiFree(item, 72L + n); return status; }
+      kabiStore(item + 64L, n);
+      vfsCopyName(node, item + 72L);
+      kabiInsert(dir, item);
+    }
+  }
+  dir.next = dir.head;
+  return 0L;
+}
+
+/* Later pages must still match the frozen identity, generation and policy.
+   Do not advance a cursor or scatter a partial page after revocation. */
+private deRfun kabiCheckPage(KabiDirectory dir, long path, long room): long {
+  long scratch = kabiAlloc(KabiManagedWork);
+  if (scratch == 0L) { return 6L; }
+  defer kabiFree(scratch, KabiManagedWork);
+  defer memory::repeat(scratch, 0L, KabiManagedWork);
+  long child = scratch + 8L; long stat = child + VfsPathMax + 16L;
+  long prefix = kabiLoad(path - 8L);
+  memory::move(child + 8L, path, prefix);
+  if (prefix > 1L) { memory::storeOctet(47L, child + 8L + prefix); prefix++; }
+  long left = room - 24L;
+  for (long item = dir.next; item != 0L; item = kabiLoad(item)) {
+    long n = kabiLoad(item + 64L);
+    /* SMALL.detail reports the first record's size. It too must be visible. */
+    if (item != dir.next && 64L + n > left) { break; }
+    kabiStore(child, prefix + n); memory::move(child + 8L + prefix, item + 72L, n);
+    if (kabiManagedChild(dir, child, stat) != 0L || kabiLoad(stat + 88L) != kabiLoad(item + 72L + n)
+        || memory::compare(stat, item + 8L, 56L) != 0L) { return 9L; }
+    left -= 64L + n;
+  }
+  return kabiDirectoryIdentity(dir, path, stat) ? 0L : 9L;
+}
+
+deRfun kabiList(long pid, long snapshot, long cursor, long path, long room, long buf, long* used): long {
+  *used = 0L;
+  boolean managed = procSupervised(pid);
+  static var[long] serial = 0L;
+  if (snapshot < 0L || cursor < 0L || (snapshot == 0L && cursor != 0L)) { return 1L; }
+  if (snapshot == 0L && serial == 0x7FFFFFFFFFFFFFFFL) { return 6L; }
+  array[KabiDirectory] dirs = kabiDirectories(0L);
+  long cap = (long)length(dirs); long slot = cap;
+  for (long i = 0L; i < cap; i++) {
+    if (snapshot == 0L) {
+      if (dirs[i] == null || dirs[i].owner == 0L) { slot = i; break; }
+    } else if (kabiOwnsDirectory(dirs[i], pid) && dirs[i].id == snapshot) { slot = i; break; }
+  }
+  if (slot == cap && snapshot != 0L) { return 9L; }
+  if (slot == cap) { dirs = kabiDirectories(cap + 1L); }
+  if (dirs[slot] == null) { dirs[slot] = new KabiDirectory(); }
+  KabiDirectory dir = dirs[slot];
+  if (snapshot != 0L && (cursor != dir.cursor || kabiNameOrder(dir.path, path - 8L) != 0L)) { return 9L; }
+  if (managed) {
+    array[long, 13] metadata;
+    long generation = procGeneration(pid);
+    if (generation <= 0L || nasManagedStat(pid, path - 8L, (long)&metadata[0], 104L) != 0L || metadata[1] != 2L) { return 3L; }
+    if (snapshot == 0L) {
+      dir.generation = generation; dir.device = metadata[9]; dir.inode = metadata[0]; dir.version = metadata[11];
+    } else {
+      if (dir.device != metadata[9] || dir.inode != metadata[0] || dir.version != metadata[11]) { return 9L; }
+      long checked = kabiCheckPage(dir, path, room);
+      if (checked != 0L) { return checked; }
+    }
+  }
+  if (snapshot == 0L) {
+    dir.owner = pid;
+    long status = kabiFreeze(dir, pid, path);
+    if (status != 0L) { kabiDropDir(dir); return status; }
+  }
+  long item = dir.next; long count = 24L;
+  if (room < 24L || (item != 0L && room < 88L + kabiLoad(item + 64L))) {
+    *used = item == 0L ? 24L : 88L + kabiLoad(item + 64L);
+    if (snapshot == 0L) { kabiDropDir(dir); }
+    return 11L;
+  }
+  if (snapshot == 0L) { serial++; dir.id = serial; dir.owner = pid; }
+  while (item != 0L) {
+    long size = 64L + kabiLoad(item + 64L);
+    if (size > room - count) { break; }
+    memory::move(buf + count, item + 8L, size);
+    item = kabiLoad(item); cursor++; count += size;
+  }
+  dir.cursor = cursor; dir.next = item;
+  kabiStore(buf, dir.id); kabiStore(buf + 8L, cursor); kabiStore(buf + 16L, item == 0L ? 1L : 0L);
+  *used = count;
+  return 0L;
+}

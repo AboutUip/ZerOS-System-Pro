@@ -1,7 +1,7 @@
 /**
  * 向量 50 进入分发文件，再记下 clkirq.obr 里的这一次到点。
  * 用 esbuild 打一份临时脚本，映像用已经编好的 obrc.exe 编译。
- * 跑完删掉脚本和映像。记录留在 dev/Debug/clk-driver-irq-20261210/。
+ * 诊断输出写入独立临时目录。
  * 不占用 5173 或 5181。不把驱动阶段记成已经做完。
  */
 
@@ -16,9 +16,10 @@ const esbuild = require("../../../../Toolchain/node_modules/esbuild/lib/main.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
-const outDir = path.join(repo, "dev", "Debug", "clk-driver-irq-20261210");
+import os from "node:os";
+const outDir = fs.mkdtempSync(path.join(process.env.ZEROS_TEST_TMP || os.tmpdir(), "ClkDriverIrqCheck-"));
 const bundlePath = path.join(outDir, "clk-driver-irq-check.bundle.mjs");
-const imagePath = path.join(outDir, "driver.znb");
+const imagePath = path.join(outDir, "driver.zbin");
 const logPath = path.join(outDir, "clk-driver-irq-check.log");
 const jsonPath = path.join(outDir, "clk-driver-irq-check.json");
 const waitPath = path.join(here, "ClkDriverIrqWait.obr");
@@ -88,7 +89,7 @@ try {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDriverIrqCheck] driver entry waits or was marked finished");
   }
   const header = fs.readFileSync(entryHeaderPath, "utf8");
-  if (!header.includes("Base = 630120000") || !header.includes("Line = 18") || !header.includes("Vector = 50")) {
+  if (!header.includes("Base = 78765000") || !header.includes("Line = 18") || !header.includes("Vector = 50")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDriverIrqCheck] driver witness layout is missing");
   }
   if (!header.includes("驱动阶段还没有做完")) {
@@ -107,7 +108,7 @@ try {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDriverIrqCheck] deadline driver became the interrupt entry");
   }
   execFileSync(
-    path.join(repo, "Compiler", "ObrCompiler", "obrc.exe"),
+    process.env.OBRC || path.join(repo, "Compiler", "ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc"),
     [
       waitPath,
       readPath,
@@ -115,10 +116,7 @@ try {
       entryPath,
       rngPath,
       dispatchPath,
-      "-version",
-      "2",
-      "-slot",
-      "0",
+      "--freestanding",
       "-I",
       path.join(repo, "Compiler", "ObrCompiler", "lib"),
       "-I",
@@ -140,8 +138,8 @@ try {
     throw new Error("[ZerOS.Hardware.Cpu.ClkDriverIrqCheck] zirqTrapEntry is not in irqdispatch.obr");
   }
   const image = fs.readFileSync(imagePath);
-  if (image.length < 12 || image.subarray(0, 4).toString("latin1") !== "ZNB1") {
-    throw new Error("[ZerOS.Hardware.Cpu.ClkDriverIrqCheck] driver image is not ZNB1");
+  if (image.length < 12 || image.subarray(0, 4).toString("latin1") !== "ZBIN") {
+    throw new Error("[ZerOS.Hardware.Cpu.ClkDriverIrqCheck] driver image is not ZBIN");
   }
   const loaded = await import(pathToFileURL(bundlePath).href);
   report = await loaded.ZerOS.Hardware.Cpu.runClkDriverIrqCheck(image);
@@ -166,7 +164,6 @@ try {
   fs.rmSync(bundlePath, { force: true });
   fs.rmSync(imagePath, { force: true });
   fs.rmSync(`${imagePath}.debug`, { force: true });
-  fs.rmSync(`${imagePath}.zap`, { force: true });
 }
 
 const record = {

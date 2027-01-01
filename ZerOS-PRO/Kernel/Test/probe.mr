@@ -1,0 +1,6 @@
+/* Test-only supervisor requests. The caller owns 512 bytes from kabiAlloc. */
+deRfun probeStart(): long;
+deRfun dispatchNoteBatch(long count): void;
+deRfun probePrepare(long sq, long op, long input, long room, long a, long b, long c): void;
+deRfun probeResult(long sq, long status, long used, long detail): boolean;
+deRfun probeCall(long sq, long op, long input, long room, long a, long b, long c, long status, long used): boolean;

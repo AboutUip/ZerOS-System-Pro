@@ -29,6 +29,7 @@ import { ZerOS as ClockConfigRoot } from "../../Clock/Config/ClockConfig";
 import { ZerOS as WindowRoot } from "../../Clock/Config/ClockWindow";
 import { ZerOS as EntropyRoot } from "../../Entropy/Config/EntropyConfig";
 import { ZerOS as DeviceHost } from "../../Clock/Host/TimerDevice";
+import { ClockReadPage } from "../../Clock/Host/ClockReadPage";
 import type { ZerOS as DeviceType } from "../../Clock/Structure/TimerDevice";
 import { ZerOS as ClockLineRoot } from "./ClockLine";
 
@@ -83,6 +84,29 @@ export namespace ZerOS {
       }
 
       let device: TimerDevice | null = null;
+      let page: ClockReadPage | null = null;
+      let countHigh: number | null = null;
+      let realtimeHigh: number | null = null;
+
+      /** CPU binding precedes seatClock during cold boot. Publish only after
+       * the BAR, source, protocol and IRQ have passed the normal seat checks. */
+      export function bindClockReader(): SharedArrayBuffer {
+        page?.revoke();
+        page = new ClockReadPage();
+        page.publish(false, countHigh);
+        page.publish(true, realtimeHigh);
+        if (device !== null) page.activate();
+        return page.buffer;
+      }
+
+      export function powerOffClock(): void {
+        page?.revoke();
+        page = null;
+        countHigh = realtimeHigh = null;
+        const previous = device;
+        device = null;
+        previous?.powerOff();
+      }
 
       function fail(message: string): never {
         throw new Error(`${seatPrefix} ${message}`);
@@ -191,6 +215,11 @@ export namespace ZerOS {
           fail("clock BAR is not page aligned");
         }
         const created = createTimerDevice({
+          onLatch(realtime, high): void {
+            if (realtime) realtimeHigh = high;
+            else countHigh = high;
+            page?.publish(realtime, high);
+          },
           onLevel(high: boolean): void {
             publishClockLine(IrqLine, high);
           },
@@ -199,6 +228,7 @@ export namespace ZerOS {
           fail("clock IRQ line does not match the published constant");
         }
         device = created;
+        page?.activate();
       }
 
       /** 当前座位。还没坐上时 `seated` 为假，基址仍是公布的那个数。 */

@@ -1,0 +1,8 @@
+/* Arguments in kernel byte buffers. Operations 21, 50 and 51 replace the
+   first input word with the result only on successful completion. */
+deRfun kabiSync(long core, long pid, long buf): long;
+deRfun kabiWord(long core, long pid, long op, long sq, long buf): long;
+deRfun kabiWordCancel(long sq): void;
+deRfun kabiForkMemory(long parent, long child): long;
+deRfun kabiMapLimit(long pid): long;
+deRfun kabiMapRemaining(long pid, long configured): long;

@@ -10,27 +10,16 @@
    成功时把十进制写到标准输出并换行。结果是 0 退出 1，其余退出 0。
    写失败写 expr: write error，退出 2。
    做不到：字符串比较、match、冒号、| 和 &。obr.text.find 只交回标量下标，没有正则。
-   标准输出走 obr.sys.print。退出走 obr.proc.exit 的 once。
-   参数规则与 obr.env.args 相同。当前 obrc 对它的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。 */
+   标准输出走 obr.sys.stdout。退出走 obr.proc.exit 的 once。
+ */
 #VERSION 2
 #DYN
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.text.text;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
-deRfun writeErr(long home, string text): void {
-  long room = obr::text::span(text);
-  if (room < 1L) {
-    return;
-  }
-  if (room > 4096L) {
-    room = 4096L;
-  }
-  long n = obr::text::encode(obr::proc::bytes(home), room, text);
-  if (n > 0L) {
-    obr::proc::write(home, 2L, 0L, n);
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
@@ -56,11 +45,11 @@ deRfun tail(array[string] args, int start): array[string] {
   return out;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: expr [-h] [--] expression\n");
-  obr::print::text(home, "-h, --help  show this help\n");
-  obr::print::text(home, "--  end of options\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: expr [-h] [--] expression\n");
+  obr::stdout::text("-h, --help  show this help\n");
+  obr::stdout::text("--  end of options\n");
+  obr::stdout::flush();
 }
 
 /* 2 的 62 次方。每一项都小于 1048576，避免把立即数当成数据地址。 */
@@ -408,12 +397,12 @@ deRfun parseExpr(array[string] words, long* index, long count, long* fault): lon
   return left;
 }
 
-deRfun showValue(long home, long value): long {
+deRfun showValue(long value): long {
   if (value == minInt()) {
-    if (obr::print::text(home, "-9223372036854775808\n") != 0L) {
+    if (obr::stdout::text("-9223372036854775808\n") != 0L) {
       return 1L;
     }
-    return obr::print::flush(home);
+    return obr::stdout::flush();
   }
   long neg = 0L;
   long mag = value;
@@ -434,24 +423,23 @@ deRfun showValue(long home, long value): long {
     }
   }
   if (neg == 1L) {
-    if (obr::print::byte(home, 45L) != 0L) {
+    if (obr::stdout::byte(45L) != 0L) {
       return 1L;
     }
   }
   while (n > 0) {
     n = n - 1;
-    if (obr::print::byte(home, digits[n]) != 0L) {
+    if (obr::stdout::byte(digits[n]) != 0L) {
       return 1L;
     }
   }
-  if (obr::print::byte(home, 10L) != 0L) {
+  if (obr::stdout::byte(10L) != 0L) {
     return 1L;
   }
-  return obr::print::flush(home);
+  return obr::stdout::flush();
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -461,10 +449,10 @@ deRfun main(array[string] args): int {
       index = index + 1;
       ended = 1;
     } else if (item == "-h" || item == "--help") {
-      usage(home);
+      usage();
       return stop(0L);
     } else if (unknownFlag(item) == 1L) {
-      writeErr(home, "expr: invalid option\n");
+      writeErr("expr: invalid option\n");
       return stop(1L);
     } else {
       ended = 1;
@@ -473,7 +461,7 @@ deRfun main(array[string] args): int {
   array[string] words = tail(args, index);
   long wordsN = (long)length(words);
   if (wordsN < 1L) {
-    writeErr(home, "expr: missing operand\n");
+    writeErr("expr: missing operand\n");
     return stop(2L);
   }
   long cursor = 0L;
@@ -483,15 +471,15 @@ deRfun main(array[string] args): int {
     fault = 1L;
   }
   if (fault == 2L) {
-    writeErr(home, "expr: division by zero\n");
+    writeErr("expr: division by zero\n");
     return stop(2L);
   }
   if (fault != 0L) {
-    writeErr(home, "expr: invalid expression\n");
+    writeErr("expr: invalid expression\n");
     return stop(2L);
   }
-  if (showValue(home, value) != 0L) {
-    writeErr(home, "expr: write error\n");
+  if (showValue(value) != 0L) {
+    writeErr("expr: write error\n");
     return stop(2L);
   }
   if (value == 0L) {

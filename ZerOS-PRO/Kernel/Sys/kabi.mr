@@ -1,0 +1,50 @@
+/* Only the supervisor may supply sq, from os::request(core). */
+deRfun kabiDispatch(long core, long pid, long sq): long;
+deRfun kabiCancel(long sq): long;
+deRfun kabiExpired(long sq): boolean;
+deRfun kabiWriting(long sq): long;
+deRfun kabiLoad(long address): long;
+deRfun kabiStore(long address, long value): void;
+deRfun kabiAlloc(long size): long;
+deRfun kabiFree(long address, long size): void;
+deRfun kabiCopy(long pair, long skip, long buffer, long bytes, boolean scatter): void;
+deRfun kabiStatus(long err): long;
+deRfun kabiNasStatus(long st): long;
+/* Borrowed contiguous UTF-8 bytes. Returns a wire handle or negative errno. */
+deRfun kabiOpenAt(long pid, long directory, long mode, long path, long bytes): long;
+deRfun kabiComplete(long sq, long status, long used, long detail): long;
+deRfun kabiPath(long pid, long sq, long skip, long n, long buf): long;
+deRfun kabiPark(long core, long pid, long sq): long;
+/* P owns the launch transaction; buffers borrowed for this call only. */
+deRfun kabiLaunch(long core, long pid, long op, long buffer, long inputSize, long outputAddress): long;
+deRfun kabiTerminal(long pid, long op, long buf): long;
+deRfun kabiFs(long pid, long op, long sq, long input, long room, long buf, long* used): long;
+deRfun kabiList(long pid, long snapshot, long cursor, long path, long room, long buf, long* used): long;
+deRfun kabiRelease(long pid, long snapshot): long;
+deRfun kabiReleaseAll(long pid): void;
+deRfun kabiNodeMeta(long node, long dest): long;
+deRfun kabiNasMeta(long counted, long dest, long table, long fd): long;
+deRfun kabiMemory(long core, long pid, long op, long buf): long;
+deRfun kabiForgetMemory(long pid): void;
+deRfun kabiSystem(long pid, long op, long sq, long input, long room, long buf, long* used): long;
+deRfun kabiRevokeSubject(long pid): void;
+deRfun kabiAuditRecord(long pid, long uid, long op, long status): void;
+deRfun kabiInspect(long pid, long op, long sq, long input, long room, long buf, long* used): long;
+deRfun kabiDropCursor(long pid): void;
+deRfun kabiMappingCount(long pid): long;
+deRfun kabiManage(long pid, long op, long sq, long input, long room, long buf, long* used): long;
+deRfun kabiJob(long pid, long op, long sq, long input, long room, long buf, long* used): long;
+deRfun managedPermit(long pid, long op, long sq, long input): boolean;
+deRfun kabiManaged(long core, long pid, long op, long sq, long input, long room, long buf, long* used): long;
+deRfun kabiPrivate(long core, long pid, long sq, long input, long room, long buf, long* used): long;
+deRfun kabiVolume(long pid, long op, long sq, long input, long room, long buf, long* used): long;
+deRfun kabiQuery(long pid, long op, long sq, long input, long room, long buf, long* used): long;
+deRfun kabiHardware(long core, long pid, long op, long sq, long input, long room, long buf, long* used): long;
+deRfun kabiPolicy(long pid, long op, long sq, long input, long room, long buf, long* used): long;
+deRfun kabiPtyIdentityChanged(long pid): void;
+/* Public clock ticks remain milliseconds. Usage counters are in ns. */
+const long KabiAccountingTickNs = 1000000L;
+const long KabiStatusMax = 33L;
+const long KabiArgumentBytes = 8192L;
+/* Kernel text-line policy. Independent of PTY buffer growth and ARG_MAX. */
+const long KabiTextLineBytes = 8192L;

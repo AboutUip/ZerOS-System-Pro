@@ -32,7 +32,7 @@ import { ZerOS as GateRoot } from "../../Cpu/Native/IommuGate";
 import { ZerOS as TrngGateRoot } from "../../Cpu/Native/TrngGate";
 import { ZerOS as ClkGateRoot } from "../../Cpu/Native/ClkGate";
 import { ZerOS as DmaGateRoot } from "../../Cpu/Native/DmaGate";
-import { ZerOS as NativeRoot } from "../../Cpu/Native/NativeRun";
+import { ZerOS as MissRoot } from "../../Cpu/Native/MmioMiss";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -62,7 +62,7 @@ export namespace ZerOS {
       const splitAroundTrng = TrngGateRoot.Hardware.Cpu.splitAroundTrng;
       const splitAroundClk = ClkGateRoot.Hardware.Cpu.splitAroundClk;
       const splitAroundDma = DmaGateRoot.Hardware.Cpu.splitAroundDma;
-      const isNativeMiss = NativeRoot.Hardware.Cpu.isNativeMiss;
+      const MmioMiss = MissRoot.Hardware.Cpu.MmioMiss;
       const checkPrefix = "[ZerOS.Hardware.Motherboard.IommuSeatCheck]";
 
       /**
@@ -225,7 +225,7 @@ export namespace ZerOS {
             fail("uncached read returned before the device was asked");
           }
         } catch (error: unknown) {
-          if (!isNativeMiss(error)) {
+          if (!(error instanceof MmioMiss)) {
             throw error;
           }
           missed = true;

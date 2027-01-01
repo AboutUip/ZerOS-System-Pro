@@ -1,35 +1,58 @@
-/* 通用 DeviceBus 共享区读取与服务 170。
-   只通过普通访存读写共享区；全部句柄绑定调用者 pid/slot/generation，
-   设备移除、代次变化或进程退出后旧句柄返回 stale/not-found。 */
+/* Supervisor DeviceBus bindings and ZKABI2 channel routing. */
 import devicebus;
+import inputhub;
+import console;
+import terminals;
+import ptty;
+import Share;
+import netchannel;
+import cryptodev;
+import fd;
+import gpuqueue;
+import devicegrid;
+import park;
 import memory;
 import proc;
 import obr.sys.atomic;
 
-const long DbClaimMax = 64L;
+const long DbBindingCount = 32L;
+const long DbIndexBuckets = 64L;
+const long DbFdStride = 4294967296L;
 
 class DbClaim {
   long state;
   long handle;
   long pid;
+  long processGeneration;
   long slot;
   long generation;
-  long kind;
 }
 
 class DbBinding {
+  DbBinding next;
   long state;
   long pid;
+  long processGeneration;
   long slot;
   long generation;
+  long grant;
+  long publishKind;
+  long rights;
+  long source;
+  long sink;
+  long claim;
+  long hub;
+  long watermark;
+  long buffered;
+  long stalePrefix;
 }
 
 deRfun dbBindings(): array[DbBinding] {
-  static array[DbBinding] table = new array[DbBinding](32L);
+  static array[DbBinding] table = new array[DbBinding](DbBindingCount);
   static var[long] ready = 0L;
   if (ready == 0L) {
     long index = 0L;
-    while (index < 32L) {
+    while (index < DbBindingCount) {
       table[index] = new DbBinding();
       index = index + 1L;
     }
@@ -38,52 +61,64 @@ deRfun dbBindings(): array[DbBinding] {
   return table;
 }
 
+private deRfun dbBindingIndex(): array[DbBinding] {
+  static array[DbBinding] buckets = new array[DbBinding](DbIndexBuckets);
+  return buckets;
+}
+
+private deRfun dbBindingFor(long pid): DbBinding {
+  if (pid <= 0L) { return null; }
+  DbBinding bind = dbBindingIndex()[pid % DbIndexBuckets];
+  while (bind != null && bind.pid != pid) { bind = bind.next; }
+  return bind;
+}
+
 deRfun dbHeaderOk(): long {
-  if (memory::load64(DeviceBusBaseBits) != DeviceBusMagic) { return 0L; }
-  if (memory::load64(DeviceBusBaseBits + DeviceBusHeaderVersion) != DeviceBusVersion) { return 0L; }
+  if (memory::load64(DeviceBusBaseBytes) != DeviceBusMagic) { return 0L; }
+  if (memory::load64(DeviceBusBaseBytes + DeviceBusHeaderVersion) != DeviceBusVersion) { return 0L; }
   return 1L;
 }
 
 deRfun dbSlotBase(long slot): long {
-  return DeviceBusBaseBits + DeviceBusSlotsBase + slot * DeviceBusSlotStride;
+  return DeviceBusBaseBytes + DeviceBusSlotsBase + slot * DeviceBusSlotStride;
 }
 
 deRfun dbMailboxBase(long slot): long {
-  return DeviceBusBaseBits + DeviceBusMailboxBase + slot * DeviceBusMailboxStride;
+  return DeviceBusBaseBytes + DeviceBusMailboxBase + slot * DeviceBusMailboxStride;
 }
 
 deRfun deviceBusInit(): void {
-  if (memory::load64(DeviceBusBaseBits) == DeviceBusMagic) {
+  if (memory::load64(DeviceBusBaseBytes) == DeviceBusMagic) {
     long fixed = 0L;
-    if (memory::load64(DeviceBusBaseBits + DeviceBusHeaderVersion) != DeviceBusVersion) {
-      memory::store64(DeviceBusVersion, DeviceBusBaseBits + DeviceBusHeaderVersion);
+    if (memory::load64(DeviceBusBaseBytes + DeviceBusHeaderVersion) != DeviceBusVersion) {
+      memory::store64(DeviceBusVersion, DeviceBusBaseBytes + DeviceBusHeaderVersion);
       fixed = 1L;
     }
-    if (memory::load64(DeviceBusBaseBits + DeviceBusHeaderSlotCount) != DeviceBusMaxSlots) {
-      memory::store64(DeviceBusMaxSlots, DeviceBusBaseBits + DeviceBusHeaderSlotCount);
+    if (memory::load64(DeviceBusBaseBytes + DeviceBusHeaderSlotCount) != DeviceBusMaxSlots) {
+      memory::store64(DeviceBusMaxSlots, DeviceBusBaseBytes + DeviceBusHeaderSlotCount);
       fixed = 1L;
     }
     if (fixed != 0L) { memory::fence(); }
     return;
   }
-  memory::store64(DeviceBusVersion, DeviceBusBaseBits + DeviceBusHeaderVersion);
-  memory::store64(DeviceBusMaxSlots, DeviceBusBaseBits + DeviceBusHeaderSlotCount);
-  memory::store64(0L, DeviceBusBaseBits + DeviceBusHeaderHotplugSeq);
+  memory::store64(DeviceBusVersion, DeviceBusBaseBytes + DeviceBusHeaderVersion);
+  memory::store64(DeviceBusMaxSlots, DeviceBusBaseBytes + DeviceBusHeaderSlotCount);
+  memory::store64(0L, DeviceBusBaseBytes + DeviceBusHeaderHotplugSeq);
   long slot = 0L;
   while (slot < DeviceBusMaxSlots) {
     long base = dbSlotBase(slot);
     memory::store64(0L, base);
-    memory::store64(0L, base + 64L);
-    memory::store64(0L, base + 128L);
-    memory::store64(0L, base + 192L);
+    memory::store64(0L, base + 8L);
+    memory::store64(0L, base + 16L);
+    memory::store64(0L, base + 24L);
     long index = 0L;
     while (index < 256L) {
-      memory::storeOctet(0L, base + 256L + index * 8L);
+      memory::storeOctet(0L, base + 32L + index);
       index = index + 1L;
     }
     slot = slot + 1L;
   }
-  memory::store64(DeviceBusMagic, DeviceBusBaseBits);
+  memory::store64(DeviceBusMagic, DeviceBusBaseBytes);
   memory::fence();
 }
 
@@ -94,7 +129,7 @@ deRfun deviceBusSlotCount(): long {
 
 deRfun deviceBusHotplugSeq(): long {
   if (dbHeaderOk() == 0L) { return 0L; }
-  return memory::load64(DeviceBusBaseBits + DeviceBusHeaderHotplugSeq);
+  return memory::load64(DeviceBusBaseBytes + DeviceBusHeaderHotplugSeq);
 }
 
 deRfun deviceBusSlotGeneration(long slot): long {
@@ -104,12 +139,12 @@ deRfun deviceBusSlotGeneration(long slot): long {
 
 deRfun deviceBusSlotState(long slot): long {
   if (slot < 0L || slot >= DeviceBusMaxSlots || dbHeaderOk() == 0L) { return 0L; }
-  return memory::load64(dbSlotBase(slot) + 64L);
+  return memory::load64(dbSlotBase(slot) + 8L);
 }
 
 deRfun deviceBusSlotResourceMask(long slot): long {
   if (slot < 0L || slot >= DeviceBusMaxSlots || dbHeaderOk() == 0L) { return 0L; }
-  return memory::load64(dbSlotBase(slot) + 128L);
+  return memory::load64(dbSlotBase(slot) + 16L);
 }
 
 deRfun deviceBusSlotFieldByte(long slot, long field, long index): long {
@@ -118,370 +153,207 @@ deRfun deviceBusSlotFieldByte(long slot, long field, long index): long {
     return 0L;
   }
   if (dbHeaderOk() == 0L) { return 0L; }
-  long offset = 256L;
-  if (field == 1L) { offset = 768L; }
-  else if (field == 2L) { offset = 1280L; }
-  else if (field == 3L) { offset = 1792L; }
-  return memory::loadOctet(dbSlotBase(slot) + offset + index * 8L) & 255L;
+  long offset = 32L;
+  if (field == 1L) { offset = 96L; }
+  else if (field == 2L) { offset = 160L; }
+  else if (field == 3L) { offset = 224L; }
+  return memory::loadOctet(dbSlotBase(slot) + offset + index) & 255L;
 }
 
 deRfun deviceBusSlotLive(long slot, long generation): long {
-  if (slot < 0L || slot >= DeviceBusMaxSlots || dbHeaderOk() == 0L) { return 0L; }
-  if (slot >= deviceBusSlotCount()) { return 0L; }
+  if (slot < 0L || slot >= DeviceBusMaxSlots || generation == 0L || dbHeaderOk() == 0L) { return 0L; }
   long base = dbSlotBase(slot);
-  if (memory::load64(base + 64L) != 1L) { return 0L; }
+  if (memory::load64(base + 8L) != 1L) { return 0L; }
   if (memory::load64(base) != generation) { return 0L; }
   return 1L;
 }
 
 deRfun dbClaims(): array[DbClaim] {
-  static array[DbClaim] table = new array[DbClaim](DbClaimMax);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long index = 0L;
-    while (index < DbClaimMax) {
-      table[index] = new DbClaim();
-      index = index + 1L;
-    }
-    ready = 1L;
-  }
+  static array[DbClaim] table = new array[DbClaim](DeviceBusMaxSlots);
   return table;
 }
 
-deRfun dbNextHandle(): long {
-  static var[long] next = 1L;
-  long value = next;
-  next = next + 1L;
-  if (next <= 0L) { next = 1L; }
-  return value;
+private deRfun dbInvalidateClaim(DbClaim claim, long state): void {
+  boolean active = claim.state == 1L;
+  claim.state = state;
+  if (active) { inputHubRevokeClaim(claim.slot, claim.handle); }
 }
 
-deRfun dbClaimTotal(long delta): long {
-  static var[long] total = 0L;
-  if (delta != 0L) {
-    total = total + delta;
-    if (total < 0L) { total = 0L; }
-  }
-  return total;
-}
-
-deRfun dbHandleUsed(array[DbClaim] table, long handle): long {
-  long index = 0L;
-  while (index < DbClaimMax) {
-    if (table[index].state != 0L && table[index].handle == handle) { return 1L; }
-    index = index + 1L;
-  }
-  return 0L;
-}
-
+/* Host publishes the sequence after changing the slot and mailbox. Process
+   teardown revokes directly; transfers still check the selected slot live. */
 deRfun deviceBusRefreshClaims(): void {
-  if (dbClaimTotal(0L) <= 0L) { return; }
+  static var[long] observed = 0L;
+  static var[long] wasValid = -1L;
+  long valid = dbHeaderOk();
+  long seq = valid == 0L ? 0L : memory::load64(DeviceBusBaseBytes + DeviceBusHeaderHotplugSeq);
+  if (valid == wasValid && seq == observed) { return; }
+  wasValid = valid;
+  observed = seq;
   array[DbClaim] table = dbClaims();
-  long removed = 0L;
-  long index = 0L;
-  while (index < DbClaimMax) {
-    DbClaim claim = table[index];
-    if (claim.state == 1L) {
-      if (claim.pid < 1L || procState(claim.pid) != 1L) {
-        claim.state = 0L;
-        removed = removed + 1L;
-      } else if (deviceBusSlotLive(claim.slot, claim.generation) == 0L) {
-        claim.state = 2L;
-        removed = removed + 1L;
-      }
+  for (long slot = 0L; slot < DeviceBusMaxSlots; slot++) {
+    DbClaim claim = table[slot];
+    if (claim != null && claim.state == 1L && deviceBusSlotLive(slot, claim.generation) == 0L) {
+      dbInvalidateClaim(claim, 2L);
     }
-    index = index + 1L;
   }
-  if (removed > 0L) { dbClaimTotal(0L - removed); }
 }
 
-deRfun deviceBusClaimValid(long pid, long slot, long generation): long {
+deRfun deviceBusInputClaim(long pid, long slot, long generation): long {
   if (pid < 1L || slot < 0L || slot >= DeviceBusMaxSlots) { return 0L; }
-  array[DbClaim] table = dbClaims();
-  long index = 0L;
-  while (index < DbClaimMax) {
-    DbClaim claim = table[index];
-    if (claim.state == 1L && claim.pid == pid && claim.slot == slot
-        && claim.generation == generation) {
-      if (procState(pid) == 1L && deviceBusSlotLive(slot, generation) == 1L) {
-        return 1L;
-      }
-      claim.state = 2L;
-      dbClaimTotal(-1L);
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return 0L;
+  DbClaim claim = dbClaims()[slot];
+  if (claim == null || claim.pid != pid || claim.generation != generation) { return 0L; }
+  return dbClaimCheck(pid, claim.handle) == 0L ? claim.handle : 0L;
 }
 
 deRfun deviceBusRevokePid(long pid): void {
+  if (pid <= 0L) { return; }
+  dbRevokeChannels(pid, -1L);
+  netChannelRevoke(pid);
+  cryptoChannelRevoke(pid);
+  gpuChannelRevoke(pid);
   array[DbClaim] table = dbClaims();
-  long removed = 0L;
-  long index = 0L;
-  while (index < DbClaimMax) {
-    DbClaim claim = table[index];
-    if (claim.state != 0L && claim.pid == pid) {
-      if (claim.state == 1L) { removed = removed + 1L; }
-      claim.state = 0L;
+  for (long slot = 0L; slot < DeviceBusMaxSlots; slot++) {
+    DbClaim claim = table[slot];
+    if (claim != null && claim.state != 0L && claim.pid == pid) {
+      dbInvalidateClaim(claim, 0L);
     }
-    index = index + 1L;
   }
-  if (removed > 0L) { dbClaimTotal(0L - removed); }
-  array[DbBinding] binds = dbBindings();
-  index = 0L;
-  while (index < 32L) {
-    DbBinding bind = binds[index];
-    if (bind.state == 1L && bind.pid == pid) { bind.state = 0L; }
-    index = index + 1L;
-  }
+  DbBinding bind = dbBindingFor(pid);
+  if (bind != null) { dbForget(bind); }
+  parkDeviceChanged();
 }
 
 deRfun deviceBusRevokeSlot(long slot): void {
-  array[DbClaim] table = dbClaims();
-  long removed = 0L;
-  long index = 0L;
-  while (index < DbClaimMax) {
-    DbClaim claim = table[index];
-    if (claim.state == 1L && claim.slot == slot
-        && deviceBusSlotLive(slot, claim.generation) == 0L) {
-      claim.state = 2L;
-      removed = removed + 1L;
-    }
-    index = index + 1L;
+  if (slot < 0L || slot >= DeviceBusMaxSlots) { return; }
+  dbRevokeChannels(0L, slot);
+  DbClaim claim = dbClaims()[slot];
+  if (claim != null && claim.state == 1L && deviceBusSlotLive(slot, claim.generation) == 0L) {
+    dbInvalidateClaim(claim, 2L);
   }
-  if (removed > 0L) { dbClaimTotal(0L - removed); }
   array[DbBinding] binds = dbBindings();
-  index = 0L;
-  while (index < 32L) {
+  for (long index = 0L; index < DbBindingCount; index++) {
     DbBinding bind = binds[index];
     if (bind.state == 1L && bind.slot == slot
         && deviceBusSlotLive(slot, bind.generation) == 0L) {
-      bind.state = 0L;
+      dbDetach(bind);
+      parkDeviceChanged();
     }
-    index = index + 1L;
   }
 }
 
 deRfun deviceBusBindTask(long pid, long slot, long generation): long {
   if (pid < 1L || slot < 0L || slot >= DeviceBusMaxSlots) { return -22L; }
+  long incarnation = procGeneration(pid);
+  if (incarnation <= 0L) { return -9L; }
+  if (deviceBusSlotLive(slot, generation) == 0L) { return -9L; }
+  DbBinding existing = dbBindingFor(pid);
+  if (existing != null) {
+    if (existing.state == 2L || existing.processGeneration != incarnation) { return -9L; }
+    return existing.slot == slot && existing.generation == generation ? 0L : -16L;
+  }
   array[DbBinding] binds = dbBindings();
-  long index = 0L;
-  while (index < 32L) {
+  for (long index = 0L; index < DbBindingCount; index++) {
     DbBinding bind = binds[index];
-    if (bind.state == 1L && bind.pid == pid) {
+    if (bind.state == 0L) {
+      bind.state = 1L;
+      bind.pid = pid;
+      bind.processGeneration = incarnation;
       bind.slot = slot;
       bind.generation = generation;
+      dbIndexBinding(bind);
       return 0L;
     }
-    index = index + 1L;
-  }
-  index = 0L;
-  while (index < 32L) {
-    if (binds[index].state == 0L) {
-      binds[index].state = 1L;
-      binds[index].pid = pid;
-      binds[index].slot = slot;
-      binds[index].generation = generation;
-      return 0L;
-    }
-    index = index + 1L;
   }
   return -12L;
 }
 
 deRfun deviceBusUnbindTask(long pid): void {
-  array[DbBinding] binds = dbBindings();
-  long index = 0L;
-  while (index < 32L) {
-    DbBinding bind = binds[index];
-    if (bind.state == 1L && bind.pid == pid) { bind.state = 0L; }
-    index = index + 1L;
-  }
+  deviceBusRevokePid(pid);
 }
 
-deRfun dbFindBinding(long pid): long {
-  array[DbBinding] binds = dbBindings();
-  long index = 0L;
-  while (index < 32L) {
-    DbBinding bind = binds[index];
-    if (bind.state == 1L && bind.pid == pid) {
-      if (procState(pid) != 1L || deviceBusSlotLive(bind.slot, bind.generation) == 0L) {
-        bind.state = 0L;
-        return -1L;
-      }
-      return index;
-    }
-    index = index + 1L;
+private deRfun dbFindBinding(long pid): DbBinding {
+  DbBinding bind = dbBindingFor(pid);
+  if (bind == null || bind.state != 1L) { return null; }
+  if (bind.processGeneration != procGeneration(pid)) {
+    deviceBusRevokePid(pid);
+    return null;
   }
-  return -1L;
+  if (deviceBusSlotLive(bind.slot, bind.generation) == 0L) {
+    deviceBusRevokeSlot(bind.slot);
+    return null;
+  }
+  return bind;
 }
 
-/* 查找句柄并核对 pid / 代次。返回 0 成功，-2 不存在，-13 权限或代次失效。 */
-deRfun dbClaimCheck(long handle, long pid, long* indexOut): long {
-  array[DbClaim] table = dbClaims();
-  long index = 0L;
-  while (index < DbClaimMax) {
-    DbClaim claim = table[index];
-    if (claim.state != 0L && claim.handle == handle) {
-      if (claim.state == 2L) { return -13L; }
-      if (claim.pid != pid) { return -13L; }
-      if (procState(claim.pid) != 1L) {
-        claim.state = 0L;
-        dbClaimTotal(-1L);
-        return -13L;
-      }
-      if (deviceBusSlotLive(claim.slot, claim.generation) == 0L) {
-        claim.state = 2L;
-        dbClaimTotal(-1L);
-        return -13L;
-      }
-      *indexOut = index;
-      return 0L;
-    }
-    index = index + 1L;
+/* Low bits select the exclusive mailbox; the full handle must still match. */
+deRfun dbClaimCheck(long pid, long handle): long {
+  if (handle <= 0L) { return -2L; }
+  DbClaim claim = dbClaims()[handle % DeviceBusMaxSlots];
+  if (claim == null || claim.state == 0L || claim.handle != handle) { return -2L; }
+  if (claim.state != 1L || claim.pid != pid) { return -13L; }
+  if (claim.processGeneration != procGeneration(pid)) {
+    dbInvalidateClaim(claim, 0L);
+    return -13L;
   }
-  return -2L;
-}
-
-deRfun dbCopySlotField(long slot, long field, long home, long destOffset): void {
-  long index = 0L;
-  while (index < 64L) {
-    memory::storeOctet(deviceBusSlotFieldByte(slot, field, index),
-                       home + destOffset + index * 8L);
-    index = index + 1L;
+  if (deviceBusSlotLive(claim.slot, claim.generation) == 0L) {
+    dbInvalidateClaim(claim, 2L);
+    return -13L;
   }
-}
-
-deRfun dbWriteSlotDescriptor(long slot, long home): void {
-  long base = dbSlotBase(slot);
-  memory::store64(slot, home + 131072L);
-  memory::store64(memory::load64(base), home + 131136L);
-  memory::store64(memory::load64(base + 64L), home + 131200L);
-  memory::store64(memory::load64(base + 128L), home + 131264L);
-  dbCopySlotField(slot, 0L, home, 131328L);
-  dbCopySlotField(slot, 1L, home, 131840L);
-  dbCopySlotField(slot, 2L, home, 132352L);
-  dbCopySlotField(slot, 3L, home, 132864L);
-}
-
-deRfun dbClaimService(long home, long pid): long {
-  long slot = memory::load64(home + 128L);
-  long generation = memory::load64(home + 192L);
-  long kind = memory::load64(home + 256L);
-  if (slot < 0L || slot >= DeviceBusMaxSlots || kind != 1L) { return -22L; }
-  if (dbHeaderOk() == 0L || slot >= deviceBusSlotCount()) { return -2L; }
-  long base = dbSlotBase(slot);
-  if (memory::load64(base + 64L) != 1L) { return -2L; }
-  if (memory::load64(base) != generation) { return -13L; }
-  if ((long)(memory::load64(base + 128L) & 1L) == 0L) { return -13L; }
-  /* 清理已退出进程/已消失槽留下的活动 claim，再检查 mailbox 是否被占用。
-     同一 pid 重复 claim 幂等返回原句柄；其它 pid 独占失败返回 -16。 */
-  deviceBusRefreshClaims();
-  array[DbClaim] table = dbClaims();
-  long index = 0L;
-  long target = -1L;
-  long stale = -1L;
-  while (index < DbClaimMax) {
-    DbClaim existing = table[index];
-    if (existing.state == 1L && existing.slot == slot
-        && existing.generation == generation && existing.kind == kind) {
-      if (existing.pid == pid) { return existing.handle; }
-      return -16L;
-    }
-    if (existing.state == 0L && target < 0L) { target = index; }
-    if (existing.state == 2L && stale < 0L) { stale = index; }
-    index = index + 1L;
-  }
-  if (target < 0L) { target = stale; }
-  if (target < 0L) { return -12L; }
-  DbClaim claim = table[(int)target];
-  claim.state = 0L;
-  long handle = dbNextHandle();
-  long guard = 0L;
-  while (dbHandleUsed(table, handle) != 0L && guard < DbClaimMax) {
-    handle = dbNextHandle();
-    guard = guard + 1L;
-  }
-  claim.state = 1L;
-  claim.handle = handle;
-  claim.pid = pid;
-  claim.slot = slot;
-  claim.generation = generation;
-  claim.kind = kind;
-  dbClaimTotal(1L);
-  return handle;
-}
-
-deRfun dbReleaseService(long home, long pid): long {
-  long handle = memory::load64(home + 128L);
-  array[DbClaim] table = dbClaims();
-  long index = 0L;
-  while (index < DbClaimMax) {
-    DbClaim claim = table[index];
-    if (claim.state != 0L && claim.handle == handle) {
-      if (claim.state == 2L) { return -13L; }
-      if (claim.pid != pid) { return -13L; }
-      if (deviceBusSlotLive(claim.slot, claim.generation) == 0L) {
-        claim.state = 2L;
-        dbClaimTotal(-1L);
-        return -13L;
-      }
-      claim.state = 0L;
-      dbClaimTotal(-1L);
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return -2L;
-}
-
-deRfun dbCurrentService(long home, long pid): long {
-  deviceBusRefreshClaims();
-  long bindIndex = dbFindBinding(pid);
-  if (bindIndex >= 0L) {
-    DbBinding bind = dbBindings()[(int)bindIndex];
-    memory::store64(bind.slot, home + 131072L);
-    memory::store64(bind.generation, home + 131136L);
-    dbCopySlotField(bind.slot, 0L, home, 131328L);
-    return 0L;
-  }
-  array[DbClaim] table = dbClaims();
-  long best = -1L;
-  long index = 0L;
-  while (index < DbClaimMax) {
-    DbClaim claim = table[index];
-    if (claim.state != 0L && claim.pid == pid && claim.state == 1L) {
-      if (best < 0L || claim.handle > table[best].handle) { best = index; }
-    }
-    index = index + 1L;
-  }
-  if (best < 0L) { return -2L; }
-  DbClaim chosen = table[best];
-  memory::store64(chosen.slot, home + 131072L);
-  memory::store64(chosen.generation, home + 131136L);
-  dbCopySlotField(chosen.slot, 0L, home, 131328L);
   return 0L;
 }
 
-deRfun dbRecvService(long home, long pid): long {
-  long handle = memory::load64(home + 128L);
-  long maxBytes = memory::load64(home + 192L);
+deRfun dbAcquire(long pid, long slot, long generation): long {
+  long incarnation = procGeneration(pid);
+  if (incarnation <= 0L) { return -13L; }
+  if (slot < 0L || slot >= DeviceBusMaxSlots) { return -22L; }
+  if (dbHeaderOk() == 0L) { return -2L; }
+  long base = dbSlotBase(slot);
+  if (memory::load64(base + 8L) != 1L) { return -2L; }
+  if (generation == 0L || memory::load64(base) != generation) { return -13L; }
+  if ((long)(memory::load64(base + 16L) & 1L) == 0L) { return -13L; }
+  array[DbClaim] table = dbClaims();
+  DbClaim claim = table[slot];
+  if (claim == null) {
+    claim = new DbClaim();
+    table[slot] = claim;
+  } else if (claim.state == 1L && dbClaimCheck(claim.pid, claim.handle) == 0L) {
+    return claim.pid == pid ? claim.handle : -16L;
+  }
+  static var[long] serial = 0L;
+  if (serial >= 9223372036854775807L / DeviceBusMaxSlots) { return -24L; }
+  serial++;
+  long handle = serial * DeviceBusMaxSlots + slot;
+  claim.state = 1L;
+  claim.handle = handle;
+  claim.pid = pid;
+  claim.processGeneration = incarnation;
+  claim.slot = slot;
+  claim.generation = generation;
+  return handle;
+}
+
+deRfun dbRelease(long pid, long handle): long {
+  long status = dbClaimCheck(pid, handle);
+  if (status != 0L) { return status; }
+  dbInvalidateClaim(dbClaims()[handle % DeviceBusMaxSlots], 0L);
+  return 0L;
+}
+
+deRfun dbReceive(long pid, long handle, long address, long maxBytes): long {
   if (maxBytes < 0L || maxBytes > DeviceBusRingBytes) { return -22L; }
-  long index = 0L;
-  long checked = dbClaimCheck(handle, pid, &index);
+  long checked = dbClaimCheck(pid, handle);
   if (checked != 0L) { return checked; }
-  DbClaim claim = dbClaims()[index];
+  DbClaim claim = dbClaims()[handle % DeviceBusMaxSlots];
   long ring = dbMailboxBase(claim.slot);
   long producer = memory::load64(ring + DeviceBusRingProducer);
   long consumer = memory::load64(ring + DeviceBusRingConsumer);
   long generation = memory::load64(ring + DeviceBusRingGeneration);
   long overflow = memory::load64(ring + DeviceBusRingOverflow);
-  if (generation != claim.generation) { return -13L; }
-  if (overflow != 0L || producer < consumer || producer - consumer > DeviceBusRingBytes) {
+  if (generation != claim.generation) { return -9L; }
+  if (overflow != 0L || consumer < 0L || producer < consumer || producer - consumer > DeviceBusRingBytes) {
     memory::store64(0L, ring + DeviceBusRingOverflow);
     memory::store64(producer, ring + DeviceBusRingConsumer);
-    return -11L;
+    return -75L;
   }
   long available = producer - consumer;
   if (available <= 0L) { return -11L; }
@@ -489,84 +361,921 @@ deRfun dbRecvService(long home, long pid): long {
   long count = available;
   if (count > maxBytes) { count = maxBytes; }
   if (count > DeviceBusRingBytes) { count = DeviceBusRingBytes; }
-  if (procUserAccessOk(pid, (home + 131072L) / 8L, count) == 0L) { return -14L; }
+  long target = address;
   long data = ring + DeviceBusRingData;
   long start = consumer % DeviceBusRingBytes;
   long first = count;
   if (first > DeviceBusRingBytes - start) { first = DeviceBusRingBytes - start; }
-  memory::move(home + 131072L, data + start * 8L, first);
+  memory::fence();
+  memory::move(target, data + start, first);
   if (count > first) {
-    memory::move(home + 131072L + first * 8L, data, count - first);
+    memory::move(target + first, data, count - first);
   }
+  memory::fence();
+  if (memory::load64(ring + DeviceBusRingGeneration) != generation || deviceBusSlotLive(claim.slot, generation) == 0L) { return -9L; }
   memory::store64(consumer + count, ring + DeviceBusRingConsumer);
   return count;
 }
 
-deRfun dbSendService(long home, long pid): long {
-  long handle = memory::load64(home + 128L);
-  long length = memory::load64(home + 192L);
+/* Raw driver transfers are atomic. Exchange streams commit a positive prefix
+   whenever there is credit, using the same snapshot for copying and commit. */
+deRfun dbSend(long pid, long handle, long address, long length, boolean stream): long {
   if (length < 0L || length > DeviceBusRingBytes) { return -22L; }
-  long index = 0L;
-  long checked = dbClaimCheck(handle, pid, &index);
+  long checked = dbClaimCheck(pid, handle);
   if (checked != 0L) { return checked; }
-  DbClaim claim = dbClaims()[index];
+  DbClaim claim = dbClaims()[handle % DeviceBusMaxSlots];
   long ring = dbMailboxBase(claim.slot) + DeviceBusG2HOffset;
   long producer = memory::load64(ring + DeviceBusRingProducer);
   long consumer = memory::load64(ring + DeviceBusRingConsumer);
   long generation = memory::load64(ring + DeviceBusRingGeneration);
   long overflow = memory::load64(ring + DeviceBusRingOverflow);
-  if (generation != claim.generation) { return -13L; }
-  if (overflow != 0L || producer < consumer || producer - consumer > DeviceBusRingBytes) {
+  if (generation != claim.generation) { return -9L; }
+  if (overflow != 0L || consumer < 0L || producer < consumer || producer - consumer > DeviceBusRingBytes) {
     memory::store64(consumer, ring + DeviceBusRingProducer);
     memory::store64(0L, ring + DeviceBusRingOverflow);
-    return -11L;
+    return -75L;
   }
   if (length == 0L) { return 0L; }
-  long used = producer - consumer;
-  if (length > DeviceBusRingBytes - used) { return -11L; }
-  if (procUserAccessOk(pid, (home + 131072L) / 8L, length) == 0L) { return -14L; }
+  long free = DeviceBusRingBytes - (producer - consumer);
+  if (free == 0L) { return -11L; }
+  if (length > free) {
+    if (!stream) { return -11L; }
+    length = free;
+  }
+  if (producer > 9223372036854775807L - length) {
+    if (!stream || producer == 9223372036854775807L) { return -75L; }
+    length = 9223372036854775807L - producer;
+  }
+  long source = address;
   long data = ring + DeviceBusRingData;
   long start = producer % DeviceBusRingBytes;
   long first = length;
   if (first > DeviceBusRingBytes - start) { first = DeviceBusRingBytes - start; }
-  memory::move(data + start * 8L, home + 131072L, first);
+  memory::move(data + start, source, first);
   if (length > first) {
-    memory::move(data, home + 131072L + first * 8L, length - first);
+    memory::move(data, source + first, length - first);
   }
+  memory::fence();
+  if (memory::load64(ring + DeviceBusRingGeneration) != generation || deviceBusSlotLive(claim.slot, generation) == 0L) { return -9L; }
   memory::store64(producer + length, ring + DeviceBusRingProducer);
+  return length;
+}
+
+/* The supervisor serializes grants, queue operations and revocation. No
+   capability is derived from a user-supplied bus slot or protocol string. */
+private deRfun dbIndexBinding(DbBinding bind): void {
+  array[DbBinding] buckets = dbBindingIndex();
+  long bucket = bind.pid % DbIndexBuckets;
+  bind.next = buckets[bucket];
+  buckets[bucket] = bind;
+}
+
+private deRfun dbClearBinding(DbBinding bind): void {
+  if (bind.hub > 0L) { inputHubClose(bind.pid, bind.hub); }
+  bind.grant = 0L;
+  bind.publishKind = 0L;
+  bind.rights = 0L;
+  bind.source = 0L;
+  bind.sink = 0L;
+  bind.claim = 0L;
+  bind.hub = 0L;
+  bind.buffered = 0L;
+  bind.stalePrefix = 0L;
+  bind.watermark = 0L;
+}
+
+deRfun dbForget(DbBinding bind): void {
+  array[DbBinding] buckets = dbBindingIndex();
+  long bucket = bind.pid % DbIndexBuckets;
+  DbBinding head = buckets[bucket];
+  if (head == bind) { buckets[bucket] = bind.next; }
+  else {
+    while (head.next != bind) { head = head.next; }
+    head.next = bind.next;
+  }
+  bind.next = null;
+  bind.state = 0L;
+  dbClearBinding(bind);
+}
+
+deRfun dbDetach(DbBinding bind): void {
+  /* Device removal must not turn a live driver into an ordinary program. */
+  if (bind.grant != 0L && bind.processGeneration == procGeneration(bind.pid)) {
+    bind.state = 2L;
+    dbClearBinding(bind);
+  } else { dbForget(bind); }
+}
+
+/* A state handover may precede opening the mailbox. Validate the grant and
+   device generation independently of the driver's stream descriptors. */
+deRfun deviceBusBindingValid(long pid, long slot, long generation): long {
+  DbBinding bind = dbFindBinding(pid);
+  if (bind == null) { return 0L; }
+  return bind.grant != 0L && bind.slot == slot && bind.generation == generation ? 1L : 0L;
+}
+
+deRfun deviceBusGrant(long pid, long rights, long publishKind): long {
+  if (rights < 1L || rights > 3L || publishKind < 0L || publishKind > 2L) { return -22L; }
+  if (publishKind != 0L && (long)(rights & 1L) == 0L) { return -13L; }
+  DbBinding bind = dbFindBinding(pid);
+  if (bind == null) { return -13L; }
+  if (bind.grant != 0L) { return -16L; }
+  if ((long)(deviceBusSlotResourceMask(bind.slot) & 1L) == 0L) { return -13L; }
+  bind.grant = rights;
+  bind.publishKind = publishKind;
+  if (publishKind != 0L) {
+    bind.watermark = memory::load64(dbMailboxBase(bind.slot) + DeviceBusRingProducer);
+  }
   return 0L;
 }
 
-deRfun deviceBusService(long home, long pid): long {
-  if (pid < 1L || home <= 0L) { return -14L; }
-  if (procUserAccessOk(pid, home / 8L, 256L) == 0L) { return -14L; }
-  long op = memory::load64(home + 64L);
-  if (op == DeviceBusOpSlotCount) {
-    return deviceBusSlotCount();
+deRfun deviceChannelHandle(long fd): long {
+  long slot = fd % 4294967296L;
+  return slot >= FdDeviceFirst && slot <= FdDeviceLast ? 1L : 0L;
+}
+
+deRfun dbDescriptor(): long {
+  static var[long] next = 0x40000000L;
+  if (next > 9223372036854775807L - 4294967296L) { return -24L; }
+  long fd = next;
+  next = next + 4294967296L;
+  return fd;
+}
+
+deRfun deviceChannelOpen(long pid, long endpoint, long rights): long {
+  if (pid <= 0L || procState(pid) != 1L) { return -13L; }
+  if (endpoint >= 4L) {
+    if (deviceBusRestricted(pid) != 0L) { return -13L; }
+    return dbOpenChannel(pid, endpoint, rights);
   }
-  if (op == DeviceBusOpSlotGet) {
-    long slot = memory::load64(home + 128L);
-    if (slot < 0L || slot >= DeviceBusMaxSlots) { return -22L; }
-    if (dbHeaderOk() == 0L || slot >= deviceBusSlotCount()) { return -2L; }
-    if (procUserAccessOk(pid, (home + 131072L) / 8L, 288L) == 0L) { return -14L; }
-    dbWriteSlotDescriptor(slot, home);
-    return 0L;
+  DbBinding bind = dbFindBinding(pid);
+  if (bind == null || rights < 1L || rights > 3L) { return -13L; }
+  if (endpoint == 1L) {
+    if ((long)(bind.grant & rights) != rights) { return -13L; }
+    if (bind.source != 0L) { return -16L; }
+    long fd = dbDescriptor();
+    if (fd < 0L) { return fd; }
+    long claim = dbAcquire(pid, bind.slot, bind.generation);
+    if (claim < 0L) { return claim; }
+    bind.claim = claim;
+    bind.rights = rights;
+    bind.source = fd;
+    return fd;
   }
-  if (op == DeviceBusOpClaim) {
-    return dbClaimService(home, pid);
+  if (bind.publishKind == 0L || endpoint != bind.publishKind + 1L || rights != 2L
+      || (long)(bind.rights & 1L) == 0L) { return -13L; }
+  if (bind.sink != 0L) { return -16L; }
+  long sink = dbDescriptor();
+  if (sink < 0L) { return sink; }
+  long hub = inputHubAttach(pid, bind.publishKind, bind.slot, bind.generation);
+  if (hub < 0L) { return hub; }
+  bind.hub = hub;
+  bind.sink = sink;
+  return sink;
+}
+
+deRfun deviceChannelClose(long pid, long fd): long {
+  if (deviceChannelHandle(fd) == 0L || pid <= 0L) { return -9L; }
+  if (deviceBusRestricted(pid) == 0L) { return dbCloseChannel(pid, fd); }
+  DbBinding bind = dbFindBinding(pid);
+  if (bind == null || (fd != bind.source && fd != bind.sink)) { return -9L; }
+  if (bind.sink != 0L) {
+    inputHubClose(pid, bind.hub);
+    bind.sink = 0L;
+    bind.hub = 0L;
   }
-  if (op == DeviceBusOpRelease) {
-    return dbReleaseService(home, pid);
+  if (fd == bind.source) {
+    dbRelease(pid, bind.claim);
+    bind.claim = 0L;
+    bind.source = 0L;
+    bind.rights = 0L;
+    bind.buffered = 0L;
+    bind.stalePrefix = 0L;
   }
-  if (op == DeviceBusOpCurrent) {
-    if (procUserAccessOk(pid, (home + 131072L) / 8L, 96L) == 0L) { return -14L; }
-    return dbCurrentService(home, pid);
+  return 0L;
+}
+
+deRfun deviceChannelRead(long pid, long fd, long address, long count): long {
+  if (deviceChannelHandle(fd) == 0L || pid <= 0L) { return -9L; }
+  if (deviceBusRestricted(pid) == 0L) { return dbChannelIo(pid, fd, address, count, false); }
+  DbBinding bind = dbFindBinding(pid);
+  if (bind == null) { return -9L; }
+  if (fd != bind.source || (long)(bind.rights & 1L) == 0L) { return -13L; }
+  if (count < 0L || count > DeviceBusRingBytes) { return -22L; }
+  if (count == 0L) { return 0L; }
+  if (address <= 0L || address > 0x7FFFFFFFFFFFFFFFL - count) { return -14L; }
+  long before = memory::load64(dbMailboxBase(bind.slot) + DeviceBusRingConsumer);
+  long got = dbReceive(pid, bind.claim, address, count);
+  if (bind.publishKind != 0L) {
+    if (got > 0L) {
+      bind.buffered += got;
+      if (before < bind.watermark) {
+        long stale = bind.watermark - before;
+        bind.stalePrefix += stale < got ? stale : got;
+      }
+    } else if (got == -75L) {
+      bind.stalePrefix = bind.buffered;
+      inputHubLost();
+    }
   }
-  if (op == DeviceBusOpRecv) {
-    return dbRecvService(home, pid);
+  return got;
+}
+
+deRfun deviceChannelWrite(long pid, long fd, long address, long count): long {
+  if (deviceChannelHandle(fd) == 0L || pid <= 0L) { return -9L; }
+  if (deviceBusRestricted(pid) == 0L) { return dbChannelIo(pid, fd, address, count, true); }
+  DbBinding bind = dbFindBinding(pid);
+  if (bind == null) { return -9L; }
+  long status = 0L;
+  if (fd == bind.sink) {
+    if (bind.stalePrefix == 0L) { status = inputHubPublish(pid, bind.hub, address, count); }
+    else if (count < 1L || count > 65592L) { return -22L; }
+    if (status == 0L) {
+      /* A blocked publish has not consumed a frame. Any stale byte taints
+         the whole frame, but not the next complete frame in the batch. */
+      bind.buffered = count < bind.buffered ? bind.buffered - count : 0L;
+      bind.stalePrefix = count < bind.stalePrefix ? bind.stalePrefix - count : 0L;
+    }
+  } else {
+    if (fd != bind.source || (long)(bind.rights & 2L) == 0L) { return -13L; }
+    if (count < 0L || count > DeviceBusRingBytes) { return -22L; }
+    if (count == 0L) { return 0L; }
+    if (address <= 0L || address > 0x7FFFFFFFFFFFFFFFL - count) { return -14L; }
+    return dbSend(pid, bind.claim, address, count, false);
   }
-  if (op == DeviceBusOpSend) {
-    return dbSendService(home, pid);
+  if (status < 0L) { return status; }
+  return count;
+}
+
+/* Application endpoints. One descriptor space for all focused objects. The
+   policy is evaluated on open and again for each operation, including retries. */
+const long DbInput = 4L;
+const long DbExchange = 5L;
+const long DbNetwork = 6L;
+const long DbDisplay = 7L;
+const long DbSession = 8L;
+const long DbGpu = 9L;
+const long DbGpuSlot = 0x40000002L;
+const long DbCrypto = 10L;
+const long DbCryptoSlot = 0x40000003L;
+const long DbGpuLimit = 65536L;
+const long DbChannelCount = 32L;
+const long DbLeaseOffset = 32L;
+
+class DbChannel {
+  DbChannel next;
+  long fd;
+  long endpoint;
+  long pid;
+  long rights;
+  long screen;
+  long owner;
+  long callerGeneration;
+  long ownerGeneration;
+  long session;
+  long tty;
+  long group;
+  long epoch;
+  long lost;
+  long slot;
+  long generation;
+  long claim;
+  long ready;
+  long serial;
+  long delivered;
+  long jobEpoch;
+}
+
+deRfun dbChannels(): array[DbChannel] {
+  static array[DbChannel] channels = new array[DbChannel](DbChannelCount);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long i = 0L;
+    while (i < DbChannelCount) { channels[i] = new DbChannel(); i++; }
+    ready = 1L;
   }
-  return -22L;
+  return channels;
+}
+
+/* The low word routes namespaces; hash its selector with the descriptor
+   serial, retaining the full descriptor and caller incarnation in the row. */
+private deRfun dbChannelIndex(): array[DbChannel] {
+  static array[DbChannel] buckets = new array[DbChannel](DbIndexBuckets);
+  return buckets;
+}
+
+private deRfun dbChannelBucket(long fd): long {
+  return ((fd >> 32L) + fd) & (DbIndexBuckets - 1L);
+}
+
+private deRfun dbIndexChannel(DbChannel ch, long fd): void {
+  array[DbChannel] buckets = dbChannelIndex();
+  long bucket = dbChannelBucket(fd);
+  ch.fd = fd;
+  ch.next = buckets[bucket];
+  buckets[bucket] = ch;
+}
+
+private deRfun dbUnindexChannel(DbChannel ch): void {
+  array[DbChannel] buckets = dbChannelIndex();
+  long bucket = dbChannelBucket(ch.fd);
+  DbChannel head = buckets[bucket];
+  if (head == ch) { buckets[bucket] = ch.next; }
+  else {
+    while (head.next != ch) { head = head.next; }
+    head.next = ch.next;
+  }
+  ch.next = null;
+  ch.fd = 0L;
+}
+
+deRfun dbFindChannel(long pid, long fd): DbChannel {
+  if (fd <= 0L || pid <= 0L) { return null; }
+  DbChannel ch = dbChannelIndex()[dbChannelBucket(fd)];
+  while (ch != null && ch.fd != fd) { ch = ch.next; }
+  if (ch == null || ch.pid != pid || ch.callerGeneration != procGeneration(pid)) { return null; }
+  return ch;
+}
+
+/* Only the three exclusive interactive grants participate in focus checks.
+   Keep inactive and retired descriptors out of the dispatch hot path. */
+deRfun dbInteractive(): array[DbChannel] {
+  static array[DbChannel] active = new array[DbChannel](8L);
+  return active;
+}
+
+deRfun deviceChannelPump(): void {
+  inputHubPump();
+  array[DbChannel] active = dbInteractive();
+  for (long endpoint = DbInput; endpoint <= DbDisplay; endpoint++) {
+    DbChannel ch = active[endpoint];
+    if (ch != null) { dbRefreshChannel(ch); }
+  }
+}
+
+private deRfun dbRefreshChannel(DbChannel ch): void {
+  if (!dbFocused(ch, false)
+      || (ch.endpoint == DbExchange && deviceBusSlotLive(ch.slot, ch.generation) == 0L)) {
+    dbRetire(ch, true);
+  }
+}
+
+/* A caller found by dbFindChannel already had its live incarnation checked
+   in this operation. Owner incarnation still has to match independently. */
+deRfun dbFocused(DbChannel ch, boolean callerChecked): boolean {
+  long pid = ch.pid;
+  if (ch.callerGeneration <= 0L || (!callerChecked && ch.callerGeneration != procGeneration(pid))) { return false; }
+  if (ch.endpoint == DbGpu) {
+    return ch.session == procSid(pid) && procCap(pid, CapDevGpu) == 1L;
+  }
+  long owner = ch.owner;
+  if (owner <= 0L || ch.session <= 0L
+      || ch.ownerGeneration != (owner == pid ? ch.callerGeneration : procGeneration(owner)) || !terminalOwns(owner)
+      || terminalOf(pid) != ch.screen || (owner != pid && terminalOf(owner) != ch.screen)
+      || owner != consoleOwnerAt(ch.screen) || procSid(pid) != ch.session || procCtty(pid) != ch.tty) { return false; }
+  if (ch.endpoint == DbSession) { return pid == owner; }
+  if (ch.screen != consoleVisible(-1L)) { return false; }
+  if (ch.endpoint == DbInput) { return pid == owner; }
+  if (ch.endpoint == DbDisplay) {
+    long group = procPgid(pid);
+    if (pid != owner || group <= 0L || consoleFgAt(ch.screen) != group) { return false; }
+    long route = consoleRoute(-1L);
+    consoleRoute(ch.screen);
+    long screenOwner = consoleScreenOwner();
+    consoleRoute(route);
+    return screenOwner == 0L || screenOwner == pid;
+  }
+  if (ch.tty < 0L || ch.group <= 0L || procPgid(pid) != ch.group) { return false; }
+  if (pid == owner && inputHubReader() == owner) { return true; }
+  if (ch.tty >= PtyFirstNode && ch.tty < PtyNodeLimit) {
+    long id = ch.tty - PtyFirstNode;
+    return pttyCreatedBy(id, owner) && pttyController(id) == ch.session
+        && pttyGetFg(id) == ch.group && dbPtyOpen(id, 2L)
+        && dbPtySubject(id, ch.session, ch.screen, pid);
+  }
+  return procCtty(owner) == ch.tty && procSid(owner) == ch.session && consoleFgAt(ch.screen) == ch.group;
+}
+
+private deRfun dbPtyOpen(long id, long role): boolean {
+  long events = pttyEvents(id, role);
+  return events >= 0L && events < 4L;
+}
+
+deRfun dbMatches(long slot, long field, string expected): boolean {
+  long n = (long)length(expected);
+  if (n >= 64L || deviceBusSlotFieldByte(slot, field, n) != 0L) { return false; }
+  long i = 0L;
+  while (i < n) {
+    if ((long)expected[(int)i] != deviceBusSlotFieldByte(slot, field, i)) { return false; }
+    i++;
+  }
+  return true;
+}
+
+/* Only the supervisor discovers this device. The descriptor and generation
+   are sampled together; payload and browser operations remain opaque. */
+deRfun dbExchangeClaim(DbChannel ch, long fd): long {
+  long slot = 0L;
+  while (slot < deviceBusSlotCount()) {
+    long generation = deviceBusSlotGeneration(slot);
+    if (deviceBusSlotLive(slot, generation) != 0L && dbMatches(slot, 0L, "data.exchange")
+        && dbMatches(slot, 3L, "ZCB1") && deviceBusSlotLive(slot, generation) != 0L) {
+      long claim = dbAcquire(ch.pid, slot, generation);
+      if (claim < 0L) { return claim; }
+      ch.slot = slot;
+      ch.generation = generation;
+      ch.claim = claim;
+      ch.ready = 0L;
+      long rx = dbMailboxBase(slot);
+      long tx = rx + DeviceBusG2HOffset;
+      if (memory::load64(rx + DeviceBusRingGeneration) != generation
+          || memory::load64(tx + DeviceBusRingGeneration) != generation) {
+        dbRelease(ch.pid, claim);
+        return -9L;
+      }
+      memory::store64(fd, tx + DbLeaseOffset);
+      memory::fence();
+      return 0L;
+    }
+    slot++;
+  }
+  return -2L;
+}
+
+deRfun dbExchangeReady(DbChannel ch): long {
+  long rx = dbMailboxBase(ch.slot);
+  long tx = rx + DeviceBusG2HOffset;
+  if (deviceBusSlotLive(ch.slot, ch.generation) == 0L
+      || memory::load64(rx + DeviceBusRingGeneration) != ch.generation
+      || memory::load64(tx + DeviceBusRingGeneration) != ch.generation
+      || memory::load64(tx + DbLeaseOffset) != ch.fd) { return -9L; }
+  if (memory::load64(rx + DbLeaseOffset) != ch.fd) { return -11L; }
+  if (ch.ready == 0L) {
+    /* Host retired the previous transaction and drained G2H. No bytes for
+       this lease have been sent yet, so the H2G prefix is entirely stale. */
+    memory::fence();
+    memory::store64(memory::load64(rx + DeviceBusRingProducer), rx + DeviceBusRingConsumer);
+    memory::store64(0L, rx + DeviceBusRingOverflow);
+    memory::fence();
+    ch.ready = 1L;
+  }
+  return 0L;
+}
+
+/* All bytes already read, and the physical prefix still in the mailbox at
+   this cut, belong to the old focus. The driver finishes framing in order;
+   each publication overlapping that prefix is consumed without delivery. */
+deRfun dbCutInput(): void {
+  array[DbBinding] binds = dbBindings();
+  long i = 0L;
+  while (i < DbBindingCount) {
+    DbBinding bind = binds[i];
+    if (bind.state == 1L && bind.publishKind != 0L) {
+      bind.watermark = memory::load64(dbMailboxBase(bind.slot) + DeviceBusRingProducer);
+      bind.stalePrefix = bind.buffered;
+    }
+    i++;
+  }
+}
+
+deRfun dbTransfer(long pid, long epoch): void {
+  dbCutInput();
+  inputHubTransfer(pid, epoch);
+}
+
+deRfun dbRetire(DbChannel ch, boolean notify): void {
+  if (ch.fd == 0L) { return; }
+  if (ch.endpoint == DbGpu) {
+    /* Process teardown uses gpuChannelRevoke once for the entire namespace. */
+    if (notify) { gpuChannelRevoke(ch.pid); }
+    dbUnindexChannel(ch);
+    parkDeviceChanged();
+    return;
+  }
+  if (ch.lost == 0L && ch.endpoint != DbSession) { dbInteractive()[ch.endpoint] = null; }
+  parkDeviceChanged();
+  if (ch.endpoint == DbInput && ch.lost == 0L) {
+    dbTransfer(0L, 0L);
+  } else if (ch.endpoint == DbDisplay && ch.lost == 0L) {
+    consoleGridLease(ch.screen, ch.pid, false);
+  } else if (ch.endpoint == DbExchange && ch.lost == 0L) {
+    long lease = dbMailboxBase(ch.slot) + DeviceBusG2HOffset + DbLeaseOffset;
+    if (deviceBusSlotLive(ch.slot, ch.generation) != 0L && memory::load64(lease) == ch.fd) {
+      memory::store64(0L, lease);
+      memory::fence();
+    }
+    dbRelease(ch.pid, ch.claim);
+  }
+  if (notify) { ch.lost = 1L; return; }
+  dbUnindexChannel(ch);
+  ch.lost = 0L;
+}
+
+deRfun dbRevokeChannels(long pid, long slot): void {
+  array[DbChannel] channels = dbChannels();
+  long i = 0L;
+  while (i < DbChannelCount) {
+    DbChannel ch = channels[i];
+    if (ch.fd != 0L && ((pid > 0L && (pid == ch.pid || pid == ch.owner))
+        || (ch.endpoint == DbExchange && ch.slot == slot && deviceBusSlotLive(slot, ch.generation) == 0L))) {
+      dbRetire(ch, false);
+    }
+    i++;
+  }
+}
+
+/* Notifications carry no object identities. A subscription is not a grant
+   for raw input, exchange or display. Only a successful full read consumes it. */
+deRfun dbSessionNotice(DbChannel ch, boolean jobChanged): void {
+  if (ch.serial == 9223372036854775807L) { dbRetire(ch, true); return; }
+  ch.serial++;
+  if (jobChanged) { ch.jobEpoch++; }
+  parkDeviceChanged();
+}
+
+/* A notification changes the validity of work based on an older snapshot,
+   without pretending that an unrelated stream offer changed the PTY job. */
+deRfun deviceChannelNotify(long owner): void {
+  if (owner <= 0L) { return; }
+  array[DbChannel] channels = dbChannels();
+  for (long i = 0L; i < DbChannelCount; i++) {
+    DbChannel ch = channels[i];
+    if (ch.fd > 0L && ch.endpoint == DbSession && ch.pid == owner && ch.lost == 0L) {
+      if (dbFocused(ch, false)) { dbSessionNotice(ch, false); }
+      else { dbRetire(ch, true); }
+      return;
+    }
+  }
+}
+
+/* Snapshot serials detect transitions, but never authorize a mixed or empty
+   job. Validate the current group on every guarded write and slave exchange.
+   This also works before login, where there is no stream grant. */
+private deRfun dbPtySubject(long id, long sid, long screen, long required): boolean {
+  long group = pttyGetFg(id);
+  if (group <= 0L || sid <= 0L || pttyController(id) != sid) { return false; }
+  long uid = -1L; long gid = -1L;
+  boolean found = required == 0L;
+  for (long member = procGroupFirst(group); member > 0L; member = procGroupNext(member)) {
+    if (procState(member) != 1L) { continue; }
+    if (procPgid(member) != group || procSid(member) != sid || terminalOf(member) != screen
+        || procCtty(member) != PtyFirstNode + id) { return false; }
+    if (uid < 0L) { uid = procUid(member); gid = procGid(member); }
+    if (uid < 0L || gid < 0L || procUid(member) != uid || procEuid(member) != uid
+        || procGid(member) != gid || procEgid(member) != gid) { return false; }
+    if (member == required) { found = true; }
+  }
+  return found && uid >= 0L;
+}
+/* The supervisor serializes this check and the following master write.
+   Every focus/job transition advances serial, including a round trip to the
+   original foreground group. Reading the notice is required before use. */
+deRfun deviceChannelCurrent(long pid, long subscription, long serial, long pty): boolean {
+  if (pid <= 0L || serial <= 0L || pty < 0L || deviceBusRestricted(pid) != 0L) { return false; }
+  DbChannel ch = dbFindChannel(pid, subscription);
+  if (ch == null || ch.endpoint != DbSession || ch.lost != 0L || ch.rights != 1L
+       || ch.serial != serial || ch.delivered != serial || !dbFocused(ch, true)
+      || ch.screen != consoleVisible(-1L) || !pttyCreatedBy(pty, pid)
+      || !dbPtySubject(pty, ch.session, ch.screen, 0L)) { return false; }
+  if (!dbPtyOpen(pty, 1L)) { return false; }
+  DbChannel display = dbInteractive()[DbDisplay];
+  if (display == null || display.pid != pid || display.screen != ch.screen
+       || display.session != ch.session || display.lost != 0L || !dbFocused(display, false)) { return false; }
+  long previous = consoleRoute(-1L);
+  consoleRoute(ch.screen);
+  long owner = consoleScreenOwner();
+  consoleRoute(previous);
+  return owner == pid;
+}
+
+deRfun deviceChannelOwnerChanged(long slot): void {
+  array[DbChannel] channels = dbChannels();
+  for (long i = 0L; i < DbChannelCount; i++) {
+    DbChannel ch = channels[i];
+    if (ch.fd != 0L && ch.screen == slot && ch.lost == 0L) { dbRetire(ch, true); }
+  }
+}
+
+deRfun deviceChannelFocusChanged(long slot, boolean visibilityChanged): void {
+  array[DbChannel] channels = dbChannels();
+  long i = 0L;
+  while (i < DbChannelCount) {
+    DbChannel ch = channels[i];
+    if (ch.fd != 0L && ch.screen == slot && ch.lost == 0L && (visibilityChanged || ch.endpoint != DbInput)) {
+      if (ch.endpoint == DbSession) {
+        if (visibilityChanged) { dbSessionNotice(ch, false); }
+      } else { dbRetire(ch, true); }
+    }
+    i++;
+  }
+}
+
+deRfun deviceChannelPtyChanged(long id): void {
+  if (id < 0L) { return; }
+  long reader = inputHubReader();
+  if (reader > 0L && pttyCreatedBy(id, reader)) {
+    dbCutInput();
+    inputHubLost();
+  }
+  array[DbChannel] channels = dbChannels();
+  long i = 0L;
+  while (i < DbChannelCount) {
+    DbChannel ch = channels[i];
+    if (ch.fd != 0L && ch.lost == 0L && ch.endpoint == DbSession && pttyCreatedBy(id, ch.pid)) {
+      dbSessionNotice(ch, true);
+    }
+    if (ch.fd != 0L && ch.lost == 0L && ch.endpoint == DbExchange
+        && (ch.tty == PtyFirstNode + id || (ch.pid == ch.owner && pttyCreatedBy(id, ch.owner)))) {
+      dbRetire(ch, true);
+    }
+    i++;
+  }
+}
+
+deRfun dbOpenChannel(long pid, long endpoint, long rights): long {
+  if (endpoint == DbNetwork) { return netChannelOpen(pid, rights); }
+  if (endpoint == DbCrypto) { return cryptoChannelOpen(pid, rights); }
+  if (!(((endpoint == DbInput || endpoint == DbSession) && rights == 1L)
+      || ((endpoint == DbExchange || endpoint == DbDisplay || endpoint == DbGpu) && rights == 3L))) { return -13L; }
+  array[DbChannel] channels = dbChannels();
+  long free = -1L;
+  long expired = -1L;
+  long sharedEpoch = 0L;
+  boolean duplicate = false;
+  long i = 0L;
+  while (i < DbChannelCount) {
+    DbChannel current = channels[i];
+    boolean sameCaller = current.pid == pid;
+    boolean sameEndpoint = current.endpoint == endpoint
+        && ((endpoint != DbSession && endpoint != DbGpu) || sameCaller);
+    boolean sharesFocus = (endpoint == DbInput || endpoint == DbDisplay) && sameCaller
+        && (current.endpoint == DbInput || current.endpoint == DbDisplay);
+    if (current.fd != 0L && current.lost == 0L) {
+      if (sameEndpoint || sharesFocus) { dbRefreshChannel(current); }
+      if (current.fd != 0L && current.lost == 0L) {
+        if (sameEndpoint) { duplicate = true; }
+        if (sharesFocus) { sharedEpoch = current.epoch; }
+      }
+    }
+    if (current.fd == 0L) { free = i; }
+    else if (current.lost != 0L) { expired = i; }
+    i++;
+  }
+  if (free < 0L) { free = expired; }
+  /* Reclaim unrelated invalid grants only when allocation needs the room. */
+  if (free < 0L) {
+    for (i = DbChannelCount - 1L; i >= 0L; i--) {
+      DbChannel current = channels[i];
+      dbRefreshChannel(current);
+      if (current.fd == 0L || current.lost != 0L) { free = i; break; }
+    }
+  }
+  if (free < 0L) { return -24L; }
+  DbChannel ch = channels[free];
+  dbRetire(ch, false);
+  /* Compute/off-screen only. A process with no terminal may submit jobs.
+     Keep the process incarnation here; S owns the queue and its resources. */
+  if (endpoint == DbGpu) {
+    long incarnation = procGeneration(pid);
+    if (incarnation <= 0L) { return -13L; }
+    long handle = gpuChannelOpen(pid, rights);
+    if (handle < 0L) { return handle; }
+    if (handle % 4294967296L != DbGpuSlot) {
+      gpuChannelRevoke(pid);
+      return -9L;
+    }
+    ch.endpoint = DbGpu;
+    ch.pid = pid;
+    ch.callerGeneration = incarnation;
+    ch.session = procSid(pid);
+    ch.owner = 0L;
+    ch.screen = -1L;
+    ch.rights = rights;
+    dbIndexChannel(ch, handle);
+    return handle;
+  }
+  ch.pid = pid;
+  ch.screen = endpoint == DbSession ? terminalOf(pid) : consoleVisible(-1L);
+  ch.owner = consoleOwnerAt(ch.screen);
+  if (ch.owner <= 0L) { return -13L; }
+  ch.callerGeneration = procGeneration(pid);
+  ch.ownerGeneration = ch.owner == pid ? ch.callerGeneration : procGeneration(ch.owner);
+  ch.tty = procCtty(pid);
+  ch.session = procSid(pid);
+  ch.group = procPgid(pid);
+  ch.endpoint = endpoint;
+  ch.rights = rights;
+  if (!dbFocused(ch, true)) { return -13L; }
+  if (duplicate) { return -16L; }
+  long fd = dbDescriptor();
+  if (fd < 0L) { return fd; }
+  if (endpoint == DbSession) {
+    ch.serial = 1L;
+    ch.delivered = 0L;
+    ch.jobEpoch = 1L;
+  } else if (endpoint == DbInput || endpoint == DbDisplay) {
+    ch.epoch = sharedEpoch > 0L ? sharedEpoch : fd / 4294967296L + 1L;
+    if (endpoint == DbInput) { dbTransfer(pid, ch.epoch); }
+    else {
+      long granted = consoleGridLease(ch.screen, pid, true);
+      if (granted < 0L) { return granted; }
+    }
+  } else {
+    long status = dbExchangeClaim(ch, fd);
+    if (status < 0L) { return status; }
+  }
+  dbIndexChannel(ch, fd);
+  if (endpoint != DbSession) { dbInteractive()[endpoint] = ch; }
+  return fd;
+}
+
+deRfun dbGpuCurrent(long pid, long fd): boolean {
+  DbChannel ch = dbFindChannel(pid, fd);
+  if (ch == null || ch.endpoint != DbGpu) { return false; }
+  if (!dbFocused(ch, true)) { dbRetire(ch, true); return false; }
+  return true;
+}
+
+deRfun dbCloseChannel(long pid, long fd): long {
+  if (fd % 4294967296L == 0x40000001L) { return netChannelClose(pid, fd); }
+  if (fd % 4294967296L == DbCryptoSlot) { return cryptoChannelClose(pid, fd); }
+  DbChannel ch = dbFindChannel(pid, fd);
+  if (ch == null) { return -9L; }
+  if (ch.endpoint == DbGpu) {
+    if (!dbFocused(ch, true)) { dbRetire(ch, true); return -9L; }
+    long status = gpuChannelClose(pid, fd);
+    dbRetire(ch, false);
+    return status;
+  }
+  dbRetire(ch, false);
+  return 0L;
+}
+
+private deRfun dbApplicationLimit(DbChannel ch, boolean writing): long {
+  if (ch.endpoint == DbSession) { return writing ? -13L : 24L; }
+  if (ch.endpoint == DbInput) { return writing ? -13L : 65624L; }
+  if (ch.endpoint == DbDisplay) { return writing ? 65536L : 48L; }
+  return DeviceBusRingBytes;
+}
+
+deRfun deviceChannelLimit(long pid, long fd, boolean writing): long {
+  if (deviceChannelHandle(fd) == 0L || pid <= 0L) { return -9L; }
+  if (fd % 4294967296L == DbGpuSlot) {
+    if (procState(pid) != 1L || deviceBusRestricted(pid) != 0L) { return -13L; }
+    return dbGpuCurrent(pid, fd) ? DbGpuLimit : -9L;
+  }
+  if (fd % 4294967296L == 0x40000001L) { return writing ? 65584L : 4096L; }
+  if (fd % 4294967296L == DbCryptoSlot) { return 65536L; }
+  DbChannel ch = dbFindChannel(pid, fd);
+  if (ch != null) { return dbApplicationLimit(ch, writing); }
+  DbBinding bind = dbFindBinding(pid);
+  if (bind == null) { return -9L; }
+  if (bind.sink == fd) { return writing ? 65592L : -13L; }
+  return bind.source == fd ? DeviceBusRingBytes : -9L;
+}
+
+deRfun dbChannelIo(long pid, long fd, long address, long count, boolean writing): long {
+  long selector = fd % DbFdStride;
+  DbChannel ch = null;
+  long limit = 0L;
+  if (selector == FdDeviceFirst) {
+    ch = dbFindChannel(pid, fd);
+    if (ch == null) { return -9L; }
+    limit = dbApplicationLimit(ch, writing);
+  } else {
+    if (procState(pid) != 1L) { deviceBusRevokePid(pid); return -9L; }
+    limit = deviceChannelLimit(pid, fd, writing);
+  }
+  if (limit < 0L) { return limit; }
+  if (count < 0L || count > limit) { return -22L; }
+  if (count > 0L && (address <= 0L || address > 0x7FFFFFFFFFFFFFFFL - count)) { return -14L; }
+  if (selector == DbGpuSlot) {
+    if (writing) { return gpuChannelWrite(pid, fd, address, count); }
+    return gpuChannelRead(pid, fd, address, count);
+  }
+  if (selector == DbCryptoSlot) {
+    if (writing) { return cryptoChannelWrite(pid, fd, address, count); }
+    return cryptoChannelRead(pid, fd, address, count);
+  }
+  if (selector == 0x40000001L) {
+    if (writing) { return netChannelWrite(pid, fd, address, count); }
+    return netChannelRead(pid, fd, address, count);
+  }
+  if (ch == null) { return -9L; }
+  if (ch.lost == 0L && !dbFocused(ch, true)) { dbRetire(ch, true); }
+  if (ch.fd == 0L || (ch.lost != 0L && ch.endpoint != DbInput)) { return -9L; }
+  if (ch.endpoint == DbSession) {
+    if (count != 24L) { return -22L; }
+    if (ch.delivered == ch.serial) { return -11L; }
+    memory::store64(ch.serial, address);
+    memory::store64(ch.screen == consoleVisible(-1L) ? 1L : 0L, (address + 8L));
+    memory::store64(ch.jobEpoch, (address + 16L));
+    ch.delivered = ch.serial;
+    return 24L;
+  }
+  if (count == 0L) { return 0L; }
+  if (ch.lost != 0L) {
+    if (count < 32L) { return -22L; }
+    memory::store64(4L, address);
+    memory::store64(ch.epoch, (address + 8L));
+    memory::store64(0L, (address + 16L));
+    memory::store64(0L, (address + 24L));
+    dbRetire(ch, false);
+    return 32L;
+  }
+  if (ch.endpoint == DbInput) { return inputHubRead(pid, address, count); }
+  if (ch.endpoint == DbDisplay) {
+    long route = consoleRoute(-1L);
+    consoleRoute(ch.screen);
+    long result = writing ? deviceGridWrite(fd, ch.epoch, address, count) : deviceGridRead(fd, ch.epoch, address, count);
+    consoleRoute(route);
+    return result;
+  }
+  long status = dbExchangeReady(ch);
+  if (status == -9L) { dbRetire(ch, false); }
+  if (status != 0L) { return status; }
+  if (!writing) { return dbReceive(pid, ch.claim, address, count); }
+  return dbSend(pid, ch.claim, address, count, true);
+}
+
+deRfun dbRingEvents(long slot, long generation, long rights): long {
+  if (deviceBusSlotLive(slot, generation) == 0L) { return -9L; }
+  long events = 0L;
+  long direction = 1L;
+  long ring = dbMailboxBase(slot);
+  while (direction <= 2L) {
+    if ((long)(direction & rights) != 0L) {
+      if (memory::load64(ring + DeviceBusRingGeneration) != generation) { return -9L; }
+      long first = memory::load64(ring + DeviceBusRingConsumer);
+      long last = memory::load64(ring + DeviceBusRingProducer);
+      if (first < 0L || last < first || last - first > DeviceBusRingBytes
+          || memory::load64(ring + DeviceBusRingOverflow) != 0L
+          || (direction == 2L && last == 9223372036854775807L)) { return -75L; }
+      if ((direction == 1L && last > first) || (direction == 2L && last - first < DeviceBusRingBytes)) {
+        events += direction;
+      }
+    }
+    ring += DeviceBusG2HOffset;
+    direction++;
+  }
+  return events;
+}
+
+deRfun deviceChannelReady(long pid, long fd, long mask): long {
+  if (mask <= 0L || mask > 7L) { return -22L; }
+  if (pid <= 0L || deviceChannelHandle(fd) == 0L) { return -9L; }
+  long selector = fd % DbFdStride;
+  /* Local binding/channel lookup checks a live process incarnation itself. */
+  if (selector != FdDeviceFirst && procState(pid) != 1L) { return -9L; }
+  long events = 0L;
+  long requested = mask % 4L;
+  if (deviceBusRestricted(pid) != 0L) {
+    DbBinding bind = dbFindBinding(pid);
+    if (bind == null) { return -9L; }
+    if (fd == bind.source) {
+      if ((long)(bind.rights & requested) != requested) { return -13L; }
+      events = dbRingEvents(bind.slot, bind.generation, bind.rights);
+    } else if (fd == bind.sink) {
+      if (requested % 2L != 0L) { return -13L; }
+      events = inputHubWritable(bind.publishKind);
+    } else { return -9L; }
+  } else if (selector == 0x40000001L) {
+    return netChannelReady(pid, fd, mask);
+  } else if (selector == DbCryptoSlot) {
+    return cryptoChannelReady(pid, fd, mask);
+  } else if (selector == DbGpuSlot) {
+    if (!dbGpuCurrent(pid, fd)) { return mask >= 4L ? 4L : -9L; }
+    return gpuChannelReady(pid, fd, mask);
+  } else {
+    DbChannel ch = dbFindChannel(pid, fd);
+    if (ch == null) { return -9L; }
+    if ((long)(ch.rights & requested) != requested) { return -13L; }
+    if (ch.lost == 0L && !dbFocused(ch, true)) { dbRetire(ch, true); }
+    if (ch.fd == 0L) { return mask >= 4L ? 4L : -9L; }
+    if (ch.lost != 0L) {
+      if (ch.endpoint == DbInput) { return 5L & mask; }
+      return mask >= 4L ? 4L : -9L;
+    }
+    if (ch.endpoint == DbSession) { events = ch.delivered != ch.serial ? 1L : 0L; }
+    else if (ch.endpoint == DbInput) { events = inputHubReady(pid); }
+    else if (ch.endpoint == DbDisplay) {
+      long route = consoleRoute(-1L);
+      consoleRoute(ch.screen);
+      events = deviceGridReady(fd, ch.epoch);
+      consoleRoute(route);
+    } else {
+      long status = dbExchangeReady(ch);
+      if (status == -11L) { return 0L; }
+      if (status < 0L) { dbRetire(ch, false); return mask >= 4L ? 4L : status; }
+      events = dbRingEvents(ch.slot, ch.generation, ch.rights);
+    }
+  }
+  if (events < 0L) { return events; }
+  return events & mask;
+}
+
+deRfun deviceBusRestricted(long pid): long {
+  if (procIsRestrictedDriver(pid) != 0L) { return 1L; }
+  DbBinding bind = dbBindingFor(pid);
+  return bind != null && (bind.state == 2L || bind.grant != 0L) ? 1L : 0L;
 }

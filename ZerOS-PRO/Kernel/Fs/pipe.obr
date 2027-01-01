@@ -1,9 +1,10 @@
 /* 动态字节管道。槽表按需倍增，单管数据环从内核仲裁区按需分配/倍增。
-   环按 8 位字节连续存放为位地址，段搬运直接 memory::move；回绕处拆段，
+   环按 8 位字节连续存放，段搬运直接 memory::move；回绕处拆段，
    读写引用归零后释放环并复用槽。容量以内整体发布，空间不足返回 -11。 */
 import pipe;
 import memory;
 import swaitq;
+import park;
 import arena;
 
 const long PipePackOctets = 8L;
@@ -96,6 +97,17 @@ deRfun pipeEffectiveCap(PipeBuffer ring): long {
   return ring.cap;
 }
 
+deRfun pipeEvents(long id, boolean writing): long {
+  PipeBuffer ring = pipeAt(id);
+  if (pipeActive(ring) == 0L) { return -9L; }
+  if (writing) {
+    if (ring.readers == 0L) { return 4L; }
+    return ring.count < pipeEffectiveCap(ring) ? 2L : 0L;
+  }
+  if (ring.writers == 0L) { return 5L; }
+  return ring.count > 0L ? 1L : 0L;
+}
+
 deRfun pipeAcquire(): long {
   array[PipeBuffer] buffers = pipeSlots(0L);
   long cap = (long)length(buffers);
@@ -124,7 +136,7 @@ deRfun pipeAcquire(): long {
 
 deRfun pipeReleaseRing(PipeBuffer ring): void {
   if (ring.ringBase != 0L && ring.cap > 0L) {
-    kernelArenaFree(ring.ringBase, ring.cap * 8L);
+    kernelArenaFree(ring.ringBase, ring.cap);
   }
   ring.ringBase = 0L;
   ring.cap = 0L;
@@ -152,14 +164,15 @@ deRfun pipeRef(long id, long flags, long delta): void {
     pipeReleaseRing(ring);
   }
   swqEventWake(SwqEventPipe, id, 1000000L);
+  parkDeviceChanged();
 }
 
 deRfun pipeReadByte(PipeBuffer ring, long pos): long {
-  return memory::loadOctet(ring.ringBase + pos * 8L) & 255L;
+  return memory::loadOctet(ring.ringBase + pos) & 255L;
 }
 
 deRfun pipeWriteByte(PipeBuffer ring, long pos, long value): void {
-  memory::storeOctet(value & 255L, ring.ringBase + pos * 8L);
+  memory::storeOctet(value & 255L, ring.ringBase + pos);
 }
 
 deRfun pipeGrow(PipeBuffer ring, long need): long {
@@ -177,7 +190,7 @@ deRfun pipeGrow(PipeBuffer ring, long need): long {
     }
     nextCap = grown;
   }
-  long nextBase = kernelArenaAlloc(nextCap * 8L);
+  long nextBase = kernelArenaAlloc(nextCap);
   if (nextBase == 0L) {
     return -12L;
   }
@@ -190,13 +203,13 @@ deRfun pipeGrow(PipeBuffer ring, long need): long {
     if (first > oldCount) {
       first = oldCount;
     }
-    memory::move(nextBase, oldBase + oldHead * 8L, first);
+    memory::move(nextBase, oldBase + oldHead, first);
     if (oldCount > first) {
-      memory::move(nextBase + first * 8L, oldBase, oldCount - first);
+      memory::move(nextBase + first, oldBase, oldCount - first);
     }
   }
   if (oldBase != 0L && oldCap > 0L) {
-    kernelArenaFree(oldBase, oldCap * 8L);
+    kernelArenaFree(oldBase, oldCap);
   }
   ring.ringBase = nextBase;
   ring.cap = nextCap;
@@ -205,19 +218,19 @@ deRfun pipeGrow(PipeBuffer ring, long need): long {
 }
 
 /* 写一段连续环区间；ringPos 到 ringPos+len 不超过 cap。整段 memory::move。 */
-deRfun pipeWriteSegment(PipeBuffer ring, long ringPos, long sourceBit, long len): void {
+deRfun pipeWriteSegment(PipeBuffer ring, long ringPos, long sourceBytes, long len): void {
   if (len <= 0L) {
     return;
   }
-  memory::move(ring.ringBase + ringPos * 8L, sourceBit, len);
+  memory::move(ring.ringBase + ringPos, sourceBytes, len);
 }
 
-/* 从连续环区间读一段到目标位地址。整段 memory::move。 */
-deRfun pipeReadSegment(PipeBuffer ring, long ringPos, long destBit, long len): void {
+/* 从连续环区间读一段到目标字节地址。整段 memory::move。 */
+deRfun pipeReadSegment(PipeBuffer ring, long ringPos, long destBytes, long len): void {
   if (len <= 0L) {
     return;
   }
-  memory::move(destBit, ring.ringBase + ringPos * 8L, len);
+  memory::move(destBytes, ring.ringBase + ringPos, len);
 }
 
 deRfun pipeSend(long id, long pos, long count): long {
@@ -275,10 +288,11 @@ deRfun pipeSend(long id, long pos, long count): long {
   }
   pipeWriteSegment(ring, tail, pos, first);
   if (limit > first) {
-    pipeWriteSegment(ring, 0L, pos + first * 8L, limit - first);
+    pipeWriteSegment(ring, 0L, pos + first, limit - first);
   }
   ring.count = ring.count + limit;
   swqEventWake(SwqEventPipe, id, 1000000L);
+  parkDeviceChanged();
   return limit;
 }
 
@@ -308,7 +322,7 @@ deRfun pipeReceive(long id, long pos, long count): long {
   }
   pipeReadSegment(ring, ring.head, pos, first);
   if (count > first) {
-    pipeReadSegment(ring, 0L, pos + first * 8L, count - first);
+    pipeReadSegment(ring, 0L, pos + first, count - first);
   }
   ring.head = ring.head + count;
   if (ring.head >= ring.cap) {
@@ -316,6 +330,7 @@ deRfun pipeReceive(long id, long pos, long count): long {
   }
   ring.count = ring.count - count;
   swqEventWake(SwqEventPipe, id, 1000000L);
+  parkDeviceChanged();
   return count;
 }
 
@@ -341,6 +356,7 @@ deRfun pipePut(long id, long value): long {
   pipeWriteByte(ring, tail, value & 255L);
   ring.count = ring.count + 1L;
   swqEventWake(SwqEventPipe, id, 1000000L);
+  parkDeviceChanged();
   return 0L;
 }
 

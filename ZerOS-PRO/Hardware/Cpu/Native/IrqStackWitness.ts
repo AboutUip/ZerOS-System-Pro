@@ -29,7 +29,7 @@ export namespace ZerOS {
         readonly threadSp: string;
         /** 切到 IRQ 帧之后的栈指针，字节地址。 */
         readonly irqSp: string;
-        /** 该核 irqStackTop，位地址。 */
+        /** 该核 irqStackTop，字节地址。 */
         readonly irqTop: string;
         /** 返回后恢复的线程栈指针。还没返回时为空。 */
         readonly threadSpAfter: string;

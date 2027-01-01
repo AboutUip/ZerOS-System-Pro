@@ -5,27 +5,37 @@
    -h 和 --help 把用法写到标准输出，退出 0。 */
 #VERSION 2
 #DYN
-import board;
+import obr.abi.core;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.sys.status;
 import obr.text.num;
 import obr.text.text;
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) {
+    obr::stderr::write("mount: write error\n");
+    code = 1L;
+  }
   obr::exit::once(code);
   return 0;
 }
 
-deRfun identAt(long seat, long field, long origin): string {
-  array[long] chars = new array[long](48);
+private @Fails deRfun hardwareValue(long seat, long field, long index): long {
+  long value = 0L;
+  long status = obr::abi::hardwareInfo(seat, field, index, &value);
+  if (status != 0L) { throw fail.of(status); }
+  return value;
+}
+
+private @Fails deRfun identAt(long seat, long field, long origin): string {
+  array[long] chars = new array[long](64);
   long count = 0L;
-  while (count < 48L) {
-    long ch = query(seat, field, origin + count);
-    if (ch < 32L || ch > 126L) {
-      break;
-    }
+  while (count < 64L) {
+    long ch = hardwareValue(seat, field, origin + count)?;
+    if (ch == 0L) { break; }
+    if (ch < 32L || ch > 126L) { throw fail.of(obr::status::Status::Io); }
     chars[count] = ch;
     count = count + 1L;
   }
@@ -35,8 +45,13 @@ deRfun identAt(long seat, long field, long origin): string {
   return obr::text::from(chars, count);
 }
 
-deRfun line(long home, string name, string proto, string device, string vendor, string state, string extra): long {
-  return obr::print::text(home, name + " " + proto + " " + device + " " + vendor + " " + state + " " + extra + "\n");
+private @Fails deRfun output(string text): void {
+  long status = obr::stdout::text(text);
+  if (status != 0L) { throw fail.of(status); }
+}
+
+private @Fails deRfun line(string name, string proto, string device, string vendor, string state, string extra): void {
+  output(name + " " + proto + " " + device + " " + vendor + " " + state + " " + extra + "\n")?;
 }
 
 deRfun portState(long state): string {
@@ -50,42 +65,48 @@ deRfun portState(long state): string {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   if (count > 1) {
     string item = args[1];
     if (item == "-h" || item == "--help") {
-      obr::print::text(home, "usage: mount [-h|--help]\n");
-      return stop(home, 0L);
+      if (obr::stdout::text("usage: mount [-h|--help]\n") != 0L) {
+        obr::stderr::write("mount: write error\n");
+        return stop(1L);
+      }
+      return stop(0L);
     }
-    obr::print::text(home, "mount: invalid option\n");
-    return stop(home, 1L);
+    obr::stdout::text("mount: invalid option\n");
+    return stop(1L);
   }
-  obr::print::text(home, "WHERE PROTO DEVICE VENDOR STATE INFO\n");
-  long cores = query(1L, 0L, 0L);
-  line(home, "cpu", identAt(1L, 4L, 0L), identAt(1L, 2L, 0L), identAt(1L, 3L, 0L), "mounted", "cores " + obr::num::text(cores));
-  line(home, "memory", identAt(2L, 4L, 0L), identAt(2L, 2L, 0L), identAt(2L, 3L, 0L), "mounted", "-");
-  long width = query(3L, 0L, 0L);
-  long height = query(3L, 1L, 0L);
-  line(home, "gpu", identAt(3L, 4L, 0L), identAt(3L, 2L, 0L), identAt(3L, 3L, 0L), "mounted", obr::num::text(width) + "x" + obr::num::text(height));
-  long panelW = query(4L, 0L, 0L);
-  long panelH = query(4L, 1L, 0L);
-  long panelHz = query(4L, 2L, 0L);
-  line(home, "panel", "-", "-", "-", "mounted", obr::num::text(panelW) + "x" + obr::num::text(panelH) + " " + obr::num::text(panelHz) + "Hz");
-  long port = 0L;
-  while (port < 4L) {
-    long state = query(5L, 0L, port);
-    string proto = "-";
-    string device = "-";
-    string vendor = "-";
-    if (state != 0L) {
-      long origin = port * 64L;
-      proto = identAt(5L, 1L, origin);
-      device = identAt(5L, 2L, origin);
-      vendor = identAt(5L, 3L, origin);
+  try {
+    long cores = hardwareValue(1L, 0L, 0L)?;
+    output("WHERE PROTO DEVICE VENDOR STATE INFO\n")?;
+    line("cpu", identAt(1L, 4L, 0L)?, identAt(1L, 2L, 0L)?, identAt(1L, 3L, 0L)?, "mounted", "cores " + obr::num::text(cores))?;
+    line("memory", identAt(2L, 4L, 0L)?, identAt(2L, 2L, 0L)?, identAt(2L, 3L, 0L)?, "mounted", "-")?;
+    long width = hardwareValue(3L, 0L, 0L)?;
+    long height = hardwareValue(3L, 1L, 0L)?;
+    line("gpu", identAt(3L, 4L, 0L)?, identAt(3L, 2L, 0L)?, identAt(3L, 3L, 0L)?, "mounted", obr::num::text(width) + "x" + obr::num::text(height))?;
+    long panelW = hardwareValue(4L, 0L, 0L)?;
+    long panelH = hardwareValue(4L, 1L, 0L)?;
+    long panelHz = hardwareValue(4L, 2L, 0L)?;
+    line("panel", "-", "-", "-", "mounted", obr::num::text(panelW) + "x" + obr::num::text(panelH) + " " + obr::num::text(panelHz) + "Hz")?;
+    for (long port = 0L; port < 4L; port++) {
+      long state = hardwareValue(5L, 0L, port)?;
+      if (state < 0L || state > 2L) { throw fail.of(obr::status::Status::Io); }
+      string proto = "-";
+      string device = "-";
+      string vendor = "-";
+      if (state != 0L) {
+        long origin = port * 64L;
+        proto = identAt(5L, 1L, origin)?;
+        device = identAt(5L, 2L, origin)?;
+        vendor = identAt(5L, 3L, origin)?;
+      }
+      line("port" + obr::num::text(port), proto, device, vendor, portState(state), "-")?;
     }
-    line(home, "port" + obr::num::text(port), proto, device, vendor, portState(state), "-");
-    port = port + 1L;
+  } catch (fail problem) {
+    obr::stderr::write("mount: cannot list hardware (status " + obr::num::text(problem.code) + ")\n");
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

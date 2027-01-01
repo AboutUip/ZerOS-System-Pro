@@ -4,7 +4,6 @@
 import obr.sys.os;
 import obr.draw.ui;
 import trap;
-import syscall;
 import vm;
 import proc;
 import sched;
@@ -28,12 +27,8 @@ import session;
 import console;
 import inputwire;
 import conline;
-import shell;
 import loader;
 import dynbind;
-import guestsvc;
-import bench;
-import user;
 import memory;
 import board;
 import lock;
@@ -54,7 +49,7 @@ import termface;
 import readiness;
 import errscreen;
 
-const long DiagScratchAt = 630080000L;
+const long DiagScratchAt = 78760000L;
 const long ReadyWaves = 12L;
 
 /* 只读 /boot/diagnostics 的第一个八位组决定诊断模式：1 检查，2 故障屏注入。
@@ -206,7 +201,7 @@ deRfun initializePlan(long mode, long selection, long waves): long {
   readinessWave(7L);
   if (readinessBegin(ReadyDev::Zxd2) == 1L) {
     zxi = zxd2Init();
-    memory::store64(zxi, 630041000L);
+    memory::store64(zxi, 78755125L);
     bootLogNum("s9b ", zxi);
     if (zxi == 0L) {
       bootLog("ZXD2 MMIO OK");
@@ -397,7 +392,7 @@ deRfun main(): int {
   bootLog("P2A start");
   long result = initialize();
   if (result == 0L) {
-    /* 先装共用字体面，再把同一块暂存交给壳的装入器。没有字体仍能以 ASCII 登录。 */
+    /* 打开共用字体面后，初始服务可以复用映像暂存区。 */
     bootLogNum("terminal face ", termFaceOpen());
     memory::store64(30L, FirmwareStage);
     long acct = accountInit();
@@ -410,7 +405,7 @@ deRfun main(): int {
   }
   bootLogNum("service pid ", result);
   bootLogNum("mods ", dynbindKept(0L, 0L));
-  long zxr = memory::load64(630041000L);
+  long zxr = memory::load64(78755125L);
   bootLogNum("zxd2 late ", zxr);
   bootLogNum("zxd2 done ", zxd2Done());
   bootLogNum("zxd2 status ", zxd2Status());
@@ -444,7 +439,7 @@ deRfun main(): int {
   handoffFinish(result);
   if (result <= 0L) { return 1; }
   memory::store64(33L, FirmwareStage);
-  obr::os::schedule(3L);
+  /* The service manager schedules each committed task on its assigned core. */
   dispatchLoop();
   return 0;
 }

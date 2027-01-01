@@ -1,0 +1,107 @@
+#VERSION 2
+#DYN
+import termclip;
+import obr.abi.core;
+import obr.clipboard;
+import obr.term.key;
+import obr.text.text;
+import memory;
+
+deRfun termClipInit(TermClipboard* c): long {
+  c.capacity = 32768L;
+  c.bytes = 0L;
+  c.expires = 0L;
+  c.reading = false;
+  c.request = (long*)obr::abi::alloc(obr::clipboard::stateBytes());
+  c.text = (byte*)0L;
+  if ((long)c.request == 0L) return -12L;
+  obr::clipboard::init(c.request);
+  c.text = (byte*)obr::abi::alloc(c.capacity);
+  return (long)c.text == 0L ? -12L : 0L;
+}
+
+deRfun termClipCancel(TermClipboard* c): void {
+  if ((long)c.request != 0L) obr::clipboard::cancel(c.request);
+  if (c.bytes > 0L) memory::repeat((long)c.text, 0L, c.bytes);
+  c.bytes = 0L;
+  c.expires = 0L;
+  c.reading = false;
+}
+
+deRfun termClipDispose(TermClipboard* c): void {
+  termClipCancel(c);
+  if ((long)c.request != 0L) obr::abi::free((long)c.request, obr::clipboard::stateBytes());
+  if ((long)c.text != 0L) obr::abi::free((long)c.text, c.capacity);
+}
+
+deRfun termClipCopy(TermClipboard* c, long bytes, long until): long {
+  long rc = obr::clipboard::beginWrite(c.request, (long)c.text, bytes);
+  memory::repeat((long)c.text, 0L, bytes);
+  if (rc == 0L) {
+    c.reading = false;
+    c.expires = until;
+  }
+  return rc;
+}
+
+deRfun termClipRead(TermClipboard* c, long limit, long epoch, long scope, long group, long job, long until): long {
+  termClipCancel(c);
+  long rc = obr::clipboard::beginRead(c.request, limit);
+  if (rc != 0L) return rc;
+  c.reading = true;
+  c.focus = epoch;
+  c.scope = scope;
+  c.group = group;
+  c.job = job;
+  c.expires = until;
+  return 0L;
+}
+
+deRfun termClipHandle(TermClipboard* c): long { return obr::clipboard::handle(c.request); }
+deRfun termClipEvents(TermClipboard* c): long { return obr::clipboard::events(c.request); }
+
+deRfun termClipStep(TermClipboard* c, long events): long {
+  long bytes = 0L;
+  long rc = obr::clipboard::step(c.request, events, (long)c.text, c.capacity, &bytes);
+  if (rc != 0L) {
+    c.expires = 0L;
+    if (rc > 0L) c.bytes = bytes;
+  }
+  return rc;
+}
+
+deRfun termClipEncode(TermClipboard* c, long* keys, byte* out, long room): long {
+  // Only a CR followed by LF denotes a clipboard line ending. Keep the
+  // original byte count for wiping the entire private buffer on completion.
+  long length = 0L;
+  for (long readAt = 0L; readAt < c.bytes; readAt++) {
+    if ((long)c.text[readAt] == 13L) {
+      if (readAt + 1L >= c.bytes || (long)c.text[readAt + 1L] != 10L) return -22L;
+      readAt++;
+    }
+    c.text[length++] = c.text[readAt];
+  }
+  long n = obr::term::key::encodePaste(keys, c.text, length, out, room);
+  if (n != -3L) return n;
+  // Without ?2004 only insert printable, single-line text; no command terminator.
+  if (room < length) return -90L;
+  for (long i = 0L; i < length;) {
+    long scalar = 0L;
+    long next = obr::text::next((long)c.text, length, i, &scalar);
+    if (next <= i || scalar < 32L || (scalar >= 127L && scalar < 160L)) return -22L;
+    i = next;
+  }
+  for (long i = 0L; i < length; i += 1L) out[i] = c.text[i];
+  return length;
+}
+
+deRfun termClipEncodeSecret(TermClipboard* c, byte* out, long room): long {
+  if (c.bytes < 1L) return -22L;
+  if (c.bytes > room) return -90L;
+  for (long i = 0L; i < c.bytes; i += 1L) {
+    long ch = (long)c.text[i];
+    if (ch < 33L || ch > 126L) return -22L;
+  }
+  memory::moveBytes((long)out, (long)c.text, c.bytes);
+  return c.bytes;
+}

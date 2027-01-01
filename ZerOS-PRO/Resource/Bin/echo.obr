@@ -37,7 +37,7 @@
 
    3. 缓冲、写失败与退出：
    - 输出先放进 65536 字节的堆缓冲（与 GNU stdio 的块大小不同，见「已知差异」），满或
-     退出时写到描述符 1，允许短写并续写；描述符 1 的写偏移从 0 起累加。结束时先冲刷
+      退出时写到描述符 1 的当前游标，允许短写并续写。结束时先冲刷
      缓冲、再关闭描述符 1，完全照 GNU atexit(close_stdout) 的收尾对象：冲刷或关闭失败
      都写 "argv[0]: write error: <原因>" 并退出 1。细节同 GNU close_stream：没有任何
      待写字节、之前也没有写失败时，关闭描述符 1 得到 EBADF 不算错误（例如输出为空的
@@ -50,12 +50,10 @@
      失败发生在处理中还是退出时、以及注入部分写时已提交的前缀可能不同。Obr 无法发出
      信号，断管（EPIPE）在这里变成 "write error: Broken pipe" 退出 1，而 GNU 通常被
      SIGPIPE 终止（状态 141）。POSIXLY_CORRECT 的值若不是合法 UTF-8，Obr 环境库取不到
-     该名字，按未设置处理；GNU 只看 getenv 非空。Obr main 限制参数总字节 8192、个数
-     128，GNU 没有这个限制；本文件在平台参数块能表达的范围内对齐。
-   - 旧公共库 obr.text.escape 同时为 printf 支持 \u/\U/\E，与 GNU echo 8.32 不同；本文件
-     自带按 GNU echo 规则解析的字节级代码，没有改共享库。stdout 不用 obr.sys.stdout，
-     因为该公共库把所有底层写失败归一为 Io，拿不到 GNU 文案需要的真实原因码；本文件
-     用 obr.fs.stream::writeFrom 直接写描述符 1，用 obr.env.env 读 POSIXLY_CORRECT。
+      该名字，按未设置处理；GNU 只看 getenv 非空。参数范围取决于进程启动块。
+    - obr.text.escape 同时为 printf 支持 \u/\U/\E，与 GNU echo 8.32 不同；本文件按 GNU echo
+      的字节规则解析。用 obr.fs.stream 的游标写入接口记录每次短写后的进度，
+      用 obr.env.env 读 POSIXLY_CORRECT。
    本文件公开的选项字面量："-n" "-e" "-E" "--help" "--version"。 */
 #VERSION 2
 #DYN
@@ -65,22 +63,23 @@ import obr.fs.stream;
 import obr.mem.heap;
 import obr.proc.exit;
 import obr.sys.status;
+import obr.sys.stderr;
 import obr.text.text;
 
-/* 输出缓冲容量（八位组）。实测参数总长上限 8192，所以本文件的输出通常一次冲刷完成。 */
+/* 输出缓冲容量（八位组）。 */
 const long EchoOutCap = 65536L;
-/* 单个参数的 UTF-8 暂存区；参数总字节上限 8192，留足余量。 */
-const long EchoArgCap = 16384L;
+/* ZKABI2 客户端的 STALE 和 LOST 状态。 */
+const long EchoStaleHandle = -116L;
+const long EchoCompletionUnknown = -67L;
 
-/* 输出与暂存缓冲以及冲刷进度。outOff 是已成功写到描述符 1 的总字节数；
-   outDone 是当前缓冲里已经写走的前缀长度（短写或失败后续写用），不需要搬动缓冲。 */
+/* 输出与暂存缓冲以及冲刷进度。outDone 是当前缓冲里已经写走的前缀长度
+   （短写或失败后续写用），不需要搬动缓冲。 */
 struct EchoState {
   long outBuf;
   long argBuf;
+  long argCap;
   long outUsed;
   long outDone;
-  long outOff;
-  long outCap;
   long failed;
 }
 
@@ -98,11 +97,12 @@ deRfun echoPosix(): long {
 
 /* 诊断写标准错误；写诊断失败只能尽力而为，不改变主退出码。 */
 deRfun echoErr(string text): void {
-  obr::stream::writeText(obr::stream::StandardErr, text);
+  obr::stderr::write(text);
 }
 
 /* GNU error (EXIT_FAILURE, errno, "write error")：有负状态时附原因，否则只有正文。 */
 deRfun echoReport(long code, string program): void {
+  if (code == EchoStaleHandle) { code = (long)obr::status::Status::BadHandle; }
   if (code < 0L) {
     echoErr(program + ": write error: " + obr::status::reason(code) + "\n");
   } else {
@@ -118,18 +118,16 @@ deRfun echoFlush(EchoState* st): long {
   long done = st.outDone;
   while (done < st.outUsed) {
     long chunk = st.outUsed - done;
-    long wrote = obr::stream::writeFrom(obr::stream::StandardOut, st.outOff,
-      st.outBuf + done * 8L, chunk);
+    long wrote = obr::stream::write(obr::stream::StandardOut, st.outBuf + done, chunk);
     if (wrote < 0L) {
       st.outDone = done;
       return wrote;
     }
     if (wrote < 1L || wrote > chunk) {
       st.outDone = done;
-      return -5L;
+      return (long)obr::status::Status::Io;
     }
     done = done + wrote;
-    st.outOff = st.outOff + wrote;
   }
   st.outDone = 0L;
   st.outUsed = 0L;
@@ -139,11 +137,7 @@ deRfun echoFlush(EchoState* st): long {
 /* 3. 字节与转义。 */
 
 deRfun echoOctet(long addr, long index): long {
-  long value = memory::loadOctet(addr + index * 8L);
-  if (value < 0L) {
-    value = value + 256L;
-  }
-  return value;
+  return memory::loadOctet(addr + index) & 255L;
 }
 
 /* 一个八位组追加到输出缓冲；满时先冲刷。一旦失败，后续字节不再写（GNU 的流已带
@@ -152,7 +146,7 @@ deRfun echoPut(EchoState* st, long octet): long {
   if (st.failed != 0L) {
     return st.failed;
   }
-  if (st.outUsed >= st.outCap) {
+  if (st.outUsed >= EchoOutCap) {
     long status = echoFlush(st);
     if (status < 0L) {
       st.failed = status;
@@ -166,7 +160,7 @@ deRfun echoPut(EchoState* st, long octet): long {
   if (unit > 255L) {
     unit = unit % 256L;
   }
-  memory::storeOctet(unit, st.outBuf + st.outUsed * 8L);
+  memory::storeOctet(unit, st.outBuf + st.outUsed);
   st.outUsed = st.outUsed + 1L;
   return 0L;
 }
@@ -264,32 +258,31 @@ deRfun echoWord(EchoState* st, long addr, long count, long interpret, long* stop
   }
 }
 
-/* 把一段字符串（帮助/版本正文）按 UTF-8 编码后写出；返回 st.failed。 */
-deRfun echoText(EchoState* st, string text): long {
-  long count = obr::text::encode(st.argBuf, EchoArgCap, text);
-  if (count < 0L) {
-    return -22L;
-  }
+/* 把一段字符串（帮助/版本正文）按 UTF-8 编码后写出。 */
+deRfun echoText(EchoState* st, string text): void {
+  long count = obr::text::encode(st.argBuf, st.argCap, text);
   long index = 0L;
   while (index < count && st.failed == 0L) {
     echoPut(st, echoOctet(st.argBuf, index));
     index = index + 1L;
   }
-  return st.failed;
 }
 
 /* 4. 退出收尾。GNU atexit(close_stdout)：先冲刷再关描述符 1，任一失败都按写错误
    报告；正常结束或 \c 停止之后也走这里，所以退出码由收尾决定。 */
 deRfun echoFinish(EchoState* st, long code, string program): int {
-  long flushed = echoFlush(st);
+  /* LOST 表示写可能已经提交；不能重发同一段。 */
+  long flushed = st.failed == EchoCompletionUnknown ? st.failed : echoFlush(st);
   long closed = obr::stream::close(obr::stream::StandardOut);
+  obr::mem::free(st.outBuf, EchoOutCap + st.argCap);
   long status = 0L;
   if (flushed < 0L) {
     status = flushed;
   } else if (closed < 0L) {
     /* GNU close_stream：没有待写字节、也没有先前写失败时，fclose 得到 EBADF 不算错
        （1>&- 且输出为空，例如 -n 或只有 \c）。其它关闭失败照报。 */
-    if (!(closed == -9L && st.failed == 0L)) {
+    boolean badHandle = closed == (long)obr::status::Status::BadHandle || closed == EchoStaleHandle;
+    if (!(badHandle && st.failed == 0L)) {
       status = closed;
     }
   }
@@ -330,8 +323,25 @@ deRfun main(array[string] args): int {
     allow = 1L;
   }
 
-  /* 缓冲先于任何输出就位。 */
-  long storage = obr::mem::alloc((EchoOutCap + EchoArgCap) * 8L);
+  /* 只有 allow_options 且恰好一个参数时才识别精确的 --help / --version。 */
+  string banner = "";
+  if (allow == 1L && total == 2) {
+    if (args[1] == "--help") {
+      banner = echoHelp(program);
+    } else if (args[1] == "--version") {
+      banner = echoVersion();
+    }
+  }
+
+  /* 暂存区能容下最长的 UTF-8 参数，转义序列不会在遍历时被切开。 */
+  long argCap = obr::text::span(banner);
+  int argument = 1;
+  while (argument < total) {
+    long bytes = obr::text::span(args[argument]);
+    if (bytes > argCap) { argCap = bytes; }
+    argument = argument + 1;
+  }
+  long storage = obr::mem::alloc(EchoOutCap + argCap);
   if (storage == 0L) {
     echoErr(program + ": memory exhausted\n");
     obr::exit::once(1L);
@@ -339,28 +349,20 @@ deRfun main(array[string] args): int {
   }
   EchoState st;
   st.outBuf = storage;
-  st.argBuf = storage + EchoOutCap * 8L;
+  st.argBuf = storage + EchoOutCap;
+  st.argCap = argCap;
   st.outUsed = 0L;
   st.outDone = 0L;
-  st.outOff = 0L;
-  st.outCap = EchoOutCap;
   st.failed = 0L;
 
-  /* 只有 allow_options 且恰好一个参数时才识别精确的 --help / --version。 */
-  if (allow == 1L && total == 2) {
-    if (args[1] == "--help") {
-      echoText(&st, echoHelp(program));
-      return echoFinish(&st, 0L, program);
-    }
-    if (args[1] == "--version") {
-      echoText(&st, echoVersion());
-      return echoFinish(&st, 0L, program);
-    }
+  if (length(banner) > 0) {
+    echoText(&st, banner);
+    return echoFinish(&st, 0L, program);
   }
 
   int index = 1;
   long displayReturn = 1L;
-  long doV9 = 0L;
+  long escapes = 0L;
 
   /* 开头连续的、只含 n/e/E 的选项词；遇到第一个不是这种词的参数就停。 */
   if (allow == 1L) {
@@ -389,9 +391,9 @@ deRfun main(array[string] args): int {
         if (ch == 'n') {
           displayReturn = 0L;
         } else if (ch == 'e') {
-          doV9 = 1L;
+          escapes = 1L;
         } else if (ch == 'E') {
-          doV9 = 0L;
+          escapes = 0L;
         }
         probe = probe + 1;
       }
@@ -401,7 +403,7 @@ deRfun main(array[string] args): int {
 
   /* POSIXLY_CORRECT 存在时强制解释转义，无视 -E 与是否解析到 -e。 */
   long interpret = 0L;
-  if (doV9 == 1L || posix == 1L) {
+  if (escapes == 1L || posix == 1L) {
     interpret = 1L;
   }
 
@@ -413,7 +415,7 @@ deRfun main(array[string] args): int {
     }
     first = 0L;
     string word = args[index];
-    long count = obr::text::encode(st.argBuf, EchoArgCap, word);
+    long count = obr::text::encode(st.argBuf, st.argCap, word);
     if (count > 0L) {
       echoWord(&st, st.argBuf, count, interpret, &stopped);
     }

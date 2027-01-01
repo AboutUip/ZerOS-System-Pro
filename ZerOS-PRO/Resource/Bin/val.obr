@@ -8,40 +8,39 @@
    不认识的旗标写 val: invalid option，然后 obr::exit::once(1)。
    没有 s.file 写 val: missing operand。
    退出码是无效文件个数。0 是全部有效。
-   当前 obrc 读 obr.env.args 的清单时拒绝 ../text/num.obr，所以不 import 该模块。
    库做不到，不假装做完：-m 的模块名和 -y 的类型。
    sccslib 的形状里没有可对照的模块名字段，标志段也没有按类型比对的入口。
    obr.stat 读的是文件种类和长度，不是 SCCS 模块名。值会收下，不拿去判文件无效。 */
 #DYN
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.mem.heap;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 import binutil;
 import sccslib;
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: val [-r sid] [-s] [-m name] [-y type] [-h] [--] s.file...\n");
-  obr::print::text(home, "  -r sid      require this SID\n");
-  obr::print::text(home, "  -s          do not print diagnostics\n");
-  obr::print::text(home, "  -m name     accepted, this SCCS subset has no module name\n");
-  obr::print::text(home, "  -y type     accepted, flag type is not checked\n");
-  obr::print::text(home, "  -h, --help  print this help and exit\n");
-  return stop(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: val [-r sid] [-s] [-m name] [-y type] [-h] [--] s.file...\n");
+  obr::stdout::text("  -r sid      require this SID\n");
+  obr::stdout::text("  -s          do not print diagnostics\n");
+  obr::stdout::text("  -m name     accepted, this SCCS subset has no module name\n");
+  obr::stdout::text("  -y type     accepted, flag type is not checked\n");
+  obr::stdout::text("  -h, --help  print this help and exit\n");
+  return stop(0L);
 }
 
-deRfun hold(long home, string text, long* at, long* len): int {
+deRfun hold(string text, long* at, long* len): int {
   long n = obr::text::span(text);
   if (n < 0L || n > 8192L) {
     return 0;
   }
-  long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
+  long buf = obr::mem::alloc((n > 0L ? n : 1L));
   if (buf == 0L) {
     return 0;
   }
@@ -54,12 +53,11 @@ deRfun hold(long home, string text, long* at, long* len): int {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
+  long st = obr::mem::alloc(16384L);
+  long buf = obr::mem::alloc(65536L);
   if (st == 0L || buf == 0L) {
-    writeErr(home, "val: out of memory\n");
-    return stop(home, 1L);
+    writeErr("val: out of memory\n");
+    return stop(1L);
   }
   int count = length(args);
   int index = 1;
@@ -74,54 +72,54 @@ deRfun main(array[string] args): int {
     if (ended == 0 && item == "--") {
       ended = 1;
     } else if (ended == 0 && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     } else if (ended == 0 && item == "-s") {
       silent = 1;
     } else if (ended == 0 && (item == "-r" || item == "-m" || item == "-y")) {
       index = index + 1;
       if (index >= count) {
-        writeErr(home, "val: option requires an argument\n");
-        return stop(home, 1L);
+        writeErr("val: option requires an argument\n");
+        return stop(1L);
       }
       if (item == "-r") {
         sid = args[index];
         haveSid = 1;
       }
     } else if (ended == 0 && length(item) >= 1 && item[0] == '-' && item != "-") {
-      writeErr(home, "val: invalid option\n");
-      return stop(home, 1L);
+      writeErr("val: invalid option\n");
+      return stop(1L);
     } else {
       operands = operands + 1;
       long at = 0L;
       long len = 0L;
-      if (hold(home, item, &at, &len) == 0) {
+      if (hold(item, &at, &len) == 0) {
         if (silent == 0) {
-          writeErr(home, "val: ");
-          writeErr(home, "path too long\n");
+          writeErr("val: ");
+          writeErr("path too long\n");
         }
         bad = bad + 1L;
-      } else if (sccsLoad(home, st, buf, at, len) != 0L) {
+      } else if (sccsLoad(st, buf, at, len) != 0L) {
         if (silent == 0) {
-          writeErr(home, "val: ");
-          writeSpan(home, 2L, 0L, at, len);
-          writeErr(home, ": invalid SCCS file\n");
+          writeErr("val: ");
+          writeSpan(2L, 0L, at, len);
+          writeErr(": invalid SCCS file\n");
         }
         bad = bad + 1L;
       } else if (sccsCheck(st) != 0L) {
         if (silent == 0) {
-          writeErr(home, "val: ");
-          writeSpan(home, 2L, 0L, at, len);
-          writeErr(home, ": damaged SCCS file\n");
+          writeErr("val: ");
+          writeSpan(2L, 0L, at, len);
+          writeErr(": damaged SCCS file\n");
         }
         bad = bad + 1L;
       } else if (haveSid == 1) {
         long sidAt = 0L;
         long sidLen = 0L;
-        if (hold(home, sid, &sidAt, &sidLen) == 0 || sccsFind(st, sidAt, sidLen) < 0L) {
+        if (hold(sid, &sidAt, &sidLen) == 0 || sccsFind(st, sidAt, sidLen) < 0L) {
           if (silent == 0) {
-            writeErr(home, "val: ");
-            writeSpan(home, 2L, 0L, sidAt, sidLen);
-            writeErr(home, ": nonexistent sid\n");
+            writeErr("val: ");
+            writeSpan(2L, 0L, sidAt, sidLen);
+            writeErr(": nonexistent sid\n");
           }
           bad = bad + 1L;
         }
@@ -130,8 +128,8 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (operands == 0) {
-    writeErr(home, "val: missing operand\n");
-    return stop(home, 1L);
+    writeErr("val: missing operand\n");
+    return stop(1L);
   }
-  return stop(home, bad);
+  return stop(bad);
 }

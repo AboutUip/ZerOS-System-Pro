@@ -1,0 +1,174 @@
+/* Endpoint 9. Only the physical byte transport sees the device queue. */
+import gpuqueue;
+import memory;
+import arena;
+import proc;
+import park;
+import obr.sys.os;
+
+const long GpuMaxBindings = 16L;
+const long GpuMaxBytes = 65536L;
+const long GpuHandleSlot = 0x40000002L;
+
+class GpuBinding {
+  long pid;
+  long generation;
+  long scratch;
+  long used;
+  long readAt;
+  boolean inFlight;
+  boolean lost;
+}
+
+private deRfun bindings(): array[GpuBinding] {
+  static array[GpuBinding] table = new array[GpuBinding](GpuMaxBindings);
+  return table;
+}
+
+private deRfun indexOf(long pid): long {
+  array[GpuBinding] table = bindings();
+  for (long i = 0L; i < GpuMaxBindings; i++) {
+    GpuBinding item = table[i];
+    if (item != null && item.pid == pid) return i;
+  }
+  return -1L;
+}
+
+private deRfun handleOf(long generation): long {
+  return generation * 4294967296L + GpuHandleSlot;
+}
+
+private deRfun lookup(long pid, long fd): GpuBinding {
+  if (pid <= 0L || fd <= 0L) return null;
+  long index = indexOf(pid);
+  if (index < 0L) return null;
+  GpuBinding item = bindings()[index];
+  if (fd != handleOf(item.generation)) return null;
+  return item;
+}
+
+deRfun gpuChannelOpen(long pid, long rights): long {
+  if (pid <= 0L || rights != 3L || procState(pid) != 1L
+    || procIsRestrictedDriver(pid) != 0L || procCap(pid, CapDevGpu) != 1L) return -13L;
+  if (indexOf(pid) >= 0L) return -16L;
+  array[GpuBinding] table = bindings();
+  long at = 0L;
+  while (at < GpuMaxBindings && table[at] != null && table[at].pid != 0L) at++;
+  if (at == GpuMaxBindings) return -24L;
+  static long generation = 0L;
+  if (generation == 2147483647L) return -24L;
+  generation++;
+  long status = obr::os::gpuQueue(1L, generation, 0L, 0L);
+  if (status != 0L) return status < 0L ? status : -5L;
+  GpuBinding item = table[at];
+  if (item == null) {
+    item = new GpuBinding();
+    table[at] = item;
+  }
+  item.pid = pid;
+  item.generation = generation;
+  item.lost = false;
+  return handleOf(generation);
+}
+
+private deRfun freeReply(GpuBinding item): void {
+  if (item.scratch != 0L) kernelArenaFree(item.scratch, GpuMaxBytes);
+  item.scratch = 0L;
+  item.used = 0L;
+  item.readAt = 0L;
+}
+
+private deRfun release(long index): long {
+  array[GpuBinding] table = bindings();
+  GpuBinding item = table[index];
+  long status = obr::os::gpuQueue(4L, item.generation, 0L, 0L);
+  freeReply(item);
+  // Keep and reuse the record; the supervisor allocator does not need a new
+  // binding object on each open/close cycle.
+  item.pid = 0L;
+  item.inFlight = false;
+  parkDeviceChanged();
+  return status == -9L ? 0L : status;
+}
+
+deRfun gpuChannelClose(long pid, long fd): long {
+  if (lookup(pid, fd) == null) return -9L;
+  return release(indexOf(pid));
+}
+
+deRfun gpuChannelRevoke(long pid): long {
+  if (pid <= 0L) return -22L;
+  long index = indexOf(pid);
+  return index < 0L ? 0L : release(index);
+}
+
+private deRfun collect(GpuBinding item): void {
+  if (!item.inFlight) return;
+  long got = obr::os::gpuQueue(3L, item.generation, item.scratch, GpuMaxBytes);
+  if (got == -11L) return;
+  if (got < 8L || got > GpuMaxBytes) {
+    // A prior write was accepted. A transport failure cannot imply that it
+    // did not execute. Preserve one terminal LOST reply for that request.
+    memory::store64(15L, item.scratch);
+    obr::os::gpuQueue(4L, item.generation, 0L, 0L);
+    item.lost = true;
+    got = 8L;
+  }
+  item.inFlight = false;
+  item.used = got;
+}
+
+deRfun gpuChannelReady(long pid, long fd, long mask): long {
+  if (mask < 1L || mask > 7L) return -22L;
+  GpuBinding item = lookup(pid, fd);
+  if (item == null) return (long)(mask & 4L) != 0L ? 4L : -9L;
+  collect(item);
+  if (item.inFlight) return 0L;
+  long events = item.used == 0L ? 2L : 1L;
+  if (item.lost) events = item.used == 0L ? 4L : 5L;
+  return (long)(mask & events);
+}
+
+deRfun gpuChannelRead(long pid, long fd, long address, long count): long {
+  GpuBinding item = lookup(pid, fd);
+  if (item == null) return -9L;
+  if (count < 0L || count > GpuMaxBytes) return -22L;
+  if (count == 0L) return 0L;
+  if (address <= 0L) return -14L;
+  collect(item);
+  if (item.used == 0L) return item.lost ? -32L : -11L;
+  long actual = item.used - item.readAt;
+  if (actual > count) actual = count;
+  memory::move(address, (item.scratch + item.readAt), actual);
+  item.readAt += actual;
+  if (item.readAt == item.used) {
+    freeReply(item);
+    parkDeviceChanged();
+  }
+  return actual;
+}
+
+deRfun gpuChannelWrite(long pid, long fd, long address, long count): long {
+  GpuBinding item = lookup(pid, fd);
+  if (item == null) return -9L;
+  if (count == 0L) return 0L;
+  if (count < 8L || count > GpuMaxBytes) return -22L;
+  if (address <= 0L) return -14L;
+  if (item.lost) return -32L;
+  // There is one credit per binding. Wait for an independent reader to drain
+  // the reply rather than enqueue a second job or consume another allocation.
+  if (item.inFlight || item.used != 0L) return -11L;
+  item.scratch = kernelArenaAlloc(GpuMaxBytes);
+  if (item.scratch == 0L) return -12L;
+  long status = obr::os::gpuQueue(2L, item.generation, address, count);
+  if (status != 0L) {
+    freeReply(item);
+    if (status == -9L || status == -32L) {
+      item.lost = true;
+      parkDeviceChanged();
+    }
+    return status < 0L ? status : -5L;
+  }
+  item.inFlight = true;
+  return count;
+}

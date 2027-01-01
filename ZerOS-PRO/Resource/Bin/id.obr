@@ -1,12 +1,12 @@
 /* id：印调用进程的用户号、组号和附加组。支持 -G -g -n -r -u -z -a -h/--help。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.abi.core;
 import obr.env.args;
 import obr.fs.file;
-import obr.sys.print;
+import obr.sys.stdout;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.text.text;
 import obr.text.num;
 
 deRfun argCount(array[string] args): long {
@@ -30,30 +30,19 @@ deRfun dashed(string token): long {
   return 1L;
 }
 
-deRfun sayErr(long home, string text): void {
-  long total = length(text);
-  long offset = 0L;
-  while (offset < total) {
-    long chunk = total - offset;
-    if (chunk > 512L) { chunk = 512L; }
-    string part = text.sub((int)offset, (int)chunk);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    offset = offset + chunk;
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: id [-a] [-G] [-g] [-n] [-r] [-u] [-z] [-h] [--help] [user]\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: id [-a] [-G] [-g] [-n] [-r] [-u] [-z] [-h] [--help] [user]\n");
+  obr::stdout::flush();
 }
 
 deRfun loadText(string path): string {
@@ -243,7 +232,6 @@ deRfun collectGroups(string groups, string user, long primary, array[long] list,
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long count = argCount(args);
   long index = 1L;
   long ended = 0L;
@@ -257,15 +245,15 @@ deRfun main(array[string] args): int {
     long ok = 0L;
     string token = nth(args, index, &ok);
     if (ok == 0L) {
-      sayErr(home, "id: invalid option\n");
-      return stop(home, 1L);
+      sayErr("id: invalid option\n");
+      return stop(1L);
     }
     if (token == "--") {
       index = index + 1L;
       ended = 1L;
     } else if (token == "-h" || token == "--help") {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (token == "-G") {
       flagG = 1L;
       index = index + 1L;
@@ -287,37 +275,39 @@ deRfun main(array[string] args): int {
     } else if (token == "-a") {
       index = index + 1L;
     } else if (dashed(token) == 1L) {
-      sayErr(home, "id: invalid option\n");
-      return stop(home, 1L);
+      sayErr("id: invalid option\n");
+      return stop(1L);
     } else {
       ended = 1L;
     }
   }
   if (index + 1L < count) {
-    sayErr(home, "id: too many arguments\n");
-    return stop(home, 1L);
+    sayErr("id: too many arguments\n");
+    return stop(1L);
   }
   long picks = flagG + flagLowerG + flagU;
   if (picks > 1L) {
-    sayErr(home, "id: mutually exclusive options\n");
-    return stop(home, 1L);
+    sayErr("id: mutually exclusive options\n");
+    return stop(1L);
   }
   if (flagN == 1L && picks == 0L) {
-    sayErr(home, "id: option -n requires -G, -g, or -u\n");
-    return stop(home, 1L);
+    sayErr("id: option -n requires -G, -g, or -u\n");
+    return stop(1L);
   }
   if (flagR == 1L && flagLowerG == 0L && flagU == 0L) {
-    sayErr(home, "id: option -r requires -g or -u\n");
-    return stop(home, 1L);
+    sayErr("id: option -r requires -g or -u\n");
+    return stop(1L);
   }
-  if (obr::proc::ident(home) != 0L) {
-    sayErr(home, "id: cannot read identity\n");
-    return stop(home, 1L);
+  long uid = 0L;
+  long gid = 0L;
+  long euid = -1L;
+  long egid = -1L;
+  if (index >= count) {
+    if (obr::abi::credentials(&uid, &gid, &euid, &egid) != 0L) {
+      sayErr("id: cannot read identity\n");
+      return stop(1L);
+    }
   }
-  long uid = obr::proc::slot(home, 128L);
-  long gid = obr::proc::slot(home, 192L);
-  long euid = obr::proc::slot(home, 256L);
-  long egid = obr::proc::slot(home, 320L);
   string wantedName = "";
   if (index < count) {
     long ok = 0L;
@@ -326,8 +316,8 @@ deRfun main(array[string] args): int {
     long g = 0L;
     string passwd = loadText("/etc/passwd");
     if (passwdFindUser(passwd, wantedName, &u, &g) == 0L) {
-      sayErr(home, "id: " + wantedName + ": no such user\n");
-      return stop(home, 1L);
+      sayErr("id: " + wantedName + ": no such user\n");
+      return stop(1L);
     }
     uid = u;
     euid = u;
@@ -356,7 +346,7 @@ deRfun main(array[string] args): int {
     if (list[(int)ci] == egid) { seenEgid = 1L; }
     ci = ci + 1L;
   }
-  if (seenEgid == 0L && groupCount < 40L) {
+  if (egid >= 0L && seenEgid == 0L && groupCount < 40L) {
     list[(int)groupCount] = egid;
     groupCount = groupCount + 1L;
   }
@@ -409,10 +399,10 @@ deRfun main(array[string] args): int {
     }
   } else {
     line = "uid=" + obr::num::text(uid) + " gid=" + obr::num::text(gid);
-    if (euid != uid) {
+    if (euid >= 0L && euid != uid) {
       line = line + " euid=" + obr::num::text(euid);
     }
-    if (egid != gid) {
+    if (egid >= 0L && egid != gid) {
       line = line + " egid=" + obr::num::text(egid);
     }
     long extras = 0L;
@@ -435,11 +425,11 @@ deRfun main(array[string] args): int {
       i = i + 1L;
     }
   }
-  obr::print::text(home, line);
+  obr::stdout::text(line);
   if (flagZ == 1L) {
-    obr::print::byte(home, 0L);
+    obr::stdout::byte(0L);
   } else {
-    obr::print::text(home, "\n");
+    obr::stdout::text("\n");
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

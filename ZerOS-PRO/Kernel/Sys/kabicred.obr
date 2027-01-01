@@ -1,0 +1,108 @@
+import kabicred;
+import kabi;
+import account;
+import auth;
+import audit;
+import proc;
+
+struct CredReader { long pos; long end; }
+
+deRfun credWord(CredReader* r): long {
+  if (r.end - r.pos < 8L) { r.pos = r.end + 1L; return -1L; }
+  r.pos = r.pos + 8L;
+  return kabiLoad(r.pos - 8L);
+}
+
+deRfun credText(CredReader* r, long field): long {
+  long n = credWord(r);
+  if (n < 0L || n > r.end - r.pos || accountField(field, r.pos, n) < 0L) {
+    r.pos = r.end + 1L; return -1L;
+  }
+  r.pos = r.pos + n;
+  return n;
+}
+
+deRfun credRun(long pid, long op, long buf, long input, long room, long* used): long {
+  CredReader r; r.pos = buf; r.end = buf + input;
+  long action = 0L;
+  if (op <= 62L) {
+    long n = 0L;
+    if (op != 60L) { action = credWord(&r); }
+    if (op != 61L) { n = credText(&r, 1L); }
+    if (r.pos != r.end || ((op == 60L || (op == 62L && action == 2L)) && n < 1L)) { return 1L; }
+    long rc = accountQuery(pid, op, action, n, buf, used);
+    if (rc != 0L) { return kabiStatus(rc); }
+    return *used > room ? 11L : 0L;
+  }
+  if (op == 66L || op == 67L) {
+    if (input != (op == 66L ? 24L : 8L)) { return 1L; }
+    if (procCap(pid, 40L) != 1L) { authRevokePid(pid); return 3L; }
+    if (op == 67L) {
+      long committed = authConsume(pid, kabiLoad(buf));
+      /* The login quota is a session resource, independent of the fd table. */
+      if (committed == -23L) { return 6L; }
+      return kabiStatus(committed);
+    }
+    if (room < 8L) { *used = 8L; return 11L; }
+    long token = authIssue(pid, kabiLoad(buf), kabiLoad(buf + 8L), kabiLoad(buf + 16L));
+    if (token == -23L) { return 6L; }
+    if (token < 1L) { return kabiStatus(token); }
+    kabiStore(buf, token); *used = 8L; return 0L;
+  }
+  AccountEdit edit;
+  if (op == 63L) { edit.first = credWord(&r); edit.second = credWord(&r); }
+  else { action = credWord(&r); }
+  if (procCap(pid, 35L) != 1L || (procEuid(pid) != 0L && !(op == 64L && action == 2L))) { return 3L; }
+  edit.nameLen = credText(&r, 1L);
+  if (edit.nameLen < 1L) { return 1L; }
+  long need = 0L;
+  if (op == 63L) {
+    edit.homeLen = credText(&r, 3L); edit.shellLen = credText(&r, 4L);
+    edit.hashLen = credText(&r, 2L); need = 16L;
+  } else if (op == 64L) {
+    if (action == 2L) { edit.hashLen = credText(&r, 2L); }
+    else if (action == 3L) {
+      edit.first = credWord(&r);
+      if (edit.first != 0L && edit.first != 1L) { return 1L; }
+    } else if (action == 4L) {
+      edit.first = credWord(&r); edit.second = credWord(&r);
+      edit.newLen = credText(&r, 5L); edit.homeLen = credText(&r, 3L); edit.shellLen = credText(&r, 4L);
+    } else if (action == 5L) {
+      edit.first = credWord(&r);
+      if (edit.first < 0L || edit.first > 32L) { return 1L; }
+      edit.groups = new array[long](32);
+      long i = 0L;
+      while (i < edit.first) {
+        long gid = credWord(&r);
+        if (gid < 0L) { return 1L; }
+        edit.groups[(int)i] = gid; i++;
+      }
+    } else if (action != 1L) { return 1L; }
+  } else {
+    if (action == 1L) { edit.first = credWord(&r); need = 8L; }
+    else if (action == 3L) { edit.first = credWord(&r); edit.newLen = credText(&r, 5L); }
+    else if (action != 2L) { return 1L; }
+  }
+  if (r.pos != r.end) { return 1L; }
+  if ((op == 63L || (op == 64L && action == 4L)) && (edit.first < -1L || edit.second < -1L)) { return 1L; }
+  if (op == 65L && action != 2L && edit.first < -1L) { return 1L; }
+  if (room < need) { *used = need; return 11L; }
+  /* Invalidate before writing: a storage fault may follow a partial update. */
+  authRevokeAll();
+  long rc = accountEdit(pid, op, action, &edit);
+  if (rc != 0L) { return kabiStatus(rc); }
+  if (need > 0L) { kabiStore(buf, edit.first); }
+  if (need == 16L) { kabiStore(buf + 8L, edit.second); }
+  *used = need;
+  return 0L;
+}
+
+deRfun kabiCred(long pid, long op, long buf, long input, long room, long* used): long {
+  *used = 0L;
+  if (op < 60L || op > 67L) { return 2L; }
+  if (buf <= 0L || input < 0L || input > 2048L || room < 0L) { return 1L; }
+  long caller = procUid(pid);
+  long status = credRun(pid, op, buf, input, room, used);
+  if (op >= 62L) { auditAppend(pid, 19L, op, caller, status); }
+  return status;
+}

@@ -26,7 +26,6 @@ import { ZerOS as DeliveryRoot } from "../Host/FaultDelivery";
 import { ZerOS as FaultRoot } from "../../Cpu/Structure/FaultRecord";
 import { ZerOS as SourceRoot } from "../../Cpu/Enum/FaultSource";
 import { ZerOS as MapRoot } from "../../Debug/Host/DebugMap";
-import { ZerOS as RunRoot } from "../../Debug/Host/DebugRun";
 import { ZerOS as SurfaceRoot } from "../../Debug/Host/DebugSurface";
 
 export namespace ZerOS {
@@ -43,7 +42,6 @@ export namespace ZerOS {
       const lookupSite = MapRoot.Hardware.Debug.lookupSite;
       const applySite = MapRoot.Hardware.Debug.applySite;
       const readDebugSites = MapRoot.Hardware.Debug.readDebugSites;
-      const debugRunDecision = RunRoot.Hardware.Debug.debugRunDecision;
       const installDebugSurface = SurfaceRoot.Hardware.Debug.installDebugSurface;
       const checkPrefix = "[ZerOS.Hardware.Motherboard.FaultGlassCheck]";
 
@@ -118,7 +116,7 @@ export namespace ZerOS {
        * 通电前的失败帧和调试入口核对。
        * 调试开关两种取值都要能过：关闭时全局没有入口，打开时入口在，且运行仍受文本限制。
        */
-      export async function runFaultGlassCheck(): Promise<void> {
+      export function runFaultGlassCheck(): Promise<void> {
         const sample = faultFromWire({
           message: "schedule found no program",
           code: 14,
@@ -380,42 +378,16 @@ export namespace ZerOS {
         if (placed.Site !== "Bios.obr:15 putnum" || placed.Code !== 2) {
           fail("the site map did not fill a missing site");
         }
-        if (debugRunDecision(false, ["halt"], true) !== "debug is off") {
-          fail("debug run was allowed while the flag was off");
-        }
-        if (debugRunDecision(true, [], true) !== "debug run was refused") {
-          fail("an empty debug run was allowed");
-        }
-        const many = new Array<string>(33).fill("halt");
-        if (debugRunDecision(true, many, true) !== "debug run was refused") {
-          fail("an overlong debug run was allowed");
-        }
-        if (debugRunDecision(true, [""], true) !== "debug run was refused") {
-          fail("a blank debug line was allowed");
-        }
-        if (debugRunDecision(true, ["a".repeat(81)], true) !== "debug run was refused") {
-          fail("a wide debug line was allowed");
-        }
-        if (debugRunDecision(true, ["halt\n"], true) !== "debug run was refused") {
-          fail("a debug line with a control character was allowed");
-        }
-        if (debugRunDecision(true, ["halt"], false) !== "core 0 is not halted") {
-          fail("debug run was allowed on a running core");
-        }
-        if (debugRunDecision(true, ["place r1, 1", "halt"], true) !== "") {
-          fail("a short halted debug run was refused");
-        }
         const quiet: object = {};
         installDebugSurface(quiet, false, {
           faults: () => [],
           last: () => null,
           stop: () => null,
           exchange: () => Promise.reject(new Error("exchange")),
-          run: () => Promise.resolve("ran"),
           report: () => "trace report",
           dump: () => [],
           clear: () => undefined,
-          status: () => ({ Records: 0, Pending: 0, Dropped: 0, Prompts: 0, Status: 0 }),
+          status: () => ({ Records: 0, Pending: 0, Dropped: 0 }),
         });
         if ("ZerOSDebug" in quiet) {
           fail("the debug surface was installed while disabled");
@@ -426,15 +398,14 @@ export namespace ZerOS {
           last: () => null,
           stop: () => null,
           exchange: () => Promise.reject(new Error("exchange")),
-          run: () => Promise.resolve("ran"),
           report: () => "trace report",
           dump: () => [],
           clear: () => undefined,
-          status: () => ({ Records: 0, Pending: 0, Dropped: 0, Prompts: 0, Status: 0 }),
+          status: () => ({ Records: 0, Pending: 0, Dropped: 0 }),
         });
         const surface = loud as {
           ZerOSDebug?: {
-            readonly run: (lines: readonly string[]) => Promise<string>;
+            readonly run?: unknown;
             readonly eval?: unknown;
           };
         };
@@ -444,18 +415,8 @@ export namespace ZerOS {
         if (Object.keys(loud).includes("ZerOSDebug")) {
           fail("the debug surface was enumerable");
         }
-        const answer = await surface.ZerOSDebug.run(["halt"]);
-        if (answer === "debug is off") {
-          if ("ZerOSDebug" in globalThis) {
-            fail("the page installed a debug surface while the flag is off");
-          }
-        } else if (answer === "ran") {
-          if (!("ZerOSDebug" in globalThis)) {
-            fail("an enabled flag did not expose the debug surface");
-          }
-        } else {
-          fail("the debug surface returned an unexpected answer");
-        }
+        if (surface.ZerOSDebug.run !== undefined) fail("debug surface exposed program execution");
+        return Promise.resolve();
       }
     }
   }

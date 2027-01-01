@@ -2,7 +2,7 @@
  * @module ZerOS.Hardware.Cpu.FloatOps
  * @description Deterministic IEEE-754 binary32 / binary128 software arithmetic
  *
- * Shared by the ZCP3 core, the legacy program-binary path and host tools.
+ * Shared by the ZCP3 core, hardware register diagnostics and host tools.
  * binary64 (float/double) keeps its existing path; this module adds the two
  * new Obr/ZCP3 formats:
  *   - binary32: 1+8+23, decode/round-to-nearest-even, subnormals, signed zero.

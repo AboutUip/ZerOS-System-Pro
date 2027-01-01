@@ -1,133 +1,88 @@
-/* openat(dirfd) 原生聚焦测试。直接调用 syscall.obr 的同一实现，main 返回 0 才算过。 */
+/* Operation 93: kernel-resolved directory handles, VFS objects and generations. */
+import probe;
+import kabi;
 import vfs;
 import Share;
 import fd;
 import proc;
-import cpu;
 import memory;
-import syscall;
+
+/* Paths below are ASCII. Observe the handle's actual OFD after Wire completion. */
+deRfun openRelative(long sq, long directory, string path, long mode, long expected): long {
+  long bytes = (long)length(path);
+  if (bytes > 384L - 280L) { return -1L; }
+  probePrepare(sq, 93L, 24L + bytes, 8L, directory, mode, bytes);
+  for (long i = 0L; i < bytes; i++) {
+    memory::storeOctet((long)path[i], sq + 280L + i);
+  }
+  if (!probeResult(sq, expected, expected == 0L ? 8L : 0L, 0L)) { return -1L; }
+  if (expected != 0L) { return 0L; }
+  return fdResolveHandle(procFdTable(procCurrentPid()), kabiLoad(sq + 384L));
+}
+
+/* Keep the 24-byte header in the probe and send a long path in a separate
+   vector. Redundant separators make the resolved leaf independent of size. */
+deRfun openAtLimit(long sq, long directory, boolean absolute, long bytes, long expected, long leaf): boolean {
+  if (bytes < 7L) { return false; }
+  long path = kabiAlloc(bytes);
+  if (path == 0L) { return false; }
+  defer kabiFree(path, bytes);
+  memory::repeat(path, 47L, bytes);
+  if (absolute) { memory::storeOctet(98L, path + bytes - 6L); }
+  else { memory::storeOctet(46L, path); }
+  memory::store32(0x656C6966L, path + bytes - 4L);
+  probePrepare(sq, 93L, 24L, 8L, directory, 1L, bytes);
+  kabiStore(sq + 168L, 24L); kabiStore(sq + 176L, path); kabiStore(sq + 184L, bytes);
+  if (!probeResult(sq, expected, expected == 0L ? 8L : 0L, 0L)) { return false; }
+  if (expected != 0L) { return true; }
+  long table = procFdTable(procCurrentPid());
+  long fd = fdResolveHandle(table, kabiLoad(sq + 384L));
+  return fd >= 0L && fdNode(table, fd) == leaf && fdClose(table, fd) == 0L;
+}
 
 deRfun main(): int {
-  /* procAlloc 会创建首线程；只准备 1..7 号在线用户核，运行队列按需分配。 */
-  if (cpuApplyOnlineMask(254L) != 0L) {
-    return 25;
-  }
-  if (vfsInit() != 0L) {
-    return 1;
-  }
-  /* 只初始化本测试需要的进程凭据，不运行 procInit 的调度/fork 自检。 */
-  long pid = procAlloc(0L);
-  if (pid < 1L) {
-    return 23;
-  }
-  long rootCaps = procRootCaps();
-  if (procSetCaps(pid, rootCaps, rootCaps) != 0L) {
-    return 24;
-  }
-  long table = fdTableAlloc();
-  if (table < 0L) {
-    return 3;
-  }
-
-  /* cwd=/a，dirfd=/b；两个目录各有 file，节点相等检查能区分真实命中位置。 */
-  long a = vfsMkdirUser(0L, vfsSelfPath("/a"), 493L, 0L, 0L, rootCaps);
-  long b = vfsMkdirUser(0L, vfsSelfPath("/b"), 511L, 0L, 0L, rootCaps);
-  if (a < 0L || b < 0L || procSetCwd(pid, a) != 0L) {
-    return 4;
-  }
-  long aFile = vfsCreateUser(a, vfsSelfPath("file"), 438L, 0L, 0L, rootCaps);
-  long bFile = vfsCreateUser(b, vfsSelfPath("file"), 438L, 0L, 0L, rootCaps);
-  if (aFile < 0L || bFile < 0L || aFile == bFile) {
-    return 5;
-  }
-  long dirfd = fdOpenNode(table, b, 0L);
-  if (dirfd < 0L) {
-    return 6;
-  }
-
-  long opened = syscallOpenat(table, dirfd, vfsSelfPath("file"), 0L, pid);
-  if (opened < 0L || fdNode(table, opened) != bFile) {
-    return 7;
-  }
-  fdClose(table, opened);
-
-  /* AT_FDCWD=-100 仍从 /a；绝对路径连不存在的 dirfd 也不检查。 */
-  opened = syscallOpenat(table, -100L, vfsSelfPath("file"), 0L, pid);
-  if (opened < 0L || fdNode(table, opened) != aFile) {
-    return 8;
-  }
-  fdClose(table, opened);
-  opened = syscallOpenat(table, 9999L, vfsSelfPath("/b/file"), 0L, pid);
-  if (opened < 0L || fdNode(table, opened) != bFile) {
-    return 9;
-  }
-  fdClose(table, opened);
-
-  if (syscallOpenat(table, 9999L, vfsSelfPath("file"), 0L, pid) != -9L) {
-    return 10;
-  }
-  long fileFd = fdOpenNode(table, aFile, 0L);
-  if (fileFd < 0L || syscallOpenat(table, fileFd, vfsSelfPath("file"), 0L, pid) != -20L) {
-    return 11;
-  }
-  long closedDir = fdOpenNode(table, b, 0L);
-  if (closedDir < 0L || fdClose(table, closedDir) != 0L
-      || syscallOpenat(table, closedDir, vfsSelfPath("file"), 0L, pid) != -9L) {
-    return 12;
-  }
-
-  /* flags 3 创建并保留；flags 1 在同一 dirfd 下截断。/a 不能出现同名文件。 */
-  long made = syscallOpenat(table, dirfd, vfsSelfPath("made"), 3L, pid);
-  if (made < 0L) {
-    return 13;
-  }
-  long madeNode = fdNode(table, made);
-  if (madeNode < 0L || vfsPathOf(madeNode) != "/b/made"
-      || vfsResolveUser(a, vfsSelfPath("made")) != -2L) {
-    return 14;
-  }
-  if (vfsWriteUser(madeNode, 0L, vfsSelfPath("abc"), 3L) != 3L) {
-    return 15;
-  }
-  fdClose(table, made);
-  made = syscallOpenat(table, dirfd, vfsSelfPath("made"), 3L, pid);
-  if (made < 0L || fdNode(table, made) != madeNode || vfsSize(madeNode) != 3L) {
-    return 16;
-  }
-  fdClose(table, made);
-  made = syscallOpenat(table, dirfd, vfsSelfPath("made"), 1L, pid);
-  if (made < 0L || fdNode(table, made) != madeNode || vfsSize(madeNode) != 0L) {
-    return 17;
-  }
-  fdClose(table, made);
-
-  /* 绝对路径的创建同样忽略无效 dirfd。 */
-  made = syscallOpenat(table, 9999L, vfsSelfPath("/b/absolute-made"), 3L, pid);
-  if (made < 0L || vfsPathOf(fdNode(table, made)) != "/b/absolute-made") {
-    return 18;
-  }
-  fdClose(table, made);
-
-  /* 非 root 进程在 0555 目录下创建必须得到权限拒绝，不能改从 cwd 创建。 */
-  long denied = vfsMkdirUser(0L, vfsSelfPath("/denied"), 365L, 0L, 0L, rootCaps);
+  long sq = probeStart();
+  if (sq <= 0L) { return 1; }
+  long pid = procCurrentPid(); long table = procFdTable(pid);
+  long caps = procRootCaps();
+  if (procSetCaps(pid, caps, caps) != 0L) { return 2; }
+  long a = vfsMkdirUser(0L, vfsSelfPath("/a"), 493L, 0L, 0L, caps);
+  long b = vfsMkdirUser(0L, vfsSelfPath("/b"), 511L, 0L, 0L, caps);
+  if (a < 0L || b < 0L || procSetCwd(pid, a) != 0L) { return 3; }
+  long aFile = vfsCreateUser(a, vfsSelfPath("file"), 438L, 0L, 0L, caps);
+  long bFile = vfsCreateUser(b, vfsSelfPath("file"), 438L, 0L, 0L, caps);
+  if (aFile < 0L || bFile < 0L || aFile == bFile) { return 4; }
+  long dir = fdOpenNode(table, b, 0L);
+  long handle = fdHandle(table, dir);
+  if (dir < 0L || handle < 0L) { return 5; }
+  if (!openAtLimit(sq, 9999L, true, VfsPathMax, 0L, bFile) || !openAtLimit(sq, 9999L, true, VfsPathMax + 1L, 22L, bFile)) { return 20; }
+  if (!openAtLimit(sq, handle, false, VfsPathMax - 3L, 0L, bFile) || !openAtLimit(sq, handle, false, VfsPathMax - 2L, 22L, bFile)) { return 21; }
+  long opened = openRelative(sq, handle, "file", 1L, 0L);
+  if (opened < 0L || fdNode(table, opened) != bFile || fdClose(table, opened) != 0L) { return 6; }
+  opened = openRelative(sq, -1L, "file", 1L, 0L);
+  if (opened < 0L || fdNode(table, opened) != aFile) { return 7; }
+  if (openRelative(sq, fdHandle(table, opened), "file", 1L, 18L) != 0L || fdClose(table, opened) != 0L) { return 8; }
+  opened = openRelative(sq, 9999L, "/b/file", 1L, 0L);
+  if (opened < 0L || fdNode(table, opened) != bFile || fdClose(table, opened) != 0L) { return 9; }
+  if (openRelative(sq, 9999L, "file", 1L, 24L) != 0L || openRelative(sq, handle, "", 1L, 10L) != 0L) { return 10; }
+  long made = vfsCreateUser(b, vfsSelfPath("made"), 438L, 0L, 0L, caps);
+  if (made < 0L || vfsPathOf(made) != "/b/made" || vfsResolveUser(a, vfsSelfPath("made")) != -2L
+      || vfsWriteUser(made, 0L, vfsSelfPath("abc"), 3L) != 3L) { return 11; }
+  if (openRelative(sq, handle, "made", 14L, 17L) != 0L || vfsSize(made) != 3L) { return 12; }
+  opened = openRelative(sq, handle, "made", 34L, 0L);
+  if (opened < 0L || fdNode(table, opened) != made || vfsSize(made) != 3L || fdClose(table, opened) != 0L) { return 13; }
+  opened = openRelative(sq, handle, "made", 18L, 0L);
+  if (opened < 0L || fdNode(table, opened) != made || vfsSize(made) != 0L || fdClose(table, opened) != 0L) { return 14; }
+  if (fdClose(table, dir) != 0L || openRelative(sq, handle, "file", 1L, 9L) != 0L) { return 15; }
+  long denied = vfsMkdirUser(0L, vfsSelfPath("/denied"), 365L, 0L, 0L, caps);
   long deniedFd = fdOpenNode(table, denied, 0L);
-  if (denied < 0L || deniedFd < 0L || procSetUid(pid, 1000L, 1000L) != 0L) {
-    return 22;
-  }
-  if (syscallOpenat(table, deniedFd, vfsSelfPath("nope"), 3L, pid) != -13L
-      || vfsResolveUser(a, vfsSelfPath("nope")) != -2L) {
-    return 19;
-  }
-
-  /* NAS 普通文件的 node=0 是占位而非根目录；无 VFS 路径基址时稳定回 ENOTDIR。 */
+  if (denied < 0L || deniedFd < 0L || procSetUid(pid, 1000L, 1000L) != 0L || procSetCaps(pid, 0L, 0L) != 0L) { return 16; }
+  if (openRelative(sq, fdHandle(table, deniedFd), "nope", 6L, 31L) != 0L
+      || vfsResolveUser(a, vfsSelfPath("nope")) != -2L || vfsResolveUser(denied, vfsSelfPath("nope")) != -2L) { return 17; }
   long nasOfd = ofdAlloc(0L, 0L, 0L);
-  if (nasOfd < 0L) {
-    return 20;
-  }
+  if (nasOfd < 0L) { return 18; }
   fdNasSet(nasOfd, 1L);
   long nasFd = fdTakeSlot(table, nasOfd);
-  if (nasFd < 0L || syscallOpenat(table, nasFd, vfsSelfPath("file"), 0L, pid) != -20L) {
-    return 21;
-  }
+  if (nasFd < 0L || openRelative(sq, fdHandle(table, nasFd), "file", 1L, 18L) != 0L) { return 19; }
   return 0;
 }

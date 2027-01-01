@@ -34,16 +34,16 @@ deRfun vfsInit(): long {
   if (vfsLookup("/tmp/out") != 14L || vfsKind(14L) != 2L) {
     return -8L;
   }
-  memory::storeOctet(65L, 630000000L);
-  memory::storeOctet(66L, 630000008L);
-  memory::storeOctet(10L, 630000016L);
-  if (vfsWriteUser(14L, 0L, 630000000L / 8L, 3L) != 3L || vfsSize(14L) != 3L) {
+  memory::storeOctet(65L, 78750000L);
+  memory::storeOctet(66L, 78750001L);
+  memory::storeOctet(10L, 78750002L);
+  if (vfsWriteUser(14L, 0L, 78750000L, 3L) != 3L || vfsSize(14L) != 3L) {
     return -9L;
   }
-  if (vfsReadUser(14L, 0L, 630001000L / 8L, 3L) != 3L) {
+  if (vfsReadUser(14L, 0L, 78750125L, 3L) != 3L) {
     return -10L;
   }
-  if (memory::loadOctet(630001000L) != 65L || memory::loadOctet(630001016L) != 10L) {
+  if (memory::loadOctet(78750125L) != 65L || memory::loadOctet(78750127L) != 10L) {
     return -11L;
   }
   if (vfsTruncate(14L) != 0L || vfsSize(14L) != 0L) {
@@ -122,28 +122,28 @@ deRfun vfsInit(): long {
   if (vfsResolveUser(5L, vfsSelfPath("/etc/motd")) != 6L) {
     return -42L;
   }
-  memory::storeOctet(47L, 630050000L);
-  memory::storeOctet(116L, 630050008L);
-  memory::storeOctet(109L, 630050016L);
-  memory::storeOctet(112L, 630050024L);
-  memory::storeOctet(47L, 630050032L);
-  memory::storeOctet(115L, 630050040L);
-  memory::storeOctet(101L, 630050048L);
-  memory::storeOctet(108L, 630050056L);
-  memory::storeOctet(102L, 630050064L);
-  memory::storeOctet(116L, 630050072L);
-  memory::storeOctet(101L, 630050080L);
-  memory::storeOctet(115L, 630050088L);
-  memory::storeOctet(116L, 630050096L);
-  memory::storeOctet(0L, 630050104L);
-  long created = vfsCreateUser(13L, 630050000L / 8L, 438L, 0L, 0L, 0L);
+  memory::storeOctet(47L, 78756250L);
+  memory::storeOctet(116L, 78756251L);
+  memory::storeOctet(109L, 78756252L);
+  memory::storeOctet(112L, 78756253L);
+  memory::storeOctet(47L, 78756254L);
+  memory::storeOctet(115L, 78756255L);
+  memory::storeOctet(101L, 78756256L);
+  memory::storeOctet(108L, 78756257L);
+  memory::storeOctet(102L, 78756258L);
+  memory::storeOctet(116L, 78756259L);
+  memory::storeOctet(101L, 78756260L);
+  memory::storeOctet(115L, 78756261L);
+  memory::storeOctet(116L, 78756262L);
+  memory::storeOctet(0L, 78756263L);
+  long created = vfsCreateUser(13L, 78756250L, 438L, 0L, 0L, 0L);
   if (created < 0L || vfsSystem(created) != 0L || vfsKind(created) != 2L) {
     return -27L;
   }
   if (vfsLookup("/tmp/selftest") != created) {
     return -28L;
   }
-  if (vfsUnlinkUser(13L, 630050000L / 8L, 0L, 0L) != 0L) {
+  if (vfsUnlinkUser(13L, 78756250L, 0L, 0L) != 0L) {
     return -29L;
   }
   if (vfsLookup("/tmp/selftest") != -2L) {

@@ -1,8 +1,6 @@
 /* getopts、trap。getopts 的解析核心在 bcore，游标和 OPTIND 存在 bstate 状态块里，跨次调用接着上回。
    trap 只记动作表：EXIT 动作在壳退出时跑，信号动作在主循环收信号时跑。
    times 在 run 的分发表里明确报不支持（内核没有 CPU 记账面）。 */
-#DYN
-#LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
 import bcore;
 import bstate;
 import env;
@@ -11,12 +9,14 @@ import parse;
 import draw;
 import bvar;
 import bopt;
+import work;
+import obr.abi.core;
 
 
-deRfun boGetopts(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun boGetopts(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long argc = cmdArgc(cmd);
   if (argc < command + 3L) {
-    sayErr(home, "sh: getopts: usage: getopts optstring name [arg ...]\n");
+    sayErr(streams, "sh: getopts: usage: getopts optstring name [arg ...]\n");
     return 2L;
   }
   long optStr = cmdArgAt(cmd, command + 1L);
@@ -28,13 +28,13 @@ deRfun boGetopts(long home, long bs, long state, long work, long out, long env, 
   if (argc > command + 3L) {
     count = argc - command - 3L;
     if (count > 128L) {
-      sayErr(home, "sh: getopts: too many arguments\n");
+      sayErr(streams, "sh: getopts: too many arguments\n");
       return 2L;
     }
     long index = 0L;
     while (index < count) {
       if (bsOptArgvPut(bs, index, cmdArgAt(cmd, command + 3L + index), cmdArgLen(cmd, command + 3L + index)) != 0L) {
-        sayErr(home, "sh: getopts: argument list too long\n"); return 2L;
+        sayErr(streams, "sh: getopts: argument list too long\n"); return 2L;
       }
       index = index + 1L;
     }
@@ -44,7 +44,7 @@ deRfun boGetopts(long home, long bs, long state, long work, long out, long env, 
   long optArgLen = 0L;
   long bad = 0L;
   long code = bcGetopts(argvBase, count, optStr, optLen,
-                        (long*)(bs + 192L), (long*)(bs + 256L), (long*)(bs + 128L),
+                        (long*)(bs + 24L), (long*)(bs + 32L), (long*)(bs + 16L),
                         bsNameAt(bs), &gotName,
                         bsOptArgAt(bs), &optArgLen, &bad);
   long silent = 0L;
@@ -52,17 +52,17 @@ deRfun boGetopts(long home, long bs, long state, long work, long out, long env, 
     silent = 1L;
   }
   if (code == 2L && silent == 0L) {
-    sayErr(home, "sh: getopts: illegal option -- ");
-    sayErrByte(home, bad);
-    sayErr(home, "\n");
+    sayErr(streams, "sh: getopts: illegal option -- ");
+    sayErrByte(streams, bad);
+    sayErr(streams, "\n");
   }
   if (code == 3L && silent == 0L) {
-    sayErr(home, "sh: getopts: option requires an argument -- ");
-    sayErrByte(home, bad);
-    sayErr(home, "\n");
+    sayErr(streams, "sh: getopts: option requires an argument -- ");
+    sayErrByte(streams, bad);
+    sayErr(streams, "\n");
   }
   if (bvAssign(bs, env, nameAt, nameLen, bsNameAt(bs), gotName) != 0L) {
-    sayErrMissing(home, "sh: getopts: ", nameAt, nameLen, ": readonly variable\n");
+    sayErrMissing(streams, "sh: getopts: ", nameAt, nameLen, ": readonly variable\n");
     return 1L;
   }
   if (optArgLen >= 0L) {
@@ -76,30 +76,30 @@ deRfun boGetopts(long home, long bs, long state, long work, long out, long env, 
 
 
 /* 丢一个信号操作数：收下信号号，写错就报错。 */
-deRfun boSig(long home, long addr, long count, long* number): long {
+deRfun boSig(long streams, long addr, long count, long* number): long {
   if (bcSigOperand(addr, count, number) == 0L) {
-    sayErrMissing(home, "sh: trap: ", addr, count, ": invalid signal\n");
+    sayErrMissing(streams, "sh: trap: ", addr, count, ": invalid signal\n");
     return 1L;
   }
   if (*number == 9L) {
-    sayErr(home, "sh: trap: SIGKILL cannot be trapped\n");
+    sayErr(streams, "sh: trap: SIGKILL cannot be trapped\n");
     return 1L;
   }
   return 0L;
 }
 
 
-deRfun boTrapList(long home, long bs, long work): long {
+deRfun boTrapList(long streams, long bs, long work): long {
   long sig = 0L;
   while (sig <= 31L) {
     if (bsTrapState(bs, sig) != 0L) {
       long at = bcQuote(scratchAt(work), bsTrapActionAt(bs, sig), bsTrapActionLen(bs, sig));
-      say(home, work, "trap -- ");
-      saySpan(home, work, scratchAt(work), at);
-      say(home, work, " ");
-      long num = bcPutDec(scratchAt(work) + 2048L, sig);
-      saySpan(home, work, scratchAt(work) + 2048L, num);
-      say(home, work, "\n");
+      say(streams, work, "trap -- ");
+      saySpan(streams, work, scratchAt(work), at);
+      say(streams, work, " ");
+      long num = bcPutDec(scratchAt(work) + 256L, sig);
+      saySpan(streams, work, scratchAt(work) + 256L, num);
+      say(streams, work, "\n");
     }
     sig = sig + 1L;
   }
@@ -107,9 +107,9 @@ deRfun boTrapList(long home, long bs, long work): long {
 }
 
 
-deRfun boTrap(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
+deRfun boTrap(long streams, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   if (cmdArgc(cmd) <= command + 2L) {
-    return boTrapList(home, bs, work);
+    return boTrapList(streams, bs, work);
   }
   long action = cmdArgAt(cmd, command + 1L);
   long actionLen = cmdArgLen(cmd, command + 1L);
@@ -124,10 +124,13 @@ deRfun boTrap(long home, long bs, long state, long work, long out, long env, lon
   long index = command + 2L;
   while (index < cmdArgc(cmd)) {
     long number = 0L;
-    if (boSig(home, cmdArgAt(cmd, index), cmdArgLen(cmd, index), &number) != 0L) {
+    if (boSig(streams, cmdArgAt(cmd, index), cmdArgLen(cmd, index), &number) != 0L) {
+      code = 1L;
+    } else if (actionLen > 256L || (number != 0L && obr::abi::signalAction(number, state2) < 0L)) {
+      sayErr(streams, "sh: trap: cannot install signal action\n");
       code = 1L;
     } else if (bsTrapSet(bs, number, state2, action, actionLen) != 0L) {
-      sayErr(home, "sh: trap: cannot set action\n");
+      sayErr(streams, "sh: trap: cannot set action\n");
       code = 1L;
     }
     index = index + 1L;

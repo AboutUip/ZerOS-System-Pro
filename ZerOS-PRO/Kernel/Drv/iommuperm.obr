@@ -7,15 +7,14 @@ import iommumap;
 import iommuperm;
 
 /* 故障寄存器是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
-   偏移换成位距后加到公布的窗口位址上。上一口没返回 Ready 时不会走到这里。 */
-private deRfun iommupermBit(long byteOffset): long {
+   偏移直接加到公布的窗口字节地址上。上一口没返回 Ready 时不会走到这里。 */
+private deRfun iommupermAddress(long byteOffset): long {
   long base = (long)IommuidMmio::BarBase;
-  long step = (long)IommuidMmio::Octet;
-  return base + byteOffset * step;
+  return base + byteOffset;
 }
 
 private deRfun iommupermLoad(long byteOffset): long {
-  volatile int* cell = (volatile int*)iommupermBit(byteOffset);
+  volatile int* cell = (volatile int*)iommupermAddress(byteOffset);
   long raw = (long)(*cell);
   return raw & (long)IommuidWord::Mask;
 }
@@ -23,9 +22,9 @@ private deRfun iommupermLoad(long byteOffset): long {
 /* (1) 上一口返回 Closed、Rejected 或 NotReady，就交回那个结果。不读 FAULT_STATUS，也不读 FAULT_ADDR。
    (2) 上一口返回 Ready，也只交回 Ready。STATUS 字留给调用方，故障字留给下一次调用。
    (3) 上一口给出别的数时原样交回，仍然不读故障寄存器。 */
-deRfun iommupermReady(long baseBit, long* status): long {
+deRfun iommupermReady(long baseAddress, long* status): long {
   long word = 0L;
-  long ready = iommumapReady(baseBit, &word);
+  long ready = iommumapReady(baseAddress, &word);
   *status = word;
   if (ready == (long)IommumapResult::Closed) {
     return (long)IommupermResult::Closed;

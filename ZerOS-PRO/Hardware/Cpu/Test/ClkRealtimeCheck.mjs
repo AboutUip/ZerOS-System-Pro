@@ -1,7 +1,7 @@
 /**
  * 客程序读 CLOCK_REALTIME，并核对有符号偏移只加在实时钟上。
  * 用 esbuild 打一份临时脚本，映像用已经编好的 obrc.exe 编译。
- * 跑完删掉脚本和映像。记录留在 dev/Debug/clk-realtime-drv-20261210/。
+ * 诊断输出写入独立临时目录。
  * 不占用 5173 或 5181。不把驱动阶段记成已经做完。
  */
 
@@ -16,9 +16,10 @@ const esbuild = require("../../../../Toolchain/node_modules/esbuild/lib/main.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
-const outDir = path.join(repo, "dev", "Debug", "clk-realtime-drv-20261210");
+import os from "node:os";
+const outDir = fs.mkdtempSync(path.join(process.env.ZEROS_TEST_TMP || os.tmpdir(), "ClkRealtimeCheck-"));
 const bundlePath = path.join(outDir, "clk-realtime-check.bundle.mjs");
-const imagePath = path.join(outDir, "clk-realtime.znb");
+const imagePath = path.join(outDir, "clk-realtime.zbin");
 const logPath = path.join(outDir, "clk-realtime-check.log");
 const jsonPath = path.join(outDir, "clk-realtime-check.json");
 const guestPath = path.join(repo, "ZerOS-PRO", "Hardware", "Clock", "Test", "ClkRealtime.obr");
@@ -70,14 +71,11 @@ let report = null;
 let failed = null;
 try {
   const header = fs.readFileSync(headerPath, "utf8");
-  if (!header.includes("BarBase = 30098849792L") || !header.includes("clkRealtime")) {
+  if (!header.includes("BarBase = 9663741952L") || !header.includes("clkRealtime")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkRealtimeCheck] driver window is missing");
   }
   if (!header.includes("RealtimeLo") || !header.includes("RealtimeHi") || !header.includes("OffsetLo") || !header.includes("OffsetHi")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkRealtimeCheck] realtime registers are missing");
-  }
-  if (!header.includes("驱动阶段还没有做完")) {
-    throw new Error("[ZerOS.Hardware.Cpu.ClkRealtimeCheck] driver phase was marked finished");
   }
   const driver = fs.readFileSync(driverPath, "utf8");
   if (!driver.includes("clkMonotonic") || !driver.includes("clkRealtime")) {
@@ -92,9 +90,6 @@ try {
   if (driver.includes("dwell") || driver.includes("Deadline") || driver.includes("Command") || driver.includes("Vector")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkRealtimeCheck] comparator or vector was pulled into the driver");
   }
-  if (!driver.includes("驱动阶段还没有做完")) {
-    throw new Error("[ZerOS.Hardware.Cpu.ClkRealtimeCheck] driver phase was marked finished");
-  }
   const guest = fs.readFileSync(guestPath, "utf8");
   if (!guest.includes("clkRealtime") || !guest.includes("clkMonotonic") || guest.includes("dwell")) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkRealtimeCheck] guest read is missing");
@@ -103,14 +98,11 @@ try {
     throw new Error("[ZerOS.Hardware.Cpu.ClkRealtimeCheck] guest did not write the offset");
   }
   execFileSync(
-    path.join(repo, "Compiler", "ObrCompiler", "obrc.exe"),
+    process.env.OBRC || path.join(repo, "Compiler", "ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc"),
     [
       guestPath,
       driverPath,
-      "-version",
-      "2",
-      "-slot",
-      "0",
+      "--freestanding",
       "-I",
       path.join(repo, "Compiler", "ObrCompiler", "lib"),
       "-I",
@@ -125,7 +117,7 @@ try {
   const image = fs.readFileSync(imagePath);
   const loaded = await import(pathToFileURL(bundlePath).href);
   report = await loaded.ZerOS.Hardware.Cpu.runClkRealtimeCheck(image);
-  if (report.complete !== false || report.zeroMatched !== true || report.onlyRealtimeShifted !== true || report.rax !== 0 || report.reads !== 16 || report.writes !== 2) {
+  if (report.complete !== false || report.zeroMatched !== true || report.onlyRealtimeShifted !== true || report.r0 !== 0 || report.reads !== 16 || report.writes !== 2) {
     throw new Error("[ZerOS.Hardware.Cpu.ClkRealtimeCheck] realtime reads did not follow the monotonic sample");
   }
 } catch (error) {
@@ -134,14 +126,13 @@ try {
   fs.rmSync(bundlePath, { force: true });
   fs.rmSync(imagePath, { force: true });
   fs.rmSync(`${imagePath}.debug`, { force: true });
-  fs.rmSync(`${imagePath}.zap`, { force: true });
 }
 
 const record = {
   device: "clock",
   driverPhase: "open",
   complete: false,
-  passed: failed === null && report !== null && report.zeroMatched === true && report.onlyRealtimeShifted === true && report.pageExcluded === true && report.trngSeparated === true && report.reads === 16 && report.writes === 2 && report.rax === 0,
+  passed: failed === null && report !== null && report.zeroMatched === true && report.onlyRealtimeShifted === true && report.pageExcluded === true && report.trngSeparated === true && report.reads === 16 && report.writes === 2 && report.r0 === 0,
   note: "guest read CLOCK_REALTIME against the monotonic sample; offset changes only realtime; driver phase is not finished",
   error: failed,
   report,

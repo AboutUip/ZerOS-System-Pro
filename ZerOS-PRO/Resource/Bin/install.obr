@@ -22,11 +22,15 @@
    安全上下文。-o 和 -g 不能写登录名，没有用户名数据库。 */
 #VERSION 2
 #DYN
+import obr.sys.stderr;
+import obr.fs.ops;
+import obr.sys.status;
+import obr.abi.core;
+import obr.mem.heap;
+import obr.fs.stream;
 import obr.env.args;
-import obr.sys.print;
-import obr.sys.oct;
+import obr.sys.stdout;
 import obr.proc.exit;
-import obr.proc.proc;
 import obr.text.text;
 import obr.text.num;
 
@@ -58,64 +62,32 @@ deRfun dashed(string token): long {
   return 1L;
 }
 
-deRfun sayErr(long home, string text): void {
-  long total = (long)length(text);
-  long offset = 0L;
-  while (offset < total) {
-    long chunk = total - offset;
-    if (chunk > 512L) {
-      chunk = 512L;
-    }
-    string part = text.sub((int)offset, (int)chunk);
-    long wrote = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), part);
-    if (wrote < 0L) {
-      return;
-    }
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    offset = offset + chunk;
-  }
+deRfun sayErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: install [-D] [-T] [-p] [-v] [-m mode] [-o uid] [-g gid] [-t dir] [-h] [--help] source dest\n");
-  obr::print::text(home, "usage: install -d [-v] [-m mode] [-o uid] [-g gid] [-h] [--help] directory...\n");
-  obr::print::flush(home);
+deRfun usage(): void {
+  obr::stdout::text("usage: install [-D] [-T] [-p] [-v] [-m mode] [-o uid] [-g gid] [-t dir] [-h] [--help] source dest\n");
+  obr::stdout::text("usage: install -d [-v] [-m mode] [-o uid] [-g gid] [-h] [--help] directory...\n");
+  obr::stdout::flush();
 }
 
-deRfun cannot(long home, string path): void {
-  sayErr(home, "install: " + path + ": cannot install\n");
-}
-
-deRfun plant(long home, string path): long {
-  return obr::text::put(obr::proc::path(home), path);
-}
-
-deRfun shut(long home, long fd): void {
-  if (fd != 0L) {
-    obr::proc::close(home, fd);
-  }
+deRfun cannot(string path): void {
+  sayErr("install: " + path + ": cannot install\n");
 }
 
 deRfun directory(long kind): long {
-  if (kind == 2L || kind == 4L || kind == 6L) {
-    return 1L;
-  }
-  return 0L;
+  return kind == 2L ? 1L : 0L;
 }
 
 deRfun regular(long kind): long {
-  if (kind == 1L || kind == 5L) {
-    return 1L;
-  }
-  return 0L;
+  return kind == 1L ? 1L : 0L;
 }
 
 deRfun endsSlash(string path): long {
@@ -232,311 +204,158 @@ deRfun parseId(string text, long* out): long {
   }
 }
 
-deRfun ensure(long home, string prefix): long {
-  if (plant(home, prefix) != 0L) {
-    return 7L;
+deRfun ensureParents(string path): long {
+  try {
+    obr::ops::makeDirectories(path);
+    return 0L;
+  } catch (fail bad) {
+    return bad.code;
   }
-  long status = obr::proc::stat(home);
-  if (status == 0L) {
-    long kind = obr::proc::slot(home, 128L);
-    if (directory(kind) == 0L) {
-      return 3L;
+}
+
+deRfun applyAttributes(string path, long mode, long flagO, long owner, long flagG, long group,
+    long times, long accessed, long modified): long {
+  long mask = 1L + flagO * 2L + flagG * 4L + times * 24L;
+  return obr::abi::updateMetadata(-1L, mask, mode, flagO == 1L ? owner : 0L,
+    flagG == 1L ? group : 0L, accessed, modified, path);
+}
+
+deRfun makeDir(string path, long mode, long flagO, long owner, long flagG, long group, long flagV): long {
+  string parent = parentOf(path);
+  long status = length(parent) > 0 ? ensureParents(parent) : 0L;
+  if (status == 0L) { status = obr::abi::makeDirectory(path, mode, 1L); }
+  if (status == (long)obr::status::Status::Exists) {
+    obr::abi::Meta meta;
+    status = obr::abi::statPath(path, &meta);
+    if (status == 0L) {
+      if (meta.kind != 2L) { status = (long)obr::status::Status::NotDirectory; }
     }
-    return 0L;
   }
-  if (status != 2L) {
-    return status;
-  }
-  if (plant(home, prefix) != 0L) {
-    return 7L;
-  }
-  status = obr::proc::mkdir(home);
-  if (status == 0L) {
-    return 0L;
-  }
-  if (status != 11L) {
-    return status;
-  }
-  if (plant(home, prefix) != 0L) {
-    return 7L;
-  }
-  status = obr::proc::stat(home);
+  if (status == 0L) { status = applyAttributes(path, mode, flagO, owner, flagG, group, 0L, 0L, 0L); }
   if (status != 0L) {
-    return status;
+    sayErr("install: " + path + ": " + obr::status::reason(status) + "\n");
+    return 1L;
   }
-  long kind = obr::proc::slot(home, 128L);
-  if (directory(kind) == 0L) {
-    return 11L;
+  if (flagV == 1L) { obr::stdout::text("install: creating directory " + path + "\n"); }
+  return 0L;
+}
+
+deRfun copyBytes(long srcFd, long dstFd, long chunk): long {
+  while (1L) {
+    long got = obr::stream::read(srcFd, chunk, obr::stream::MaxBytes);
+    if (got == 0L) { return 0L; }
+    if (got < 0L || obr::stream::writeAll(dstFd, chunk, got) != got) { return 1L; }
   }
   return 0L;
 }
 
-deRfun ensureParents(long home, string path): long {
-  int count = length(path);
-  if (count < 1) {
-    return 0L;
-  }
-  int index = 0;
-  while (index < count) {
-    while (index < count && path[index] == '/') {
-      index = index + 1;
-    }
-    if (index >= count) {
-      break;
-    }
-    while (index < count && path[index] != '/') {
-      index = index + 1;
-    }
-    string prefix = path.sub(0, index);
-    if (ensure(home, prefix) != 0L) {
-      return 1L;
-    }
-  }
-  return 0L;
-}
-
-deRfun applyOwner(long home, string path, long flagO, long owner, long flagG, long group): long {
-  if (flagO == 0L && flagG == 0L) {
-    return 0L;
-  }
-  if (plant(home, path) != 0L) {
-    return 1L;
-  }
-  if (obr::proc::stat(home) != 0L) {
-    return 1L;
-  }
-  long uid = obr::proc::slot(home, 320L);
-  long gid = obr::proc::slot(home, 384L);
-  if (flagO == 1L) {
-    uid = owner;
-  }
-  if (flagG == 1L) {
-    gid = group;
-  }
-  if (plant(home, path) != 0L) {
-    return 1L;
-  }
-  if (obr::proc::chown(home, uid, gid) != 0L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun makeDir(long home, string path, long mode, long flagO, long owner, long flagG, long group, long flagV): long {
-  long count = obr::text::span(path);
-  if (count < 1L || count > 8192L) {
-    cannot(home, path);
-    return 1L;
-  }
-  if (ensureParents(home, path) != 0L) {
-    cannot(home, path);
-    return 1L;
-  }
-  if (plant(home, path) != 0L) {
-    cannot(home, path);
-    return 1L;
-  }
-  if (obr::proc::stat(home) != 0L) {
-    cannot(home, path);
-    return 1L;
-  }
-  long kind = obr::proc::slot(home, 128L);
-  if (directory(kind) == 0L) {
-    cannot(home, path);
-    return 1L;
-  }
-  if (plant(home, path) != 0L) {
-    cannot(home, path);
-    return 1L;
-  }
-  if (obr::proc::chmod(home, mode) != 0L) {
-    cannot(home, path);
-    return 1L;
-  }
-  if (applyOwner(home, path, flagO, owner, flagG, group) != 0L) {
-    cannot(home, path);
-    return 1L;
-  }
-  if (flagV == 1L) {
-    obr::print::text(home, "install: creating directory " + path + "\n");
-  }
-  return 0L;
-}
-
-deRfun copyBytes(long home, long srcFd, long dstFd, long chunk): long {
-  long offset = 0L;
-  long going = 1L;
-  while (going == 1L) {
-    if (obr::proc::read(home, srcFd, offset, obr::proc::ioOctets()) != 0L) {
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 0L) {
-      return 1L;
-    }
-    if (n == 0L) {
-      going = 0L;
-    } else {
-      if (n > obr::proc::ioOctets()) {
-        n = obr::proc::ioOctets();
-      }
-      obr::oct::copy(obr::proc::bytes(home), chunk, n);
-      long pending = n;
-      long at = 0L;
-      while (pending > 0L) {
-        long part = pending;
-        if (part > obr::proc::ioOctets()) {
-          part = obr::proc::ioOctets();
-        }
-        obr::oct::copy(chunk + at * 8L, obr::proc::bytes(home), part);
-        if (obr::proc::write(home, dstFd, offset, part) != 0L) {
-          return 1L;
-        }
-        long wrote = obr::proc::slot(home, 320L);
-        if (wrote < 1L) {
-          return 1L;
-        }
-        if (wrote > part) {
-          wrote = part;
-        }
-        pending = pending - wrote;
-        at = at + wrote;
-        offset = offset + wrote;
-      }
-    }
-  }
-  return 0L;
-}
-
-deRfun place(long home, string src, string dst, long chunk, long mode, long flagD, long flagP, long flagV, long flagO, long owner, long flagG, long group, long noDir): long {
+deRfun place(string src, string dst, long chunk, long mode, long flagD, long flagP, long flagV, long flagO, long owner, long flagG, long group, long noDir): long {
   long srcSpan = obr::text::span(src);
   long dstSpan = obr::text::span(dst);
   if (srcSpan < 1L || srcSpan > 8192L) {
-    cannot(home, src);
+    cannot(src);
     return 1L;
   }
   if (dstSpan < 1L || dstSpan > 8192L) {
-    cannot(home, dst);
+    cannot(dst);
     return 1L;
   }
-  if (plant(home, src) != 0L) {
-    cannot(home, src);
+  obr::abi::Meta source;
+  long accessed = 0L;
+  long modified = 0L;
+  long status = 0L;
+  if (flagP == 1L) {
+    obr::abi::ExtendedMeta extended;
+    status = obr::abi::statExtended(-1L, src, &extended);
+    if (status == 0L && extended.accessed == -1L) { status = (long)obr::status::Status::NotImplemented; }
+    source = extended.basic;
+    accessed = extended.accessed;
+    modified = source.modified;
+  } else {
+    status = obr::abi::statPath(src, &source);
+  }
+  if (status != 0L || regular(source.kind) == 0L) {
+    cannot(src);
     return 1L;
   }
-  if (obr::proc::stat(home) != 0L) {
-    cannot(home, src);
-    return 1L;
-  }
-  long kind = obr::proc::slot(home, 128L);
-  if (regular(kind) == 0L) {
-    cannot(home, src);
-    return 1L;
-  }
-  long access = obr::proc::slot(home, 448L);
-  long modify = obr::proc::slot(home, 576L);
-  if (plant(home, dst) != 0L) {
-    cannot(home, dst);
-    return 1L;
-  }
-  long status = obr::proc::stat(home);
+  obr::abi::Meta dest;
+  status = obr::abi::statPath(dst, &dest);
   string target = "";
   if (status == 0L) {
-    kind = obr::proc::slot(home, 128L);
+    long kind = dest.kind;
     if (directory(kind) == 1L) {
       if (noDir == 1L) {
-        cannot(home, dst);
+        cannot(dst);
         return 1L;
       }
       string leaf = leafName(src);
       target = joinPath(dst, leaf);
       if (length(target) < 1) {
-        cannot(home, dst);
+        cannot(dst);
         return 1L;
       }
     } else if (regular(kind) == 1L) {
       target = dst;
     } else {
-      cannot(home, dst);
+      cannot(dst);
       return 1L;
     }
-  } else if (status == 2L) {
+  } else if (status == (long)obr::status::Status::Missing) {
     if (endsSlash(dst) == 1L) {
-      cannot(home, dst);
+      cannot(dst);
       return 1L;
     }
     target = dst;
   } else {
-    cannot(home, dst);
+    cannot(dst);
     return 1L;
   }
   if (samePath(src, target) == 1L) {
-    cannot(home, target);
+    cannot(target);
     return 1L;
   }
   if (flagD == 1L) {
     string parent = parentOf(target);
-    if (length(parent) > 0 && ensureParents(home, parent) != 0L) {
-      cannot(home, target);
+    if (length(parent) > 0 && ensureParents(parent) != 0L) {
+      cannot(target);
       return 1L;
     }
   }
-  if (plant(home, src) != 0L) {
-    cannot(home, src);
+  obr::abi::Meta found;
+  if (obr::abi::statPath(target, &found) == 0L && found.object == source.object) {
+    cannot(target);
     return 1L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    cannot(home, src);
+  long srcFd = obr::stream::open(src, obr::stream::OpenRead);
+  if (srcFd < 0L) {
+    cannot(src);
     return 1L;
   }
-  long srcFd = obr::proc::slot(home, 192L);
-  if (plant(home, target) != 0L) {
-    shut(home, srcFd);
-    cannot(home, target);
+  long dstFd = obr::stream::open(target, obr::stream::OpenWrite);
+  if (dstFd < 0L) {
+    obr::stream::close(srcFd);
+    cannot(target);
     return 1L;
   }
-  if (obr::proc::open(home, 1L) != 0L) {
-    shut(home, srcFd);
-    cannot(home, target);
+  long copied = copyBytes(srcFd, dstFd, chunk);
+  obr::stream::close(srcFd);
+  long closed = obr::stream::close(dstFd);
+  if (copied != 0L || closed != 0L) {
+    cannot(target);
     return 1L;
   }
-  long dstFd = obr::proc::slot(home, 192L);
-  long copied = copyBytes(home, srcFd, dstFd, chunk);
-  shut(home, srcFd);
-  shut(home, dstFd);
-  if (copied != 0L) {
-    cannot(home, target);
+  status = applyAttributes(target, mode, flagO, owner, flagG, group, flagP, accessed, modified);
+  if (status != 0L) {
+    sayErr("install: " + target + ": " + obr::status::reason(status) + "\n");
     return 1L;
-  }
-  if (plant(home, target) != 0L) {
-    cannot(home, target);
-    return 1L;
-  }
-  if (obr::proc::chmod(home, mode) != 0L) {
-    cannot(home, target);
-    return 1L;
-  }
-  if (applyOwner(home, target, flagO, owner, flagG, group) != 0L) {
-    cannot(home, target);
-    return 1L;
-  }
-  if (flagP == 1L) {
-    if (plant(home, target) != 0L) {
-      cannot(home, target);
-      return 1L;
-    }
-    if (obr::proc::utime(home, 1L, 1L, access, modify) != 0L) {
-      cannot(home, target);
-      return 1L;
-    }
   }
   if (flagV == 1L) {
-    obr::print::text(home, "install: " + src + " -> " + target + "\n");
+    obr::stdout::text("install: " + src + " -> " + target + "\n");
   }
   return 0L;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long mode = 493L;
   long makeDirs = 0L;
   long flagO = 0L;
@@ -556,15 +375,15 @@ deRfun main(array[string] args): int {
     long ok = 0L;
     string token = nth(args, index, &ok);
     if (ok == 0L) {
-      sayErr(home, "install: invalid option\n");
-      return stop(home, 1L);
+      sayErr("install: invalid option\n");
+      return stop(1L);
     }
     if (token == "--") {
       index = index + 1L;
       ended = 1L;
     } else if (token == "-h" || token == "--help") {
-      usage(home);
-      return stop(home, 0L);
+      usage();
+      return stop(0L);
     } else if (token == "-d") {
       makeDirs = 1L;
       index = index + 1L;
@@ -585,36 +404,36 @@ deRfun main(array[string] args): int {
       index = index + 1L;
       if (index >= count) {
         if (which == "-m") {
-          sayErr(home, "install: invalid mode\n");
+          sayErr("install: invalid mode\n");
         } else if (which == "-o") {
-          sayErr(home, "install: invalid owner\n");
+          sayErr("install: invalid owner\n");
         } else if (which == "-g") {
-          sayErr(home, "install: invalid group\n");
+          sayErr("install: invalid group\n");
         } else {
-          sayErr(home, "install: missing operand\n");
+          sayErr("install: missing operand\n");
         }
-        return stop(home, 1L);
+        return stop(1L);
       }
       string value = nth(args, index, &ok);
       if (ok == 0L) {
-        sayErr(home, "install: invalid option\n");
-        return stop(home, 1L);
+        sayErr("install: invalid option\n");
+        return stop(1L);
       }
       if (which == "-m") {
         if (octalMode(value, &mode) == 0L) {
-          sayErr(home, "install: invalid mode\n");
-          return stop(home, 1L);
+          sayErr("install: invalid mode\n");
+          return stop(1L);
         }
       } else if (which == "-o") {
         if (parseId(value, &owner) == 0L) {
-          sayErr(home, "install: invalid owner\n");
-          return stop(home, 1L);
+          sayErr("install: invalid owner\n");
+          return stop(1L);
         }
         flagO = 1L;
       } else if (which == "-g") {
         if (parseId(value, &group) == 0L) {
-          sayErr(home, "install: invalid group\n");
-          return stop(home, 1L);
+          sayErr("install: invalid group\n");
+          return stop(1L);
         }
         flagG = 1L;
       } else {
@@ -623,96 +442,93 @@ deRfun main(array[string] args): int {
       }
       index = index + 1L;
     } else if (dashed(token) == 1L) {
-      sayErr(home, "install: invalid option\n");
-      return stop(home, 1L);
+      sayErr("install: invalid option\n");
+      return stop(1L);
     } else {
       ended = 1L;
     }
   }
   if (makeDirs == 1L && (flagT == 1L || flagTarget == 1L)) {
-    sayErr(home, "install: mutually exclusive options\n");
-    return stop(home, 1L);
+    sayErr("install: mutually exclusive options\n");
+    return stop(1L);
   }
   if (flagT == 1L && flagTarget == 1L) {
-    sayErr(home, "install: mutually exclusive options\n");
-    return stop(home, 1L);
+    sayErr("install: mutually exclusive options\n");
+    return stop(1L);
   }
   long files = count - index;
   if (makeDirs == 1L) {
     if (files < 1L) {
-      sayErr(home, "install: missing operand\n");
-      return stop(home, 1L);
+      sayErr("install: missing operand\n");
+      return stop(1L);
     }
     while (index < count) {
       long ok = 0L;
       string path = nth(args, index, &ok);
       if (ok == 0L) {
-        sayErr(home, "install: missing operand\n");
-        return stop(home, 1L);
+        sayErr("install: missing operand\n");
+        return stop(1L);
       }
-      if (makeDir(home, path, mode, flagO, owner, flagG, group, flagV) != 0L) {
-        return stop(home, 1L);
+      if (makeDir(path, mode, flagO, owner, flagG, group, flagV) != 0L) {
+        return stop(1L);
       }
       index = index + 1L;
     }
-    return stop(home, 0L);
+    return stop(0L);
   }
-  long chunk = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
+  long chunk = obr::mem::alloc(obr::stream::MaxBytes);
   if (chunk == 0L) {
-    sayErr(home, "install: out of memory\n");
-    return stop(home, 1L);
+    sayErr("install: out of memory\n");
+    return stop(1L);
   }
   if (flagTarget == 1L) {
     if (files < 1L) {
-      sayErr(home, "install: missing operand\n");
-      return stop(home, 1L);
+      sayErr("install: missing operand\n");
+      return stop(1L);
     }
-    if (plant(home, targetDir) != 0L) {
-      cannot(home, targetDir);
-      return stop(home, 1L);
-    }
-    long status = obr::proc::stat(home);
-    if (status == 2L && flagD == 1L) {
-      if (makeDir(home, targetDir, mode, 0L, 0L, 0L, 0L, 0L) != 0L) {
-        return stop(home, 1L);
+    obr::abi::Meta targetMeta;
+    long status = obr::abi::statPath(targetDir, &targetMeta);
+    if (status == (long)obr::status::Status::Missing && flagD == 1L) {
+      if (makeDir(targetDir, mode, 0L, 0L, 0L, 0L, 0L) != 0L) {
+        return stop(1L);
       }
     } else if (status != 0L) {
-      cannot(home, targetDir);
-      return stop(home, 1L);
+      cannot(targetDir);
+      return stop(1L);
     } else {
-      long kind = obr::proc::slot(home, 128L);
+      long kind = targetMeta.kind;
       if (directory(kind) == 0L) {
-        cannot(home, targetDir);
-        return stop(home, 1L);
+        cannot(targetDir);
+        return stop(1L);
       }
     }
     while (index < count) {
       long ok = 0L;
       string src = nth(args, index, &ok);
       if (ok == 0L) {
-        sayErr(home, "install: missing operand\n");
-        return stop(home, 1L);
+        sayErr("install: missing operand\n");
+        return stop(1L);
       }
-      if (place(home, src, targetDir, chunk, mode, flagD, flagP, flagV, flagO, owner, flagG, group, 0L) != 0L) {
-        return stop(home, 1L);
+      if (place(src, targetDir, chunk, mode, flagD, flagP, flagV, flagO, owner, flagG, group, 0L) != 0L) {
+        return stop(1L);
       }
       index = index + 1L;
     }
-    return stop(home, 0L);
+    return stop(0L);
   }
   if (files < 2L) {
-    sayErr(home, "install: missing operand\n");
-    return stop(home, 1L);
+    sayErr("install: missing operand\n");
+    return stop(1L);
   }
   if (files > 2L) {
-    sayErr(home, "install: too many arguments\n");
-    return stop(home, 1L);
+    sayErr("install: too many arguments\n");
+    return stop(1L);
   }
   long ok = 0L;
   string src = nth(args, index, &ok);
   string dst = nth(args, index + 1L, &ok);
-  if (place(home, src, dst, chunk, mode, flagD, flagP, flagV, flagO, owner, flagG, group, flagT) != 0L) {
-    return stop(home, 1L);
+  if (place(src, dst, chunk, mode, flagD, flagP, flagV, flagO, owner, flagG, group, flagT) != 0L) {
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

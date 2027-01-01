@@ -10,19 +10,47 @@
  *
  * Usage:
  *   node Toolchain/release-build.mjs [--version 1.0.0] [--jobs auto]
- *     [--output dev/Release] [--evidence dev/Debug/ZAP-Rewrite/<dir>]
- *     [--work dev/tmp/h1-release-build] [--keep-work] [--skip-drill]
+ *     [--output dev/Release] [--evidence .cache/release-evidence]
+ *     [--work <dir>] [--keep-work] [--skip-drill | --verify-only | --prepare-only] [--compiler-dir <dir>]
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { copyReleaseSources } from "./release-integrity.mjs";
 import { resolveJobs } from "./Build/Pool.mjs";
+import { isCliMain } from "./Build/CliMain.mjs";
+import { sdkCompilerFiles } from "./build-sdk.mjs";
 import { runReleaseDrill } from "./release-drill.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const defaultRepo = path.resolve(here, "..");
+const asciiPath = /^[\x20-\x7e]+$/;
+const usage = "Usage: release-build.mjs [--version VERSION] [--jobs N|auto] [--repo DIR] [--work DIR] [--output DIR] [--evidence DIR] [--compiler-dir DIR] [--keep-work] [--skip-drill | --verify-only | --prepare-only]";
+
+function resolveWorkDirectory(work) {
+  if (!asciiPath.test(work)) throw new Error("work directory must have an ASCII path for the Windows compiler");
+  // Resolve the existing prefix even when the final directory has not been created yet.
+  let ancestor = work;
+  for (;;) {
+    let real;
+    try {
+      real = fs.realpathSync.native(ancestor);
+    } catch (error) {
+      const parent = path.dirname(ancestor);
+      if (error.code !== "ENOENT" || ancestor === parent || fs.lstatSync(ancestor, { throwIfNoEntry: false })) throw error;
+      ancestor = parent;
+      continue;
+    }
+    const resolved = path.resolve(real, path.relative(ancestor, work));
+    if (!asciiPath.test(resolved)) {
+      throw new Error(`work directory resolves to a non-ASCII path for the Windows compiler: ${work} -> ${resolved}`);
+    }
+    return resolved;
+  }
+}
 
 function parseArgs(argv) {
   const options = {
@@ -33,13 +61,18 @@ function parseArgs(argv) {
     work: null,
     keepWork: false,
     skipDrill: false,
+    verifyOnly: false,
+    prepareOnly: false,
+    compilerDir: null,
     repo: defaultRepo,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--keep-work") options.keepWork = true;
     else if (arg === "--skip-drill") options.skipDrill = true;
-    else if (arg === "--version" || arg === "--jobs" || arg === "--output" || arg === "--evidence" || arg === "--work" || arg === "--repo") {
+    else if (arg === "--verify-only") options.verifyOnly = true;
+    else if (arg === "--prepare-only") options.prepareOnly = true;
+    else if (["--version", "--jobs", "--output", "--evidence", "--work", "--repo", "--compiler-dir"].includes(arg)) {
       const value = argv[index + 1];
       if (value === undefined) throw new Error(`${arg} requires a value`);
       index += 1;
@@ -49,18 +82,18 @@ function parseArgs(argv) {
       else if (arg === "--evidence") options.evidence = path.resolve(value);
       else if (arg === "--work") options.work = path.resolve(value);
       else if (arg === "--repo") options.repo = path.resolve(value);
+      else if (arg === "--compiler-dir") options.compilerDir = path.resolve(value);
     } else {
       throw new Error(`unknown argument ${arg}`);
     }
   }
   if (!/^[0-9A-Za-z][0-9A-Za-z._-]*$/.test(options.version)) throw new Error(`invalid version ${options.version}`);
+  if (options.prepareOnly && options.verifyOnly) throw new Error("choose --prepare-only or --verify-only");
   const repo = path.resolve(options.repo);
   options.output ??= path.join(repo, "dev", "Release");
-  options.evidence ??= path.join(repo, "dev", "Debug", "ZAP-Rewrite", "20261218-h1-release");
-  options.work ??= path.join(repo, "dev", "tmp", "h1-release-build");
-  if (!path.resolve(options.work).startsWith(path.resolve(repo, "dev", "tmp"))) {
-    throw new Error("work directory must stay under dev/tmp (ASCII path required by obrc)");
-  }
+  options.evidence ??= path.join(repo, ".cache", "release-evidence");
+  options.work ??= path.join(repo, ".cache", "release-work");
+  options.work = resolveWorkDirectory(options.work);
   options.jobs = resolveJobs(options.jobs);
   return { ...options, repo };
 }
@@ -94,70 +127,14 @@ function treeDigest(root) {
 function copySourceWorkspace(repo, target) {
   fs.rmSync(target, { recursive: true, force: true });
   fs.mkdirSync(target, { recursive: true });
-  const shouldSkip = (relative, isDirectory) => {
-    if (relative === "") return false;
-    if (relative === "ZerOS-PRO/Hardware/Nas/Root" || relative.startsWith("ZerOS-PRO/Hardware/Nas/Root/")) return true;
-    if (relative === "ZerOS-PRO/Hardware/Nic/Server/target" || relative.startsWith("ZerOS-PRO/Hardware/Nic/Server/target/")) return true;
-    if (relative === "Compiler/ObrCompiler/build" || relative.startsWith("Compiler/ObrCompiler/build/")) return true;
-    if (relative === "Compiler/ObrCompiler/build-lib" || relative.startsWith("Compiler/ObrCompiler/build-lib/")) return true;
-    for (const local of [".vs", ".vscode", "dev", "next", "out"]) {
-      if (relative === `Compiler/ObrCompiler/${local}` || relative.startsWith(`Compiler/ObrCompiler/${local}/`)) return true;
-    }
-    if (relative === "Toolchain/node_modules/.vite-temp" || relative.startsWith("Toolchain/node_modules/.vite-temp/")) return true;
-    if (relative === "Compiler/ObrLanguageTools" || relative.startsWith("Compiler/ObrLanguageTools/")) {
-      if (!isDirectory && relative.endsWith(".vsix")) return true;
-    }
-    if (relative === "Toolchain/Dist" || relative.startsWith("Toolchain/Dist/")) return true;
-    if (relative === "Toolchain/Zap" || relative.startsWith("Toolchain/Zap/")) return true;
-    if (relative === "Toolchain/node_modules/.vite" || relative.startsWith("Toolchain/node_modules/.vite/")) return true;
-    if (relative === "Toolchain/node_modules/.cache" || relative.startsWith("Toolchain/node_modules/.cache/")) return true;
-    if (relative.split("/").includes("__pycache__")) return true;
-    if (!isDirectory) {
-      const name = path.basename(relative);
-      if (name.endsWith(".debug") || name.endsWith(".pyc") || name.endsWith(".pyo")) return true;
-      if (relative === "Compiler/ObrCompiler/obrc" || relative === "Compiler/ObrCompiler/obrc-dbg.exe" || relative === "Compiler/ObrCompiler/native-encode-check.exe") return true;
-    }
-    return false;
-  };
-  for (const top of ["Compiler", "Documents", "Driver", "Release", "Toolchain", "ZerOS-PRO"]) {
-    const source = path.join(repo, top);
-    if (!fs.existsSync(source)) throw new Error(`source tree missing ${source}`);
-    fs.cpSync(source, path.join(target, top), {
-      recursive: true,
-      filter: (src) => {
-        const relative = path.relative(repo, src).split(path.sep).join("/");
-        const stat = fs.lstatSync(src);
-        return !shouldSkip(relative, stat.isDirectory());
-      },
-    });
-  }
-  for (const file of ["LICENSE", "README.md"]) {
-    const source = path.join(repo, file);
-    if (!fs.existsSync(source)) throw new Error(`source file missing ${source}`);
-    fs.copyFileSync(source, path.join(target, file));
-  }
-  /* Prebuilt Rust NIC host binary is a toolchain prerequisite; copy only the runtime
-     executable/DLLs (not target/ intermediates) so pack.ps1 can resolve it offline. */
-  const nicReleaseCandidates = [
-    path.join(repo, "ZerOS-PRO", "Hardware", "Nic", "Server", "target", "x86_64-pc-windows-gnu", "release"),
-    path.join(repo, "ZerOS-PRO", "Hardware", "Nic", "Server", "target", "release"),
-  ];
-  const nicSource = nicReleaseCandidates.find((dir) => fs.existsSync(path.join(dir, "zeros-nic.exe")));
-  if (nicSource === undefined) throw new Error("prebuilt zeros-nic.exe is missing");
-  const nicTarget = path.join(target, "ZerOS-PRO", "Hardware", "Nic", "Server", "target", "x86_64-pc-windows-gnu", "release");
-  fs.mkdirSync(nicTarget, { recursive: true });
-  for (const entry of fs.readdirSync(nicSource, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    if (entry.name === "zeros-nic.exe" || entry.name.endsWith(".dll")) {
-      fs.copyFileSync(path.join(nicSource, entry.name), path.join(nicTarget, entry.name));
-    }
-  }
+  copyReleaseSources(repo, target);
   /* Inputs must be clean: no generated directories or cache exist in the workspace. */
   for (const absent of [
     "ZerOS-PRO/Hardware/Nas/Root",
+    "ZerOS-PRO/Hardware/Nic/Server/target",
     "Toolchain/Dist",
     "Toolchain/Zap",
-    "Compiler/ObrLanguageTools/objective-r-file-support-1.0.0.vsix",
+    "Compiler/ObrCompiler/obrc.exe",
   ]) {
     if (fs.existsSync(path.join(target, ...absent.split("/")))) {
       throw new Error(`isolated workspace unexpectedly contains ${absent}`);
@@ -166,9 +143,9 @@ function copySourceWorkspace(repo, target) {
   if (fs.existsSync(path.join(target, ".cache"))) throw new Error("isolated workspace contains .cache");
 }
 
-function runStep(name, file, args, cwd, logDirectory) {
+function runStep(name, file, args, cwd, logDirectory, env = process.env) {
   const started = Date.now();
-  const result = spawnSync(file, args, { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync(file, args, { cwd, env, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   fs.mkdirSync(logDirectory, { recursive: true });
   const logFile = path.join(logDirectory, `${name}.log`);
@@ -180,54 +157,98 @@ function runStep(name, file, args, cwd, logDirectory) {
   return { ms: Date.now() - started, output, logFile };
 }
 
-function buildOnce(options, label) {
+export async function cleanupReleaseWork(work, esbuildInstances, keep) {
+  await Promise.all(Array.from(esbuildInstances, instance => instance.stop()));
+  // stop() requests worker termination; Windows can still hold the executable briefly.
+  if (!keep) await fs.promises.rm(work, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+}
+
+async function buildOnce(options, label, esbuildInstances) {
   const base = path.join(options.work, label);
   const workspace = path.join(base, "repo");
   const cache = path.join(base, "cache");
+  const guestRoot = path.join(base, "guest-root");
   const out = path.join(base, "out");
   const logs = path.join(evidenceLogs(options), label);
   fs.rmSync(base, { recursive: true, force: true });
   fs.mkdirSync(base, { recursive: true });
-  copySourceWorkspace(options.repo, workspace);
+  fs.cpSync(options.frozen, workspace, { recursive: true });
+  // Match image-contract-host's resolution, not the release driver's own esbuild.
+  const requireInput = createRequire(path.join(workspace, "Toolchain", "image-contract-host.mjs"));
+  esbuildInstances.add(requireInput("esbuild"));
+  const importInput = relative => import(pathToFileURL(path.join(workspace, relative)).href);
+  const [{ inspectReleaseGuest }, { inspectBootRomImages }, { checkSdkSample }] = await Promise.all([
+    importInput("Toolchain/release-integrity.mjs"),
+    importInput("ZerOS-PRO/Hardware/Nas/Server/provision-images.mjs"),
+    importInput("Toolchain/build-sdk.mjs"),
+  ]);
   fs.mkdirSync(out, { recursive: true });
   const node = process.execPath;
   const steps = {};
 
+  const compilerDir = path.join(workspace, "Compiler", "ObrCompiler");
+  const compiler = path.join(compilerDir, "obrc.exe");
+  const env = { ...process.env, OBRC: compiler, ZEROS_ZBIN_OBRC: compiler };
+  for (const name of ["ZEROS_GUEST_ROOT", "ZEROS_ZBIN_GUEST_PLAN", "ZEROS_ZBIN_KERNEL_PLAN", "ESBUILD_BINARY_PATH"]) delete env[name];
+  steps.protocol = runStep("protocol", node, [path.join(workspace, "Toolchain", "gen-protocol-source.mjs"), "--check"], workspace, logs, env);
+  if (options.compilerDir === null) {
+    steps.compiler = runStep("compiler", "powershell", [
+      "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(compilerDir, "build.ps1"),
+    ], workspace, logs, { ...env, LDFLAGS: "-Wl,--no-insert-timestamp" });
+  } else {
+    for (const name of compilerProducts) fs.copyFileSync(path.join(options.frozenCompiler, name), path.join(compilerDir, name));
+  }
+  for (const name of compilerProducts) {
+    if (!fs.statSync(path.join(compilerDir, name), { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`${label}: compiler output is missing ${name}`);
+    }
+  }
+
   /* Language service VSIX from source. */
   steps.vsix = runStep("vsix", node, [path.join(workspace, "Compiler", "ObrLanguageTools", "pack.mjs")], workspace, logs);
-  const vsixPath = path.join(workspace, "Compiler", "ObrLanguageTools", "objective-r-file-support-1.0.0.vsix");
+  const toolsDir = path.join(workspace, "Compiler", "ObrLanguageTools");
+  const tools = JSON.parse(fs.readFileSync(path.join(toolsDir, "package.json"), "utf8"));
+  const vsixPath = path.join(toolsDir, `${tools.name}-${tools.version}.vsix`);
   if (!fs.existsSync(vsixPath)) throw new Error(`${label}: VSIX build produced no file`);
 
   /* Firmware + page bundle through Vite's build path (firmware compiled by obrFirmwarePlugin). */
+  const firmwareDir = path.join(workspace, "Toolchain", "Zap");
   steps.vite = runStep("vite", node, [
     path.join(workspace, "Toolchain", "node_modules", "vite", "bin", "vite.js"), "build",
-  ], path.join(workspace, "Toolchain"), logs);
+  ], path.join(workspace, "Toolchain"), logs, { ...env, ZEROS_FIRMWARE_DIR: firmwareDir });
+  const rom = inspectBootRomImages(firmwareDir);
+  if (!rom.ok) throw new Error(`${label}: firmware validation failed: ${rom.problems.join("; ")}`);
   const firmware = {};
   for (const name of ["Logo", "Bios", "Load"]) {
-    const full = path.join(workspace, "Toolchain", "Zap", name);
+    const full = path.join(firmwareDir, name);
     if (!fs.existsSync(full)) throw new Error(`${label}: firmware ${name} missing after Vite build`);
     firmware[name] = { bytes: fs.statSync(full).size, sha256: sha256File(full) };
   }
   const dist = treeDigest(path.join(workspace, "Toolchain", "Dist"));
 
   /* Guest root volume from a guaranteed empty content cache. */
-  if (fs.existsSync(path.join(workspace, "ZerOS-PRO", "Hardware", "Nas", "Root"))) throw new Error("Root exists before guest build");
+  if (fs.existsSync(guestRoot)) throw new Error("Root exists before guest build");
   if (fs.existsSync(cache)) throw new Error("cache exists before guest build");
   steps.guest = runStep("guest", node, [
     path.join(workspace, "ZerOS-PRO", "Hardware", "Nas", "Server", "build-guest.mjs"),
-    "--incremental", "--verify", "--jobs", String(options.jobs), "--cache-dir", cache,
-  ], workspace, logs);
-  const kernelFile = path.join(workspace, "ZerOS-PRO", "Hardware", "Nas", "Root", "kernel", "start");
-  if (!fs.existsSync(kernelFile)) throw new Error(`${label}: kernel/start missing after guest build`);
+    "--root", guestRoot, "--incremental", "--verify", "--jobs", String(options.jobs), "--cache-dir", cache,
+  ], workspace, logs, env);
+  const verifiedRoot = inspectReleaseGuest(guestRoot);
+  if (!verifiedRoot.ok) throw new Error(`${label}: guest image validation failed: ${verifiedRoot.problems.join("; ")}`);
+  const kernelFile = path.join(guestRoot, "kernel", "start");
   const kernelSha = sha256File(kernelFile);
-  const nicExe = path.join(workspace, "ZerOS-PRO", "Hardware", "Nic", "Server", "target", "x86_64-pc-windows-gnu", "release", "zeros-nic.exe");
+  const nicDir = path.join(workspace, "ZerOS-PRO", "Hardware", "Nic", "Server");
+  steps.nic = runStep("nic", node, [path.join(nicDir, "build.mjs")], workspace, logs, {
+    ...env, CARGO_ENCODED_RUSTFLAGS: ["-C", "link-arg=-Wl,--no-insert-timestamp", "--remap-path-prefix", `${workspace}=.`].join("\x1f"),
+  });
+  const nicExe = path.join(nicDir, "target", "x86_64-pc-windows-gnu", "release", "zeros-nic.exe");
   const nicInput = { bytes: fs.statSync(nicExe).size, sha256: sha256File(nicExe) };
-  const bigFile = path.join(workspace, "ZerOS-PRO", "Hardware", "Nas", "Root", "tmp", "big512.bin");
-  const zxd2DataFile = path.join(workspace, "ZerOS-PRO", "Hardware", "Nas", "Root", "tmp", "zxd2-data.txt");
+  const bigFile = path.join(guestRoot, "tmp", "big512.bin");
+  const zxd2DataFile = path.join(guestRoot, "tmp", "zxd2-data.txt");
   if (fs.existsSync(bigFile) || fs.existsSync(zxd2DataFile)) {
     throw new Error(`${label}: clean root must not contain diagnostic-only ZXD2 fixtures`);
   }
-  const etcRc = path.join(workspace, "ZerOS-PRO", "Hardware", "Nas", "Root", "etc", "rc");
+  const etcRc = path.join(guestRoot, "etc", "rc");
   if (!fs.existsSync(etcRc) || fs.readFileSync(etcRc, "utf8").trim().length === 0) {
     throw new Error(`${label}: clean root missing /etc/rc`);
   }
@@ -235,16 +256,21 @@ function buildOnce(options, label) {
     diagnosticFixturesAbsent: true,
     rcSha256: sha256File(etcRc),
   };
-  const verifyLine = steps.guest.output.split(/\r?\n/).find((line) => line.startsWith("verify kernel ok"));
-  const guestLine = steps.guest.output.split(/\r?\n/).find((line) => line.startsWith("guest ok"));
-  if (verifyLine === undefined || !verifyLine.includes(`sha256=${kernelSha}`)) {
-    throw new Error(`${label}: guest --verify did not match kernel hash ${kernelSha}: ${verifyLine ?? "missing"}`);
-  }
-  if (guestLine === undefined || !guestLine.includes("hits=0")) {
+  const guestLine = steps.guest.output.split(/\r?\n/).find(line => line.startsWith("build-guest ok mode=zbin-cache "));
+  if (guestLine === undefined || !/\bhits=0 misses=[1-9]\d* corrupt=0\b/.test(guestLine)) {
     throw new Error(`${label}: guest build did not start from empty cache: ${guestLine ?? "missing"}`);
   }
   const cacheFiles = treeDigest(cache).files;
-  const root = treeDigest(path.join(workspace, "ZerOS-PRO", "Hardware", "Nas", "Root"));
+  const root = treeDigest(guestRoot);
+
+  if (options.prepareOnly) {
+    steps.packCheck = runStep("pack-check", "powershell", [
+      "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(workspace, "Release", "Windows", "pack.ps1"),
+      "-GuestRoot", guestRoot, "-FirmwareDir", firmwareDir, "-CheckOnly",
+    ], workspace, logs, env);
+    return { summary: { label, root, dist, firmware, verifiedRoot,
+      vsixSha256: sha256File(vsixPath), kernelSha256: kernelSha, guestLine } };
+  }
 
   /* Package stage + deterministic zip via the repository's real PowerShell entrypoint. */
   steps.pack = runStep("pack", "powershell", [
@@ -252,12 +278,28 @@ function buildOnce(options, label) {
     "-File", path.join(workspace, "Release", "Windows", "pack.ps1"),
     "-Version", options.version,
     "-OutputDir", out,
-  ], workspace, logs);
+    "-GuestRoot", guestRoot,
+    ...(label === "build-a" ? ["-VsixFile", vsixPath] : []),
+  ], workspace, logs, env);
   const stage = path.join(out, `ZerOS-${options.version}-windows`);
   const zip = path.join(out, `ZerOS-${options.version}-windows.zip`);
   if (!fs.existsSync(path.join(stage, "RELEASE-MANIFEST.json")) || !fs.existsSync(zip)) {
     throw new Error(`${label}: pack output missing`);
   }
+  if (treeDigest(path.join(stage, "Toolchain", "Dist")).treeSha256 !== dist.treeSha256) {
+    throw new Error(`${label}: packaged Vite output differs from the production build`);
+  }
+  for (const [name, expected] of Object.entries(firmware)) {
+    if (sha256File(path.join(stage, "Toolchain", "Zap", name)) !== expected.sha256) {
+      throw new Error(`${label}: packaged firmware ${name} differs from the Vite build`);
+    }
+  }
+  const sdk = path.join(stage, "SDK");
+  const sample = path.join(base, "sdk-sample.zbin");
+  const { image: sampleImage } = checkSdkSample(sdk, sample);
+  steps.launcher = runStep("launcher-check", "powershell", [
+    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(stage, "Start-ZerOS.ps1"), "-TrustedLocal", "-CheckOnly",
+  ], stage, logs, env);
   steps.verifyStage = runStep("verify-stage", node, [
     path.join(workspace, "Toolchain", "release-check.mjs"), "verify", stage,
   ], workspace, logs);
@@ -278,7 +320,8 @@ function buildOnce(options, label) {
       packMs: steps.pack.ms,
     },
     guestLine,
-    verifyLine,
+    verifiedRoot,
+    sdkSample: { format: sampleImage.format, kind: sampleImage.kind, sha256: sha256File(sample) },
     vsix: { bytes: fs.statSync(vsixPath).size, sha256: sha256File(vsixPath) },
     firmware,
     dist,
@@ -318,7 +361,7 @@ function buildOnce(options, label) {
     },
     logFiles: Object.values(steps).map((step) => path.relative(options.repo, step.logFile).split(path.sep).join("/")),
   };
-  return { summary, stage, zip, workspace, manifestBytes, manifest, out };
+  return { summary, stage, zip, workspace, guestRoot, vsixPath, manifestBytes, manifest, out };
 }
 
 function evidenceLogs(options) {
@@ -338,6 +381,7 @@ function compareBuilds(a, b) {
     protocolFingerprint: a.summary.stage.protocolFingerprint.fingerprint === b.summary.stage.protocolFingerprint.fingerprint,
     relocationClosure: a.summary.stage.integrity.dependencyClosure.digest === b.summary.stage.integrity.dependencyClosure.digest,
     sdkTree: a.summary.stage.integrity.sdk.treeSha256 === b.summary.stage.integrity.sdk.treeSha256,
+    sdkSample: a.summary.sdkSample.sha256 === b.summary.sdkSample.sha256,
     languageTools: a.summary.stage.integrity.languageTools.sha256 === b.summary.stage.integrity.languageTools.sha256,
     firmware: JSON.stringify(a.summary.firmware) === JSON.stringify(b.summary.firmware),
     kernel: a.summary.kernel.sha256 === b.summary.kernel.sha256,
@@ -351,57 +395,113 @@ function compareBuilds(a, b) {
   return { equalities, ok: Object.values(equalities).every(Boolean) };
 }
 
-function main(argv) {
+const compilerProducts = [...sdkCompilerFiles("win32"), "zbin-tool.exe", "zcp3-tool.exe"];
+
+async function main(argv) {
+  if (argv.length === 1 && ["--help", "-h"].includes(argv[0])) {
+    console.log(usage);
+    return;
+  }
   const options = parseArgs(argv);
   fs.mkdirSync(options.evidence, { recursive: true });
   fs.mkdirSync(options.work, { recursive: true });
+  options.work = fs.mkdtempSync(path.join(options.work, "release-"));
   const report = {
     schema: "zeros.release.build/1",
     version: options.version,
     jobs: options.jobs,
+    mode: options.prepareOnly ? "prepare-only" : options.verifyOnly ? "verify-only" : "publish",
     startedWithCleanWork: true,
     builds: {},
     reproducibility: null,
     drill: null,
   };
   let keep = options.keepWork;
+  const esbuildInstances = new Set();
   try {
+    options.frozen = path.join(options.work, "source");
+    copySourceWorkspace(options.repo, options.frozen);
+    report.source = { ...treeDigest(options.frozen), mode: "filesystem snapshot" };
+    if (options.compilerDir !== null) {
+      options.frozenCompiler = path.join(options.work, "compiler-input");
+      fs.mkdirSync(options.frozenCompiler);
+      for (const name of compilerProducts) fs.copyFileSync(path.join(options.compilerDir, name), path.join(options.frozenCompiler, name));
+      report.compilerInput = treeDigest(options.frozenCompiler);
+    }
     process.stdout.write(`[h1] build A workspace from clean copy...\n`);
-    const buildA = buildOnce(options, "build-a");
+    const buildA = await buildOnce(options, "build-a", esbuildInstances);
     report.builds.a = buildA.summary;
     writeJson(path.join(options.evidence, "build-a.json"), buildA.summary);
-    process.stdout.write(`[h1] build A ok: files=${buildA.summary.stage.files} tree=${buildA.summary.stage.treeSha256} zip=${buildA.summary.zip.sha256}\n`);
+    if (!options.prepareOnly) process.stdout.write(`[h1] build A ok: files=${buildA.summary.stage.files} tree=${buildA.summary.stage.treeSha256} zip=${buildA.summary.zip.sha256}\n`);
 
     process.stdout.write(`[h1] build B independent workspace...\n`);
-    const buildB = buildOnce(options, "build-b");
+    const buildB = await buildOnce(options, "build-b", esbuildInstances);
     report.builds.b = buildB.summary;
     writeJson(path.join(options.evidence, "build-b.json"), buildB.summary);
-    process.stdout.write(`[h1] build B ok: files=${buildB.summary.stage.files} tree=${buildB.summary.stage.treeSha256} zip=${buildB.summary.zip.sha256}\n`);
+    if (!options.prepareOnly) process.stdout.write(`[h1] build B ok: files=${buildB.summary.stage.files} tree=${buildB.summary.stage.treeSha256} zip=${buildB.summary.zip.sha256}\n`);
 
-    const reproducibility = compareBuilds(buildA, buildB);
+    const reproducibility = options.prepareOnly ? (() => {
+      const equalities = Object.fromEntries(["root", "dist", "firmware", "vsixSha256", "kernelSha256"]
+        .map(key => [key, JSON.stringify(buildA.summary[key]) === JSON.stringify(buildB.summary[key])]));
+      return { equalities, ok: Object.values(equalities).every(Boolean) };
+    })() : compareBuilds(buildA, buildB);
     report.reproducibility = reproducibility;
     writeJson(path.join(options.evidence, "reproducibility.json"), reproducibility);
     if (!reproducibility.ok) {
       throw new Error(`reproducible build mismatch: ${JSON.stringify(reproducibility.equalities)}`);
     }
-    process.stdout.write(`[h1] reproducibility ok: tree=${buildA.summary.stage.treeSha256} zip=${buildA.summary.zip.sha256} manifest=${buildA.summary.stage.manifestSha256}\n`);
+    if (options.prepareOnly) process.stdout.write("[h1] pre-pack reproducibility ok: guest, ROM, Dist and VSIX\n");
+    else process.stdout.write(`[h1] reproducibility ok: tree=${buildA.summary.stage.treeSha256} zip=${buildA.summary.zip.sha256} manifest=${buildA.summary.stage.manifestSha256}\n`);
+
+    if (options.verifyOnly || options.prepareOnly) {
+      report.ok = true;
+      report.finishedAt = new Date().toISOString();
+      writeJson(path.join(options.evidence, "release-build-report.json"), report);
+      return;
+    }
 
     /* Publish the final package to output root. */
     const finalStage = path.join(options.output, `ZerOS-${options.version}-windows`);
     const finalZip = path.join(options.output, `ZerOS-${options.version}-windows.zip`);
     fs.mkdirSync(options.output, { recursive: true });
-    fs.rmSync(finalStage, { recursive: true, force: true });
-    fs.rmSync(finalZip, { force: true });
-    fs.cpSync(buildA.stage, finalStage, { recursive: true });
-    fs.copyFileSync(buildA.zip, finalZip);
+    const pending = fs.mkdtempSync(path.join(options.output, ".zeros-release-"));
+    const copies = [[buildA.stage, finalStage], [buildA.zip, finalZip]].map(([source, destination]) => ({
+      source, destination, next: path.join(pending, path.basename(destination)),
+      backup: path.join(pending, `${path.basename(destination)}.previous`), backedUp: false, published: false,
+    }));
+    const verifyCopy = (name, file) => runStep(name, process.execPath, [
+      path.join(buildA.workspace, "Toolchain", "release-check.mjs"), "verify", file,
+    ], buildA.workspace, path.join(options.evidence, "build-logs", "final"));
+    let finalVerifyStage, finalVerifyZip;
+    let preservePending = false;
+    try {
+      fs.cpSync(copies[0].source, copies[0].next, { recursive: true });
+      fs.copyFileSync(copies[1].source, copies[1].next);
+      finalVerifyStage = verifyCopy("final-verify-stage", copies[0].next);
+      finalVerifyZip = verifyCopy("final-verify-zip", copies[1].next);
+      try {
+        for (const item of copies) {
+          if (fs.lstatSync(item.destination, { throwIfNoEntry: false })) {
+            fs.renameSync(item.destination, item.backup);
+            item.backedUp = true;
+          }
+          fs.renameSync(item.next, item.destination);
+          item.published = true;
+        }
+      } catch (error) {
+        preservePending = true;
+        for (const item of copies.reverse()) {
+          if (item.published) fs.renameSync(item.destination, item.next);
+          if (item.backedUp) fs.renameSync(item.backup, item.destination);
+        }
+        preservePending = false;
+        throw error;
+      }
+    } finally {
+      if (!preservePending) fs.rmSync(pending, { recursive: true, force: true });
+    }
     fs.copyFileSync(path.join(buildA.stage, "RELEASE-MANIFEST.json"), path.join(options.evidence, "release-manifest.json"));
     fs.copyFileSync(path.join(buildA.stage, "SHA256SUMS"), path.join(options.evidence, "SHA256SUMS"));
-    const finalVerifyStage = runStep("final-verify-stage", process.execPath, [
-      path.join(options.repo, "Toolchain", "release-check.mjs"), "verify", finalStage,
-    ], options.repo, path.join(options.evidence, "build-logs", "final"));
-    const finalVerifyZip = runStep("final-verify-zip", process.execPath, [
-      path.join(options.repo, "Toolchain", "release-check.mjs"), "verify", finalZip,
-    ], options.repo, path.join(options.evidence, "build-logs", "final"));
     report.final = {
       stage: path.relative(options.repo, finalStage).split(path.sep).join("/"),
       zip: path.relative(options.repo, finalZip).split(path.sep).join("/"),
@@ -424,6 +524,8 @@ function main(argv) {
         "-File", path.join(buildB.workspace, "Release", "Windows", "pack.ps1"),
         "-Version", upgradeVersion,
         "-OutputDir", upgradeOut,
+        "-GuestRoot", buildB.guestRoot,
+        "-VsixFile", buildB.vsixPath,
       ], buildB.workspace, path.join(options.evidence, "build-logs", "upgrade"));
       const upgradeStage = path.join(upgradeOut, `ZerOS-${upgradeVersion}-windows`);
       const upgradeZip = path.join(upgradeOut, `ZerOS-${upgradeVersion}-windows.zip`);
@@ -464,12 +566,10 @@ function main(argv) {
     process.stderr.write(`[h1] failed: ${report.error}\n`);
     process.exitCode = 1;
   } finally {
-    if (!keep) {
-      fs.rmSync(options.work, { recursive: true, force: true });
-    }
+    await cleanupReleaseWork(options.work, esbuildInstances, keep);
   }
 }
 
-if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2));
+if (isCliMain(import.meta)) {
+  await main(process.argv.slice(2));
 }

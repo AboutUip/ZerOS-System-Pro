@@ -4,9 +4,10 @@
  * 职责：仅服务编译 / 开发服 / 产物输出。
  * 产品源码在 ../ZerOS-PRO，禁止把依赖与 Dist 写入产品树。
  */
+import { firmwareTargets, resolveObrc } from "./Build/Plan.mjs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 
@@ -77,77 +78,16 @@ function displayHostPlugin(): Plugin {
 const firmwareModule = "zeros-boot-firmware";
 const firmwareResolved = "\0zeros-boot-firmware";
 
-/**
- * 当前系统上的宿主编译器。
- * CMake 的目标名是 obrc，并把可执行文件写到本目录：Windows 是 obrc.exe，其它系统是 obrc。
- * 不读取 build/ 里的副本。
- */
-function hostCompilerPath(): string {
-  const fileName = process.platform === "win32" ? "obrc.exe" : "obrc";
-  return path.resolve(repoRoot, "Compiler/ObrCompiler", fileName);
-}
-
-/**
- * 用已经编好的宿主编译器把上电前就必须在的三份固件收成程序。
- * Logo 在探针和扩展口之前跑完并停机，画出第一帧。Bios 留在核心 0。
- * Load 按核心 3 的槽编译，倒计时结束后才读 NAS。三份同时存在，不能合成一个，也不放到 NAS。
- * 交给页面的是无扩展名二进制。旁边的 .debug 只用来收失败帧的源位置，不打进页面包，CPU 不读它。
- * 这里不写 .zap。文本对照要人手用 -zap 另编。
- * Vite 不调用 g++。产品源码只导入虚拟模块，不写产物路径。
- * 源文件变了就再编译并整页重载。
- */
+/** 从共享构建计划生成三份 ZBIN ROM。测试可将产物定向到独立目录。 */
 function obrFirmwarePlugin(): Plugin {
-  const outputDir = path.resolve(toolchainDir, "Zap");
-  const gpuHeader = path.resolve(productRoot, "Hardware/Gpu");
-  const driverHeader = path.resolve(repoRoot, "Driver/Gpu");
-  const boardHeader = path.resolve(productRoot, "Hardware/Motherboard");
-  const memoryHeader = path.resolve(productRoot, "Hardware/Memory");
-  const inputHeader = path.resolve(productRoot, "Kernel/Fs");
-  const kernelLayoutHeader = path.resolve(productRoot, "Kernel/Mm");
-  const kernelExecHeader = path.resolve(productRoot, "Kernel/Exec");
-  const gpuDriver = path.resolve(driverHeader, "gl.obr");
-  const jobs: readonly {
-    readonly sources: readonly string[];
-    readonly output: string;
-    readonly exportName: string;
-    readonly slot?: number;
-  }[] = [
-    {
-      sources: [
-        path.resolve(productRoot, "Boot/Bios.obr"),
-        path.resolve(productRoot, "Boot/Keys.obr"),
-        path.resolve(productRoot, "Boot/Splash.obr"),
-        path.resolve(productRoot, "Boot/Panel.obr"),
-        path.resolve(productRoot, "Boot/SetupPanel.obr"),
-        path.resolve(productRoot, "Boot/Clear.obr"),
-        path.resolve(repoRoot, "Driver/Pointer/pointer.obr"),
-        path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr/draw/widget.obr"),
-        path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr/sys/nas.obr"),
-        path.resolve(repoRoot, "Driver/Display/panel.obr"),
-        gpuDriver,
-      ],
-      output: path.resolve(outputDir, "Bios"),
-      exportName: "biosProgram",
-    },
-    {
-      sources: [path.resolve(productRoot, "Boot/Logo.obr"), gpuDriver],
-      output: path.resolve(outputDir, "Logo"),
-      exportName: "logoProgram",
-    },
-    {
-      sources: [
-        path.resolve(productRoot, "Boot/Load.obr"),
-        path.resolve(productRoot, "Kernel/Exec/imagecheck.obr"),
-        path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr/sys/nas.obr"),
-      ],
-      output: path.resolve(outputDir, "Load"),
-      exportName: "loadProgram",
-      slot: 3,
-    },
-  ];
+  const directory = process.env["ZEROS_FIRMWARE_DIR"];
+  const prebuilt = process.env["ZEROS_FIRMWARE_PREBUILT"] === "1";
+  if (prebuilt && !directory) throw new Error("ZEROS_FIRMWARE_PREBUILT requires ZEROS_FIRMWARE_DIR");
+  const outputDir = path.resolve(directory || path.join(toolchainDir, "Zap"));
+  const jobs = firmwareTargets(repoRoot).map((job) => ({ ...job, output: path.join(outputDir, job.name) }));
 
   const compile = (): void => {
-    const compiler = hostCompilerPath();
+    const compiler = resolveObrc(repoRoot);
     if (!existsSync(compiler)) {
       throw new Error(`找不到宿主编译器 ${compiler}。请在当前系统用 C++20 编译 Compiler/ObrCompiler。`);
     }
@@ -155,110 +95,53 @@ function obrFirmwarePlugin(): Plugin {
     for (const job of jobs) {
       const result = spawnSync(
         compiler,
-        [
-          "--legacy",
-          ...job.sources,
-          "-I",
-          gpuHeader,
-          "-I",
-          driverHeader,
-          "-I",
-          boardHeader,
-          "-I",
-          memoryHeader,
-          "-I",
-          inputHeader,
-          "-I",
-          kernelLayoutHeader,
-          "-I",
-          kernelExecHeader,
-          ...(job.slot === undefined ? [] : ["-slot", String(job.slot)]),
-          "-debug",
-          "-o",
-          job.output,
-        ],
+        [...job.sources, ...job.flags,
+          "-I", path.join(repoRoot, "Compiler/ObrCompiler/lib"), "-o", job.output],
         { encoding: "utf8" },
       );
       if (result.status !== 0) {
         const detail = (result.stderr || result.stdout || result.error?.message || "obrc 失败").trim();
         throw new Error(detail);
       }
-      const listing = `${job.output}.zap`;
-      if (existsSync(listing)) {
-        unlinkSync(listing);
+      const bytes = readFileSync(job.output);
+      if (bytes.length < 64 || bytes.toString("latin1", 0, 4) !== "ZBIN" || bytes.readUInt16LE(4) !== 1 || bytes.readUInt16LE(6) !== 1
+        || bytes.readBigUInt64LE(8) !== BigInt(bytes.length)) {
+        throw new Error(`Invalid firmware executable: ${job.name}`);
       }
     }
   };
 
-  const bytesOf = (file: string): number[] => Array.from(readFileSync(file));
-
-  /**
-   * 把 obr-debug 1 收成连续段，避免把整份对照表嵌进页面。
-   * 只留文件名。全路径不进失败帧。
-   */
-  const compactSites = (binaryPath: string): (readonly [number, number, string, number, string])[] => {
-    const debugPath = `${binaryPath}.debug`;
-    if (!existsSync(debugPath)) {
-      return [];
+  type Site = [number, number, string, number, string];
+  function compactSites(binaryPath: string): Site[] {
+    const debug = readFileSync(`${binaryPath}.debug`, "utf8");
+    const start = debug.indexOf("\n");
+    if (debug.slice(0, start).trim() !== "obr-zbin-debug 1") throw new Error("Invalid firmware debug map");
+    const map = JSON.parse(debug.slice(start + 1)) as {
+      entries: { instruction: number; file: string; line: number; function: string }[];
+    };
+    const sites: Site[] = [];
+    for (const item of map.entries) {
+      if (!item.file || !item.function || item.line < 1) continue;
+      const file = path.win32.basename(item.file);
+      const last = sites.at(-1);
+      if (last && last[1] === item.instruction && last[2] === file && last[3] === item.line && last[4] === item.function) {
+        last[1]++;
+      } else {
+        sites.push([item.instruction, item.instruction + 1, file, item.line, item.function]);
+      }
     }
-    const lines = readFileSync(debugPath, "utf8").split("\n");
-    const header = lines[0] ?? "";
-    if (header.trim() !== "obr-debug 1") {
-      return [];
-    }
-    const runs: (readonly [number, number, string, number, string])[] = [];
-    let from = -1;
-    let until = -1;
-    let file = "";
-    let lineNo = 0;
-    let name = "";
-    for (let index = 1; index < lines.length; index += 1) {
-      const line = lines[index] ?? "";
-      if (line.length < 1) {
-        continue;
-      }
-      const parts = line.split("\t");
-      if (parts.length < 4) {
-        continue;
-      }
-      const at = Number(parts[0]);
-      const row = Number(parts[2]);
-      const full = parts[1] ?? "";
-      const slash = Math.max(full.lastIndexOf("/"), full.lastIndexOf("\\"));
-      const nextFile = slash >= 0 ? full.slice(slash + 1) : full;
-      const nextName = parts[3] ?? "";
-      /* 开头几条没有源文件。跳过，不能因此把后面整份对照表丢掉。 */
-      if (!Number.isInteger(at) || at < 0 || !Number.isInteger(row) || row < 1 || nextFile.length < 1 || nextName.length < 1) {
-        continue;
-      }
-      if (from >= 0 && at === until && nextFile === file && row === lineNo && nextName === name) {
-        until = at + 1;
-        continue;
-      }
-      if (from >= 0) {
-        runs.push([from, until, file, lineNo, name]);
-      }
-      from = at;
-      until = at + 1;
-      file = nextFile;
-      lineNo = row;
-      name = nextName;
-    }
-    if (from >= 0) {
-      runs.push([from, until, file, lineNo, name]);
-    }
-    return runs;
-  };
+    return sites;
+  }
 
   return {
     name: "zeros-obr-firmware",
     buildStart(): void {
-      compile();
+      if (!prebuilt) compile();
     },
     configureServer(server): void {
-      compile();
-      const watched = jobs.flatMap((job): readonly string[] => job.sources);
-      watched.push(path.resolve(gpuHeader, "gpu.mr"), path.resolve(driverHeader, "gl.mr"), path.resolve(boardHeader, "board.mr"), path.resolve(memoryHeader, "memory.mr"), path.resolve(productRoot, "Boot/firmware.mr"), path.resolve(productRoot, "Boot/SetupPanel.mr"), path.resolve(repoRoot, "Driver/Display/panel.mr"), path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr/widget.mr"));
+      if (prebuilt) return;
+      const watched = jobs.flatMap((job) => [...job.sources, ...job.includes]);
+      watched.push(path.join(productRoot, "Boot"), path.join(repoRoot, "Compiler/ObrCompiler/lib/obr"), path.join(repoRoot, "Driver/Display"));
       server.watcher.add(watched);
     },
     resolveId(id: string): string | null {
@@ -271,16 +154,16 @@ function obrFirmwarePlugin(): Plugin {
       if (id !== firmwareResolved) {
         return null;
       }
-      compile();
       return jobs
         .map((job): string => {
-          const bytes = `export const ${job.exportName} = ${JSON.stringify(bytesOf(job.output))};`;
-          const sites = `export const ${job.exportName}Sites = ${JSON.stringify(compactSites(job.output))};`;
+          const bytes = `export const ${job.exportName} = ${JSON.stringify(Array.from(readFileSync(job.output)))};`;
+          const sites = `export const ${job.exportName}Sites = ${JSON.stringify(prebuilt ? [] : compactSites(job.output))};`;
           return `${bytes}\n${sites}`;
         })
         .join("\n");
     },
     handleHotUpdate(context) {
+      if (prebuilt) return undefined;
       const file = context.file.split("?")[0] ?? context.file;
       if (!file.endsWith(".obr") && !file.endsWith(".mr")) {
         return undefined;

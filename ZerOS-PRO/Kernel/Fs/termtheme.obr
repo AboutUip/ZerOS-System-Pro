@@ -127,7 +127,7 @@ deRfun termRun(long cell, long count, long col, long row, long style): void {
   }
   long fontSize = termFontSize();
   for (long i = 0L; i < count; i = i + 1L) {
-    long ch = memory::load32(cell + i * 32L);
+    long ch = memory::load32(cell + i * 4L);
     if (ch == 9472L) { ch = 45L; }
     if (ch == 9484L || ch == 9492L) { ch = 43L; }
     if (ch < 32L || ch > 126L) { ch = 63L; }
@@ -152,7 +152,7 @@ deRfun termCaret(long col, long row, boolean inside, boolean visible, long cells
     width = shape == 2L ? 2L : step - 1L;
     height = line - 5L;
   }
-  long style = attrs == 0L ? 0L : memory::load64(attrs + col * 64L);
+  long style = attrs == 0L ? 0L : memory::load64(attrs + col * 8L);
   long paper = termBackground(style);
   if (visible) {
     long ink = consoleCaretColor();
@@ -164,11 +164,11 @@ deRfun termCaret(long col, long row, boolean inside, boolean visible, long cells
   if (inside && cells != 0L) {
     /* 宽字符的续格没有独立字形。从首格开始画，剪裁仍限定在原来的列。 */
     long first = col;
-    if (first > 0L && memory::load32(cells + first * 32L) == 0L) { first--; }
-    long scalar = memory::load32(cells + first * 32L);
+    if (first > 0L && memory::load32(cells + first * 4L) == 0L) { first--; }
+    long scalar = memory::load32(cells + first * 4L);
     if (scalar != 0L && scalar != 32L) {
       obr::ui::clip(x, y, width, height);
-      termRun(cells + first * 32L, 1L, first, row, memory::load64(attrs + first * 64L));
+      termRun(cells + first * 4L, 1L, first, row, memory::load64(attrs + first * 8L));
       obr::ui::unclip();
     }
   }

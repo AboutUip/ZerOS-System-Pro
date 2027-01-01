@@ -1,0 +1,266 @@
+#VERSION 2
+import nicchannel;
+import nic;
+import obr.abi.core;
+import memory;
+
+const long NicBatchLimit = 65560L;
+
+class NicReceiveBuffer {
+  long queue;
+  long current;
+  long end;
+  array[long] storage;
+}
+
+class NicSelection {
+  string name;
+  long rx;
+  long tx;
+}
+
+private deRfun currentSelection(): NicSelection {
+  static NicSelection selection = new NicSelection();
+  return selection;
+}
+
+private deRfun channelFd(long value): long {
+  static long fd = 0L;
+  if (value >= 0L) fd = value;
+  return fd;
+}
+
+private deRfun openChannel(): long {
+  long fd = channelFd(-1L);
+  if (fd != 0L) return fd;
+  array[long, 2] args;
+  args[0] = 6L;
+  args[1] = 3L;
+  array[long, 2] input;
+  input[0] = (long)&args[0];
+  input[1] = 16L;
+  array[long, 2] output;
+  output[0] = (long)&fd;
+  output[1] = 8L;
+  long used = 0L;
+  long detail = 0L;
+  long status = obr::abi::request(22L, (long)&input[0], 1L, (long)&output[0], 1L, 0L, &used, &detail);
+  if (status != 0L) return obr::abi::requestStatus(status);
+  if (used != 8L || fd <= 0L) return -5L;
+  return channelFd(fd);
+}
+
+private deRfun rxBuffers(): list[NicReceiveBuffer] {
+  static list[NicReceiveBuffer] buffers = new list[NicReceiveBuffer]();
+  return buffers;
+}
+
+private deRfun receiveBuffer(long queue): NicReceiveBuffer {
+  list[NicReceiveBuffer] buffers = rxBuffers();
+  long i = 0L;
+  while (i < (long)length(buffers)) {
+    NicReceiveBuffer item = buffers[i];
+    if (item.queue == queue) return item;
+    i += 1L;
+  }
+  /* Buffer state is allocated on use; bound storage under invalid queue probes. */
+  if (i >= 32L) return null;
+  NicReceiveBuffer next = new NicReceiveBuffer();
+  next.queue = queue;
+  next.storage = new array[long](8195L);
+  buffers.push(next);
+  return next;
+}
+
+private deRfun clearReceives(): void {
+  list[NicReceiveBuffer] buffers = rxBuffers();
+  long i = 0L;
+  while (i < (long)length(buffers)) {
+    NicReceiveBuffer item = buffers[i];
+    item.current = 0L;
+    item.end = 0L;
+    i += 1L;
+  }
+}
+
+deRfun ncClose(): long {
+  long fd = channelFd(-1L);
+  channelFd(0L);
+  clearReceives();
+  NicSelection selection = currentSelection();
+  selection.name = "";
+  selection.rx = 0L;
+  selection.tx = 0L;
+  return fd == 0L ? 0L : obr::abi::close(fd);
+}
+
+private deRfun readReply(long fd, long address, long bytes): long {
+  long actual = 0L;
+  while (actual < bytes) {
+    long count = bytes - actual;
+    if (count > 4096L) count = 4096L;
+    long got = obr::abi::read(fd, address + actual, count);
+    if (got <= 0L || got > count) {
+      ncClose();
+      return -5L;
+    }
+    actual += got;
+  }
+  return 0L;
+}
+
+private deRfun awaitReply(long fd, long timeout): long {
+  long now = 0L;
+  long wall = 0L;
+  if (obr::abi::clock(&now, &wall) != 0L) return -5L;
+  long deadline = now + timeout * 1000000L;
+  long interval = 4000000L;
+  while (true) {
+    long slice = now + interval;
+    if (slice > deadline) slice = deadline;
+    long events = obr::abi::watch(fd, 5L, slice);
+    if (events >= 0L) return (long)(events & 4L) != 0L ? -2L : 0L;
+    if (events != -110L) return events == -125L ? -15L : -5L;
+    if (slice == deadline) return -4L;
+    if (obr::abi::clock(&now, &wall) != 0L) return -5L;
+    if (now >= deadline) return -4L;
+    /* An expired watch is rejected before the kernel polls the device. Give
+       the next poll room for observed dispatch lag, within the same deadline. */
+    interval = now > slice ? 4000000L + (now - slice) * 2L : 4000000L;
+  }
+  return -5L;
+}
+
+private deRfun submit(long request, long length, long timeout): long {
+  long fd = openChannel();
+  if (fd < 0L) return -2L;
+  long result = obr::abi::write(fd, request, length);
+  if (result != length) {
+    ncClose();
+    return -5L;
+  }
+  long ready = awaitReply(fd, timeout);
+  if (ready != 0L) { ncClose(); return ready; }
+  long status = 0L;
+  if (readReply(fd, (long)&status, 8L) != 0L) return -5L;
+  if (status == 0L) return fd;
+  if (status == 7L || status == 13L) return -1L;
+  if (status == 11L) return -4L;
+  if (status == 1L) return -7L;
+  if (status == 15L || status == 16L) {
+    ncClose();
+    return -2L;
+  }
+  return -5L;
+}
+
+deRfun ncAttach(string name, long rx, long tx, long timeout, NicChannelInfo* info): long {
+  long size = (long)length(name);
+  if (size < 1L || size > 40L || rx < 1L || tx < 1L || timeout < 0L || timeout > 60000L) return -7L;
+  array[long, 8] request;
+  request[0] = 256L;
+  request[1] = rx;
+  request[2] = tx;
+  long address = (long)&request[0];
+  for (long i = 0L; i < size; i++) {
+    long ch = (long)name[i];
+    if (ch < 32L || ch > 126L) return -7L;
+    memory::storeOctet(ch, address + 24L + i);
+  }
+  NicSelection selection = currentSelection();
+  boolean changed = selection.rx != rx || selection.tx != tx || selection.name != name;
+  if (changed) clearReceives();
+  long fd = submit(address, 24L + size, timeout > 0L ? timeout : 50L);
+  if (fd < 0L) return fd;
+  array[long, 6] response;
+  if (readReply(fd, (long)&response[0], 48L) != 0L) return -5L;
+  if (response[1] != rx || response[2] != tx || response[3] < 1L || response[4] < 0L
+      || response[4] > 281474976710655L || response[5] < 0L || response[5] > 1L) return -5L;
+  (*info).kind = response[0];
+  (*info).rxQueues = response[1];
+  (*info).txQueues = response[2];
+  (*info).mtu = response[3];
+  (*info).mac = response[4];
+  (*info).wireless = response[5];
+  selection.name = name;
+  selection.rx = rx;
+  selection.tx = tx;
+  return 0L;
+}
+
+deRfun ncLink(long* mtu, long* mac, long* internal): long {
+  long operation = 1L;
+  long fd = submit((long)&operation, 8L, 3000L);
+  if (fd < 0L) return fd;
+  array[long, 4] reply;
+  if (readReply(fd, (long)&reply[0], 32L) != 0L) return -5L;
+  if (reply[0] != 1L) return -2L;
+  if (reply[1] < 1L || reply[2] < 0L || reply[2] > 281474976710655L || reply[3] < 0L || reply[3] > 1L) return -5L;
+  *mtu = reply[1];
+  *mac = reply[2];
+  *internal = reply[3];
+  return 0L;
+}
+
+deRfun ncSend(long queue, long address, long bytes, boolean batch): long {
+  long prefix = batch ? 0L : 8L;
+  if (queue < 1L || queue > 65535L || address <= 0L || bytes < 1L || bytes > NicBatchLimit - prefix) return -7L;
+  static array[long] storage = new array[long](8198L);
+  storage[0] = 5L;
+  storage[1] = queue;
+  storage[2] = bytes + prefix;
+  if (!batch) storage[3] = bytes;
+  memory::moveBytes((long)&storage[3] + prefix, address, bytes);
+  long fd = submit((long)&storage[0], 24L + prefix + bytes, 3000L);
+  if (fd < 0L) return fd;
+  long sent = 0L;
+  if (readReply(fd, (long)&sent, 8L) != 0L) return -5L;
+  if (sent < 0L || sent > (bytes + prefix) / 9L) return -5L;
+  if (batch) return sent;
+  return sent == 1L ? 0L : -5L;
+}
+
+deRfun ncReceive(long queue, long address, long capacity, long wait, boolean batch): long {
+  if (queue < 1L || queue > 65535L || capacity < 0L || (address <= 0L && capacity != 0L)) return -7L;
+  if (capacity == 0L) return -1L;
+  NicReceiveBuffer buffer = receiveBuffer(queue);
+  if (buffer == null) return -7L;
+  long data = (long)&buffer.storage[0];
+  if (buffer.current == buffer.end) {
+    array[long, 4] request;
+    request[0] = 6L;
+    request[1] = queue;
+    long limit = capacity > NicBatchLimit ? NicBatchLimit : capacity;
+    if (!batch && limit <= NicBatchLimit - 8L) limit += 8L;
+    request[2] = limit;
+    request[3] = wait < 0L ? 0L : (wait > 60000L ? 60000L : wait);
+    long fd = submit((long)&request[0], 32L, request[3] + 50L);
+    if (fd < 0L) return fd;
+    long size = 0L;
+    if (readReply(fd, (long)&size, 8L) != 0L) return -5L;
+    if (size < 0L || size > limit) { ncClose(); return -5L; }
+    if (readReply(fd, data, size) != 0L) return -5L;
+    buffer.current = 0L;
+    buffer.end = size;
+  }
+  if (buffer.end == 0L) return -1L;
+  long start = buffer.current;
+  long pos = start;
+  while (pos < buffer.end) {
+    if (buffer.end - pos < 8L) { ncClose(); return -5L; }
+    long n = memory::load64(data + pos);
+    if (n < 1L || n > buffer.end - pos - 8L) { ncClose(); return -5L; }
+    if (!batch) {
+      buffer.current = pos + n + 8L;
+      if (n > capacity) return -4L;
+      memory::moveBytes(address, data + pos + 8L, n);
+      return n;
+    }
+    if (n + 8L > capacity - (pos - start)) break;
+    pos += n + 8L;
+  }
+  if (pos == start) return -4L;
+  memory::moveBytes(address, data + start, pos - start);
+  buffer.current = pos;
+  return pos - start;
+}

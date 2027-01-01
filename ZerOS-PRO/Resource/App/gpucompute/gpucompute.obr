@@ -1,90 +1,74 @@
-/* 客机 ZGP2 通用计算入口验收：通过 obr.gpu 在客机内存上运行 dispatch/reduce，
-   逐项核对结果并确认结果字节已经写回调用方窗口。不画控制台，不改系统状态。 */
-#VERSION 2
+/* ZGP2 dispatch/reduce on caller-owned resources, verified after fence and readback. */
+import gpuchannel;
+import obr.abi.core;
+import obr.text.num;
 import memory;
-import obr.gpu;
-import obr.proc.proc;
-import obr.sys.print;
 
 const long Elements = 4096L;
+const long Bytes = Elements * 4L;
 
-deRfun putNum(long home, long value): void {
-  if (value < 0L) {
-    obr::print::byte(home, 45L);
-    value = 0L - value;
-  }
-  long div = 1L;
-  while (div < 1000000000L && value / div >= 10L) {
-    div = div * 10L;
-  }
-  while (div > 0L) {
-    obr::print::byte(home, 48L + (value / div) % 10L);
-    div = div / 10L;
-  }
+deRfun fail(string phase, long code): int {
+  obr::abi::writeText(2L, "gpucompute fail " + phase + "=" + obr::num::text(code) + "\n");
+  return 1;
 }
 
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
-  obr::proc::exit(home, code);
-  return (int)code;
+deRfun verify(long fd): int {
+  long left = 0L; long right = 0L; long out = 0L; long reduced = 0L;
+  long status = gpuchannel::buffer(fd, Bytes, &left);
+  if (status != 0L) return fail("left", status);
+  status = gpuchannel::buffer(fd, Bytes, &right);
+  if (status != 0L) return fail("right", status);
+  status = gpuchannel::buffer(fd, Bytes, &out);
+  if (status != 0L) return fail("output", status);
+  status = gpuchannel::buffer(fd, 4L, &reduced);
+  if (status != 0L) return fail("reduction", status);
+  array[long] storage = new array[long](3L * Bytes / 8L);
+  long a = (long)&storage[0];
+  long b = a + Bytes;
+  long result = b + Bytes;
+  long expectedXor = 0L;
+  for (long i = 0L; i < Elements; i++) {
+    long value = (i * 2654435761L + 12345L) & 2147483647L;
+    expectedXor = expectedXor ^ value;
+    memory::store32(value, a + 4L * i);
+    memory::store32((i * 40503L + (i & 255L)) & 2147483647L, b + 4L * i);
+  }
+  status = gpuchannel::upload(fd, left, 0L, a, Bytes);
+  if (status != Bytes) return fail("upload-left", status);
+  status = gpuchannel::upload(fd, right, 0L, b, Bytes);
+  if (status != Bytes) return fail("upload-right", status);
+  array[long, 13] commands;
+  commands[0] = 8L; commands[1] = 5L; // dispatch add
+  commands[2] = out; commands[3] = left; commands[4] = right; commands[5] = Elements; commands[6] = 0L;
+  commands[7] = 9L; commands[8] = 4L; // reduce XOR
+  commands[9] = reduced; commands[10] = left; commands[11] = Elements; commands[12] = 3L;
+  long fence = 0L;
+  status = gpuchannel::batch(fd, (long)&commands[0], 104L, &fence);
+  if (status != 0L) return fail("submit", status);
+  status = gpuchannel::wait(fd, fence);
+  if (status != 0L) return fail("wait", status);
+  status = gpuchannel::download(fd, out, 0L, result, Bytes);
+  if (status != Bytes) return fail("readback", status);
+  long mismatches = 0L;
+  for (long i = 0L; i < Elements; i++) {
+    long offset = 4L * i;
+    long expected = (memory::load32(a + offset) + memory::load32(b + offset)) & 4294967295L;
+    long actual = memory::load32(result + offset) & 4294967295L;
+    if (actual != expected) mismatches++;
+  }
+  if (mismatches != 0L) return fail("mismatch", mismatches);
+  status = gpuchannel::download(fd, reduced, 0L, result, 4L);
+  if (status != 4L) return fail("reduce-readback", status);
+  long actual = memory::load32(result) & 4294967295L;
+  if (actual != expectedXor) return fail("xor", actual);
+  return obr::abi::writeText(1L, "gpucompute ok elements=" + obr::num::text(Elements) + " xor=" + obr::num::text(actual) + "\n") < 0L ? 1 : 0;
 }
 
 deRfun main(): int {
-  long home = obr::proc::home();
-  long base = obr::proc::bytes(home);
-  long left = base;
-  long right = base + Elements * 32L;
-  long out = base + Elements * 64L;
-  long reduced = base + Elements * 96L;
-  long i = 0L;
-  while (i < Elements) {
-    long a = (i * 2654435761L + 12345L) & 2147483647L;
-    long b = (i * 40503L + (i & 255L)) & 2147483647L;
-    memory::store32(a, left + i * 32L);
-    memory::store32(b, right + i * 32L);
-    memory::store32(0L, out + i * 32L);
-    i = i + 1L;
-  }
-  long wrote = obr::gpu::dispatch(out, left, right, Elements, 0L);
-  long mismatches = 0L;
-  i = 0L;
-  while (i < Elements) {
-    long a = memory::load32(left + i * 32L) & 4294967295L;
-    long b = memory::load32(right + i * 32L) & 4294967295L;
-    long got = memory::load32(out + i * 32L) & 4294967295L;
-    long want = (a + b) & 4294967295L;
-    if (got != want) {
-      mismatches = mismatches + 1L;
-    }
-    i = i + 1L;
-  }
-  long expectedXor = 0L;
-  i = 0L;
-  while (i < Elements) {
-    expectedXor = (expectedXor ^ (memory::load32(left + i * 32L) & 4294967295L)) & 4294967295L;
-    i = i + 1L;
-  }
-  memory::store32(0L, reduced);
-  long reducedBytes = obr::gpu::reduce(reduced, left, Elements, 3L);
-  long gotXor = memory::load32(reduced) & 4294967295L;
-  if (wrote != Elements * 4L || reducedBytes != 4L || mismatches != 0L || gotXor != expectedXor) {
-    obr::print::text(home, "gpucompute fail wrote=");
-    putNum(home, wrote);
-    obr::print::text(home, " reduce=");
-    putNum(home, reducedBytes);
-    obr::print::text(home, " mismatch=");
-    putNum(home, mismatches);
-    obr::print::text(home, " xor=");
-    putNum(home, gotXor);
-    obr::print::text(home, " expect=");
-    putNum(home, expectedXor);
-    obr::print::text(home, "\n");
-    return finish(home, 1L);
-  }
-  obr::print::text(home, "gpucompute ok elements=");
-  putNum(home, Elements);
-  obr::print::text(home, " xor=");
-  putNum(home, gotXor);
-  obr::print::text(home, "\n");
-  return finish(home, 0L);
+  long fd = gpuchannel::open();
+  if (fd < 0L) return fail("device", fd);
+  int result = verify(fd);
+  long status = obr::abi::close(fd);
+  if (result == 0 && status != 0L) return fail("close", status);
+  return result;
 }

@@ -9,9 +9,9 @@ enum ClkIrq: long {
   LineMask = 63
 }
 
-/* 入口写下的记录。字距 64 位。0 号字是标记，不是时钟寄存器。 */
+/* 入口写下的记录。字距 8 B。0 号字是标记，不是时钟寄存器。 */
 enum ClkIrqMark: long {
-  Base = 630120000,
+  Base = 78765000,
   Mark = 0,
   Line = 1,
   Status = 2,

@@ -12,67 +12,51 @@
    -d、-l、-o、-p、-r、-t 都不做。空定义和未定义分不开，ifdef 只看正文是不是空。 */
 #VERSION 2
 #DYN
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.env.args;
-import obr.proc.exit;
-import obr.proc.proc;
 import obr.sys.oct;
-import obr.sys.print;
 import obr.text.cut;
 import obr.text.text;
 
 struct M4 {
-  long home;
   map[string, string] defs;
   long exitCode;
   long qleft;
   long qright;
+  boolean discardLine;
 }
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  int cursor = 0;
-  while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[cursor]);
-    index = index + 1L;
-    cursor = cursor + 1;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
+}
+
+deRfun writeOut(M4* m4, long addr, long count): void {
+  if (obr::stdout::out(addr, count) != 0L) {
+    writeErr("m4: write error\n");
+    m4.exitCode = 1L;
   }
 }
 
-deRfun writeOut(long home, long addr, long count): void {
-  if (count < 1L) {
-    return;
-  }
-  string text = "";
-  long index = 0L;
-  while (index < count) {
-    long octet = u8(addr + index * 8L) & 255L;
-    text = text + (char)octet;
-    index = index + 1L;
-  }
-  obr::print::text(home, text);
+deRfun finish(long code): int {
+  if (obr::stdout::flush() != 0L && code == 0L) { return 1; }
+  return (int)code;
 }
 
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
-  long got = obr::exit::once(code);
-  return (int)got;
+deRfun pathText(long addr, long count): string {
+  if (count <= 0L || count > 8192L) { return ""; }
+  long ok = 0L;
+  string path = obr::text::decode(addr, count, &ok);
+  return ok == 1L ? path : "";
 }
 
-deRfun plantPath(long home, long addr, long count): void {
-  obr::oct::le64(obr::proc::path(home), count);
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun miss(long home, long addr, long count): void {
+deRfun miss(long addr, long count): void {
   string path = "";
   long index = 0L;
   long cap = count;
@@ -80,11 +64,11 @@ deRfun miss(long home, long addr, long count): void {
     cap = 512L;
   }
   while (index < cap) {
-    long octet = u8(addr + index * 8L) & 255L;
+    long octet = u8(addr + index) & 255L;
     path = path + (char)octet;
     index = index + 1L;
   }
-  writeErr(home, "m4: " + path + ": No such file or directory\n");
+  writeErr("m4: " + path + ": No such file or directory\n");
 }
 
 deRfun isNameChar(long c): long {
@@ -111,7 +95,7 @@ deRfun sameBytes(long a, long alen, string s): long {
   }
   int cursor = 0;
   while (cursor < raw) {
-    long bit = u8(a + cursor * 8L);
+    long bit = u8(a + cursor);
     char ch = s[cursor];
     long sc = ch;
     if (bit != sc) {
@@ -126,7 +110,7 @@ deRfun bytesToStr(long addr, long count): string {
   string out = "";
   long k = 0L;
   while (k < count) {
-    long b = u8(addr + k * 8L);
+    long b = u8(addr + k);
     out = out + (char)b;
     k = k + 1L;
   }
@@ -190,7 +174,7 @@ deRfun getDef(M4* m4, string name): string {
 }
 
 deRfun putOut(long out, long* olen, long c): void {
-  obr::oct::put(out + *olen * 8L, 0L, c);
+  obr::oct::put(out + *olen, 0L, c);
   *olen = *olen + 1L;
 }
 
@@ -209,7 +193,7 @@ deRfun emitStr(long out, long* olen, string s): void {
 
 deRfun skipWs(M4* m4, long text, long len, long* pos): void {
   while (*pos < len) {
-    long c = u8(text + *pos * 8L);
+    long c = u8(text + *pos);
     if (c != 32L && c != 9L && c != 10L && c != 13L) {
       return;
     }
@@ -222,45 +206,45 @@ deRfun readArg(M4* m4, long text, long len, long* pos, long buf, long* blen): lo
   if (*pos >= len) {
     return 0L;
   }
-  long c = u8(text + *pos * 8L);
+  long c = u8(text + *pos);
   if (c == m4.qleft) {
     *pos = *pos + 1L;
     long start = *pos;
-    while (*pos < len && u8(text + *pos * 8L) != m4.qright) {
+    while (*pos < len && u8(text + *pos) != m4.qright) {
       *pos = *pos + 1L;
     }
     if (*pos >= len) {
       return 0L;
     }
     *blen = *pos - start;
-    obr::oct::copy(text + start * 8L, buf, *blen);
+    obr::oct::copy(text + start, buf, *blen);
     *pos = *pos + 1L;
     return 1L;
   }
   long start = *pos;
-  while (*pos < len && isNameChar(u8(text + *pos * 8L)) == 1L) {
+  while (*pos < len && isNameChar(u8(text + *pos)) == 1L) {
     *pos = *pos + 1L;
   }
   *blen = *pos - start;
   if (*blen < 1L) {
     return 0L;
   }
-  obr::oct::copy(text + start * 8L, buf, *blen);
+  obr::oct::copy(text + start, buf, *blen);
   return 1L;
 }
 
 deRfun expandQuotedSimple(M4* m4, long text, long len, long out, long* olen): void {
   long pos = 0L;
   while (pos < len) {
-    long c = u8(text + pos * 8L);
+    long c = u8(text + pos);
     if (c == m4.qleft) {
       pos = pos + 1L;
       long start = pos;
-      while (pos < len && u8(text + pos * 8L) != m4.qright) {
+      while (pos < len && u8(text + pos) != m4.qright) {
         pos = pos + 1L;
       }
       if (pos < len) {
-        expandQuotedSimple(m4, text + start * 8L, pos - start, out, olen);
+        expandQuotedSimple(m4, text + start, pos - start, out, olen);
         pos = pos + 1L;
       }
       continue;
@@ -271,23 +255,23 @@ deRfun expandQuotedSimple(M4* m4, long text, long len, long out, long* olen): vo
 }
 
 deRfun callBuiltin(M4* m4, long nameStart, long nlen, long text, long len, long* pos, long out, long* olen): long {
-  long arg1 = obr::proc::alloc(m4.home, 512L * 8L);
+  long arg1 = obr::mem::alloc(512L);
   long a1len = 0L;
-  long arg2 = obr::proc::alloc(m4.home, 8192L * 8L);
+  long arg2 = obr::mem::alloc(8192L);
   long a2len = 0L;
   long save = *pos;
   skipWs(m4, text, len, pos);
-  if (*pos >= len || u8(text + *pos * 8L) != 40L) {
+  if (*pos >= len || u8(text + *pos) != 40L) {
     *pos = save;
     return 0L;
   }
   *pos = *pos + 1L;
-  if (sameBytes(text + nameStart * 8L, nlen, "define") == 1L) {
+  if (sameBytes(text + nameStart, nlen, "define") == 1L) {
     if (readArg(m4, text, len, pos, arg1, &a1len) != 1L) {
       return 0L;
     }
     skipWs(m4, text, len, pos);
-    if (*pos >= len || u8(text + *pos * 8L) != 44L) {
+    if (*pos >= len || u8(text + *pos) != 44L) {
       return 0L;
     }
     *pos = *pos + 1L;
@@ -295,11 +279,11 @@ deRfun callBuiltin(M4* m4, long nameStart, long nlen, long text, long len, long*
       return 0L;
     }
     skipWs(m4, text, len, pos);
-    if (*pos >= len || u8(text + *pos * 8L) != 41L) {
+    if (*pos >= len || u8(text + *pos) != 41L) {
       return 0L;
     }
     *pos = *pos + 1L;
-    long bout = obr::proc::alloc(m4.home, 8192L * 8L);
+    long bout = obr::mem::alloc(8192L);
     long blout = 0L;
     expandQuotedSimple(m4, arg2, a2len, bout, &blout);
     string key = bytesToStr(arg1, a1len);
@@ -307,17 +291,17 @@ deRfun callBuiltin(M4* m4, long nameStart, long nlen, long text, long len, long*
     m4.defs.put(key, val);
     return 1L;
   }
-  if (sameBytes(text + nameStart * 8L, nlen, "changequote") == 1L) {
+  if (sameBytes(text + nameStart, nlen, "changequote") == 1L) {
     if (readArg(m4, text, len, pos, arg1, &a1len) != 1L) {
       return 0L;
     }
     skipWs(m4, text, len, pos);
-    if (*pos < len && u8(text + *pos * 8L) == 44L) {
+    if (*pos < len && u8(text + *pos) == 44L) {
       *pos = *pos + 1L;
       readArg(m4, text, len, pos, arg2, &a2len);
     }
     skipWs(m4, text, len, pos);
-    if (*pos >= len || u8(text + *pos * 8L) != 41L) {
+    if (*pos >= len || u8(text + *pos) != 41L) {
       return 0L;
     }
     *pos = *pos + 1L;
@@ -329,12 +313,12 @@ deRfun callBuiltin(M4* m4, long nameStart, long nlen, long text, long len, long*
     }
     return 1L;
   }
-  if (sameBytes(text + nameStart * 8L, nlen, "ifdef") == 1L) {
+  if (sameBytes(text + nameStart, nlen, "ifdef") == 1L) {
     if (readArg(m4, text, len, pos, arg1, &a1len) != 1L) {
       return 0L;
     }
     skipWs(m4, text, len, pos);
-    if (*pos >= len || u8(text + *pos * 8L) != 44L) {
+    if (*pos >= len || u8(text + *pos) != 44L) {
       return 0L;
     }
     *pos = *pos + 1L;
@@ -342,7 +326,7 @@ deRfun callBuiltin(M4* m4, long nameStart, long nlen, long text, long len, long*
       return 0L;
     }
     skipWs(m4, text, len, pos);
-    if (*pos >= len || u8(text + *pos * 8L) != 41L) {
+    if (*pos >= len || u8(text + *pos) != 41L) {
       return 0L;
     }
     *pos = *pos + 1L;
@@ -352,49 +336,49 @@ deRfun callBuiltin(M4* m4, long nameStart, long nlen, long text, long len, long*
     }
     return 1L;
   }
-  if (sameBytes(text + nameStart * 8L, nlen, "ifelse") == 1L) {
-    long parts = obr::proc::alloc(m4.home, 4L * 512L * 8L);
-    long plens = obr::proc::alloc(m4.home, 4L * 64L);
+  if (sameBytes(text + nameStart, nlen, "ifelse") == 1L) {
+    long parts = obr::mem::alloc(4L * 512L);
+    long plens = obr::mem::alloc(4L * 8L);
     long pi = 0L;
     while (pi < 4L) {
-      long pb = parts + pi * 512L * 8L;
+      long pb = parts + pi * 512L;
       long pl = 0L;
       if (readArg(m4, text, len, pos, pb, &pl) != 1L) {
         break;
       }
-      obr::oct::le64(plens + pi * 64L, pl);
+      obr::oct::le64(plens + pi * 8L, pl);
       pi = pi + 1L;
       skipWs(m4, text, len, pos);
-      if (pi < 4L && *pos < len && u8(text + *pos * 8L) == 44L) {
+      if (pi < 4L && *pos < len && u8(text + *pos) == 44L) {
         *pos = *pos + 1L;
       }
     }
     skipWs(m4, text, len, pos);
-    if (*pos >= len || u8(text + *pos * 8L) != 41L) {
+    if (*pos >= len || u8(text + *pos) != 41L) {
       return 0L;
     }
     *pos = *pos + 1L;
     if (pi >= 3L) {
       long l0 = obr::oct::le64(plens);
-      long l1 = obr::oct::le64(plens + 64L);
-      long l2 = obr::oct::le64(plens + 128L);
+      long l1 = obr::oct::le64(plens + 8L);
+      long l2 = obr::oct::le64(plens + 16L);
       string s0 = bytesToStr(parts, l0);
-      string s1 = bytesToStr(parts + 512L * 8L, l1);
+      string s1 = bytesToStr(parts + 512L, l1);
       if (s0 == s1) {
-        expandBuf(m4, parts + 1024L * 8L, l2, out, olen);
+        expandBuf(m4, parts + 1024L, l2, out, olen);
       } else if (pi >= 4L) {
-        long l3 = obr::oct::le64(plens + 192L);
-        expandBuf(m4, parts + 1536L * 8L, l3, out, olen);
+        long l3 = obr::oct::le64(plens + 24L);
+        expandBuf(m4, parts + 1536L, l3, out, olen);
       }
     }
     return 1L;
   }
-  if (sameBytes(text + nameStart * 8L, nlen, "index") == 1L) {
+  if (sameBytes(text + nameStart, nlen, "index") == 1L) {
     if (readArg(m4, text, len, pos, arg1, &a1len) != 1L) {
       return 0L;
     }
     skipWs(m4, text, len, pos);
-    if (*pos >= len || u8(text + *pos * 8L) != 44L) {
+    if (*pos >= len || u8(text + *pos) != 44L) {
       return 0L;
     }
     *pos = *pos + 1L;
@@ -402,13 +386,13 @@ deRfun callBuiltin(M4* m4, long nameStart, long nlen, long text, long len, long*
       return 0L;
     }
     skipWs(m4, text, len, pos);
-    if (*pos >= len || u8(text + *pos * 8L) != 41L) {
+    if (*pos >= len || u8(text + *pos) != 41L) {
       return 0L;
     }
     *pos = *pos + 1L;
-    long b1 = obr::proc::alloc(m4.home, 8192L * 8L);
+    long b1 = obr::mem::alloc(8192L);
     long bl1 = 0L;
-    long b2 = obr::proc::alloc(m4.home, 512L * 8L);
+    long b2 = obr::mem::alloc(512L);
     long bl2 = 0L;
     expandBuf(m4, arg1, a1len, b1, &bl1);
     expandBuf(m4, arg2, a2len, b2, &bl2);
@@ -438,40 +422,40 @@ deRfun callBuiltin(M4* m4, long nameStart, long nlen, long text, long len, long*
     emitStr(out, olen, longToStr(found));
     return 1L;
   }
-  if (sameBytes(text + nameStart * 8L, nlen, "substr") == 1L) {
-    long parts = obr::proc::alloc(m4.home, 3L * 512L * 8L);
-    long plens = obr::proc::alloc(m4.home, 3L * 64L);
+  if (sameBytes(text + nameStart, nlen, "substr") == 1L) {
+    long parts = obr::mem::alloc(3L * 512L);
+    long plens = obr::mem::alloc(3L * 8L);
     long pi = 0L;
     while (pi < 3L) {
-      long pb = parts + pi * 512L * 8L;
+      long pb = parts + pi * 512L;
       long pl = 0L;
       if (readArg(m4, text, len, pos, pb, &pl) != 1L) {
         break;
       }
-      obr::oct::le64(plens + pi * 64L, pl);
+      obr::oct::le64(plens + pi * 8L, pl);
       pi = pi + 1L;
       skipWs(m4, text, len, pos);
-      if (pi < 3L && *pos < len && u8(text + *pos * 8L) == 44L) {
+      if (pi < 3L && *pos < len && u8(text + *pos) == 44L) {
         *pos = *pos + 1L;
       }
     }
     skipWs(m4, text, len, pos);
-    if (*pos >= len || u8(text + *pos * 8L) != 41L) {
+    if (*pos >= len || u8(text + *pos) != 41L) {
       return 0L;
     }
     *pos = *pos + 1L;
     if (pi >= 2L) {
       long l0 = obr::oct::le64(plens);
-      long l1 = obr::oct::le64(plens + 64L);
-      long bout = obr::proc::alloc(m4.home, 8192L * 8L);
+      long l1 = obr::oct::le64(plens + 8L);
+      long bout = obr::mem::alloc(8192L);
       long bl = 0L;
       expandBuf(m4, parts, l0, bout, &bl);
       string s = bytesToStr(bout, bl);
-      long startAt = strToLong(bytesToStr(parts + 512L * 8L, l1));
+      long startAt = strToLong(bytesToStr(parts + 512L, l1));
       long take = (long)length(s) - startAt;
       if (pi >= 3L) {
-        long l2 = obr::oct::le64(plens + 128L);
-        take = strToLong(bytesToStr(parts + 1024L * 8L, l2));
+        long l2 = obr::oct::le64(plens + 16L);
+        take = strToLong(bytesToStr(parts + 1024L, l2));
       }
       if (startAt < 0L) {
         startAt = 0L;
@@ -489,23 +473,23 @@ deRfun callBuiltin(M4* m4, long nameStart, long nlen, long text, long len, long*
   }
   if (readArg(m4, text, len, pos, arg1, &a1len) == 1L) {
     skipWs(m4, text, len, pos);
-    if (*pos >= len || u8(text + *pos * 8L) != 41L) {
+    if (*pos >= len || u8(text + *pos) != 41L) {
       return 0L;
     }
     *pos = *pos + 1L;
-    long bout = obr::proc::alloc(m4.home, 8192L * 8L);
+    long bout = obr::mem::alloc(8192L);
     long blout = 0L;
     expandBuf(m4, arg1, a1len, bout, &blout);
     string arg = bytesToStr(bout, blout);
-    if (sameBytes(text + nameStart * 8L, nlen, "len") == 1L) {
+    if (sameBytes(text + nameStart, nlen, "len") == 1L) {
       emitStr(out, olen, longToStr(length(arg)));
       return 1L;
     }
     long num = strToLong(arg);
-    if (sameBytes(text + nameStart * 8L, nlen, "incr") == 1L) {
+    if (sameBytes(text + nameStart, nlen, "incr") == 1L) {
       num = num + 1L;
     }
-    if (sameBytes(text + nameStart * 8L, nlen, "decr") == 1L) {
+    if (sameBytes(text + nameStart, nlen, "decr") == 1L) {
       num = num - 1L;
     }
     emitStr(out, olen, longToStr(num));
@@ -518,26 +502,27 @@ deRfun callBuiltin(M4* m4, long nameStart, long nlen, long text, long len, long*
 deRfun expandBuf(M4* m4, long text, long len, long out, long* olen): void {
   long pos = 0L;
   while (pos < len) {
-    long c = u8(text + pos * 8L);
+    long c = u8(text + pos);
     if (c == m4.qleft) {
       pos = pos + 1L;
       long start = pos;
-      while (pos < len && u8(text + pos * 8L) != m4.qright) {
+      while (pos < len && u8(text + pos) != m4.qright) {
         pos = pos + 1L;
       }
       if (pos < len) {
-        expandBuf(m4, text + start * 8L, pos - start, out, olen);
+        expandBuf(m4, text + start, pos - start, out, olen);
         pos = pos + 1L;
       }
       continue;
     }
     if (isNameChar(c) == 1L) {
       long start = pos;
-      while (pos < len && isNameChar(u8(text + pos * 8L)) == 1L) {
+      while (pos < len && isNameChar(u8(text + pos)) == 1L) {
         pos = pos + 1L;
       }
       long nlen = pos - start;
-      if (sameBytes(text + start * 8L, nlen, "dnl") == 1L) {
+      if (sameBytes(text + start, nlen, "dnl") == 1L) {
+        m4.discardLine = true;
         return;
       }
       long savePos = pos;
@@ -545,16 +530,16 @@ deRfun expandBuf(M4* m4, long text, long len, long out, long* olen): void {
         continue;
       }
       pos = savePos;
-      string name = bytesToStr(text + start * 8L, nlen);
+      string name = bytesToStr(text + start, nlen);
       string val = getDef(m4, name);
       if (length(val) > 0) {
         int vraw = length(val);
-        long vb = obr::proc::alloc(m4.home, vraw * 8L);
+        long vb = obr::mem::alloc(vraw);
         long vk = 0L;
         int vc = 0;
         while (vk < (long)vraw) {
           char ch = val[vc];
-          obr::oct::put(vb + vk * 8L, 0L, ch);
+          obr::oct::put(vb + vk, 0L, ch);
           vk = vk + 1L;
           vc = vc + 1;
         }
@@ -562,7 +547,7 @@ deRfun expandBuf(M4* m4, long text, long len, long out, long* olen): void {
       } else {
         long k = 0L;
         while (k < nlen) {
-          putOut(out, olen, u8(text + (start + k) * 8L));
+          putOut(out, olen, u8(text + (start + k)));
           k = k + 1L;
         }
       }
@@ -576,15 +561,15 @@ deRfun expandBuf(M4* m4, long text, long len, long out, long* olen): void {
 deRfun expandQuoted(M4* m4, long text, long len, long out, long* olen): void {
   long pos = 0L;
   while (pos < len) {
-    long c = u8(text + pos * 8L);
+    long c = u8(text + pos);
     if (c == m4.qleft) {
       pos = pos + 1L;
       long start = pos;
-      while (pos < len && u8(text + pos * 8L) != m4.qright) {
+      while (pos < len && u8(text + pos) != m4.qright) {
         pos = pos + 1L;
       }
       if (pos < len) {
-        expandBuf(m4, text + start * 8L, pos - start, out, olen);
+        expandBuf(m4, text + start, pos - start, out, olen);
         pos = pos + 1L;
       }
       continue;
@@ -599,16 +584,22 @@ deRfun expandBytes(M4* m4, long text, long len, long out, long* olen): void {
 }
 
 deRfun runStream(M4* m4, long fd): void {
-  long buf = obr::proc::alloc(m4.home, 8192L * 8L);
+  long inputBuffer = obr::mem::alloc(obr::stream::chunkOctets());
+  if (inputBuffer <= 0L) { m4.exitCode = 1L; return; }
+  defer obr::mem::free(inputBuffer, obr::stream::chunkOctets());
+  long buf = obr::mem::alloc(8192L);
+  if (buf == 0L) { writeErr("m4: out of memory\n"); m4.exitCode = 1L; return; }
+  defer obr::mem::free(buf, 8192L);
+  long out = obr::mem::alloc(8192L);
+  if (out == 0L) { writeErr("m4: out of memory\n"); m4.exitCode = 1L; return; }
+  defer obr::mem::free(out, 8192L);
   long filled = 0L;
   long fileOff = 0L;
   long more = 1L;
   while (more == 1L) {
-    if (obr::proc::read(m4.home, fd, fileOff, obr::proc::ioOctets()) != 0L) {
-      more = 0L;
-      break;
-    }
-    long n = obr::proc::slot(m4.home, 320L);
+    long n = fd == 0L ? obr::stream::read(fd, inputBuffer, obr::stream::chunkOctets())
+        : obr::stream::readInto(fd, fileOff, inputBuffer, obr::stream::chunkOctets());
+    if (n < 0L) { writeErr("m4: read error\n"); m4.exitCode = 1L; return; }
     if (n < 1L) {
       more = 0L;
       break;
@@ -616,43 +607,47 @@ deRfun runStream(M4* m4, long fd): void {
     fileOff = fileOff + n;
     long index = 0L;
     while (index < n) {
-      long bit = u8(obr::proc::bytes(m4.home) + index * 8L);
+      long bit = u8(inputBuffer + index);
       if (bit == 10L) {
-        long out = obr::proc::alloc(m4.home, 8192L * 8L);
         long olen = 0L;
+        m4.discardLine = false;
         expandBytes(m4, buf, filled, out, &olen);
         if (olen > 0L) {
-          writeOut(m4.home, out, olen);
+          writeOut(m4, out, olen);
         }
+        if (!m4.discardLine && obr::stdout::byte(10L) != 0L) { writeErr("m4: write error\n"); m4.exitCode = 1L; }
+        if (m4.exitCode != 0L) { return; }
         filled = 0L;
       } else if (filled < 8192L) {
-        obr::oct::put(buf + filled * 8L, 0L, bit);
+        obr::oct::put(buf + filled, 0L, bit);
         filled = filled + 1L;
+      } else {
+        writeErr("m4: input line is too long\n");
+        m4.exitCode = 1L;
+        return;
       }
       index = index + 1L;
     }
   }
   if (filled > 0L) {
-    long out = obr::proc::alloc(m4.home, 8192L * 8L);
     long olen = 0L;
     expandBytes(m4, buf, filled, out, &olen);
     if (olen > 0L) {
-      writeOut(m4.home, out, olen);
+      writeOut(m4, out, olen);
     }
   }
 }
 
 deRfun runFile(M4* m4, long addr, long count): void {
-  plantPath(m4.home, addr, count);
-  if (obr::proc::open(m4.home, 0L) != 0L) {
-    miss(m4.home, addr, count);
+  long fd = obr::stream::open(pathText(addr, count), obr::stream::OpenRead);
+  if (fd < 0L) {
+    miss(addr, count);
     m4.exitCode = 1L;
     return;
   }
-  long fd = obr::proc::slot(m4.home, 192L);
   runStream(m4, fd);
   if (fd != 0L) {
-    obr::proc::close(m4.home, fd);
+    obr::stream::close(fd);
   }
 }
 
@@ -682,12 +677,12 @@ deRfun defineArg(M4* m4, string spec): void {
   }
 }
 
-deRfun holdFile(long home, string path, long* addr, long* len): long {
+deRfun holdFile(string path, long* addr, long* len): long {
   long n = obr::text::span(path);
   if (n < 0L) {
     return 0L;
   }
-  long buf = obr::proc::alloc(home, (n + 1L) * 8L);
+  long buf = obr::mem::alloc((n + 1L));
   if (buf == 0L) {
     return 0L;
   }
@@ -708,16 +703,14 @@ deRfun argItem(array[string] args, long index): string {
   }
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: m4 [-D definition] [-U name] [-h] [--] [file...]\n");
-  obr::print::flush(home);
-  return finish(home, 0L);
+deRfun usage(): int {
+  obr::stdout::text("usage: m4 [-D definition] [-U name] [-h] [--] [file...]\n");
+  obr::stdout::flush();
+  return finish(0L);
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   M4 m4;
-  m4.home = home;
   m4.defs = new map[string, string]();
   m4.exitCode = 0L;
   m4.qleft = 96L;
@@ -740,13 +733,13 @@ deRfun main(array[string] args): int {
       break;
     }
     if (ended == 0L && (item == "-h" || item == "--help")) {
-      return usage(home);
+      return usage();
     }
     if (ended == 0L && (item == "-D" || item == "-U")) {
       index = index + 1L;
       if (index >= count) {
-        writeErr(home, "m4: option requires an argument\n");
-        return finish(home, 1L);
+        writeErr("m4: option requires an argument\n");
+        return finish(1L);
       }
       string value = argItem(args, index);
       if (item == "-D") {
@@ -758,8 +751,8 @@ deRfun main(array[string] args): int {
       continue;
     }
     if (ended == 0L && dash == 1L) {
-      writeErr(home, "m4: invalid option\n");
-      return finish(home, 1L);
+      writeErr("m4: invalid option\n");
+      return finish(1L);
     }
     break;
   }
@@ -773,8 +766,8 @@ deRfun main(array[string] args): int {
     } else {
       long addr = 0L;
       long len = 0L;
-      if (holdFile(home, item, &addr, &len) != 1L) {
-        writeErr(home, "m4: path too long\n");
+      if (holdFile(item, &addr, &len) != 1L) {
+        writeErr("m4: path too long\n");
         m4.exitCode = 1L;
       } else {
         runFile(&m4, addr, len);
@@ -782,5 +775,5 @@ deRfun main(array[string] args): int {
     }
     index = index + 1L;
   }
-  return finish(home, m4.exitCode);
+  return finish(m4.exitCode);
 }

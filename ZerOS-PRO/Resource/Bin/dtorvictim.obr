@@ -1,59 +1,45 @@
-/* M2 触发点 (d) 端到端探针的受害任务：
-   持有带析构的所有权对象。有操作数（dtorreap 派生时继承的 hold）才挂起，
-   挂起是读空管道。被弃弃时由 __dtor_sweep 清扫。语料里单跑没有操作数，
-   走正常退出，析构仍在离开作用域时写同一份见证。
-   析构把见证写进 /temp/test/reap.txt 两个八位组：
-     八位组 0 = LIFO 累积值（上界 255）；
-     八位组 1 = 析构调用次数。清扫正确时应为 21、2。
-   让出必须是处理器的 yield。obr.proc.yield 的 once 只走系统调用 97，
-   内核马上交回 0，不换到父任务，所以这里调用 obr.sys.os 的 yield。
-   -t 不加：挂起是读空管道，不是 obr.proc.wait 的毫秒等待。
-   见证路径不加旗标：语料读的就是 /temp/test/reap.txt。obr.fs.file 会按
-   UTF-8 写字符串，这两个八位组不是文本行。 */
+/* hold: fd 3 receives cancellation, fd 4 reports readiness and each drop. */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.sys.oct;
-import obr.sys.os;
-import obr.proc.proc;
+import obr.sys.stderr;
+import memory;
+import obr.abi.core;
+import obr.sys.stdout;
 import obr.proc.exit;
-import obr.text.text;
 
 class Witness {
   long sum;
   long calls;
-  deRfun Witness(): void { sum = 0L; calls = 0L; }
+  long constructed;
+  boolean report;
+  boolean failed;
+  deRfun Witness(boolean connected): void { report = connected; }
 }
 class Res {
   Witness w;
   long tag;
-  deRfun Res(Witness x, long t): void { w = x; tag = t; }
+  deRfun Res(Witness x, long t): void { w = x; tag = t; w.constructed++; }
   @Destruct deRfun cleanup(): void {
     w.sum = w.sum * 10L + tag;
     w.calls = w.calls + 1L;
-    noteSum(w);
+    if (w.report) {
+      long data = 0L;
+      memory::storeOctet(w.sum, (long)&data);
+      memory::storeOctet(w.calls, (long)&data + 1L);
+      if (obr::abi::write(4L, (long)&data, 2L) != 2L) { w.failed = true; }
+    }
   }
 }
 
-deRfun noteSum(Witness w): void {
-  long home = obr::proc::home();
-  long base = obr::proc::bytes(home);
-  long sum = w.sum;
-  long calls = w.calls;
-  if (sum > 255L) {
-    sum = 255L;
-  }
-  if (calls > 255L) {
-    calls = 255L;
-  }
-  obr::oct::put(base, 0L, sum);
-  obr::oct::put(base, 1L, calls);
-  obr::text::put(obr::proc::path(home), "/temp/test/reap.txt");
-  if (obr::proc::open(home, 1L) == 0L) {
-    long fd = obr::proc::slot(home, 192L);
-    obr::proc::write(home, fd, 0L, 2L);
-    obr::proc::close(home, fd);
-  }
+deRfun exercise(Witness w): boolean {
+  Res a = new Res(w, 1L);
+  Res b = new Res(w, 2L);
+  if (w.constructed != 2L || w.calls != 0L) { return false; }
+  if (!w.report) { return true; }
+  long ready = w.constructed;
+  if (obr::abi::write(4L, (long)&ready, 1L) != 1L) { return false; }
+  long cancel = 0L;
+  return obr::abi::read(3L, (long)&cancel, 1L) == 1L && cancel == 67L;
 }
 
 deRfun take(array[string] args, int index): string {
@@ -72,21 +58,17 @@ deRfun isOption(string word): boolean {
 }
 
 deRfun writeErr(string text): void {
-  long home = obr::proc::home();
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+  obr::stderr::write(text);
 }
 
 deRfun stop(long code): int {
-  obr::print::flush(obr::proc::home());
+  obr::stdout::flush();
   obr::exit::once(code);
   return (int)code;
 }
 
 deRfun usage(long code): int {
-  obr::print::text(obr::proc::home(), "usage: dtorvictim [-h] [--help] [--] [operand...]\n");
+  obr::stdout::text("usage: dtorvictim [-h] [--help] [--] [operand...]\n");
   return stop(code);
 }
 
@@ -110,25 +92,12 @@ deRfun main(array[string] args): int {
     }
   }
   if (index < count) {
+    if (index + 1 != count || args[index] != "hold") { return usage(1L); }
     hold = true;
+    if (obr::abi::signalAction(15L, 0L) < 0L || obr::abi::signalMask(0L) < 0L) { return stop(1L); }
   }
-  long code = 0L;
-  {
-    Witness w = new Witness();
-    Res a = new Res(w, 1L);
-    Res b = new Res(w, 2L);
-    /* 有操作数才挂起。构造完再让出：同核父任务靠这次让出才换回，
-       让出时记录链已经在，清扫才有见证。 */
-    if (hold) {
-      obr::os::yield();
-      long home = obr::proc::home();
-      if (obr::proc::pipe(home) != 0L) {
-        code = 1L;
-      } else {
-        long reader = obr::proc::slot(home, 128L);
-        obr::proc::read(home, reader, 0L, 1L);
-      }
-    }
-  }
-  return stop(code);
+  Witness w = new Witness(hold);
+  boolean ok = exercise(w);
+  if (!ok || w.failed || w.sum != 21L || w.calls != 2L) { return stop(1L); }
+  return stop(0L);
 }

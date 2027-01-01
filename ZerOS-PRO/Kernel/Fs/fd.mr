@@ -1,4 +1,6 @@
 /* per-process fd table + 全局 OFD 表。fd 表按进程分配；OFD refcount 由 dup/fork 共享。 */
+const long FdDeviceFirst = 0x40000000L;
+const long FdDeviceLast = 0x40000003L;
 struct FdEntry {
   long used;
   long node;
@@ -17,8 +19,18 @@ deRfun ofdPut(long ofd): long;
 deRfun fdTakeSlot(long table, long ofd): long;
 deRfun fdNas(long ofd): long;
 deRfun fdNasSet(long ofd, long handle): void;
-deRfun fdNasSetHash(long ofd, long hash): void;
+deRfun fdNasDirectory(long table, long fd, long dev, long ino): void;
+deRfun fdNasDirectoryId(long table, long fd, long* dev): long;
+deRfun fdReadOnlyDirectory(long table, long fd): boolean;
+deRfun fdGuardBegin(long table): void;
+deRfun fdGuardMatch(long table, string name, long dev, long ino, long generation): boolean;
+deRfun fdGuardVisible(long table, long path, long dev, long ino, long generation, long scratch): boolean;
+deRfun fdPinRead(long ofd, long dev, long ino, long directory, long generation): void;
+deRfun fdExclusivePair(long owner, long candidate, long id): boolean;
+deRfun fdSealPair(long table, long id): void;
+deRfun fdNasUnlinkPath(string path): void;
 deRfun fdNasSetCounted(long ofd, long counted): void;
+deRfun fdObjectMatches(long table, long fd, long ino): boolean;
 deRfun fdNasRenamePaths(string oldPath, string newPath): void;
 deRfun fdNasPathText(long ofd): string;
 deRfun fdNasOf(long table, long fd): long;
@@ -30,6 +42,20 @@ deRfun fdPty(long table, long fd, long role): long;
 /* 阻塞读写事件等待队列（按对象惰性分配；0 表示未接事件）。 */
 deRfun fdWaitQueue(long table, long fd, long writing): long;
 deRfun fdClose(long table, long fd): long;
+deRfun fdHandle(long table, long fd): long;
+deRfun fdRedirect(long table, long source, long target, long flags): long;
+deRfun fdSetAppend(long table, long fd): void;
+deRfun fdWireLimit(long pid): long;
+deRfun fdWireUsed(long table): long;
+deRfun fdBeginBinding(long table): void;
+deRfun fdWatch(long table, long fd, long mask): long;
+deRfun fdResolveHandle(long table, long handle): long;
+/* Negative errno distinguishes a never-issued number (-9) from a retired
+   generation (-116). The flag exchange never replaces the open object. */
+deRfun fdSetFlags(long table, long fd, long flags): long;
+deRfun fdDeviceSlot(long slot): boolean;
+deRfun fdCheckIo(long table, long fd, boolean writing, boolean positioned, long offset, long count): long;
+deRfun fdPositioned(long table, long fd, boolean writing, long offset, long address, long count): long;
 /* 关闭 [first, 当前高水位) 的全部 fd；login_commit 的 fd 清理使用。 */
 deRfun fdCloseFrom(long table, long first): long;
 deRfun fdRead(long table, long fd, long count): long;
