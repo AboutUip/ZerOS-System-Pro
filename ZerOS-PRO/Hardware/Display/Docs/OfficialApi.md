@@ -1,10 +1,10 @@
 # 官方显示器 API
 
-协议正文是 `Documents/Protocol/PhysicalHardware/Display/ZDP1.md`。本文只描述 `ZerOS-PRO/Hardware/Display/` 这一份实现。
+协议见 [ZDP2](../../../../Documents/Protocol/PhysicalHardware/Display/ZDP2.md)。本文只描述 `ZerOS-PRO/Hardware/Display/` 参考实现。`Device/DisplayDevice.ts` 实现模式代次、票据、fence、损伤区域和呈现反馈。
 
 命名空间：`ZerOS.Hardware.Display`。入口对象：`Display`。
 
-## 协议字段
+## 宿主帧面接口
 
 | 名字 | 说明 |
 |------|------|
@@ -25,14 +25,14 @@
 
 | 名字 | 说明 |
 |------|------|
-| `Display.Attach` | 接上页面里的那一块画布，取得二维上下文，画出第一帧，并启动时间轴。不是 ZDP1 方法名 |
+| `Display.Attach` | 接上画布，取得二维上下文，画出第一帧并启动时间轴。它是宿主方法 |
 | `sealHostPage` | 在 `Attach` 之后调用。文档主体只留这块画布。捕获阶段截住触摸、拖放和指针悬停。键盘，以及指针的按下、移动、松开、滚轮不在这里丢掉 |
 
 `index.html` 的正文只有 `<canvas>`。`html`、`body` 和画布的光标是 `none`，页面上不显示浏览器鼠标，固件自己画指针。工具链在提供页面时插入模块脚本，脚本不属于显示器内容。
 
 页面宿主先 `Attach` 再封印，然后登记键盘发布，再动态加载 `Boot`。静态加载会在画布出现前给主板加电。显示器模块不导入 Boot 或内核。
 
-因为浏览器的存在，迫不得已做出的让步：键盘和鼠标事件只交给持有文档的线程。显示器接上 `keydown`、`keyup`、`keypress`，以及 `pointermove`、`pointerdown`、`pointerup`、`wheel`，把它们收成整数交给主板。听指针事件是因为先对 `pointerdown` 调用 `preventDefault` 会取消按下，点击就到不了固件。键盘进主板的入站队列。鼠标是另外六个字，主板写进鼠标扩展口。显示器不解释按键，也不解释坐标。
+页面宿主将键盘和指针事件交给主板的输入路径。主板把 ZKP2/ZPP2 帧放入对应 DeviceBus 邮箱，由受限驱动向 InputHub 发布。显示器不解释按键、指针和终端行规程。
 
 显示器留在页面线程上，因为它要画这块画布。内存和主板各自在自己的 Worker 里，测试不会堵住这里的呈现。
 
@@ -40,8 +40,8 @@
 
 画布的 `width` / `height` 属性就是分辨率。
 
-auto 不是 ZDP1 的一档分辨率。设置里选了 auto 之后，页面听 `window` 的 `resize` 和 `devicePixelRatio` 变化，用画布内容盒的 CSS 宽高乘以 `devicePixelRatio` 收成设备物理像素后调用换帧，再 `PublishPanel`，客程序下一次 `obr::ui::width` / `height` 就看到新尺寸；一个帧缓冲像素对应一个物理屏幕像素，浏览器不再把 2048 位图拉伸成 2560 屏幕像素。固定的五档不跟窗口，按设备物理像素一比一显示。选了 auto 不用刷新页面。模式记在 `/boot/display` 的第五个八位组：`1` 是 auto，`0` 是固定档；文件只有四个八位组时仍是固定档。
+auto 是宿主的尺寸策略。窗口或 `devicePixelRatio` 改变时，页面把画布的 CSS 尺寸换算为设备物理像素，再换帧并用 `PublishPanel` 发布尺寸。终端前端收到端点 7 的尺寸变化后重读几何并重绘。固定档不跟随窗口。模式记在 `/boot/display` 的第五个八位组：`1` 是 auto，`0` 是固定档；文件只有四个八位组时仍是固定档。
 
 ## 页面封印不是协议
 
-点击和滚轮不属于 ZDP1。封印是这一份官方页面对宿主文档和窗口的管理。`console` 的输出方法在封印后是空操作。键盘和鼠标由页面收成整数后交给主板，显示器仍不解释它们。右键菜单在捕获阶段取消，右键本身已经记进鼠标事件。
+点击和滚轮不属于 ZDP2。封印管理参考页面的宿主文档和窗口；右键菜单在捕获阶段取消，不影响指针输入帧中的按键事件。

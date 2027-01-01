@@ -1,9 +1,9 @@
 {
-  "date": "2026-12-30T20:11:11.568Z",
+  "date": "2026-12-30T21:34:28.086Z",
   "installed": true,
   "sha256": {
-    "kernel/start": "de6973ad1dee10df95f9084639fcba9e459e3deea60c03ec1e3dbe96137eac69",
-    "os/sh": "bb21eb8d8c15bef1fe8711912fe4a2f057069d7d2e022852528e3093fc467501",
+    "kernel/start": "4d039dd01502e6205831cba6202e173332725997767e26a1cae302b18619454d",
+    "os/sh": "836912966b251d25de23937dc6fdf4cdf873d753da348ad9ef8eb0758cf319f2",
     "bin/login": "fa00f3c2b058193098a68184358081c3a4464087a376bf398c51be11bee24f8f",
     "bin/sh": "a6aa8aea7d1d14f8843948a64f267dce8a21740608bcf639118eb64d8aaefe69",
     "bin/vim": "2ee858c290da09e774bf5f02e995f88236f8fd8b22fe79c06a06042d5a2edef9",
@@ -56,6 +56,16 @@
     ],
     "passed": 41
   },
+  "cursor": {
+    "softwareRequested": false,
+    "shellBlinkPixels": 152,
+    "visibility": true,
+    "shellKeypad": true,
+    "vimBlinkPixels": 18,
+    "vimKeypad": true,
+    "plainDelta": 0,
+    "highlightDelta": 0
+  },
   "parity": {
     "ref": "VIM - Vi IMproved 9.2 (2026 Feb 14, 编译于 Feb 14 2026 12:17:29)",
     "passed": 86,
@@ -65,30 +75,30 @@
     "longLine": 278540,
     "large-1.txt": {
       "bytes": 1048584,
-      "openMs": 1990.8554999999906,
-      "saveMs": 690.5985999999975
+      "openMs": 764.8433000000005,
+      "saveMs": 315.3327999999965
     },
     "large-10.txt": {
       "bytes": 10485768,
-      "openMs": 2667.574900000007,
-      "saveMs": 3345.948399999994
+      "openMs": 963.4063999999998,
+      "saveMs": 1205.607100000001
     },
     "typed": 10000,
     "launches": 100,
     "input": {
       "n": 1000,
-      "p50": 13.667699999990873,
-      "p95": 20.70120000001043,
-      "p99": 23.73749999998836,
-      "max": 28.26610000000801
+      "p50": 7.853000000002794,
+      "p95": 13.105600000009872,
+      "p99": 15.25779999999213,
+      "max": 23.299200000008568
     },
     "completions": 1000,
     "completionMs": {
       "n": 1000,
-      "p50": 34.40810000000056,
-      "p95": 41.367499999993015,
-      "p99": 47.30790000001434,
-      "max": 329.0585999999894
+      "p50": 20.025599999993574,
+      "p95": 23.702799999999115,
+      "p99": 28.220999999990454,
+      "max": 181.51559999998426
     },
     "keyboard": {
       "producer": 6215,
@@ -106,6 +116,7 @@
   },
   "bundle": {
     "saved": true,
+    "keypad": true,
     "pipeline": true,
     "guestFaults": 0
   }

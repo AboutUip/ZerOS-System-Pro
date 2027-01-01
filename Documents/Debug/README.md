@@ -1,10 +1,10 @@
 # ZTrace 调试设施
 
-本目录维护 **ZTrace** 的标准和 v1.1 观测设施说明。ZTrace 是 ZerOS 专用的调试器，目标是成为官方性能分析与故障取证链的一环。
+本目录维护 **ZTrace** 的标准、现行观测设施说明和历史验收记录。ZTrace 是 ZerOS 专用的调试器，目标是成为官方性能分析与故障取证链的一环。
 
 它不针对某一次性能问题，也不把某组命令当成目标。命令、测试程序和工作负载只是验证手段；目标是让任意一个子系统、任意一条路径都能按同一套流程被观察、定位、验证和回归。
 
-当前交付版本是 **v1.1**（2026-11-02），合同见 [V1.1.md](./Implementation/V1.1.md)。v1.0 的 [V1.md](./Implementation/V1.md) 保留为历史。
+现行工具入口见 [Runbook](./Implementation/Runbook.md)。[V1](./Implementation/V1.md) 和 [V1.1](./Implementation/V1.1.md) 为历史交付记录。
 
 计划全部在本地（不交付），不进入版本库；仓库内不保留计划摘要。
 
@@ -13,7 +13,7 @@
 | 层 | 目录 | 性质 | 内容 |
 |----|------|------|------|
 | 标准 | [Standard](./Standard/) | 规范，跨实现复用 | 方法、证据、观测设计、实验设计 |
-| 实现 | [Implementation](./Implementation/) | 当前设施的 profile | 现有 trace 实现、检测点、覆盖快照、runner、v1.1 合同 |
+| 实现 | [Implementation](./Implementation/) | 当前设施的 profile | 现行 trace 实现、检测点、覆盖与 runner，以及历史合同 |
 
 [Roadmap](./Roadmap.md) 是可复用的能力路线图，不是某次性能任务的待办。
 
@@ -36,12 +36,12 @@
 
 | 文档 | 回答 |
 |------|------|
-| [V1.1.md](./Implementation/V1.1.md) | v1.1 交付范围、验收结果和明确不在 v1.1 的能力 |
+| [V1.1.md](./Implementation/V1.1.md) | v1.1 历史交付范围和验收结果 |
 | [V1.md](./Implementation/V1.md) | v1.0 历史合同，保留作基线记录 |
-| [Observability.md](./Implementation/Observability.md) | 当前 trace 页、事件、API、报告和限制 |
-| [Points.md](./Implementation/Points.md) | 当前实际写入点清单 |
-| [Coverage.md](./Implementation/Coverage.md) | 当前覆盖快照与已确认/未解释项 |
-| [Runbook.md](./Implementation/Runbook.md) | 当前 runner、批次和操作步骤 |
+| [Observability.md](./Implementation/Observability.md) | 现行 trace 页、事件、API、报告和限制 |
+| [Points.md](./Implementation/Points.md) | 现行写入点与采集入口 |
+| [Coverage.md](./Implementation/Coverage.md) | 现行覆盖与观测缺口 |
+| [Runbook.md](./Implementation/Runbook.md) | 当前 ZBIN/ZCP3 runner、性能采集及离线源码定位 |
 
 ## 工具
 

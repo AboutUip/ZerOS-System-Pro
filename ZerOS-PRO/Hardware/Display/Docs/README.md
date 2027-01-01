@@ -1,9 +1,9 @@
 # 官方显示器
 
-这一份是 ZDP1 的官方实现。协议正文在 `Documents/Protocol/PhysicalHardware/Display/ZDP1.md`。本目录的 `Docs/` 只描述这一份实现。
+这一份是 [ZDP2](../../../../Documents/Protocol/PhysicalHardware/Display/ZDP2.md) 的参考实现。本目录只描述这份实现。
 
 | 文档 | 说明 |
 |------|------|
 | [OfficialApi.md](./OfficialApi.md) | 官方字段、宿主接法、页面封印 |
 
-显示器不经主板接入。页面先接上画布。主板、内存、CPU 和显卡自检都通过之后，页面再做显示器自检，然后接收显卡交出的一帧。换一份显示器实现时，对齐的是 ZDP1 的帧缓冲，不是这里的 `Attach`。
+显示器由页面接上画布，接收显卡经主板交付的帧。客机终端前端经端点 7 提交格子批次；该端点不提供物理像素地址。端点 9 的离屏队列独立于呈现路径。替换显示器时对齐 ZDP2 的呈现契约；`Attach` 是参考实现的宿主接线步骤。

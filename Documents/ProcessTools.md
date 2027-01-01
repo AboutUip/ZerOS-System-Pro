@@ -4,14 +4,16 @@
 
 ```sh
 ps                         # 当前有效用户、同一控制终端
-ps -ef                     # 所有进程及启动参数
+ps -ef                     # 所有可见进程及获准查看的启动参数
 ps aux --sort=-%cpu        # BSD 用户格式，按 CPU 降序
 ps -eo pid,ppid,pgid,sid,tty,stat,etime,comm,args
 ps -p 1,2 -o pid= -o comm= # 隐藏全部表头
 ps -C sleep -o pid=ID,etime=AGE,args=COMMAND
-ps -eL -o pid,lwp,nlwp,psr,state,comm
+ps -e -o pid,nlwp,state,comm # 每个进程的线程总数
+ps -eL -o pid,tid,state,psr,pcpu,comm # 各个活线程的状态、最近核心和平均 CPU
 ps axf                     # 进程树
 top                        # 交互式刷新；按 q 退出
+top -H -d 1                # 线程视图，每秒刷新；按 H 切回进程
 top -bn1 -w 160            # 一帧，适合脚本
 top -bc -d .5 -n 4 -o +%CPU
 top --batch-mode --iterations=1 --pid=1,2 --sort-override=-PID
@@ -25,7 +27,7 @@ top --batch-mode --iterations=1 --pid=1,2 --sort-override=-PID
 
 | 参数 | 含义 |
 | --- | --- |
-| `-A`、`-e` | 全部进程 |
+| `-A`、`-e` | 全部可见进程 |
 | `-a`、`-d` | 排除会话首领；`-a` 还要求有终端 |
 | `a`、`x`、`ax` | 解除 BSD 默认的用户限制、终端限制、两者 |
 | `-N`、`--deselect`、`r`、`T` | 反选、仅运行、仅本终端 |
@@ -41,10 +43,10 @@ top --batch-mode --iterations=1 --pid=1,2 --sort-override=-PID
 
 - `-f`、`-F`、`-j`、`-l` 分别为完整、扩展完整、作业、长格式；支持 `-ef`、`-elf`、`-efL` 等组合。`-y`、`-P`、`-c` 调整长格式、核心和调度列。`-H` 使用缩进，`f` 或 `--forest` 加树枝。
 - BSD 的 `u`、`j`、`l`、`s`、`v`、`X` 选择用户、作业、长、信号、内存或寄存器格式；`c` 显示短名，`n` 使用数字身份。`S`、`--cumulative` 包含已回收子进程的时间。
-- `-L`、`-T`、`H` 展开线程，`-m`、`m` 在进程后列线程。线程和进程各自有实例序号，PID 和 TID 可独立复用。
+- `-L`、`-T`、`H` 每个活线程输出一行，默认分别显示 `LWP`、`SPID`、`TID`；`-m`、`m` 在进程行下列出所属线程。`tid`、`lwp`、`spid` 是实际线程号；普通进程输出显式选择这些字段、`class/sched` 或信号掩码时，只查询第一个活线程作为代表。没有活线程的进程不生成线程行。线程行的 CPU、状态、核心和调度字段来自该线程；信号掩码由进程共享，未授权时显示 `-`。共享的进程内存只显示在进程行。
 - `-o`、`o`、`--format` 可重复，语法为 `字段[:宽度][=表头]`。标题含空格时用引号，含多个自定义标题时用逗号或多个 `-o`。全部表头为空则省略标题。`-O` 在默认列之间插入格式。没有显式格式时可设置 `PS_FORMAT`。`ps L` 列出字段；支持 `%C %G %P %U %a %c %g %n %p %r %t %u %x %y %z` 格式说明符。
 - `--sort` 或 `k` 接受逗号分隔的字段，`-` 降序，`+` 升序。`--no-headers`、`--headers`、`--rows`、`--lines`、`--width`、`--cols`、`--columns`、`-w`、`-ww` 控制分页和输出宽度。`-D` 对 `lstart` 支持 `%Y %y %m %d %e %H %M %S %s %a %b %T %R %F %%`。`--signames` 将已知信号位显示为名称。
-- `comm` 是装载文件名，`args`、`cmd`、`command` 是启动时的参数，`exe` 是装载路径。只在调用者为 root 或目标真实、有效 UID 均与调用者有效 UID 相同且目标真实、有效组相同时展示参数和路径。没有可见参数时显示 `[程序名]`，退出待回收的任务带 `<defunct>`。环境变量不进入进程表，BSD `e` 不可用。
+- `comm` 是装载文件名，`args`、`cmd`、`command` 来自启动参数，`exe` 是装载路径。详情披露要求目标不是受限驱动、受监督进程或私有映像进程，且调用者和目标各自的真实与有效 UID/GID 一致、双方 UID 和 GID 都相同。仅凭父进程或 root 的枚举可见性无法读取详情。没有可见参数时显示 `[程序名]`，没有可见路径时 `exe` 显示 `-`。环境变量不进入进程表，BSD `e` 不可用。
 
 ## top
 
@@ -53,7 +55,7 @@ top --batch-mode --iterations=1 --pid=1,2 --sort-override=-PID
 | 参数 | 含义 |
 | --- | --- |
 | `-b`、`--batch-mode`，`-n`、`--iterations`，`-d`、`--delay` | 批处理、正整数帧数、非负秒数（可含小数） |
-| `-c`、`--cmdline-toggle`，`-H`、`--threads-show`，`-i`、`--idle-toggle` | 命令行、线程、隐藏空闲任务 |
+| `-c`、`--cmdline-toggle`，`-H`、`--threads-show`，`-i`、`--idle-toggle` | 命令行、按活线程显示 PID/TID 和实际线程状态、隐藏空闲任务 |
 | `-p`、`--pid`，`-u`、`--filter-only-euser`，`-U`、`--filter-any-user` | PID 列表（0 为自身）、有效用户、真实或有效用户。三者互斥；用户名或 UID 前的 `!` 取反 |
 | `-o`、`--sort-override`，`-O`、`--list-fields` | 排序和字段列表。`top` 的 `+` 为降序，`-` 为升序，和 `ps` 相反 |
 | `-E`、`--scale-summary-mem`，`-e`、`--scale-task-mem` | 汇总单位 `k/m/g/t/p/e`、任务单位 `k/m/g/t/p` |
@@ -65,8 +67,14 @@ top --batch-mode --iterations=1 --pid=1,2 --sort-override=-PID
 
 ## 统计口径和兼容边界
 
-服务 174 逐条返回进程或线程，游标按槽前进。一次枚举期间可能有进程创建或退出。服务 33 和 `ProcRead` 保持原有布局。`ps` 的 `%CPU` 是生命周期平均值，`top` 从第二帧起按相邻采样计算。内核按单调钟约 10 毫秒采样，有短任务误差；`sy` 为处于服务边界的采样估计。负载按 5 秒采样进行 1/5/15 分钟指数平滑。`NI` 由调度权重映射。时钟使用客机实时钟和 `TZ`，时区偏移在启动工具时取得。
+工具用 ZKABI2 [52 `enumerate`](Protocol/PhysicalHardware/Cpu/KABIOperationRegistry.md#n52) 对可见进程分页，再用 [89 `processInfo`](Protocol/PhysicalHardware/Cpu/KABIOperationRegistry.md#n89) 补充详情。进程集合可能在采样中变化；工具核对记录身份，跨帧比较还要求同一 PID 和实例代次。成功 `exec` 替换映像详情，线程接任不改变进程身份。进程组和会话可用于观察作业成员；停止态与退出待回收态分开，`launchJob` 返回的组和成员代次不是进程表的全局快照。
 
-`VIRT/VSZ` 是任务窗口大小，`RES/RSS` 是物理页目录中该窗口已驻留的部分。装载器会清零普通进程的窗口，因此其 `RES` 可以接近 `VIRT`。系统内存与 `MemInfo` 共用分配页和窗口记账，当前没有交换区。系统没有独立的共享页归属、缓存、完整中断与 I/O 时间分项、进程安全标签和部分 Linux 寄存器或缺页数据，相应字段显示 `-`。不提供 Linux 命名空间、cgroup、OOM、完整的 `top` 字段编辑器、配置持久化或交互式 renice。`-n` 名表参数仅校验路径。此实现未取得 POSIX 一致性认证。
+资源字段来自 ZKABI2 113（系统）、114（进程）和 116（线程）。114/116 使用经 89 验证的 PID 和进程代次；116 沿活线程链使用内核返回的 TID 和线程代次。代次变化、链不完整或采样失败时不显示该批线程。`ps` 的 `%CPU` 是自进程或线程出生以来的 CPU 时间（用户态加系统态）除以单调经过时间；`top` 用同一进程实例相邻两次采样的增量，线程还必须同时匹配 TID 和线程代次。默认单核满载为 100%；`I` 切换到以全部在线用户核合计为 100%。进程各行不强制相加为 100%；公式可表示超过 100% 的样本，但当前调度限制同一进程只持有一个执行租约，不以单个进程验证真实多核并行。首帧、代次变化、时钟未前进及计数回退时不计算区间占比。`P` 按区间 CPU 排序，`M` 按驻留内存排序（线程模式比较所属进程）；树形模式按所属进程分组。`S` 把已回收子进程的 CPU 时间加到进程累计时间列；线程时间仍为线程自身时间。
 
-在 `Toolchain` 目录执行 `npm run procps:test` 可在独立的浏览器客机验证命令行为。`npm run process:image:test` 检查进程生命周期和长中文名称，`npm run process:image:kernel` 检查内核的复制与回收。已有客根可用 `-- --installed` 验证已安装的命令。
+`top` 汇总行显示登录会话数、1/5/15 分钟负载，以及在线用户核用户态、系统态、空闲时间的区间占比（平衡舍入到合计 100.0%）；按 `1` 同时显示各核。任务状态分为可运行 `R`、睡眠 `S`、不可中断阻塞 `D`、停止 `T` 和僵尸 `Z`。`VIRT/VSZ` 是虚拟内存，`RES/RSS` 是驻留内存，`SHR` 是其中的共享内存；`COMMIT` 单独列出已提交内存。进程大小默认用 KiB，`top` 的 `k/m/g/t/p` 后缀和 `-e` 都采用 1024 进制；`ps` 的 `sz` 是 4 KiB 单位。`%MEM` 以驻留字节除以系统总字节，非零低于 1% 显示两位小数，低于 0.01% 显示 `<0.01`，其余舍入到一位。`PR/PRI` 显示调度优先级，`NI` 显示有符号 nice，`PSR` 显示最近的核心。系统内存的 `avail` 是可分配容量，`used` 为总量减可分配量；本客机没有交换区，`top` 不显示交换区行。
+
+未知字段显示 `-`，无整机 CPU 区间时显示 `unavailable` 或提示等待下一次采样。缺少资源字段时，只显示实际取得的值（如 89 的进程时间和 75 的系统内存）；CPU 区间的两个端点必须来自同一计数来源。当前内核的设备等待可中断，通常显示为 `S`。没有独立的 IRQ 和 I/O 等待计时。工具不提供 Linux 命名空间、cgroup、完整的 `top` 字段编辑器、配置持久化或交互式 renice。此实现未取得 POSIX 一致性认证。
+
+`Toolchain/process-image.test.mjs` 和 `Toolchain/process-image-kernel.test.mjs` 是 ZCP3 隔离回归入口，分别覆盖进程详情的请求行为和内核记录的复制、替换、披露与回收。普通作业与受限进程树的权限及回收契约见 [ZKABI2 §3.4](Protocol/PhysicalHardware/Cpu/ZKABI2.md#34-作业与前台流)。实际登录后的进程可见范围由 `Toolchain/terminal-login.test.mjs` 验证。
+
+`node Toolchain/procps.test.mjs` 用合成单调时钟验证 CPU 口径、空闲、平衡舍入、零增量、线程代次变化和刷新堆用量。隔离来宾短测可对照 `top -b1 -n2 -d1 -w110`、`top -bH -n2 -d1 -w80` 与 `ps -eL -o pid,lwp,state,psr,ni,pri,comm`：空闲时核统计不应持续满载，`sleep` 应显示睡眠，线程模式的 PID/TID 应与 `ps` 一致；交互 `I` 应切换口径，`H` 应切换线程行，`q` 应恢复终端。

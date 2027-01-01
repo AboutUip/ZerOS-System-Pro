@@ -1,9 +1,9 @@
-# 官方沙盒
+# 参考隔离沙盒
 
-协议是 `Documents/Protocol/PhysicalHardware/Sandbox/ZSP1.md`。本文只描述这一份参考实现。
+参考主板在逻辑扩展口 4 装入 `ActiveSandboxProvider`。该插头使用
+[ZSP2](../../../../Documents/Protocol/PhysicalHardware/Sandbox/ZSP2.md) 经 ZXD2 交换；
+监督侧的远端帧按 [Wire](../../../../Documents/Protocol/PhysicalHardware/Expansion/Wire.md) 编码，输入长度、输出容量及帧长均为字节。本地 SQ 指针不传给沙盒。
 
-插头标识：`ZerOS-Reference-Sandbox`，厂商 `ZerOS-Team`，`ActiveProtocol` 为 `ZXD1`，`DeviceProtocol` 为 `ZSP1`。替换实现只换 `Hardware/Sandbox/ActiveProvider/`，导出名保持 `ActiveSandboxProvider`。
+隔离执行使用 ZBIN，单次运行以全机单调纳秒的绝对截止时间为界。每个作业只能访问自身的二进制 stdin、stdout 与退出接口，没有宿主句柄和默认设备；输出容量不足返回错误，不重新执行。
 
-官方上电时，主板把这份插头 `Bind` 到扩展口 `1`。口 `0` 是键盘。客程序在核心 `1` 上执行，核心 `0` 留给引导循环。核心正忙时这一次记成失败，不打断已经在跑的那段。
-
-程序文本按行交给与引导相同的标号展开，再作为客程序提交。通过或失败写回状态 `3` 或 `4`。寄存器取低 64 位。故障说明最长 256 个字符。
+ZSP2 沙盒作业和内核的 ZKABI2 `launchJob` 属于不同边界：后者在当前会话内启动受管进程组、传递句柄并按需移交 PTY 前台。

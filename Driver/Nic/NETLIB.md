@@ -1,8 +1,8 @@
 # netlib 高层网络库
 
-`Driver/Nic/netlib.mr` 是调用者唯一需要 `import` 的头；实现编成客路径 `/lib/netlib.zdll`（源码 `netlib.obr` 加内部打包的 NIC、Ethernet/ARP/IPv4/ICMP/UDP、DHCP、DNS、TCP、TLS、HTTP/HTTPS 与 `proc.obr`，共 54 个 `netlib_*` 导出、零动态导入）。调用者不接触原始以太网帧、NIC 邮箱/队列/批次、`wireText`、`home` 固定偏移或内部位偏移。
+`Driver/Nic/netlib.mr` 是调用者需要 `import` 的头；实现编成客路径 `/lib/netlib.zdll`，静态链接 NIC 通道、Ethernet/ARP/IPv4/ICMP/UDP、DHCP、DNS、TCP、TLS、HTTP/HTTPS。
 
-`/lib/nic.zdll` 仍由 `niclib.obr` 单独构建，保留为底层兼容库；`netlib` 不依赖也不暴露 `nic::*`、`net::*`、`tcp::*` 等底层符号。
+`/lib/nic.zdll` 由 `niclib.obr` 和 `nicchannel.obr` 单独构建；`netlib` 内链 `niclocal.obr` 和 `nicchannel.obr`，不要求调用方导入底层库。两条路径均需要进程获准打开 ZKABI2 端点 6。
 
 ## 快速开始
 
@@ -45,7 +45,7 @@ deRfun main(): int {
 }
 ```
 
-调用者只需要提供 ZMP2 位地址缓冲区（栈、堆或静态区均可；相邻八位组隔 8 位）。`netlib` 的所有私有工作区都放在当前进程窗口内部，调用者无需分配或知道偏移。
+`netlib::apiVersion()` 返回 `3`。公开缓冲参数使用 ZCP3 字节地址，长度与容量均为字节。库自行分配工作区，调用者无需预留空间。
 
 ## 默认配置与自动链路
 
@@ -57,18 +57,9 @@ mac=02:00:00:00:00:01
 ip=dhcp
 ```
 
-`netlib::start(timeoutMs)` / `netlib::startFile(path, timeoutMs)` 解析配置后：
+`netlib::start(timeoutMs)` / `netlib::startFile(path, timeoutMs)` 为获准进程选择租约内配线，再读 ZNC2 LINK。支持 `virtual`、`virtual:NAME`、`loopback`、数字 IPv4 的 `udp:IP:PORT` 和 `radio`。文件不存在时默认 `radio` + `ip=dhcp`；radio 只使用宿主已关联的链路，采用 LINK 返回的 station MAC。`ip=dhcp` 在链路就绪后请求租约。
 
-1. `wire=radio`：通过 `nic::configureText("radio:link")` 打开宿主当前已关联的 WiFi 链路（不扫描、不连接其它 SSID、不管理 WPA 密码），等待类型 4 帧取得 station MAC，并用 `nic::info` 核对线种为 radio；
-2. `ip=dhcp`：用刚取得的 MAC 做 DHCP（选项 1/3/6），自动填入本机 IP、前缀、网关和首选 DNS；
-3. 成功返回 0，`snapshot` 的 `stage=5`、`dhcp=1`、`dns` 为 DHCP 选项 6（没有选项 6 时为 0，解析按回退顺序走网关/`8.8.8.8`）。
-
-整个过程不会写死 `10.0.0.2`/`10.0.0.1`，任一步失败都直接返回负错误码（如超时 `-4`、I/O `-5`）并把结果与失败阶段留在 `snapshot`，不会静默回退到别的线或静态地址。`stage` 含义：1 配置解析，2 配线/取 station MAC，3 DHCP，4 DNS（预留），5 就绪。
-
-显式覆盖仍可用：
-
-- 配置文件：`wire=virtual`、`wire=virtual:NAME`、`wire=loopback`、`wire=udp:HOST:PORT`、`wire=radio` + 静态 `ip=/prefix=/gateway=`，`dns=dhcp` 或 `dns=IPv4`；
-- API：`useStatic`、`useVirtualNamed`、`useUdp`、`useDhcp`、`useDhcpNamed`、`useRadio`。
+初始化失败返回负错误码，`snapshot` 保存结果和失败阶段。`stage` 含义：1 配置解析，2 链路检查，3 DHCP，4 DNS（预留），5 就绪。
 
 ## 返回约定
 
@@ -84,9 +75,10 @@ ip=dhcp
 | `netlib::ErrTooLarge` | `-6` | 超出容量（如 ping 载荷 > 1472） |
 | `netlib::ErrArg` | `-7` | 参数/配置非法 |
 | `netlib::ErrFormat` | `-8` | 报文/响应格式错误 |
-| `netlib::ErrCrypto` | `-9` | TLS 校验/密码失败 |
+| `netlib::ErrCrypto` | `-9` | TLS 密码操作失败 |
 | `netlib::ErrAlert` | `-11` | TLS 警示 |
 | `netlib::ErrBusy` | `-12` | 句柄用尽/在途表满/HTTPS 并发限制 |
+| `netlib::ErrVerify` | `-13` | TLS 证书验证失败 |
 
 `net::*` 的正状态在 `netlib` 内统一转成对应负数。公开句柄（ping/TCP/HTTP/HTTPS）是正整数，无效或已关闭返回 `ErrArg`；同一进程最多 8 个活动句柄。
 
@@ -155,7 +147,7 @@ long got = netlib::pingPoll(h, 200L, &r); /* 1=有事件，0=等待窗口内无�
 
 `ZerOS-PRO/Resource/Bin/ping.obr` 已按上表改为 `#DYN import netlib;`（不再 `import net;`，Plan 只静态追加标准库并把 `netlib` 列为唯一动态依赖）。命令行为：
 
-- 先 `netlib::start(8000L)` 读 `/etc/network.conf`（默认 radio→station→DHCP→DNS 或显式 virtual/loopback/static）；失败时读 `snapshot` 报状态/阶段并退出 2。
+- 先 `netlib::start(8000L)` 读 `/etc/network.conf`；失败时读 `snapshot` 报状态/阶段并退出 2。
 - 用 `netlib::pingOpen`（域名或点分 IPv4，失败按 `ErrUnresolved`/`ErrTimeout`/`ErrArg` 等退出 2）取得 handle/peerIp；`PingOptions` 映射 `-s/-t/-W/-M do|dont`，空 pattern 或 `-p` 偶数十六进制（2..32 位）传入。
 - 事件循环用 `pingSend` 发下一个序号，按内核毫秒时钟算下一发送/截止/超时，只用 `pingPoll(handle, waitMs, &reply)` 事件驱动等待（无 100ms 固定轮询）；`-l` 首轮预发受 128 在途上限，`-f` 零间隔连续发，`-A` 按 RTT 自适应（下限 2ms），`-w` 同时约束 ARP/解析/回包等待；`-O` 用 `pingOutstanding`/`pingOldestSeq` 输出 `no answer yet for icmp_seq=N`。
 - 输出/统计按 iputils 风格：头部 `PING <target> (<ip>) <size>(<size+28>) bytes of data.`，回显 `... icmp_seq=N ttl=T time=R.000 ms`，重复 `(DUP!)`，不可达 `From <peer>: icmp_seq=N Destination Host Unreachable`，汇总 `N packets transmitted, M received...` 与 `rtt min/avg/max/mdev = ...`（mdev 由命令自行累计正常回包 RTT 计算）。退出码：至少 1 个正常回包 0；无正常回包 1；参数/解析/初始化/致命网络错误 2。
@@ -170,6 +162,8 @@ long got = netlib::pingPoll(h, 200L, &r); /* 1=有事件，0=等待窗口内无�
 - `tcpSend(handle, data, length, timeoutMs)`：发送 0..1 MiB，等待 ACK；`timeoutMs=0` 用底层默认。
 - `tcpRecv(handle, buffer, capacity, timeoutMs)`：单次最多 8192 字节；超过 capacity 的字节留在库内下次先交回；对端 FIN 且无数据返回 0；超时 `ErrTimeout`；RST/发送失败 `ErrIo`。
 - `tcpClose(handle)` / `tcpCloseTimeout(handle, timeoutMs)`：主动关闭并释放句柄。
+
+底层 TCP 的被动接收、半关闭、超时及复用由[本地流回归](./README.md#本地回归)执行；高层 `netlib::tcp*` 仍由 `Toolchain/netlib-e2e.test.mjs` 验证主动连接、收发和关闭。
 
 ## UDP
 
@@ -209,19 +203,17 @@ while (h > 0L && (n = netlib::httpRead(h, buf, 4096L, 5000L)) > 0L) {
 if (h > 0L) netlib::httpClose(h);
 ```
 
-`httpRead` 与 `httpsRead` 等价并接受两类句柄；`httpClose`/`httpsClose` 通用。`httpsOpen` 同一时刻只允许一个活动 HTTPS 流式句柄（其它返回 `ErrBusy`）。旧 ABI 的 `httpsOpen` 保留原校验策略。新程序请使用 v2 的 `httpOpenEx`，默认校验证书链、签名、有效期和主机名，默认 CA 文件为 `/etc/ssl/certs/ca-bundle.pem`。
+`httpRead` 与 `httpsRead` 等价并接受两类句柄；`httpClose`/`httpsClose` 通用。同一时刻只允许一个活动 HTTPS 流式句柄（其它返回 `ErrBusy`）。`httpsOpen`、`httpsRequest`、`httpOpenEx` 和 `httpOpenUpload` 使用同一 TLS 验证策略，默认核验证书链、签名、有效期和主机名，默认 CA 文件为 `/etc/ssl/certs/ca-bundle.pem`。使用私有 CA 时，在发起请求前调用 `netlib::setTextOption(netlib::HttpOptCaBundle, "/path/to/ca.pem")` 指定本进程使用的 CA 文件。`HttpOptVerifyTls` 默认值为 `1`；只在调用者明确设为 `0` 时才关闭证书验证。
 
-顺序客户端可在 `start()` 前调用 `netlib::setOption(netlib::HttpOptReceiveBatch, 1L)`，使 radio 站点查询、DHCP、ARP、DNS、主动 TCP 建连、等待 ACK、TLS 握手和 HTTP 头及正文都按 ZNC2 批量收包。初始化之后设置只影响后续阶段。默认关闭；普通 UDP 收包保持逐帧交付。批量模式适合独占接收队列的顺序请求，不支持同时分发给多个活动套接字。每次只取已经到达的帧，不等待凑批。先按长度、协议或目的端口筛选，再完整验证候选帧。共用 `home` 后 896 KiB 处的接收区，避开 PIE 工作区和 1 MiB 起的 TCP 环形缓冲；最多 65557 字节，包含每帧前的 8 字节长度字段。
+顺序客户端可在 `start()` 前调用 `netlib::setOption(netlib::HttpOptReceiveBatch, 1L)` 启用 ZNC2 批量收包。初始化之后设置只影响后续阶段。默认关闭；普通 UDP 收包保持逐帧交付。批量模式适合独占接收队列的顺序请求，每次只取已经到达的帧，不等待凑批。批头包含每帧前的 8 字节长度字段，接收区由库持有。
 
 交互式下载器可在自行处理信号后设置 `HttpOptInterruptMask`，例如 `32772` 表示 SIGINT 和 SIGTERM。默认值为 0。取消检查只读 pending 位，中断返回 `ErrInterrupted`（-15）。调用方应使用 `httpAbort` 放弃该流，释放缓冲和连接，无需等待对端关闭。常规完成仍用 `httpClose`。
 
-### v2 顺序复用 HTTP/1.1 连接
-
-长时间运行的 legacy PIE 程序可以在第一次分配以前用 `obr::arena::init(&region, netlib::WorkspaceBytes, bytes)` 分隔固定网络工作区、普通堆和临时字符串。调用方负责保留活动对象；参见 `Compiler/ObrCompiler/lib/obr/mem/arena.mr`。宿主运行时还会给每个 ZDLL 的静态单元单独重定位。
+### 顺序复用 HTTP/1.1 连接
 
 启用复用后可以先调用 `httpPreconnect(url, keyName, keyValue, timeoutMs)`，返回 0 表示已经完成直连及所需的 TLS 验证，尚未发送 HTTP 请求和密钥；请求头继续留在队列中。预连接最多空闲 15 秒，首次请求和后续请求均按下述规则检查。`httpReused(handle)` 返回 1 表示命中，0 表示新建，负数表示无效句柄。
 
-`HttpOptKeepAlive` 默认为 `0`。在同一进程中完成一次网络初始化，设置选项后逐轮调用 `httpOpenEx`。每轮仍需提供鉴权和业务请求头。下例假定 `buf` 有 4096 字节，`body`、`buf` 均为客机位地址：
+`HttpOptKeepAlive` 默认为 `0`。在同一进程中完成一次网络初始化，设置选项后逐轮调用 `httpOpenEx`。每轮仍需提供鉴权和业务请求头。下例假定 `buf` 有 4096 字节，`body`、`buf` 均为客机字节地址：
 
 ```obr
 netlib::setOption(netlib::HttpOptKeepAlive, 1L);
@@ -250,15 +242,12 @@ if (h > 0L) {
 
 ## 构建与测试
 
-构建目标在 `Toolchain/Build/Plan.mjs` 的 `sharedLibs` 里：`lib/netlib` 输出到客根 `/lib/netlib.zdll`，并把 `.obrmeta`（`module netlib/version 0.0.0/abi 1`）放在旁边。旧 `build-guest.mjs --serial` 路径也编译同一组源。`Toolchain/Build/Interactive.mjs` 把 `netlib` 列入动态库集合，`#DYN import netlib;` 程序只需 `/lib/netlib.zdll`。
+构建目标 `lib/netlib` 在 `Toolchain/Build/Plan.mjs` 的 `sharedLibs` 中。ZBIN 源闭包需包含 `nicchannel.obr` 和 `networkspace.obr`，以及原有的协议模块。`#DYN import netlib;` 从客根 `/lib/netlib.zdll` 加载。
 
-相关测试（均不访问宿主真实网络）：
+当前离线 ZCP3 回归：
 
 ```text
-node Toolchain/netlib-dyn.test.mjs    # Plan 目标、ZPB1 kind=2、54 个 netlib_* 导出、0 导入、.obrmeta、#DYN 闭包只有 netlib
-node Toolchain/netlib-e2e.test.mjs    # 原生 CPU + 虚拟以太网：配置/radio-DHCP-DNS/resolve/ping/TCP/UDP/HTTP/HTTPS/错误/性能
-node Toolchain/netlib-http2.test.mjs  # v2 HTTP/HTTPS、代理、上传、响应头和分块
-node Toolchain/netlib-keepalive.test.mjs # 原生多轮 POST、TLS/CA、分块 SSE、超时、取消和重连
-node Toolchain/netlib-rust.test.mjs   # 真实 Rust zeros-nic --wire virtual + ZNC2 WebSocket：DHCP/DNS/ping/TCP/UDP/HTTP/HTTPS
-node Toolchain/nic-znc2-e2e.test.mjs  # ZNC2 端点/队列/批次回归
+node --test Toolchain/nic-stream.test.mjs Toolchain/nic-stream-channel.test.mjs Toolchain/nic-stream-tls.test.mjs
 ```
+
+旧的 netlib 动态库、HTTP、keep-alive 和硬件端到端测试仍待迁移到 v3。

@@ -32,6 +32,6 @@ guest ALL=(root) /bin/id
 
 ## 执行环境和兼容范围
 
-裸命令按 `/bin:/os:/kernel` 查找。带斜杠的命令按输入路径比较。环境重新构建，包含固定 PATH、目标 HOME、USER、LOGNAME、SHELL 及调用者 SUDO_USER、SUDO_UID、SUDO_GID。可用且空间足够时补充 PWD、SUDO_COMMAND。`-H` 是默认行为。没有 `-E`、时间戳缓存、PAM 或 sudoedit。`-i` 和 `-s` 只接受无命令的交互形式，未模拟 Linux 登录配置文件加载。
+裸命令按固定路径 `/bin:/os:/kernel:/app` 依次查找。调用者的 PATH 不影响查找顺序。带斜杠的命令按输入路径比较。找到程序后仍按完整路径检查授权。目标环境使用同一固定 PATH，另设目标 HOME、USER、LOGNAME、SHELL 及调用者 SUDO_USER、SUDO_UID、SUDO_GID。可用且空间足够时补充 PWD、SUDO_COMMAND。`-H` 是默认行为。没有 `-E`、时间戳缓存、PAM 或 sudoedit。`-i` 和 `-s` 只接受无命令的交互形式，未模拟 Linux 登录配置文件加载。
 
 参考 [sudo(8)](https://man7.org/linux/man-pages/man8/sudo.8.html) 和 [sudoers(5)](https://man7.org/linux/man-pages/man5/sudoers.5.html)。执行 `node Toolchain/sudo-native.test.mjs` 可运行原生 CPU 测试。该测试替换了账户、终端、口令验证和执行边界，客机控制终端和内核令牌仍需单独联调。

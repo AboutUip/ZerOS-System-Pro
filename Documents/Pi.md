@@ -7,8 +7,8 @@
 ## 第一次使用
 
 1. 使用普通用户登录，输入 `pi`。默认进入中文全屏界面。检查顶部的模型和服务地址，默认是 DeepSeek 的 `deepseek-flash` 和 `https://api.deepseek.com/chat/completions`。需要英文可输入 `/lang en`。
-2. 输入 `/key save`，在隐藏提示出现后粘贴密钥并按 Enter。首次保存无需联网。下次启动时，右上角显示“密钥已保存”。只想用一次可输入 `/key session`。直接提问也可以，缺少密钥时 Pi 会先提示输入。
-3. 输入消息，例如“用终端查看当前目录，解释这里有哪些文件”。默认逐次询问。待审批的操作、超时、目录和参数始终可见，长命令用 PageUp 或滚轮回看。核对后输入 `y` 并按 Enter 执行并发送输出；直接回车或输入 `n` 取消本轮。确认提示出现前已排队的按键不会自动授权。
+2. 输入 `/key save` 并按 Enter，看到隐藏输入提示后再键入密钥或按 `Ctrl+V`（也支持 `Ctrl+Shift+V`）粘贴。粘贴成功时底部会短暂显示 `Pasted - press Enter`。按 Enter 保存，顶栏显示“已保存密钥”。保存无需联网。下次用同一账号、接口和鉴权头启动时自动读取。只想用一次可输入 `/key session`；缺少密钥时直接提问也会出现隐藏提示。
+3. 输入消息，例如“用终端查看当前目录，解释这里有哪些文件”。消息框也可用 `Ctrl+V` 或 `Ctrl+Shift+V` 粘贴，按 Enter 发送。默认逐次询问。待审批的操作、超时、目录和参数始终可见，长命令用 PageUp 或滚轮回看。核对后输入 `y` 并按 Enter 执行并发送输出；直接回车或输入 `n` 取消本轮。确认提示出现前已排队的按键不会自动授权。
 4. `Ctrl+C` 取消当前编辑、生成或运行中的普通命令。`/stop` 关闭持久终端，`/exit` 或 `Ctrl+D` 退出应用。已执行命令的文件更改不会随取消而撤销。
 
 ## 界面和权限
@@ -23,7 +23,11 @@
 | 全部放行 | `/permission allow` | 本次确认后，模型可自动执行客机命令并把结果送回供应商；顶部显示橙色标志 |
 | 禁用终端 | `/permission deny` | 不发送工具定义，收到工具请求也不执行 |
 
-切换权限会关闭已有的交互终端。启动参数 `--permission ask`、`--permission allow`、`--permission deny` 直接选择模式；`--no-tools` 优先。`--permission allow` 和私有配置中的 `"permission": "allow"` 在启动时直接生效，请只在可信环境使用。
+切换权限时会尝试关闭已有的交互终端；未确认回收时不会开始新的受限作业。启动参数 `--permission ask`、`--permission allow`、`--permission deny` 直接选择模式；`--no-tools` 优先。
+
+**按账号默认放行**：仅在自己的 `$HOME/.pi/config.json` 中显式设置 `"permission": "allow"`，并确保 `.pi` 目录权限为 `700`、配置文件为 `600`，均属于当前账号。主目录不能允许组或其他账号写入。Pi 会核对打开的文件、路径、所有者、链接数和调用用户；检查失败、使用 `--config` 另选配置或用命令行覆盖服务地址时会回到逐次询问。`/endpoint` 更换接口也会撤销原来的自动放行。
+
+自动放行允许模型直接运行受控的客机命令，并把可见的终端输出发送给当前服务商。按 `Ctrl+C` 可取消当前请求；`/permission ask` 可恢复本次会话的逐次询问。要永久恢复，请把默认配置中的 `permission` 改为 `ask` 或删去该字段。
 
 ```sh
 pi --lang en --expand-tools
@@ -35,13 +39,11 @@ pi --inline --lang zh --collapse-tools
 
 ## 密钥保存与移除
 
-- `/key` 默认只用于本次会话。已有临时密钥时，`/key save` 直接保存它；否则会提示隐藏输入。`/key forget` 清除当前密钥并从凭据库删除当前接口的记录。保存和删除都会关闭已有的交互终端。HTTP 401/403 会停用本次密钥，磁盘记录需另行更新或删除。
-- `~/.pi/credentials.json` 在**客机 NAS 中明文保存**，文件权限 `0600`，目录 `0700`。首次保存可自动创建目录，或将本人所有、他人不可写且尚无凭据文件的目录从 `0755` 收紧至 `0700`。已有凭据文件权限、所有者或链接数异常时会拒绝加载或覆盖；保存失败会明确提示。特权用户和 NAS 管理员仍能读取文件。公共设备上请用 `/key session`。
-- 凭据库最多存放 8 组密钥，按完整 HTTPS 地址（含路径和查询参数）及请求头名匹配。更换接口会清除旧会话、附加请求头、模型选项、代理和自定义 CA，退出自动放行模式。只从凭据库匹配新地址；配置内的密钥不会跟随地址覆盖。显示地址时省略查询参数。`--no-auth` 禁用鉴权和密钥加载。
-- `remember_key` 默认 `false`。设为 `true` 时，`/key` 和首次提问时的密钥输入都会提示保存。也可指定 `api_key_file`（绝对路径或 `~/` 开头，文件为一行密钥）或 `api_key`（直接写入私有配置），这三种来源互斥。配置中的密钥或外部文件优先于凭据库，`/key forget` 不会改写它们。密钥为 1–4096 个可见 ASCII 字符，不含空格。
-- 使用持久自动放行、`remember_key: true`、`api_key` 或 `api_key_file` 时，配置文件必须归当前用户所有、只有一个硬链接且权限为 `0600`。外部密钥文件也须符合这些条件。可在客机 Shell 执行 `chmod 600 ~/.pi/config.json`。普通配置中的自动放行会降级为逐次询问；包含密钥设置的宽权限配置会被拒绝。自定义 `ca_bundle` 需要私有配置才能自动加载凭据库。
+- `/key` 默认只用于本次会话。`/key save` 要求重新隐藏输入；只有确认保存成功才替换当前会话密钥。保存或启动时成功读取后，顶部和 `/config` 会标明密钥已保存。`/key session` 将当前密钥切换为仅本次会话使用，原记录仍可在下次启动时读取。`/key forget` 清除会话密钥，并在服务可用时删除当前作用域的记录。HTTP 401/403 停用本次密钥，不自动重新读取或重试请求；旧记录需另行更新或删除。
+- 持久化只调用 ZKABI2 `privateRecord`，使用受保护的卷元数据，不是普通文件，也不承诺宿主静态加密。每个主体最多 8 条记录，按完整 HTTPS 地址（含路径和查询）和规范小写头名精确匹配。切换接口清除当前密钥和上下文，不自动加载新地址的密钥；`--no-auth` 不访问私有记录。显示地址时省略查询参数。
+- `remember_key` 默认为 `false`；启用后 `/key` 和首次提问时的隐藏输入会尝试保存。`/key session` 从不持久化。密钥为 1–4096 个不含空格的可见 ASCII 字符。配置内的 `api_key`、`api_key_file`、自定义 CA 和代理继续拒绝。读取失败不提供密钥；保存或删除回执不明会提示未确认，不自动重试。
 
-密钥只在隐藏输入框中粘贴，不要把它写到消息、斜杠命令参数、Shell 命令或 URL。隐藏输入不回显、不进入编辑历史，Pi 不会把密钥作为模型消息或子进程环境传递。对话只保留在本次会话；终端回滚和已有系统日志按各自设置保留。
+密钥只在专用隐藏输入框中粘贴，不要把它写到消息、斜杠命令参数、Shell 命令或 URL。粘贴只接受符合上述格式的单行，且不会自动提交。权限确认和命令审批的隐藏提示仍禁用粘贴。隐藏输入不回显、不进入编辑历史，Pi 不会把密钥作为模型消息或子进程环境传递。对话只保留在本次会话；终端回滚和已有系统日志按各自设置保留。
 
 ## 其他供应商
 
@@ -74,7 +76,7 @@ pi --inline --lang zh --collapse-tools
 }
 ```
 
-- `auth_header` **只填头名**。`Authorization` 会自动加上 `Bearer `；其他供应商可换成 `api-key`、`X-API-Key` 等头名。额外 `headers` 只用于非敏感、可见 ASCII 文本。`proxy` 接受 `host:port`；`ca_bundle` 接受客机中的 PEM 路径。默认使用 `/etc/ssl/certs/ca-bundle.pem`。TLS 始终校验证书，不携带密钥跟随重定向，不自动重放 POST。
+- `auth_header` **只填头名**。`Authorization` 会自动加上 `Bearer `；其他供应商可换成 `api-key`、`X-API-Key` 等头名。额外 `headers` 只用于非敏感文本。TLS 使用系统 CA、始终校验证书，不携带密钥跟随重定向，不自动重放 POST。
 - `lang` 和 `permission_mode` 分别是 `language` 和 `permission` 的别名。`tools: false` 在配置中优先禁用工具。命令行选项覆盖配置；会话内的界面和权限开关不会改写配置文件。
 - 自定义地址会移除默认 DeepSeek 的非思考模式参数；`extra_body` 可以添加供应商支持的模型选项。框架维护 `messages`、`model`、`tools`、`stream` 和单个候选，禁止覆盖。未支持工具调用或流式输出的服务可以分别使用 `--no-tools`、`--no-stream`。
 - 协议范围：IPv4、HTTP/1.1、TLS 1.3（X25519、TLS_AES_128_GCM_SHA256）、OpenAI Chat Completions 文本接口。仅提供 Responses API、仅 IPv6、要求其他 TLS 参数或强制压缩的网关需要额外适配。客机里的 `127.0.0.1` 指向客机本身。
@@ -86,7 +88,7 @@ pi --inline --lang zh --collapse-tools
 | --- | --- |
 | `/help`、`/config` | 查看操作或当前模型、地址、开关及上下文大小 |
 | `/model ID` | 切换模型并开始新会话 |
-| `/endpoint URL` | 切换接口；断开旧连接，按新地址匹配凭据库 |
+| `/endpoint URL` | 切换接口；断开旧连接，并解除当前密钥绑定 |
 | `/key`、`/key session`、`/key save`、`/key forget` | 输入、临时使用、保存或删除密钥 |
 | `/lang zh`、`/lang en` | 切换界面语言，保留对话原文 |
 | `/fullscreen on`、`/fullscreen off` | 切换全屏与行内模式 |
@@ -99,29 +101,42 @@ pi --inline --lang zh --collapse-tools
 | `/clear` | 清除上下文和输入历史，关闭持久终端，保留当前密钥 |
 | `//开头` | 将以 `/` 开头的内容作为消息发送 |
 
-历史按完整对话轮次保留，最多 64 轮、64 KiB 编码后消息。应用按需移除最旧的轮次。单条提问 32 KiB，单个 SSE 事件或非流式响应 32 KiB；一轮回复的正文、推理片段和工具参数共限 32,768 个 Unicode 标量。畸形、超限或未经完整结束确认的工具调用不会执行。收到已经传输的部分文字后如发生错误，屏幕仍保留该部分，下一轮不会把它当作完整回复。
+历史按完整对话轮次保留，最多 64 轮、64 KiB 编码后消息。多轮工具执行期间保留本次问题，按需移除最早的完整工具请求及其所有结果。若最终纯文本回复已显示，但和问题合计装不下，Pi 会提示本轮未加入历史，之前的完整轮次保留。
+
+流式响应可以连续传输多个事件，协议元数据不会累计占用单事件容量；整个进程没有按请求数或已收字节数设置的停止条件。单个 SSE 事件缓冲为 32 KiB，非流式 JSON 包为 256 KiB，单条提问为 32 KiB。每次模型回复的正文、推理和工具参数合计最多 32,768 个 Unicode 标量。单次工具参数最多 16,384 个标量，一批最多 4,096 个工具分片。超限或取消后可继续提问。缺少结束确认、片段序号异常或参数不完整时不执行该批工具，也不把半条回复写入历史。Pi 不会自动重发 POST。
 
 ## 终端权限
 
-只有一个工具 `terminal`。`run` 使用新的 `/os/sh -c`，stdin 为 `/dev/null`，返回 stdout、stderr、退出码、工作目录和截断标记。普通命令默认限时 15 秒，最长 120 秒。`start` 连接单个 PTY；`/os/sh -i` 支持跨轮次的变量、目录、管道和前台作业。`write` 发送原始输入，`read` 继续取输出，`stop` 停止会话。单次采集最多 16 KiB，回传还受转义后的字节预算限制。每次提问最多 8 次工具调用。PTY 走字节流，全屏 Vim 和交互式 top 依赖独立控制台网格；在工具中可用批处理版本，如 `top -b -n 1`。
+只有一个工具 `terminal`。`run` 使用新的 `/os/sh -c` 和受限 PTY，默认限时 15 秒，最长 120 秒。`start` 保留单个 PTY；`write` 发送原始输入，`read` 继续取输出，`stop` 取消并回收整树。读写和关闭都绑定原作业对象。作业继承当前目录，当前接口拒绝显式 `cwd`。`run`、`start` 的命令最多 8,160 个 UTF-8 字节，`write` 一次最多 8,192 字节。PTY 合并标准输出和错误流；`run` 保留前 8 KiB，继续读至 EOF 或原截止时间，回传还受 JSON 转义后的大小限制。超过显示上限时命令仍可以正常完成，结果注明截断。
 
-**命令以当前客机用户的身份运行**，可以修改文件和访问网络。受管进程树禁止调用宿主 Shell 桥。Pi 会阻止它们直接访问凭据库、暂存文件、默认配置、当前配置和指定的外部密钥文件。文件名仍可能出现在目录列表中。受管进程以外的独立程序、已经复制出去的内容及其他用户文件不受此限制。不建议以 root 开启全部放行。拒绝命令会终止该轮。更新 `/kernel/start` 和 `/app/pi` 后需重新启动客机；旧内核无法执行带文件保护的工具请求。
+每次提问可连续调用工具，没有固定的调用次数或轮数上限。一批请求与回执必须能放入上下文。Pi 在执行第一项前先核验整批并为每项预留结果空间，拒绝本次提问中已出现过的调用 ID。参数填错时整批不执行，返回对应的参数说明供模型纠正。连续两批没有成功操作且失败原因相同时，Pi 暂停本轮工具，要求模型根据已有信息作答；下次提问恢复原设置。普通知识问答、常用命令举例优先直接回答，不能据此声称测得了真实使用频率。
+
+**命令仅在受限进程树中运行。** Pi 在探测到受限作业支持、构造出有效的文件限制后才宣告工具。内核必须在首条指令前安装权限、文件规则及 PTY，失败即拒绝，不能回退到普通子进程。受限树只能查询获准的路径和运行获准的程序，普通文件按只读方式打开；设备、私有记录、外部进程和敏感配置仍不可访问。默认逐次审批，拒绝会终止该轮。
+
+按 `Ctrl+O` 展开命令和输出。折叠时也能看到主要原因：
+
+| 显示 | 含义和处理 |
+| --- | --- |
+| 127 / 126，命令不可用 | Shell 没找到程序或未能执行。展开查看路径与错误输出。 |
+| 124，执行超时 | 已取消并回收作业。需要交互输入的命令应使用 `start`、`write` 和 `read`。 |
+| 125，任务待回收 | 尚未确认上个作业已退出。下次启动前仅重试清理旧对象，不重放命令。可用 `/stop` 手动关闭。 |
+| 125，交互终端占用中 | 尚有主动保留的 `start` 会话。继续读写或先关闭该会话。 |
+| 终端参数有误，本批未执行 | 参数缺失、类型不符或含不支持的字段。Pi 会显示出错的调用序号和具体要求。 |
 
 ## 开发和验证
 
-源码入口 `ZerOS-PRO/Resource/App/pi/pi.obr`。`Core` 管理配置、上下文和审批，`Provider` 处理 HTTP、SSE、JSON 和跨事件工具参数，`Tools` 通过 [obr.proc.job](../Compiler/ObrCompiler/lib/obr/proc/job.md) 启动受管进程，`UI` 管理编辑和输出。网络协议由 [netlib](../Driver/Nic/NETLIB.md) 实现。JSON、SSE、进程和临时对象分配库均在 `Compiler/ObrCompiler/lib/obr`，通过 manifest 自动链接。
+源码入口 `ZerOS-PRO/Resource/App/pi/pi.obr`。`Core` 管理配置、上下文和审批，`Provider` 处理 HTTP、SSE、JSON 和跨事件工具参数，`UI` 管理编辑和输出。网络协议由 [netlib](../Driver/Nic/NETLIB.md) 实现。隔离能力依赖 ZKABI2 101–103，接口见[受限进程树](Protocol/PhysicalHardware/Cpu/ZKABI2.md#受限进程树)和[私有记录](Protocol/PhysicalHardware/Cpu/ZKABI2.md#私有记录)。
 
-在 `Toolchain` 下执行下列测试。浏览器套件使用隔离 NAS；并发运行时给各套件指定不同的 `ZEROS_DEV_ROOT`。
+在 `Toolchain` 下执行下列测试。Pi 浏览器套件为每次运行构建隔离 NAS。
 
 | 测试 | 覆盖范围 |
 | --- | --- |
-| `npm run pi:fullscreen`、`npm run pi:ui` | 全屏与行内编辑、隐藏输入、窗口缩放、权限、工具详情及语言 |
-| `npm run pi:keystore`、`npm run pi:protection` | 文件权限、跨接口匹配、凭据更新、受管子进程和嵌套 Shell |
+| `node pi-ui.test.mjs --installed` | 合成账号经 `/bin/login` 登录，实际 `/app/pi` 和 UI 夹具验证 PTY、VT、两种粘贴、隐藏输入、审阅和退出恢复。重启临时 NAS 后验证保存、接口隔离和删除。 |
+| `node pi-zbin.test.mjs --protocol` | 默认 ZBIN：合成鉴权、TLS 拒绝、JSON/SSE、PTY 生命周期，以及私有记录和受限作业的允许与拒绝路径 |
+| `node pi-zbin.test.mjs stream batches rolling` | 大于 128 KiB 的多事件响应、取消与错误恢复、超过 8 轮的工具调用、交错分片、多位序号和历史滚动 |
+| `node pi-zbin.test.mjs recovery protection` | 超时和作业回收重试、交互会话保留、参数纠错与凭据保护 |
+| `node managed-browser.test.mjs --installed --pi-only` | 指定隔离的 `ZEROS_GUEST_ROOT` 和临时 `ZEROS_DEV_ROOT`；通过脚本化服务回复驱动真实 Pi、Shell、目录管道、超时后恢复及参数纠错，仅临时客根使用测试传输库。 |
 | `npm run terminal:activity`、`npm run scheduler:events` | 阻塞时动画的实际像素、终端恢复、事件表扩容后的唤醒 |
-| `npm run pi:protocol`、`npm run pi:terminal` | JSON、SSE、管道、PTY、超时和取消 |
-| `npm run pi:guest`、`npm run pi:tls` | 受控 HTTP 和 HTTPS 的多轮对话与工具调用 |
 | `npm run loader:launch`、`npm run netlib:keepalive` | 应用装载、共享库和连接复用 |
 
-`node pi-fullscreen.test.mjs --installed --login` 使用一次性测试账号、受控 HTTPS 和真实 Chromium 检查已安装映像。`node pi-guest.test.mjs --installed --tools --stress` 验证行内模式，`--tls` 切换至受控 HTTPS 端点。`npm run build` 编译生产页面及固件；`npm run pi:bundle` 在临时副本中仅替换 NAS、网卡和 Shell 设备的连接地址，验证生产构建的命令执行和 HTTPS 对话。
-
-真实付费测试单独运行：通过进程环境安全提供 `DEEPSEEK_API_KEY`，使用 `node pi-live.test.mjs --live --installed`。若需要验证真实登录，另提供 `ZEROS_TEST_PASSWORD` 并加 `--login`；`--interrupt` 验证生成中断。仅在已经启动原生网卡服务且允许调用供应商时运行。它只批准读取隔离客机的 `/tmp/pi-sample`，核对随机值、上下文和退出状态，保存耗时，不保存请求或屏幕。`--stats` 的应用内时间从每次请求开始计算；自动化首字从发送 Enter 到回读客机字符网格，网络初始化、密钥输入、后续工具请求和完整轮次另计。
+安装态以 `ZEROS_GUEST_ROOT` 指定可信安装映像目录，以 `ZEROS_FIRMWARE_DIR` 指定同批 ROM（默认使用该安装目录下的 `firmware/`）。离线检查浏览器夹具源码可用 `node pi-ui.test.mjs --compile-only`；验证只读复制和映像契约可用 `node pi-ui.test.mjs --installed --stage-only`。两种模式均不启动 Chrome。Pi 测试使用合成数据和隔离网络。

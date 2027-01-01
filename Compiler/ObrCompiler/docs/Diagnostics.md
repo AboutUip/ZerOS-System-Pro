@@ -68,7 +68,7 @@
 | `success` | boolean | `exit_code == 0` 时为 `true`。 |
 | `exit_code` | integer | 进程退出码（0/1/2）。 |
 | `compiler` | object | `{name, version}`。 |
-| `backend` | string | 实际后端 `"zcp3"` 或 `"legacy"`。 |
+| `backend` | string | 实际后端 `"zcp3"`。 |
 | `mode` | string | `compile` / `object` / `shared` / `driver` / `lint`。 |
 | `diagnostics` | array | 诊断记录数组（可为空；顺序稳定，lint 按文件/行/码排序）。 |
 | `timings` | object | 仅当给出 `--timings` 时存在，内容为 `obr-timings` 对象（见第 3 节）。 |
@@ -173,7 +173,7 @@ JSON 事件（`--progress=json`），每行一个紧凑 JSON 对象（JSONL）�
 `src/support/Support.hpp` / `Support.cpp` 中的 `OutputRouter` 和 `Session` 是唯一输出边界：
 
 - `OutputRouter` 分别缓冲 stdout、stderr、log 三个通道；`flush()` 在命令结束时统一写出。日志目标为 stderr 时，进度/日志缓冲排在诊断缓冲之前；`--log-file` 时日志写入文件、诊断写 stderr。
-- `Session` 负责诊断记录、错误分类、阶段 `StageScope`、进度/日志事件、timings 渲染与 JSON/人类格式切换。旧后端与新 ZCP3 后端都通过 `StageScope` 汇报阶段，抛出的 `obr::Error` 由 `Session::reportThrownError` 统一分类并记录。
+- `Session` 负责诊断记录、错误分类、阶段 `StageScope`、进度/日志事件、timings 渲染与 JSON/人类格式切换。`Session::reportThrownError` 分类并记录 `obr::Error`。
 - 后续链接器/缓存/插件可复用 `OutputRouter`、`SessionConfig`、`DiagnosticRecord`、`LintResult`、`ErrorDoc`/`StageScope` 接口，而不依赖 `obrc` 选项解析器；`--capabilities` 的 `diagnostics.codes` 给出当前完整码表。
 
 ## 5. 错误文档查询（`--explain`）
@@ -187,7 +187,7 @@ JSON 事件（`--progress=json`），每行一个紧凑 JSON 对象（JSONL）�
 
 - 码大小写不敏感并去除首尾空白。未知码：stderr 输出 `CLI006` 诊断（JSON 模式为诊断文档），退出码 2，stdout 为空。
 - 目录同时覆盖编译错误码与 lint 规则码（`LINT001` 等指向 Lint.md）。
-- 错误分类器在旧后端/前端/模块/语义路径抛出 `obr::Error` 时，基于阶段和消息关键词映射到下列稳定码，因此真实错误都会带一个可查询的 `code`。
+- 前端、模块解析、语义检查和代码生成阶段抛出的 `obr::Error` 按阶段和消息关键词映射到下列可查询的 `code`。
 
 ## 6. 稳定错误码表
 
@@ -241,7 +241,7 @@ JSON 事件（`--progress=json`），每行一个紧凑 JSON 对象（JSONL）�
 | <a id="SEMA014"></a>`SEMA014` | 集合、数组或 span 错误 | array/list/set/map/span 的元素/键类型、下标、容量/借用约束错误。 |
 | <a id="SEMA015"></a>`SEMA015` | 闭包、函数指针或失败传播错误 | lambda/closure/fn 签名、捕获、绑定方法、@Fails/?/try/catch/throw 错误。 |
 | <a id="SEMA016"></a>`SEMA016` | 值类型错误 | tuple/Option/Result/complex/fixed/vector/float32/long double 构造或操作错误。 |
-| <a id="SEMA017"></a>`SEMA017` | 语言特性与后端/版本不兼容 | 在 `--legacy` 或 `#VERSION 1` 使用仅 ZCP3/`#VERSION 2` 支持的特性。 |
+| <a id="SEMA017"></a>`SEMA017` | 语言特性与后端/版本不兼容 | 例如在 `#VERSION 1` 使用要求 `#VERSION 2` 的语言特性。 |
 | <a id="SEMA099"></a>`SEMA099` | 其他语义错误 | 已分类语义错误之外的保留名/布局/组合约束失败。 |
 
 ### 6.5 IO 与后端
@@ -252,7 +252,6 @@ JSON 事件（`--progress=json`），每行一个紧凑 JSON 对象（JSONL）�
 | <a id="IO002"></a>`IO002` | 输出文件写入失败 | 输出映像/侧车/日志文件无法写入。 |
 | <a id="IO003"></a>`IO003` | 输入文件类型不受支持 | 如非 `.obr` 源文件被当作输入。 |
 | <a id="BACKEND001"></a>`BACKEND001` | ZCP3/ZBIN 后端错误 | ZCP3 降级/编码/校验拒绝程序或内部约束失败（如非法 `__zap__`、共享库无导出、堆大小非法）。 |
-| <a id="BACKEND002"></a>`BACKEND002` | 旧后端代码生成或对象写入错误 | 旧 ZPB1/ZNB1/ZLO1 后端生成/对象/布局约束失败。 |
 
 ### 6.6 Lint 与内部
 
@@ -282,4 +281,4 @@ obrc --explain SEMA001 --diagnostic-format=json
 
 - `obr-diagnostics` / `obr-diagnostic` / `obr-progress` / `obr-log` / `obr-timings` 的 `version` 当前均为 1。
 - 已发布字段只增不改、不删除；新字段为向后兼容扩展。错误码字符串稳定，不复用于其他语义。
-- 兼容优先：旧 `obrc` 默认人类输出的错误文本/退出码/`zdll` stdout 行保持不变；JSON 模式是新增能力。
+- 默认人类输出保留错误文本和退出码；`zdll` 信息走 stdout。自动化使用 JSON 诊断，不从人类文本推断容器格式。

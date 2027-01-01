@@ -28,13 +28,13 @@ description: >-
 5. **命名空间分层**：产品代码挂在 `ZerOS.*` 命名空间；子系统根路径与命名空间对应（如 `ZerOS.Hardware.Memory` ↔ `Hardware/Memory/`）。子目录是**物理整理**，不强制加深命名空间层数（除非协议另有挂载面要求）。
 6. **工具链隔离**：`package.json` / `node_modules` / `Dist` / Vite 仅在 `Toolchain/`；禁止污染 `ZerOS-PRO/`。
 7. **一责一文件 + 按职责分目录**：**禁止**把枚举量、对象结构、工厂、类全部堆在同一文件或子系统根目录平铺；必须拆文件并落入对应子目录（见「目录与命名」）。
-8. **虚拟硬件可插拔**：插座在主板上。内存经 ZVHP1 `MemorySlot` + 固定 `Hardware/Memory/ActiveProvider/` 目录替换；主板只导入该目录入口。页面从 `Hardware/Motherboard/Bootstrap/FirmwarePower.ts` 通电。禁止为换内存实现而改这个入口或主板源码路径。
+8. **虚拟硬件可插拔**：插座在主板上。ZVHP2 `MemorySlot` 从固定的 `Hardware/Memory/ActiveProvider/` 入口绑定内存实现，内存 Provider 的领域协议为 ZMP2。页面从 `Hardware/Motherboard/Bootstrap/FirmwarePower.ts` 通电。禁止为换内存实现而改这个入口或主板源码路径。
 
 ## 构建产物与 `.zlo`
 
-- `.zlo`（`ZLO1` 可链接对象）、`.zla`（`ZLA1` 静态归档）、`*.zlo.debug` 与 `.cache/` 都是构建产物，不提交。
-- 对象不绑定核心槽、窗口起点或 `-slot`；这些只在 `obrld` 链接阶段决定。
-- 增量构建默认关闭；必须显式传 `--incremental`。全量路径必须始终可用，且不需要 `obrld` 或缓存。
+- `.zlo`（ZBIN kind 4 可链接对象）、`.zla`（ZBIN kind 5 静态归档）、`*.zlo.debug` 与 `.cache/` 都是构建产物，不提交。
+- 对象不绑定固定核心或物理窗口；链接记录符号与重定位，装载时按 ZBIN 角色和权限映射。
+- `build-guest.mjs` 默认全量编译，按需传 `--incremental`；`build-kernel.mjs` 默认增量，`--full` 显式走全量编译。
 - 缓存键包含编译器 build ID/内容哈希、源文件哈希、所有 import 头文件哈希、语言版本、ABI/格式版本和影响代码生成的 flags；不用 mtime 作为唯一依据。
 - 并行不得改变输出确定性；`--jobs 1` 与 `--jobs auto` 的最终映像必须一致。
 - 不引入固定 symbol/section/目标数量/jobs 上限。
@@ -49,10 +49,10 @@ description: >-
 | 顶层分层 | `Boot/`、`Hardware/`、`Kernel/`、`System/`；文件夹 / 源文件 **PascalCase** |
 | 子系统内部 | **必须**按职责分子目录；禁止在子系统根下散落十余个平级 `.ts` |
 | 规范字段 / 对外属性 | PascalCase，与协议规范名逐字一致（如 `InitState`、`UnitSizeBytes`） |
-| 协议标识字符串 | 精确匹配（如 `"ZMP1"`） |
+| 协议标识字符串 | 精确匹配（如 `"ZMP2"`） |
 | 编译产物与依赖 | 仅 `Toolchain/` |
 
-`System/` 放用户态程序，按职责分子目录。`Init/init.obr` 是 1 号任务，客路径 `/kernel/init`。`Session/session.obr` 客路径 `/os/session`。内核源码留在 `Kernel/`。不要在 `System/` 根下留空的 `System.ts`。
+`System/` 中的 Obr 源码按职责分子目录。引导目标与客路径由 `Toolchain/Build/Plan.mjs` 定义，终端及登录程序的启动配置见 `ZerOS-PRO/Resource/Etc/init.conf`。内核源码留在 `Kernel/`。不要在 `System/` 根下留空的 `System.ts`。
 
 ### 子系统子目录通例（以 Memory 为权威范例 · 必须遵守）
 
@@ -71,9 +71,9 @@ description: >-
 | `Bootstrap/` | 引导与对外门面 | `MachineMemory`、`MemoryInit` | 颗粒存储实现 |
 | `Provider/` | 可插拔 Provider 包装 | `ReferenceMemoryProvider` | Slot 本体（在 `Hardware/Motherboard/Slot/`） |
 | `ActiveProvider/` | **当前生效插头目录**（换实现只换此夹） | `Provider.ts` 导出 `ActiveMemoryProvider`、`ProviderManifest.json` | 禁止改导出名；主板只认此路径 |
-| `Docs/` | **这一份实现的 API 文档** | 官方虚拟内存的调用说明（Markdown） | 协议正文、登记表、可执行代码。禁止把 `Docs/` 写成第二份 ZMP1 |
+| `Docs/` | **这一份实现的 API 文档** | 官方虚拟内存的调用说明（Markdown） | 协议正文、登记表、可执行代码。禁止把 `Docs/` 写成第二份 ZMP2 |
 
-内存插座在主板上：`ZerOS-PRO/Hardware/Motherboard/Slot/`（ZVHP1：`MemorySlot.Bind` / `GetActive`）。主板固定，不可插拔。内核与系统不持有内存总控。
+内存插座在 `ZerOS-PRO/Hardware/Motherboard/Slot/Memory/`（ZVHP2：`MemorySlot.Bind` / `GetActive`）。Obr `memory` 接口和 ZCP3 访存用字节地址；硬件位端口的下标与 `sizeof`、`offsetof` 返回的布局位数不能直接作为字节地址。参见[参考内存 API](../../../ZerOS-PRO/Hardware/Memory/Docs/OfficialApi.md)。
 
 **规则：**
 
@@ -151,7 +151,7 @@ npm run check
 
 - `export type` / `const` / 字段 / 公开方法：均有中文说明（用途、值域、是否协议字段）。
 - 辅助函数：说明不变性边界、参数语义、返回值约定。
-- 与协议相关时：可引用 `ZMP1 §x.y` 或 Registry / Index 路径；**实现约定**须标明「非协议」。
+- 与协议相关时：可引用 `ZMP2 §x.y` 或 Registry / Index 路径；**实现约定**须标明「非协议」。
 
 ### 禁止
 

@@ -1,7 +1,7 @@
 # ZerOS curl（`/lib/curl.zdll` + `/bin/curl`）
 
 `Driver/Curl/` 是 ZerOS 的 HTTP/HTTPS 客户端库（curl 8.x 风格 CLI 的完整实现），
-只通过 `netlib` v2 高层 API 访问网络。
+只通过 `netlib` v3 高层字节接口访问网络。
 
 | 文件 | 作用 |
 |------|------|
@@ -10,42 +10,29 @@
 | `ZerOS-PRO/Resource/Bin/curl.obr` | 极薄命令：`main` 只 `return (int)curl::run();` |
 | `Toolchain/curl-cli.test.mjs` | 编译/导出/导入/薄命令/源码约束的静态回归 |
 
-`curl::run()` 不依赖 `main(array[string] args)`：它自己读取进程参数块
-`obr::proc::args(home)` 与环境块，自己解析参数并处理多个 URL，结束时经
-`obr::proc::exit(home, code)`（服务 28）交出状态并返回同一退出码。因此以后只更新
+`curl::run()` 读取 ZKABI2 启动参数和当前环境视图，解析参数并处理多个 URL。
+文件、stdin/stdout/stderr 和堆映射都按字节；超时用单调时钟，日期用墙钟。
+结束时提交 ZKABI2 操作 4。因此以后只更新
 `/lib/curl.zdll` 就能增加选项，`/bin/curl` 不用重编。
 
 ## 构建与契约
 
 ```powershell
-# 库（产品构建走 legacy ZPB1；ZCP3 后端也可编译，但静态库源范围按任务约定）
-obrc Driver/Curl/curl.obr `
-  Compiler/ObrCompiler/lib/obr/proc/proc.obr `
-  Compiler/ObrCompiler/lib/obr/text/text.obr `
-  Compiler/ObrCompiler/lib/obr/text/num.obr `
-  --legacy -shared -slot 0 `
+# ZBIN 命名共享库
+obrc Driver/Curl/curl.obr -shared --module-name curl `
   -I Driver/Curl -I Driver/Nic `
   -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard `
   -I Compiler/ObrCompiler/lib -o curl.zdll
 
 # 薄命令
-obrc ZerOS-PRO/Resource/Bin/curl.obr --legacy -pie -slot 0 `
+obrc ZerOS-PRO/Resource/Bin/curl.obr `
   -I Driver/Curl -I Driver/Nic `
   -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard `
   -I Compiler/ObrCompiler/lib -o curl
 ```
 
-- `curl.zdll`（ZPB1 kind=2）只导出 `curl_run`、`curl_version`，动态导入只来自模块
-  `netlib`（共 36 个绑定符号，覆盖 `httpOpenEx/httpOpenUpload/httpWrite/httpFinish/
-  httpRead/httpHeader*/httpClose/httpAbort/header/clearHeaders/setOption/setTextOption/
-  start/snapshot`；`httpHeaderGet` 实现保留但未被调用因此被优化掉）。
-- `/bin/curl`（ZPB1 kind=1）只导入 `curl_run@curl`。
-- 静态库源只需要 `proc.obr`、`text.obr`、`num.obr`；`obr.sys.os` 只作为编译器内建
-  `dwell` 指令头使用（不引入额外 `.obr` 实现文件）。
-  **集成注意**：允许列表里的 `print.obr`、`exit.obr` 若被加入源列表，在 `--legacy -shared`
-  下会额外导出 `obr_print_*`、`obr_exit_once`，破坏“只导出 `curl_*`”；本库没有使用它们，
-  建议 Plan 的 `lib/curl` 源列表只放 `curl.obr + proc.obr + text.obr + num.obr`，
-  或导出检查允许这两个标准库符号。
+- `curl.zdll`（ZBIN kind=2）只导出 `curl_run`、`curl_version`，动态导入只来自 `netlib`。
+- `/bin/curl`（ZBIN kind=1）只导入 `curl_run@curl`。
 - 运行 `node Toolchain/curl-cli.test.mjs` 验证上述契约。
 
 ## 初始化与配置顺序
@@ -53,7 +40,7 @@ obrc ZerOS-PRO/Resource/Bin/curl.obr --legacy -pie -slot 0 `
 1. 解析参数；`-h/--help`、`-V/--version`、用法错误都在初始化网络前完成。
 2. 校验 URL 列表非空，加载 `-b` cookie 文件 / 拆分 inline cookie。
 3. 打开 `--trace`/`--trace-ascii` 目标（`-` = stdout，`%` = stderr，其它为文件）。
-4. `netlib::start(8000L)`；失败按 `snapshot` 阶段报
+4. 确认 `netlib::apiVersion() == 3`，然后 `netlib::start(8000L)`；失败按 `snapshot` 阶段报
    `curl: (N) Failed to initialize network...`（超时 28、参数错误 2、其它 7）。
 5. 在 `start` 之后设置 `netlib::setOption(HttpOptVerifyTls, 1/0)`（默认验证，
    `-k/--insecure` 为 0）与 `--cacert` 的 `HttpOptCaBundle`（在 start 之后设置，
@@ -61,7 +48,7 @@ obrc ZerOS-PRO/Resource/Bin/curl.obr --legacy -pie -slot 0 `
 6. 顺序处理所有 URL；每次请求前按 URL / `--noproxy` / 环境变量设置
    `HttpOptProxy`、`HttpOptProxyAuth`。
 7. 结束后写 `-c` Netscape cookie jar（`-` 写 stdout），关闭文件/句柄并释放库内缓冲，
-   最后服务 28 退出。
+   最后提交操作 4 退出。
 
 ## 支持选项清单
 
@@ -90,10 +77,10 @@ obrc ZerOS-PRO/Resource/Bin/curl.obr --legacy -pie -slot 0 `
 | `-w/--write-out` | 支持转义 `\n\r\t\\`、`%%`、`%{var}`、`@file` 格式文件；未知变量按字面 `%{...}` 输出；`%output{}` 明确拒绝 |
 | `--compressed` | 发 `Accept-Encoding: gzip, deflate`；按 `Content-Encoding`（gzip/x-gzip/deflate）流式解压；deflate 自动识别 zlib 头或裸 raw deflate；校验 gzip CRC32/ISIZE 与 zlib Adler32；不支持 br/其它编码时 exit 61 |
 | `-L/--location`, `--max-redirs` | 301/302：POST 改 GET 并丢弃正文；303：除 HEAD 外改 GET 并丢弃正文；307/308 保留方法与正文；HEAD 保持；相对 Location（绝对/`//`/`/`/`?`/相对路径、`.`/`..`）解析；默认最多 50，`-1` 不限；超过退出 47；跨 origin 重定向去掉 Authorization、inline Cookie 与用户 `-H` 中的敏感头（Cookie jar 仍按目标域匹配）；不泄露源站凭据；`--location-trusted` 明确拒绝 |
-| `-k/--insecure`, `--cacert` | 映射到 netlib v2 TLS 选项；验证失败映射 60，其它 TLS 握手/告警映射 35 |
+| `-k/--insecure`, `--cacert` | 映射到 netlib TLS 选项；验证失败映射 60，其它 TLS 握手/告警映射 35 |
 | `-x/--proxy`, `-U/--proxy-user`, `--noproxy` | 支持 `http://host:port` 或 `host:port`；不支持 socks 等其它 scheme（exit 2）；`--proxy-user` 转 `HttpOptProxyAuth`；`--noproxy`/环境 `no_proxy` 支持逗号列表、`*`、域名/后缀匹配；读取环境块 `http_proxy`/`https_proxy`/`all_proxy`（及大写） |
 | `-m/--max-time`, `--connect-timeout` | 小数秒转毫秒；`-m` 覆盖整个 URL 传输（重定向/重试/解压等待按剩余预算传 netlib timeout）；`--connect-timeout` 作为 open 阶段预算上限（netlib 无独立 connect timeout API，见限制） |
-| `--retry`, `--retry-delay`, `--retry-max-time`, `--retry-connrefused`, `--retry-all-errors` | 重试 408/429/5xx、超时 28、空响应 52、收发错误 55/56；`--retry-connrefused` 增加 7；`--retry-all-errors` 重试其它传输错误；尊重 `Retry-After`（秒数或 HTTP-date）；延迟用 `obr::os::dwell` 休眠不忙等；重试前重置输出文件，预算检查结合 `--retry-max-time` 与 `-m` |
+| `--retry`, `--retry-delay`, `--retry-max-time`, `--retry-connrefused`, `--retry-all-errors` | 重试 408/429/5xx、超时 28、空响应 52、收发错误 55/56；`--retry-connrefused` 增加 7；`--retry-all-errors` 重试其它传输错误；尊重 `Retry-After`（秒数或 HTTP-date）；延迟用 ZKABI2 单调睡眠；重试前重置输出文件，预算检查结合 `--retry-max-time` 与 `-m` |
 | `-r/--range`, `-C/--continue-at` | `-r` 转 `Range: bytes=...`；`-C -` 文件存在时从 size 发 Range 并 append 打开（flags=3），若服务器返回 200 则重新截断重写；`-C N` 发 Range 并定位输出偏移；`-C -` 用于 stdout 明确报错 2；上传续传未实现（明确拒绝/退出 2 或由用户避免） |
 | `--limit-rate`, `-y/--speed-time`, `-Y/--speed-limit` | `--limit-rate` 按已下载字节数与时钟计算期望耗时并休眠限速；速度限制在传输结束后按平均速度低于 `speed-limit`（窗口 `speed-time`）判 28 |
 | `--trace`, `--trace-ascii`, `--trace-time` | 目标 `-`=stdout、`%`=stderr、其它文件（截断创建）；请求/响应头/数据十六进制或 ASCII dump；敏感头在头块中脱敏；可加时间戳 |
@@ -137,7 +124,7 @@ obrc ZerOS-PRO/Resource/Bin/curl.obr --legacy -pie -slot 0 `
 | 22 | `-f`/`--fail-with-body` HTTP >=400 |
 | 23 | 写输出/打开输出/写 header/trace/cookie 文件失败 |
 | 26 | 本地文件读取失败（`-d @file`、`-T`、`-F @file`、`-b` 文件） |
-| 27 | 任务窗口显式缓冲分配失败 |
+| 27 | 进程缓冲区分配失败 |
 | 28 | 超时（`-m`、`--max-time`、`--connect-timeout` open 预算、netlib `ErrTimeout`、`speed-limit`） |
 | 35 | TLS 握手/告警错误（`ErrCrypto`/`ErrAlert`） |
 | 43 | 请求头校验/队列失败（netlib `header` 返回负值等） |
@@ -173,13 +160,13 @@ zlib 头自动检测、无 zlib 头时按 raw deflate 回退，校验 Adler32。
 ## 已知限制/假设
 
 - 仅 HTTP/1.1、IPv4；TLS 只走 netlib 的 TLS 1.3 实现；不支持 HTTP/2/3、IPv6、socks 代理、FTP 等。
-- `--connect-timeout` 不能单独作用于 TCP connect：netlib v2 只暴露整个请求的
+- `--connect-timeout` 不能单独作用于 TCP connect：netlib 只暴露整个请求的
   `timeoutMs`，当前把它作为 open 阶段（解析+连接+发请求+读响应头）的预算上限。
 - `time_namelookup` 固定 0；`time_connect`/`time_appconnect` 为 open 完成近似值。
 - netlib 只暴露响应头列表，不暴露状态行 reason；本库按状态码重建常见 reason。
-- netlib `header()` 队列有总长度上限（旧实现 2048 字节，v2 以实际返回负值为准）；
+- netlib `header()` 队列有总长度上限，以实际返回负值为准；
   头太多/太大时返回 exit 43 明确报错而不是静默丢弃。自定义 `Host:` 会排队发送，
-  但 netlib 可能仍自动追加一个默认 Host（取决于 v2 实现是否去重）。
+  但 netlib 可能仍自动追加一个默认 Host。
 - `-d @file`/`--json @file` 在内存中组装（`Buf` 上限 16 MiB）；大文件上传请用
   `-T`/`-F`（流式）。`-F @file` 无法得知 stdin 长度时整个 multipart 走 chunked。
 - `--limit-rate` 以块为单位按平均速率休眠限速，突发粒度为一个输出块（≤16 KiB）。
@@ -197,13 +184,10 @@ zlib 头自动检测、无 zlib 头时按 raw deflate 回退，校验 Adler32。
 - 进度条为简化实现（`-#` 结束时一行 100%），默认关闭（非 TTY 友好）。
 - 多 URL 退出码：只要任一 URL 失败最终退出码为非 0（保留最后一个失败码）；
   `--fail-early` 遇首个失败即停止。
-- 动态库导出契约：本库 `curl.obr` 不 import `obr.sys.print`/`obr.proc.exit`；
-  若构建源列表加入这两个标准库实现，会在 legacy `-shared` 下额外导出它们的
-  `export` 符号（见“构建与契约”）。
 
-## 与 netlib v2 的集成假设
+## 与 netlib v3 的集成契约
 
-- 依赖冻结 v2 导出：`apiVersion`（可选检查未强制）、`setOption/setTextOption`、
+- 依赖 v3 导出：`apiVersion`、`setOption/setTextOption`、
   `httpOpenEx/httpOpenUpload/httpWrite/httpFinish/httpRead`、
   `httpHeaderCount/Name/Value/Get`、`httpStatus`、`httpClose/httpAbort`、
   `clearHeaders/header`、`start/snapshot`。
@@ -225,11 +209,6 @@ zlib 头自动检测、无 zlib 头时按 raw deflate 回退，校验 Adler32。
 
 ## 测试
 
-- `node Toolchain/curl-cli.test.mjs`：编译库与薄命令、ZPB1 解析校验导出/导入、
-  禁止底层 import、禁止动态库 `const string`、薄命令只调用 `curl::run`。
-- 开发中还使用过本地原生 CPU 夹具（模拟 `obr::proc::*` 与内存 HTTP 引擎）验证：
-  CLI 解析/错误码、URL 解析/相对重定向、cookie 匹配/重定向、认证与跨域去敏、
-  303/307 方法重写、输出文件/`-O`/`--output-dir`/`--remove-on-error`、`-i`/`-I`、
-  write-out、verbose/trace 脱敏、gzip/zlib/raw deflate/stored block/32KiB 窗口回绕
-  流式解压、multipart 精确 Content-Length；该夹具是临时开发脚本，未提交。
-- 运行时真实网络/虚拟网卡端到端由合并 netlib v2 后的 `curl-e2e` 测试覆盖。
+- `node Toolchain/curl-cli.test.mjs` 检查 ZBIN 导出和导入；`curl-dyn.test.mjs` 验证命名装载及缺失依赖的拒绝。
+- `curl-e2e.test.mjs` 在 ZCP3 上用本地合成以太网对端和内存文件系统运行实际命令和共享库。`curl-compat.test.mjs` 只在本地临时 HTTP 回环端口比较命令行为。
+- `OBRC` 可覆盖默认编译器；`CURL_WORKDIR` 可指定隔离目录，`CURL_KEEP_WORK=1` 可保留构建证据。

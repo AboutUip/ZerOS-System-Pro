@@ -2,7 +2,7 @@
 
 发行版。浏览器里的教学向虚拟机。分层可以拆开看，兼容性以协议为准，实现代码不是规范。客机标识在 `/etc/os-release`（源文件 `ZerOS-PRO/Resource/Etc/os-release`）。
 
-与 [ZerOS-System](https://github.com/AboutUip/ZerOS-System) 并存：前作侧重桌面；本仓库从引导走到硬件。1 号任务在 `ZerOS-PRO/System/`，shell 在 `ZerOS-PRO/Resource/App/sh/`，命令源码在 `ZerOS-PRO/Resource/Bin/`，客路径是 `/bin`。内核映像放在 NAS 的 `/kernel/`，由固件在倒计时结束时装到核心 2。
+与 [ZerOS-System](https://github.com/AboutUip/ZerOS-System) 并存：前作侧重桌面，本仓库从引导走到硬件。Shell 在 `ZerOS-PRO/Resource/App/sh/`，命令源码在 `ZerOS-PRO/Resource/Bin/`。固件从 NAS 装入 `/kernel/start`。
 
 许可证：[GNU Affero GPL v3](./LICENSE)（AGPLv3）。
 
@@ -15,18 +15,17 @@ ZerOS-System-Pro/
 ├── ZerOS-PRO/
 │   ├── Boot/                 # 固件源码：Logo、Bios、Load。上电在主板
 │   ├── Kernel/               # 内核 .obr，编译进 NAS 的 /kernel/
-│   ├── System/               # 用户态。Init 是 1 号，客路径 /kernel/init
 │   ├── Resource/Font/        # 字体源。编译时拷到 NAS 的 /font，副本只读
 │   ├── Resource/Bin/         # 命令源。编译时写成 NAS 的 /bin
-│   ├── Resource/App/         # 正式客程序（sh、nic）；本机红测在本地工作区，默认不编译
+│   ├── Resource/App/         # 用户态终端、Shell、Vim、Pi、输入法及其他应用
 │   └── Hardware/             # 参考实现
 │       ├── Motherboard/      # 主板、插座、上电入口
 │       ├── Cpu/  Gpu/  Memory/
 │       ├── Display/  Keyboard/  Pointer/  Sandbox/  Nas/  Nic/
 ├── Driver/                   # Display、Gpu、Input、Nic、Pointer、Test、Time。默认宽高在 Display/panel
-├── Compiler/ObrCompiler/     # 宿主编译器，.obr → ZAP；唯一构建入口
+├── Compiler/ObrCompiler/     # 宿主编译器，.obr → ZBIN / ZCP3
 ├── Compiler/Installer/       # Debian ISO 安装盘；与编译器构建分开
-├── Compiler/ObrLanguageTools/ # VS Code / Cursor 扩展，.obr / .mr / .zap
+├── Compiler/ObrLanguageTools/ # VS Code / Cursor 扩展，.obr / .mr 与 ZBIN 预览
 ├── Compiler/Debugger/        # ZTrace 工具侧；v1.1 已交付，v2 P4 进行中
 ├── Toolchain/                # Vite、TypeScript、ESLint；不放产品源码
 └── Documents/
@@ -47,68 +46,32 @@ ZerOS-System-Pro/
 - 工具入口：[Compiler/Debugger/Tools](./Compiler/Debugger/Tools/)
 - 运行手册：[Documents/Debug/Implementation/Runbook.md](./Documents/Debug/Implementation/Runbook.md)
 
-v1.1 当时覆盖 54 条 `/bin` 命令、命令退出码、基础 fault/stop 现场和 64 位时间；当前语料是 **171 条**。语料清单现在与 `Resource/Bin` 里除 `arg` 以外的每一条命令对应，少一条或多一条时 `ztrace-corpus --list` 和 `npm test` 都会失败。跑语料前由 runner 在客根种下 `/temp/test`（`/home` 留给未来用户家目录，测试一律不写），不依赖已经存在的目录。stdout/stderr 文本、外部命令符号和逐帧 `GuestStack` 仍不在本版本内。v2 的 P4 正在继续。
+`node Compiler/Debugger/Tools/ztrace-corpus.mjs --list` 核对命令源与调试语料，本批共 198 条。实际运行需用 `ZEROS_GUEST_ROOT` 指定隔离客根，并用 `--url` 指向使用该卷的预览页；运行器会在其中创建 `/temp/test`。验收时分别检查采集结果、退出码和命令输出；列出语料只验证覆盖范围。
 
-## 预览
+## 从源码构建与预览
 
-需要 Node.js（建议 LTS）和 C++20。干净克隆没有编译器、固件包和客根，这三样都不进版本库，也不能靠 `.keep` 或其它被排除的副本。按下面的顺序从源码生成：
+干净克隆不含宿主工具、固件和客根。需要 Node.js 22+、npm、CMake 3.25+、Ninja 和 C++20 编译器。按[编译器安装说明](./Compiler/ObrCompiler/README.md)准备同一批 obrc、obrld、obrar、zbin-tool、zcp3-tool；在 Toolchain 执行 npm ci 安装锁定依赖。
 
-```bash
-powershell -ExecutionPolicy Bypass -File Compiler/ObrCompiler/build.ps1
-cd Toolchain
-npm ci
-npm run guest
-npm run dev
-```
+按[客根构建指南](./Toolchain/Build/ZBIN-BUILD-CACHE.md)指定独立客根与缓存，从源码构建、制备并验证。客机可执行、共享库、受限驱动均为 ZBIN；对象和归档不进入客根。Vite 从源码构建 Logo、Bios、Load 三份无参数 ZBIN 并打入前端，内核和应用仍由 NAS 提供。可用 ZEROS_FIRMWARE_DIR 指定独立固件输出目录。
 
-Linux / WSL 把第一行换成 `./Compiler/ObrCompiler/build.sh`。`npm run guest` 会编出 `/kernel/start`、`/os`、`/bin`，再把 `/etc/os-release` 和字体放进客根。客根目录还不存在时会自己建。
+受信预览：将客根构建到源码树外，设置 `ZEROS_GUEST_ROOT` 为该卷的绝对路径。从仓库根运行 `node Toolchain/nas-vite.mjs "$env:ZEROS_GUEST_ROOT"`（PowerShell），或在构建 `Dist` 后追加 `--preview`。启动器会启动独立的本地 NAS 和 Chromium，给这台客机签发一次性授权；关闭窗口会结束会话。不要让其他 NAS 实例同时写入同一卷。
 
-NAS 不随页面启动。另开一个终端，在仓库根执行 `node ZerOS-PRO/Hardware/Nas/Server/serve.mjs`。页面只开 [http://localhost:5173/](http://localhost:5173/)。Vite 锁死这个端口；端口被占用时先结束占用进程，再启动，不要改到别的端口。
+普通预览：在 `Toolchain` 执行 `npm run dev`；另开终端在仓库根设置相同的 `ZEROS_GUEST_ROOT`，运行 `node ZerOS-PRO/Hardware/Nas/Server/serve.mjs`，访问 [http://localhost:5173/](http://localhost:5173/)。这一入口不授予私有记录访问权。编译、独立回归和浏览器套件各自的前置条件见[验收入口](./Documents/Terminal/Verification.md)。
 
-Windows 发行包是 `ZerOS-1.0.0-windows.zip`。网卡只在 Windows 上测试过，包里用虚拟交换机，不连外部网络。解压后双击 `Start-ZerOS.bat` 或 `Start-ZerOS.ps1`，都会拉起页面、NAS、网卡和壳桥，并写出进入系统的地址 `http://localhost:5173/`。包里有编译器、客根、网卡、调试工具和工具链，不含 Debian ISO。
+显示与交互由用户态 /bin/term 提供，Shell 映像为 /os/sh。发行包提供 /bin/ime 和输入库，不内置词库；词库由用户另行导入。/boot/display 和 /boot/debug 只在缺文件时写入默认配置。
 
-开发服会调用本机的宿主编译器。需要 C++20。Windows 上是 `Compiler/ObrCompiler/obrc.exe`，其它系统是 `Compiler/ObrCompiler/obrc`。编译器构建入口是 `Compiler/ObrCompiler`；ISO 安装盘在 `Compiler/Installer`，两者互不依赖。`obrc` 按既有约定直接写到 `Compiler/ObrCompiler/`，不写进 `build/` 子目录。先编出这个文件，再启动预览。
+Windows 发行包目标为 ZerOS-1.0.0-windows.zip，包含启动脚本、工具组与客根；以发行校验结果为准。Debian ISO 安装盘由 Compiler/Installer 独立维护。虚拟交换机测试不等于外部网卡验收。
 
-Windows（CMake 3.25+、Ninja、MinGW-w64 `c++.exe`）：
+| 命令（在 Toolchain 运行） | 作用 |
+|---|---|
+| npm test | 运行仓库测试清单 |
+| npm run protocol:source:gen / npm run protocol:source:check | 生成或校验共用协议常量与向量 |
+| npm run check | 类型检查与 Lint |
+| npm run build | 构建前端至 Toolchain/Dist |
 
-```powershell
-powershell -ExecutionPolicy Bypass -File Compiler/ObrCompiler/build.ps1
-```
+`node Toolchain/gate.mjs` 按顺序执行编译器与 CTest、隔离客根全量构建、Toolchain 回归、整机启动和编辑器测试。浏览器交互、性能与发行验证的前置条件及完整命令见[验收入口](./Documents/Terminal/Verification.md)。
 
-Linux / WSL：
-
-```bash
-./Compiler/ObrCompiler/build.sh
-```
-
-也可以直接用 `Compiler/ObrCompiler/CMakePresets.json` 里的 `windows-mingw` / `linux-gcc` 预设。
-
-| 命令 | 作用 |
-|------|------|
-| `npm test` | 协议全名/标识/页眉/目录索引、软件格式登记表与 fixture、单一事实源协议生成物与正负向量、内核服务表、本机路径、编译器输出路径、语料与命令源一致 |
-| `npm run protocol:source:gen` | 从 `Documents/Protocol` 生成 TS/C++/Rust/Obr/编辑器/调试器共用的协议常量与正负向量（生成物不要手改） |
-| `npm run protocol:source:check` | 校验生成物、单位/端序/偏移/对齐/权限/范围/未知值/缓存键、布局与旁文身份，以及每类源/每个生成物的变异敏感度 |
-| `npm run check` | 类型检查 + Lint |
-| `npm run build` | 校验后产出到 `Toolchain/Dist/` |
-
-`node Toolchain/gate.mjs` 的五件套里，第 1 件（编译器构建 + ctest）、第 2 件（`npm test`）、第 3 件（客根构建）和第 5 件（Obr Language Tools 测试）都是仓库内门禁；只有第 4 件 m2d 探针仍从 `ZEROS_DEV_ROOT` 指定的本地工作区读取（未设置时沿用仓库根已忽略的默认本地目录），干净克隆会跳过第 4 件。这是预期行为，不是失败。
-
-开发服的根是 `ZerOS-PRO/Hardware/Display`。引导在页面里给主板通电，再把启动画面和固件交给 CPU。浏览器包里没有内核映像，也没有 `System/` 里的用户态映像。这两份都在 NAS 上。
-
-`ZerOS-PRO/Hardware/Nas/Root` 是客路径 `/`，整目录不进版本库。`node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs` 编译并写出 `/kernel`、`/os` 和 `/bin`，再调用 `provision.mjs` 把 `Resource/Font` 拷到 `/font` 并标成只读。`/boot/display` 和 `/boot/debug` 只在缺文件时写下驱动默认值，之后保持可写：BIOS 和驱动可以改，重编不覆盖。
-
-构建仍以全量为默认：不带新参数时 build-guest.mjs 串行、无缓存、不需要 .zlo / obrld。需要更快时显式 opt-in：
-
-```bash
-node ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs                 # 只编内核，逐文件 .zlo + 缓存 + 并行
-node ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs --full          # 旧全量内核编译
-node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --incremental --jobs auto
-node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --dry-run        # 只打印目标，不写文件
-```
-
---jobs、--incremental、--cache-dir、--force、--dry-run、--verbose 都只影响显式传入的这次构建。加 `--link-cache` 可再缓存最终链接结果，`--clear-link-cache` 清理；默认关闭。缓存默认在 .cache/obr/，内容寻址；删除后可完整重建。逐文件对象链接的最终映像与全量构建逐字节一致。.zlo、.zla 和 .cache/ 都是构建产物，不提交。
-
-`Toolchain/Zap` 是上电固件，不进版本库，也不进 NAS。`Logo` 在探针之前跑完并停机。`Bios` 留在核心 0。`Load` 按核心 3 的槽编译，倒计时结束后才读 `/kernel/start`。三份要同时在，不能合成一个文件。旁边只留 `.debug` 给失败帧，不写 `.zap`。
+固件和内核通过 [ZCP3 `platform` 指令](./Documents/Protocol/PhysicalHardware/Cpu/Platform.md)访问监督原语。用户进程和受限驱动通过 `svc` 提交 [ZKABI2](./Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md) 请求。`file`、`nm` 和 `strip` 的识别、符号与调试旁文件规则见[映像命令说明](./ZerOS-PRO/Resource/Bin/ZbinTools.md)。
 
 ## 网络与 curl
 
@@ -125,7 +88,7 @@ node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --dry-run        # 只打印�
 |---|---|---|
 |[ZMP2](./Documents/Protocol/PhysicalHardware/Memory/ZMP2.md)|ZerOS Memory Protocol|64 位字节寻址、稀疏映射与可见性|
 |[ZVHP2](./Documents/Protocol/PhysicalHardware/PluggableVirtualHardware/ZVHP2.md)|ZerOS Virtual Hardware Pluggable Protocol|整机拓扑、能力发现与引导交接|
-|[ZCP3](./Documents/Protocol/PhysicalHardware/Cpu/ZCP3.md)|ZerOS CPU Protocol|ZAP 统一指令、上下文与异步执行|
+|[ZCP3](./Documents/Protocol/PhysicalHardware/Cpu/ZCP3.md)|ZerOS CPU Protocol|定宽指令、字节地址、上下文与异步执行|
 |[ZGP2](./Documents/Protocol/PhysicalHardware/Gpu/ZGP2.md)|ZerOS GPU Protocol|驻留图形资源、批绘制、计算与时间线|
 |[ZDP2](./Documents/Protocol/PhysicalHardware/Display/ZDP2.md)|ZerOS Display Protocol|多输出、损伤区域与呈现反馈|
 |[ZKP2](./Documents/Protocol/PhysicalHardware/Keyboard/ZKP2.md)|ZerOS Keyboard Protocol|键盘、组合输入与失步恢复|
@@ -154,11 +117,11 @@ node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --dry-run        # 只打印�
 | CPU / GPU / 内存 | 同名目录 | 官方插头在各自的 `ActiveProvider/` |
 | 显示器 / 键盘 / 鼠标 / 沙盒 / NAS | 同名目录 | 显示器不经插座；键盘、鼠标、沙盒和 NAS 坐在扩展口上。NAS 进程要单独启动 |
 | 驱动 | `Driver/` | 显示器默认宽高在 `Display/panel`。`Gpu/` 是固件调用的 OpenGL 切片 |
-| 语言 | `Compiler/ObrCompiler/` | 默认只写无扩展名二进制。`-zap` 才另写文本对照。`-version` 缺省是 2，也是当前最高语言版本；源文件没写 `#VERSION` 就按它编译，写出的版本不能更高，同一个编译单元不能混用 1 和 2。不小于 1048576 的立即数会按数据地址重定位，长度和上界要拆开再乘。语法见 [编译器说明](./Compiler/ObrCompiler/README.md) |
+| 语言 | `Compiler/ObrCompiler/` | 生成 ZBIN/ZCP3。地址、位移按字节，语言布局内建仍返回位数。见[编译器说明](./Compiler/ObrCompiler/README.md) |
 | 网卡 | `Hardware/Nic/`、`Driver/Nic/` | Rust 硬件只搬原始以太网帧，不解析不管理；Obr 驱动拥有完整网络栈（netlib、TLS 1.3 校验、curl 命令） |
-| 编辑器 | [Obr Language Tools](./Compiler/ObrLanguageTools/README.md) | `.obr`、`.mr`、`.zap` 的着色、补全与导航；保存 `.obr` 时可调用 `obrc -c -S` 检查 |
+| 编辑器 | [Obr Language Tools](./Compiler/ObrLanguageTools/README.md) | `.obr`、`.mr` 着色、导航、补全，ZBIN 预览与 `obrc --lint` |
 | 内核 | `Kernel/` | 入口 `/kernel/start`，常驻核心 2。文件在内核里。`/kernel/drv` 里的驱动从核心 4 起装入 |
-| 系统 | `System/`、`Resource/App/`、`Resource/Bin/` | `Init/init.obr` 是 pid 1，客路径 `/kernel/init`。`App/sh` 编成 `/os/sh`。`Bin/` 编成 `/bin`。每份命令的文件头写明规范页、接受的选项、退出状态和这一份实现的取舍 |
+| 用户态 | `Resource/App/`、`Resource/Bin/` | `/bin/term` 提供终端，`/os/sh` 提供 Shell，客机命令与应用别名在 `/bin` |
 
 设置画面可以改显示器宽高、auto（跟着窗口客户区）和调试开关，分别写进 `/boot/display` 和 `/boot/debug`。`/boot/display` 前四个八位组是小端宽高；第五个字节 0 是固定档，1 是 auto。只有四个八位组的旧文件仍是固定档。其余行只展示查询得到的状态。内核由固件在倒计时结束时装入，不从设置画面进入。
 
@@ -168,7 +131,7 @@ node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --dry-run        # 只打印�
 
 CPU、GPU、键盘、鼠标、沙盒、NAS 同样各有一个 `ActiveProvider/`。换哪一块就换哪一个目录。
 
-NAS 的参考服务不随页面启动。在仓库根目录执行 `node ZerOS-PRO/Hardware/Nas/Server/serve.mjs`。客路径 `/` 是 `ZerOS-PRO/Hardware/Nas/Root`，这棵树不进版本库。进程没起来时，引导仍然成功，交换返回未就绪。
+NAS 的参考服务不随页面启动。默认客根 `ZerOS-PRO/Hardware/Nas/Root` 不进版本库；未启动 NAS 时交换可返回未就绪，固件不能据此视为已经装载内核。
 
 ## 技能
 

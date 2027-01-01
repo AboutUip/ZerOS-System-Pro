@@ -1,7 +1,5 @@
-# 官方键盘
+# 参考键盘输入
 
-协议见 `Documents/Protocol/PhysicalHardware/Keyboard/ZKP1.md`。本文只描述这一份参考实现。
+主板把宿主键盘事件编码为 [ZKP2](../../../../Documents/Protocol/PhysicalHardware/Keyboard/ZKP2.md) 帧，通过匹配 `input.keyboard` 的 DeviceBus 邮箱交给受限键盘驱动。驱动只读获准物理流，将验证过的一整帧发布到 InputHub；字节长度和协议的 HID 用法号、修饰键掩码各自保留原单位。
 
-插头标识：`ZerOS-Reference-Keyboard`，厂商 `ZerOS-Team`，`ActiveProtocol` 是 `ZXD1`，`DeviceProtocol` 是 `ZKP1`。替换实现只换 `Hardware/Keyboard/ActiveProvider/`，导出名保持 `ActiveKeyboardProvider`。
-
-官方上电时，主板把这份插头 `Bind` 到扩展口 `0`。口的加载和引导仍走 ZXP1。事件只在 `Exchange` 里按 7 个字装配：前 6 个是语义字，第 7 个是关联号。设备不读显示器，也不画像素。
+获得输入端点的终端前端按焦点代次接收帧，解释组合键、预编辑及文字，然后经获准的 PTY 主端提交终端字节。固件在早期引导可处理设置键；用户进程不会取得固件输入环或物理邮箱地址。授权、撤权与失步处理见[驱动子系统](../../../../Documents/Architecture/Driver-Subsystem.md)。

@@ -1,6 +1,6 @@
 # Obr 编译器 Lint 规范
 
-`obrc --lint`（别名 `--check`、`--mode=lint`）是只检查、不产出映像/对象的保守 lint 模式。它复用编译器的完整前端（parse/resolve/sema），并支持全部当前 ZCP3 语言特性；默认后端为 ZCP3/ZBIN，使用 `--legacy` 时按旧后端的语言子集做兼容性检查。
+`obrc --lint`（别名 `--check`、`--mode=lint`）是只检查、不产出映像/对象的保守 lint 模式。它复用编译器的完整前端（parse/resolve/sema），并支持全部当前 ZCP3 语言特性；当前执行目标为 ZCP3/ZBIN。
 
 ## 1. 行为与流水线
 
@@ -14,10 +14,7 @@
 
 阶段顺序选择 `parse → resolve → lint → sema` 的原因：Sema 会把局部 `const` 引用折叠成字面量（`checkExprName` 用常量值替换 Name 节点），也会把元组解构、基类析构等展开成合成语句；在 Sema 之前分析能保留真实声明与引用，避免未使用变量/常量的误报。Sema 仍然执行，因此所有类型/语义错误都会像普通编译一样被报告，不会因为 lint 丢失检查。
 
-支持与编译相同的输入解析、`-I/--include`、`-version/--language-version`、`--legacy/--backend` 和导出模块清单；但 lint 不接受输出/代码生成选项：
-
-- 冲突选项（报 `CLI004`，退出码 2）：`-o/--output`、`-c/--compile-only`、`-shared/--shared`、`-driver/--driver`、`-S/--source-object`、`-zap/--zap`、`-pie/--pie`、`-flat/--flat`、`--guest-panic`、`--bit-address-memory`、`--heap-bytes`、`-const-base`、`-static-base`、非零 `-slot`。
-- 允许的选项：输入文件、`-I/--include`、`-version/--language-version`、`--legacy`/`--zbin`/`--backend`、`-public-header`、所有诊断/进度/日志/颜色选项、`--deny-warnings`、查询动作。
+支持输入文件、模块搜索目录、语言版本、诊断和日志选项。`--lint` 与 `-o`、`-c`、`-shared`、`-driver`、`--freestanding`、`--heap-bytes`、`--no-block-lower`、显式优化选项冲突（`CLI004`，退出码 2）。
 
 ## 2. 退出码
 
@@ -131,10 +128,10 @@ lint 模式使用与普通编译相同的前端与 Sema（默认 `unit.zcp3 = tr
 - span values / 值元素切片
 - 多级指针 `T**` / `T***`、`const T*`、volatile
 - namespace / using / 类型别名
-- 新语言特性的函数体同样会应用 lint 规则（例如未使用局部变量、不可达语句），并通过完整 Sema 校验；`--legacy` 下仍按旧后端的语言子集规则报告不支持（`SEMA017`）。
+- 新语言特性的函数体同样会应用 lint 规则（例如未使用局部变量、不可达语句），并通过完整 Sema 校验。
 
 ## 7. 限制
 
 - 不提供自动修复（`--fix` 未实现）；`help`/`explain` 给出修复建议。
 - 未使用分析按名字进行，属于保守近似（同名遮蔽可能漏报，不会误报）；不检查未使用参数、未使用 import 或跨过程分析，以避免现有仓库/库代码中的高误报。
-- 规则不改变普通编译输出或旧后端行为；lint 仅新增只读检查通道。
+- lint 只检查源码，不改变普通编译输出。
