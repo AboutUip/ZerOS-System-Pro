@@ -1,11 +1,13 @@
-/* 兼容入口：拉起子进程统一走私有 ABI 的 Spawn 路径。 */
+/* 按路径和参数启动子进程，可指定标准输入和标准输出。 */
 #VERSION 2
 import obr.proc.spawn;
 import obr.abi.core;
 import obr.sys.status;
 
 @Fails deRfun obr::spawn::start(string path, long stdIn, long stdOut, long core): long {
-  long child = obr::abi::spawnRaw(path, stdIn, stdOut, core);
+  array[string] argv = new array[string](1);
+  argv[0] = path;
+  long child = obr::abi::spawn(path, argv, null, stdIn, stdOut, core);
   if (child >= 1L) {
     return child;
   }

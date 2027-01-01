@@ -6,12 +6,12 @@ deRfun ready(): long;
 /* 查看路径。成功时 kind 是 1 文件或 2 目录，size 是八位组数。返回值是 ZNP2 状态，0 是成功。 */
 deRfun stat(string path, long* kind, long* size): long;
 deRfun statMeta(string path, long* kind, long* size, long* mode, long* uid, long* gid): long;
-/* 打开。mode 0 只读，1 只写并截断，2 读写，3 追加。成功时 handle 是 1 到 4096。 */
+/* 打开。mode 0 只读，1 只写并截断，2 读写，3 追加。成功时 handle 是绑定内非零编号。 */
 deRfun open(string path, long mode, long* handle): long;
 /* 关闭句柄。 */
 deRfun close(long handle): long;
-/* 从 offset 读至多 count 个八位组，写到 address，相邻八位组相隔 8 位。count 大于 536870912 时失败。got 是实际读到的个数。
-   span 形态的缓冲是 span[byte] 两字：元素位地址加元素个数；存量 (address, count) 签名转调 span 实现。 */
+/* 从 offset 读至多 count 个八位组，写到 address，相邻八位组相隔 1 字节。count 大于 536870912 时失败。got 是实际读到的个数。
+   span 形态的缓冲是 span[byte] 两字：元素字节地址加元素个数；存量 (address, count) 签名转调 span 实现。 */
 deRfun read(long handle, long offset, long address, long count, long* got): long;
 deRfun read(long handle, long offset, span[byte] buf, long* got): long;
 /* 把 address 起的 count 个八位组写到 offset。count 大于 536870912 时不写；写入按请求窗分块。wrote 是写下的个数。 */
@@ -27,19 +27,34 @@ deRfun mkdir(string path): long;
 deRfun unlink(string path): long;
 /* 把 from 改名为 to。两条计数字符串依次接在 8 B 请求头后。 */
 deRfun rename(string from, string to): long;
-/* 下面这些和上面同名操作相同，路径是已经放在位元线上的字符串：先一个 64 位长度，再每个八位组隔 8 位。 */
+/* 下面这些和上面同名操作相同，路径是已经放在内存中的计数字符串：先一个 64 位长度，再接连续的字节。 */
 deRfun statAt(long path, long* kind, long* size): long;
 deRfun statMetaAt(long path, long* kind, long* size, long* mode, long* uid, long* gid): long;
 /* ZNP2 64 位大小与元数据；mtimeNs 转为 Unix 毫秒写入 statStamp。 */
 deRfun statMeta64At(long path, long* kind, long* size, long* mode, long* uid, long* gid): long;
 /* ZNP2 statx: full 12-bit mode, stable dev/ino/nlink, and security context. */
-deRfun statxAt(long path, long* kind, long* size, long* mode, long* uid, long* gid, long* dev, long* ino, long* nlink, long ctxBits, long ctxCap, long* ctxLen): long;
-/* ZNP2 extended attributes; path is a counted bit-address string, name is a string. */
-deRfun getxattrAt(long path, string name, long outBits, long outCap, long* got): long;
-deRfun setxattrAt(long path, string name, long valueBits, long valueLen): long;
-deRfun listxattrAt(long path, long outBits, long outCap, long* got): long;
+deRfun statxAt(long path, long* kind, long* size, long* mode, long* uid, long* gid, long* dev, long* ino, long* nlink, long ctxBytes, long ctxCap, long* ctxLen): long;
+/* ZNP2 extended attributes; path is a byte-addressed counted string, name is a string. */
+deRfun getxattrAt(long path, string name, long outBytes, long outCap, long* got): long;
+deRfun setxattrAt(long path, string name, long valueBytes, long valueLen): long;
+deRfun listxattrAt(long path, long outBytes, long outCap, long* got): long;
 deRfun removexattrAt(long path, string name): long;
 deRfun openAt(long path, long mode, long* handle): long;
+/* ZNP2 open 位 0 读、1 写、2 创建、3 排他、4 截断、5 追加。 */
+deRfun openModeAt(long countedBytes, long mode, long* handle): long;
+/* Authorized supervisor creation only. Both addresses are physical bytes; context has no length prefix. */
+deRfun createOwnedAt(long path, long mode, long permission, long uid, long gid, long* handle): long;
+deRfun makeDirectoryOwnedAt(long path, long permission, long uid, long gid, long context, long contextBytes): long;
+deRfun flush(long handle): long;
+deRfun resize(long handle, long size): long;
+deRfun syncdirAt(long countedBytes): long;
+deRfun setmetaAt(long countedBytes, long mode, long uid, long gid, long modifiedNs): long;
+/* 查询打开对象，不重新按路径打开。失败不改输出。 */
+deRfun statfd(long handle, long* object, long* kind, long* size, long* modifiedNs, long* mode, long* uid, long* gid): long;
+/* ZNP2 18/20/21/23..27; input/output are physical BYTE addresses. On failure used is zero. */
+deRfun metadataRequest(long op, long input, long inputBytes, long output, long room, long* used): long;
+/* Supervisor-only: input is the gathered action, scope:bytes, value:bytes. */
+deRfun privateRecord(long uid, long input, long inputBytes, long output, long* used): long;
 deRfun mkdirAt(long path): long;
 deRfun unlinkAt(long path): long;
 /* 把计数字符串路径的访问时间和修改时间写回 NAS。两个时间都是从 Unix 纪元起的毫秒。 */
@@ -52,7 +67,10 @@ deRfun renameAt(long from, long to): long;
 deRfun listAt(long path, long snapshot, long cursor, long limit, span[byte] raw, long* outSnapshot, long* outNext, long* outEnd, long* outTotal, long* outBody): long;
 /* 丢弃一个目录快照。 */
 deRfun release(long snapshot): long;
-/* 客根已存字节，和这块盘还能给客根用的字节。两个都是实测，不是占位。 */
-deRfun space(long* used, long* avail): long;
+/* Wire 30 reports ordinary tree bytes and caller-available volume bytes.
+   Wire 31 reports host allocation on an open read-only handle, in 512 B units.
+   Both leave outputs untouched on error; Offer status 19 is UNSUPPORTED. */
+deRfun volumeUsage(long* usedBytes, long* availableBytes): long;
+deRfun allocatedBlocks(long handle, long* blocks): long;
 }
 }

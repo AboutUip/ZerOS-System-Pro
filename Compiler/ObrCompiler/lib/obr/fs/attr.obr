@@ -1,4 +1,4 @@
-/* 统一扩展属性与安全上下文；窗口与旧状态转换留在私有 ABI。 */
+/* ZKABI2 扩展属性与安全上下文。 */
 import obr.fs.attr;
 import obr.abi.core;
 import obr.mem.heap;
@@ -11,6 +11,10 @@ private deRfun attrRelease(long block, long size, long status): long {
   long released = obr::mem::free(block, size);
   if (status != 0L) { return status; }
   return released;
+}
+
+private deRfun attrBufferValid(long address, long size): boolean {
+  return size >= 0L && (size == 0L || (address > 0L && address <= 9223372036854775807L - size));
 }
 
 @Fails deRfun obr::attr::getContext(string path): string {
@@ -29,25 +33,33 @@ private deRfun attrRelease(long block, long size, long status): long {
   }
 }
 
-@Fails deRfun obr::attr::getXattr(string path, string name, long outBits, long capacity, out long got): void {
+@Fails deRfun obr::attr::getXattr(string path, string name, long address, long capacity, out long got): void {
+  if (length(name) == 0 || !attrBufferValid(address, capacity)) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
   long count = 0L;
-  long status = obr::abi::getXattr(path, name, outBits, capacity, &count);
+  long status = obr::abi::getXattr(path, name, address, capacity, &count);
   if (status != 0L) {
     throw fail.of((obr::status::Status)status);
   }
   got = count;
 }
 
-@Fails deRfun obr::attr::setXattr(string path, string name, long valueBits, long valueLen, long flags): void {
-  long status = obr::abi::setXattr(path, name, valueBits, valueLen, flags);
+@Fails deRfun obr::attr::setXattr(string path, string name, long address, long valueLen, long flags): void {
+  if (length(name) == 0 || !attrBufferValid(address, valueLen) || valueLen > obr::attr::MaxBytes
+      || flags < obr::attr::SetDefault || flags > obr::attr::Replace) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long status = obr::abi::setXattr(path, name, address, valueLen, flags);
   if (status != 0L) {
     throw fail.of((obr::status::Status)status);
   }
 }
 
-@Fails deRfun obr::attr::listXattr(string path, long outBits, long capacity, out long got): void {
+@Fails deRfun obr::attr::listXattr(string path, long address, long capacity, out long got): void {
+  if (!attrBufferValid(address, capacity)) { throw fail.of(obr::status::Status::Invalid); }
   long count = 0L;
-  long status = obr::abi::listXattr(path, outBits, capacity, &count);
+  long status = obr::abi::listXattr(path, address, capacity, &count);
   if (status != 0L) {
     throw fail.of((obr::status::Status)status);
   }
@@ -55,6 +67,7 @@ private deRfun attrRelease(long block, long size, long status): long {
 }
 
 @Fails deRfun obr::attr::removeXattr(string path, string name): void {
+  if (length(name) == 0) { throw fail.of(obr::status::Status::Invalid); }
   long status = obr::abi::removeXattr(path, name);
   if (status != 0L) {
     throw fail.of((obr::status::Status)status);
@@ -62,7 +75,7 @@ private deRfun attrRelease(long block, long size, long status): long {
 }
 
 @Fails deRfun obr::attr::getBytes(string path, string name): array[long] {
-  long size = obr::attr::MaxBytes * 8L;
+  long size = obr::attr::MaxBytes;
   long block = obr::mem::alloc(size);
   if (block == 0L) {
     throw fail.of(obr::status::Status::NoMemory);
@@ -79,7 +92,7 @@ private deRfun attrRelease(long block, long size, long status): long {
   array[long] out = new array[long](count);
   long at = 0L;
   while (at < count) {
-    out[(int)at] = memory::loadOctet(block + at * 8L) & 255L;
+    out[(int)at] = memory::loadOctet(block + at) & 255L;
     at = at + 1L;
   }
   status = attrRelease(block, size, 0L);
@@ -108,7 +121,7 @@ private deRfun attrRelease(long block, long size, long status): long {
     }
     at = at + 1L;
   }
-  long size = count * 8L;
+  long size = count;
   if (size == 0L) { size = 8L; }
   long block = obr::mem::alloc(size);
   if (block == 0L) {
@@ -116,7 +129,7 @@ private deRfun attrRelease(long block, long size, long status): long {
   }
   at = 0L;
   while (at < count) {
-    memory::storeOctet(value[(int)at], block + at * 8L);
+    memory::storeOctet(value[(int)at], block + at);
     at = at + 1L;
   }
   long status = obr::abi::setXattr(path, name, block, count, flags);
@@ -127,7 +140,7 @@ private deRfun attrRelease(long block, long size, long status): long {
 }
 
 @Fails deRfun obr::attr::names(string path): list[string] {
-  long size = obr::attr::MaxBytes * 8L;
+  long size = obr::attr::MaxBytes;
   long block = obr::mem::alloc(size);
   if (block == 0L) {
     throw fail.of(obr::status::Status::NoMemory);
@@ -147,7 +160,7 @@ private deRfun attrRelease(long block, long size, long status): long {
   long start = 0L;
   long at = 0L;
   while (at < count) {
-    if (memory::loadOctet(block + at * 8L) == 0L) {
+    if (memory::loadOctet(block + at) == 0L) {
       if (at == start) {
         status = (long)obr::status::Status::Invalid;
         break;
@@ -155,7 +168,7 @@ private deRfun attrRelease(long block, long size, long status): long {
       long cursor = 0L;
       while (cursor < at - start) {
         long scalar = 0L;
-        long next = obr::text::next(block + start * 8L, at - start, cursor, &scalar);
+        long next = obr::text::next(block + start, at - start, cursor, &scalar);
         if (next < 0L) {
           status = (long)obr::status::Status::Invalid;
           break;
@@ -179,9 +192,9 @@ private deRfun attrRelease(long block, long size, long status): long {
   start = 0L;
   at = 0L;
   while (at < count) {
-    if (memory::loadOctet(block + at * 8L) == 0L) {
+    if (memory::loadOctet(block + at) == 0L) {
       long ok = 0L;
-      string name = obr::text::decode(block + start * 8L, at - start, &ok);
+      string name = obr::text::decode(block + start, at - start, &ok);
       if (ok != 1L) {
         status = (long)obr::status::Status::Invalid;
         break;

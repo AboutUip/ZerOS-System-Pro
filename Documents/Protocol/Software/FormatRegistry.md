@@ -1,6 +1,6 @@
 # ZerOS ZAP Binary · `ZBIN`
 
-> 2026-12-13 · 已登记。其余 kind 保留。追加先更新 [机器表](./formats.json)，再更新登记、[索引](./FormatIndex.md)、识别与反例。
+> 2027-01-01 · 已登记。其余 kind 保留。追加先更新 [机器表](./formats.json)，再更新登记、[索引](./FormatIndex.md)、识别与反例。
 
 - <a id="n1"></a>1 zbin-executable [executable](./ExecutableImage.md)
 - <a id="n2"></a>2 zbin-shared [shared](./DynamicLibrary.md)

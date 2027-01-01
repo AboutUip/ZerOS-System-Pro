@@ -1,29 +1,6 @@
-/* 开发者创建一层目录。
-   沙盒替身按这个顺序看六次调用，结果必须是：
-   make("/tmp/new") 成功，目录建出来，不抛。
-   make("") 是 Argument，号码 90。
-   make("a/b") 是 Argument，号码 90。相对路径里的斜杠不是两段。
-   make("/no/new") 是 Missing，号码 89。
-   make("/tmp/" 后面再接 65 个 a) 是 TooLong，号码 91。库必须把这条路径原样送进去。
-   make("/deny") 是 Denied，号码 -1。
-   "/deny" 是替身的选择。替身交回 -14，什么都不建，库收成 Denied。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   只 import obr.fs.dir。六次都对上时 main 才返回 0。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/dir-make.obr examples/dir-make-host.obr lib/obr/fs/dir.obr lib/obr/proc/proc.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o dir-make
-   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
-   obrc examples/dir-make.obr lib/obr/fs/dir.obr lib/obr/proc/proc.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o dir-make-link */
+/* 开发者创建一层目录。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.fs.dir;
 
 deRfun main(): int {

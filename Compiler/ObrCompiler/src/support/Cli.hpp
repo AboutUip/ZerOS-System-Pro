@@ -25,29 +25,17 @@ struct Options {
   bool outputSet = false;
   std::vector<std::string> includes;
   std::vector<std::string> publicHeaders;
-  int slot = 0;
   int languageVersion = 2;
   bool shared = false;
   bool driver = false;
-  bool pie = false;
-  bool flat = false;
-  bool writeZap = false;
   bool blockLower = true;
   bool debug = false;
   bool compileOnly = false;
-  bool sourceOnly = false;
-  bool zbin = false;
-  bool zbinRequested = false;
-  bool legacy = false;
-  bool guestPanic = false;
+  bool freestanding = false;
   bool zcp3Opt = true;
   bool zcp3OptExplicit = false;
-  int constBase = 0;
-  int staticBase = 0;
-  bool constBaseSet = false;
   uint64_t heapBytes = 1048576u;
   bool heapBytesSet = false;
-  bool bitMemory = false;
   std::string moduleName;
   obr::ModuleVersion moduleVersion;
   int moduleAbi = obr::kCurrentModuleAbi;
@@ -82,7 +70,7 @@ struct ParseIssue {
   int exitCode = 2;
   /* Historical single-dash validation errors print only their raw message in
    * human mode and exit 1; new CLI errors print error[CODE] and exit 2. */
-  bool legacyRaw = false;
+  bool rawHuman = false;
   bool suppressHuman = false;
   std::string help;
 };

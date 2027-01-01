@@ -1,57 +1,17 @@
-/* 兼容入口：CPU 亲和掩码读写统一走私有 ABI。 */
 #VERSION 2
 import obr.proc.bind;
 import obr.abi.core;
 import obr.sys.status;
 
-@Fails deRfun obr::bind::own(): long {
-  long mask = 0L;
-  long status = obr::abi::getAffinity(0L, &mask);
-  if (status == 0L) {
-    return mask;
-  }
-  if (status == (long)obr::status::Status::NoProcess) {
-    throw fail.of(obr::bind::Status::Missing);
-  }
-  throw fail.of(obr::bind::Status::Denied);
+private @Fails deRfun bindMask(long tid, long action, long mask): long {
+  long status = obr::abi::threadAffinity(tid, action, &mask);
+  if (status == (long)obr::status::Status::Invalid) { throw fail.of(obr::bind::Status::Argument); }
+  if (status == (long)obr::status::Status::Missing) { throw fail.of(obr::bind::Status::Missing); }
+  if (status != 0L) { throw fail.of(status); }
+  return mask;
 }
 
-@Fails deRfun obr::bind::seat(long mask): void {
-  long status = obr::abi::setAffinity(0L, mask);
-  if (status == 0L) {
-    return;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::bind::Status::Argument);
-  }
-  if (status == (long)obr::status::Status::NoProcess) {
-    throw fail.of(obr::bind::Status::Missing);
-  }
-  throw fail.of(obr::bind::Status::Denied);
-}
-
-@Fails deRfun obr::bind::of(long tid): long {
-  long mask = 0L;
-  long status = obr::abi::getAffinity(tid, &mask);
-  if (status == 0L) {
-    return mask;
-  }
-  if (status == (long)obr::status::Status::NoProcess) {
-    throw fail.of(obr::bind::Status::Missing);
-  }
-  throw fail.of(obr::bind::Status::Denied);
-}
-
-@Fails deRfun obr::bind::give(long tid, long mask): void {
-  long status = obr::abi::setAffinity(tid, mask);
-  if (status == 0L) {
-    return;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::bind::Status::Argument);
-  }
-  if (status == (long)obr::status::Status::NoProcess) {
-    throw fail.of(obr::bind::Status::Missing);
-  }
-  throw fail.of(obr::bind::Status::Denied);
-}
+@Fails deRfun obr::bind::own(): long { return bindMask(0L, 0L, 0L)?; }
+@Fails deRfun obr::bind::of(long tid): long { return bindMask(tid, 0L, 0L)?; }
+@Fails deRfun obr::bind::seat(long mask): void { bindMask(0L, 1L, mask)?; }
+@Fails deRfun obr::bind::give(long tid, long mask): void { bindMask(tid, 1L, mask)?; }

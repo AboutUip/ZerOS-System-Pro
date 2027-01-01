@@ -1,4 +1,4 @@
-/* 无 home 的阻塞字节流；窗口与返回槽细节全部留在私有 ABI 运行时。 */
+/* ZKABI2 阻塞字节流。调用方缓冲、长度和偏移均按字节计。 */
 import obr.fs.stream;
 import obr.abi.core;
 import obr.mem.heap;
@@ -6,11 +6,19 @@ import obr.sys.status;
 import memory;
 
 deRfun obr::stream::chunkOctets(): long {
-  return 262144L;
+  return obr::stream::MaxBytes;
 }
 
-deRfun obr::stream::open(string path, long flags): long {
-  return obr::abi::open(path, flags);
+deRfun obr::stream::open(string path, long mode): long {
+  return obr::abi::open(path, mode);
+}
+
+deRfun obr::stream::read(long fd, long address, long count): long {
+  return obr::abi::read(fd, address, count);
+}
+
+deRfun obr::stream::write(long fd, long address, long count): long {
+  return obr::abi::write(fd, address, count);
 }
 
 deRfun obr::stream::readInto(long fd, long offset, long address, long count): long {
@@ -33,30 +41,27 @@ deRfun obr::stream::writeText(long fd, string text): long {
   return obr::abi::writeText(fd, text);
 }
 
+deRfun obr::stream::writeAll(long fd, long address, long count): long {
+  return obr::abi::writeAll(fd, address, count);
+}
+
 deRfun obr::stream::writeAll(long fd, long offset, long address, long count): long {
-  if (count < 0L || offset < 0L || (count > 0L && offset > 9223372036854775807L - count)) {
+  if (count < 0L || offset < 0L || offset > 9223372036854775807L - count
+      || (count > 0L && (address <= 0L || address > 9223372036854775807L - count))) {
     return (long)obr::status::Status::Invalid;
   }
   long done = 0L;
   while (done < count) {
     long chunk = count - done;
-    long wrote = obr::abi::writeFrom(fd, offset + done, address + done * 8L, chunk);
+    if (chunk > obr::stream::MaxBytes) { chunk = obr::stream::MaxBytes; }
+    long wrote = obr::abi::writeFrom(fd, offset + done, address + done, chunk);
     if (wrote < 0L) {
       return wrote;
     }
-    if (wrote < 1L || wrote > chunk) {
-      return (long)obr::status::Status::Io;
-    }
+    if (wrote == 0L || wrote > chunk) { return (long)obr::status::Status::Io; }
     done = done + wrote;
   }
   return done;
-}
-
-/* 保留后端原始失败；仅在操作成功时把释放失败交给调用方。 */
-private deRfun streamRelease(long block, long size, long status): long {
-  long released = obr::mem::free(block, size);
-  if (status != 0L) { return status; }
-  return released;
 }
 
 @Fails deRfun obr::stream::readBytes(long fd, long offset, long count): array[long] {
@@ -64,34 +69,39 @@ private deRfun streamRelease(long block, long size, long status): long {
       || (count > 0L && offset > 9223372036854775807L - count)) {
     throw fail.of(obr::status::Status::Invalid);
   }
-  long size = count * 8L;
-  if (size == 0L) { size = 8L; }
-  long block = obr::mem::alloc(size);
-  if (block == 0L) {
+  long block = 0L;
+  if (count > 0L) { block = obr::mem::alloc(count); }
+  if (count > 0L && block == 0L) {
     throw fail.of(obr::status::Status::NoMemory);
   }
   long got = obr::abi::readInto(fd, offset, block, count);
-  if (got > count) {
-    got = (long)obr::status::Status::Io;
-  }
-  if (got < 0L) {
-    long status = streamRelease(block, size, got);
-    throw fail.of((obr::status::Status)status);
+  if (got < 0L || got > count) {
+    if (block != 0L) { obr::mem::free(block, count); }
+    if (got > count) { throw fail.of(obr::status::Status::Io); }
+    throw fail.of((obr::status::Status)got);
   }
   array[long] out = new array[long](got);
   long at = 0L;
   while (at < got) {
-    out[(int)at] = memory::loadOctet(block + at * 8L) & 255L;
+    out[(int)at] = memory::loadOctet(block + at) & 255L;
     at = at + 1L;
   }
-  long status = streamRelease(block, size, 0L);
-  if (status != 0L) {
-    throw fail.of((obr::status::Status)status);
+  if (block != 0L) {
+    long status = obr::mem::free(block, count);
+    if (status != 0L) { throw fail.of((obr::status::Status)status); }
   }
   return out;
 }
 
 @Fails deRfun obr::stream::writeBytes(long fd, long offset, array[long] value): void {
+  streamWriteBytes(fd, offset, value, true)?;
+}
+
+@Fails deRfun obr::stream::writeBytes(long fd, array[long] value): void {
+  streamWriteBytes(fd, 0L, value, false)?;
+}
+
+private @Fails deRfun streamWriteBytes(long fd, long offset, array[long] value, boolean positioned): void {
   if (value == null || offset < 0L) {
     throw fail.of(obr::status::Status::Invalid);
   }
@@ -107,27 +117,19 @@ private deRfun streamRelease(long block, long size, long status): long {
     }
     at = at + 1L;
   }
-  long size = count * 8L;
-  if (size == 0L) { size = 8L; }
-  long block = obr::mem::alloc(size);
+  if (count == 0L) { return; }
+  long block = obr::mem::alloc(count);
   if (block == 0L) {
     throw fail.of(obr::status::Status::NoMemory);
   }
   at = 0L;
   while (at < count) {
-    memory::storeOctet(value[(int)at], block + at * 8L);
+    memory::storeOctet(value[(int)at], block + at);
     at = at + 1L;
   }
-  long status = obr::stream::writeAll(fd, offset, block, count);
-  if (status >= 0L) {
-    if (status != count) {
-      status = (long)obr::status::Status::Io;
-    } else {
-      /* writeAll 的成功值是字节数；streamRelease 只接受 0 或负错误码。 */
-      status = 0L;
-    }
-  }
-  status = streamRelease(block, size, status);
+  long written = positioned ? obr::stream::writeAll(fd, offset, block, count) : obr::stream::writeAll(fd, block, count);
+  long released = obr::mem::free(block, count);
+  long status = written < 0L ? written : (written != count ? (long)obr::status::Status::Io : released);
   if (status != 0L) {
     throw fail.of((obr::status::Status)status);
   }

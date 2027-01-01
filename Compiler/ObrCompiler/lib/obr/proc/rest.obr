@@ -1,4 +1,4 @@
-/* 兼容入口：秒/纳秒暂停统一走私有 ABI 的睡眠接口。 */
+/* 以秒和纳秒指定暂停时间。 */
 #VERSION 2
 import obr.proc.rest;
 import obr.abi.core;

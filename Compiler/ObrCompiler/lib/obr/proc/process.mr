@@ -1,10 +1,7 @@
-/* 统一进程/任务接口。调用方使用 argv/env 数组、标准流和核心号，
-   不接触 home、窗口参数块或旧分散模块。失败是 @Fails，
-   状态使用 obr.sys.status::Status 的规范负 errno 值。 */
+/* ZKABI2 进程和任务接口。失败使用 obr.sys.status::Status 的负 errno。 */
 namespace obr {
 namespace process {
 const long SignalTerminate = 15L;
-const long SignalKill = 9L;
 const long SignalStop = 19L;
 const long SignalContinue = 18L;
 const long ActionDefault = 0L;
@@ -36,9 +33,10 @@ struct ProcessInfo {
   long core;
   long exitCode;
 }
-/* 当前登记的进程数。与 at 的多次调用只承诺弱一致，不是全局原子快照。 */
+/* 通过 52 分页计数可见进程；空结果是 0。 */
 @Fails deRfun count(): long;
-/* 读取第 index 份完整进程记录；下标越界或记录已消失时抛 Missing。 */
+/* 通过 106 原子采样按 PID 升序排列的第 index 项；未驻留或不可披露的 core 为 -1。
+   多次调用不共享快照；下标越界或记录已消失时抛 Missing。 */
 @Fails deRfun at(long index): obr::process::ProcessInfo;
 /* 按 pid 查找完整进程记录。pid 小于 1 时抛 Invalid；未登记或记录
    在枚举期间消失时抛 Missing。state == 5 的僵尸记录仍原样返回。 */
@@ -49,7 +47,7 @@ struct ProcessInfo {
 /* 读取当前任务身份。 */
 deRfun identify(): obr::process::Identity;
 /* 拉起 path，参数和环境分别来自 argv/env；stdIn/stdOut 是父任务描述符，
-   传 0/1 继承标准流；core 为 0 由内核选核。 */
+   传 -1 继承对应标准流；core 为 0 或 -1，由系统调度。 */
 @Fails deRfun spawn(string path, array[string] argv, array[string] env, long stdIn, long stdOut, long core): long;
 /* 拉起并等待退出，返回 WaitResult。 */
 @Fails deRfun run(string path, array[string] argv, array[string] env, long stdIn, long stdOut, long core): obr::process::WaitResult;
@@ -61,9 +59,9 @@ deRfun identify(): obr::process::Identity;
 @Fails deRfun wait(long pid): obr::process::WaitResult;
 /* 以退出码结束当前任务。 */
 deRfun exit(long code): long;
-/* 向 pid 发信号；信号 0 只做存在性探测。 */
+/* 向正 PID 发可映射的信号 2、19、18、15。信号 0 权限探测不受支持。 */
 @Fails deRfun send(long pid, long sig): void;
-/* 设置信号处理方式 ActionDefault/ActionIgnore/ActionHandle。 */
+/* 设置信号处置：默认、忽略，或进入待决队列（ActionHandle）。 */
 @Fails deRfun setAction(long sig, long action): void;
 /* 读取当前任务的待处理信号掩码。 */
 @Fails deRfun pending(): long;

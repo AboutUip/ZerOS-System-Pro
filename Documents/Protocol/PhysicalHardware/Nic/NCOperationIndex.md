@@ -5,6 +5,7 @@
 
 按名查编号及语义；按号见[顺序表](./NCOperationRegistry.md)。
 
+- [attach · 256](./NCOperationRegistry.md#n256)
 - [link · 1](./NCOperationRegistry.md#n1)
 - [rx · 3](./NCOperationRegistry.md#n3)
 - [rxQueue · 6](./NCOperationRegistry.md#n6)

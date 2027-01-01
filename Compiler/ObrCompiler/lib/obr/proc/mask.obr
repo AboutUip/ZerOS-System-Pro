@@ -1,4 +1,4 @@
-/* 兼容入口：文件创建掩码切换统一走私有 ABI。 */
+/* 设置文件创建掩码。 */
 #VERSION 2
 import obr.proc.mask;
 import obr.abi.core;

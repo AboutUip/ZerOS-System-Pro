@@ -1,4 +1,4 @@
-/* 兼容入口：描述符定位统一走私有 ABI。 */
+/* 按指定参考位置更新描述符的文件偏移。 */
 #VERSION 2
 import obr.fs.seek;
 import obr.abi.core;

@@ -8,22 +8,21 @@
  * 不比较标准输出文本。开机后第二条命令和同核再派生见 ztrace-sched-gate.mjs。
  * 采集仍由 ztrace.mjs 完成；本脚本只负责清单覆盖校验、进程级硬超时和结果汇总。
  */
-import { spawn } from "node:child_process";
+import { runCaptureChild } from "./ztrace-child.mjs";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { abandonedSyscall } from "./ztrace-sched-gate.mjs";
-import { plantCorpusHome } from "./ztrace-home.mjs";
+import { assertOutput, previewInputs, regularFile } from "./ztrace-preview.mjs";
+import { commandCompleted, commandOutcome, currentCapture } from "./ztrace-completion.mjs";
+import { REPO_ROOT } from "./ztrace-guest.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(SCRIPT_DIR, "../../..");
 const CORPUS_PATH = path.join(SCRIPT_DIR, "ztrace-corpus.json");
 const ZTRACE_PATH = path.join(SCRIPT_DIR, "ztrace.mjs");
 const BIN_DIR = path.join(REPO_ROOT, "ZerOS-PRO", "Resource", "Bin");
-const NAS_ROOT = path.join(REPO_ROOT, "ZerOS-PRO", "Hardware", "Nas", "Root");
 const CORPUS_SCHEMA = "zeros.ztrace.corpus/1";
 const RESULT_SCHEMA = "zeros.ztrace.corpus-result/1";
-const CAPTURE_SCHEMAS = new Set(["zeros.ztrace.capture/1", "zeros.ztrace.capture/2"]);
 
 class CliError extends Error {}
 
@@ -36,15 +35,15 @@ function usage() {
     "",
     "选项：",
     "  --out <dir>           输出目录，默认 ./ztrace-corpus",
-    "  --url <url>           预览地址，默认 http://localhost:5173/",
     "  --timeout <ms>        每条命令的硬超时，默认 45000",
     "  --total-timeout <ms>  整个语料进程的硬超时，默认按条数推算",
-    "  --key-delay <ms>      每个字符的按键间隔，默认 200；长批次低于 150 容易丢字符",
+    "  --key-delay <ms>      逐键输入的间隔，默认 200；0 使用浏览器文本输入",
     "  --chrome <path>       浏览器可执行文件；省略时由 ztrace 自动查找",
     "  --only <name,...>     只跑指定命令，用于定位；结果会标 incomplete",
     "  --require-exit-codes  把预期退出码纳入 pass/fail；v1 完成基线不加",
     "  --list                只列出语料，不启动浏览器",
     "  --help                显示本说明",
+    "  设置绝对路径 ZEROS_GUEST_ROOT 和 ZEROS_FIRMWARE_DIR；两处为只读安装输入。",
     "",
     "输出：capture.json、report.txt、capture.log、corpus-summary.json、corpus-summary.txt",
   ].join("\n");
@@ -64,7 +63,6 @@ function parseInteger(value, flag, min) {
 function parseArgs(argv) {
   const options = {
     out: path.resolve(process.cwd(), "ztrace-corpus"),
-    url: "http://localhost:5173/",
     timeoutMs: 45000,
     totalTimeoutMs: 0,
     keyDelay: 200,
@@ -74,7 +72,7 @@ function parseArgs(argv) {
     list: false,
     help: false,
   };
-  const valueFlags = new Set(["--out", "--url", "--timeout", "--total-timeout", "--key-delay", "--chrome", "--only"]);
+  const valueFlags = new Set(["--out", "--timeout", "--total-timeout", "--key-delay", "--chrome", "--only"]);
   const noValueFlags = new Set(["--require-exit-codes", "--list", "--help"]);
   for (let index = 0; index < argv.length; index += 1) {
     const raw = argv[index] ?? "";
@@ -101,8 +99,6 @@ function parseArgs(argv) {
     if (flag === "--out") {
       if (value.length < 1) throw new CliError("--out 不能为空");
       options.out = path.resolve(process.cwd(), value);
-    } else if (flag === "--url") {
-      options.url = value;
     } else if (flag === "--timeout") {
       options.timeoutMs = parseInteger(value, "--timeout", 1);
     } else if (flag === "--total-timeout") {
@@ -132,6 +128,7 @@ function readCorpus() {
     throw new CliError("语料 commands 不是数组");
   }
   const seen = new Set();
+  const invocations = new Set();
   for (let index = 0; index < corpus.commands.length; index += 1) {
     const item = corpus.commands[index];
     if (item === null || typeof item !== "object") {
@@ -143,10 +140,15 @@ function readCorpus() {
     if (typeof item.command !== "string" || item.command.length < 1) {
       throw new CliError(`commands[${String(index)}].command 缺失`);
     }
+    if (!Number.isInteger(item.exit) || item.exit < 0 || item.exit > 255) {
+      throw new CliError(`Invalid expected guest exit code: ${item.name}`);
+    }
     if (seen.has(item.name)) {
       throw new CliError(`语料里重复的命令名 ${JSON.stringify(item.name)}`);
     }
     seen.add(item.name);
+    if (invocations.has(item.command)) throw new CliError(`Ambiguous duplicate invocation: ${item.name}`);
+    invocations.add(item.command);
   }
   return corpus;
 }
@@ -190,7 +192,7 @@ function buildZtraceArgs(options, commands) {
   const args = [
     ZTRACE_PATH,
     "--out", options.out,
-    "--url", options.url,
+    "--fixtures",
     "--timeout", String(options.timeoutMs),
     "--key-delay", String(options.keyDelay),
     "--keep-going",
@@ -205,43 +207,7 @@ function buildZtraceArgs(options, commands) {
 }
 
 function runZtrace(options, commands) {
-  return new Promise((resolve, reject) => {
-    const args = buildZtraceArgs(options, commands);
-    const child = spawn(process.execPath, args, {
-      cwd: REPO_ROOT,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    let killed = false;
-    const timer = setTimeout(() => {
-      killed = true;
-      try {
-        child.kill();
-      } catch {
-        /* 已经退出 */
-      }
-    }, options.totalTimeoutMs);
-    child.stdout.on("data", (chunk) => {
-      const text = String(chunk);
-      stdout += text;
-      process.stdout.write(text);
-    });
-    child.stderr.on("data", (chunk) => {
-      const text = String(chunk);
-      stderr += text;
-      process.stderr.write(text);
-    });
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, killed, stdout, stderr });
-    });
-  });
+  return runCaptureChild(buildZtraceArgs(options, commands), options.totalTimeoutMs, { stream: true });
 }
 
 function readCapture(outDir) {
@@ -252,20 +218,21 @@ function readCapture(outDir) {
   } catch (error) {
     throw new CliError(`读取 capture.json 失败：${error instanceof Error ? error.message : String(error)}`);
   }
-  if (!CAPTURE_SCHEMAS.has(capture?.schema)) {
-    throw new CliError(`capture.json 的 schema 不是 ${[...CAPTURE_SCHEMAS].join(" 或 ")}`);
-  }
+  if (!currentCapture(capture)) throw new CliError("Expected current ZBIN/ZCP3/ZKABI2 debug capture");
   if (!Array.isArray(capture.commands)) {
     throw new CliError("capture.json 的 commands 不是数组");
   }
   return capture;
 }
 
-function resultOf(item, record, requireExitCodes) {
+function resultOf(item, record, requireExitCodes, duplicate) {
   if (record === undefined) {
     return {
       name: item.name,
       command: item.command,
+      captured: false,
+      outcome: "missing",
+      completed: false,
       passed: false,
       timeout: false,
       error: "capture 里没有这条命令",
@@ -278,56 +245,76 @@ function resultOf(item, record, requireExitCodes) {
     };
   }
   const error = typeof record.error === "string" ? record.error : "";
-  const timeout = /^timeout after \d+ms$/.test(error);
-  const prompts = record.status !== null && typeof record.status === "object" ? Number(record.status.Prompts) : 0;
+  const outcome = duplicate ? "duplicate" : commandOutcome(record);
+  const timeout = outcome === "timeout";
   const expectedExit = typeof item.exit === "number" ? item.exit : null;
-  const exitCode = typeof record.exitCode === "number" ? record.exitCode : null;
+  const exitCode = !duplicate && Number.isInteger(record.exitCode) ? record.exitCode : null;
   const exitMatch = expectedExit !== null && exitCode === expectedExit;
   const abandoned = abandonedSyscall(record);
+  const completed = !duplicate && commandCompleted(record);
+  const diagnostics = typeof record.report === "string" && record.report.length > 0
+    && Array.isArray(record.entries) && record.entries.length > 0 && Array.isArray(record.stops);
   const passed = error.length === 0
-    && prompts >= 1
+    && completed
     && abandoned === null
-    && typeof record.report === "string"
-    && record.report.length > 0
-    && Array.isArray(record.entries)
-    && Array.isArray(record.stops)
+    && diagnostics
     && (!requireExitCodes || exitMatch);
-  const detail = abandoned === null
-    ? error
-    : (error.length > 0 ? `${error}; ${abandoned.join("; ")}` : abandoned.join("; "));
+  const detail = [duplicate ? "duplicate command records" : error || (!completed ? outcome : !diagnostics ? "missing command diagnostics" : ""),
+    ...(abandoned ?? []), ...(completed && requireExitCodes && !exitMatch ? ["exit code mismatch"] : [])].filter(Boolean).join("; ");
   return {
     name: item.name,
     command: item.command,
+    captured: true,
+    outcome,
+    completed,
     passed,
     timeout,
     error: detail,
+    failureStage: record.failureStage ?? null,
     elapsedMs: Number.isFinite(record.elapsedMs) ? record.elapsedMs : 0,
     records: Array.isArray(record.entries) ? record.entries.length : 0,
     stops: Array.isArray(record.stops) ? record.stops.length : 0,
-    prompts,
+    completion: completed ? record.completion : null,
     expectedExit,
     exitCode,
     exitMatch,
   };
 }
 
-function buildSummary(corpus, selected, capture, run, options) {
+export function buildSummary(corpus, selected, capture, run, options, captureError = null) {
+  const planned = new Map(selected.map(item => [item.command, item.name]));
   const byCommand = new Map();
-  for (const record of capture.commands) {
-    if (record !== null && typeof record === "object" && typeof record.command === "string") {
+  const duplicates = new Set();
+  let unexpected = 0;
+  for (const record of capture?.commands ?? []) {
+    if (!planned.has(record?.command)) {
+      unexpected += 1;
+    } else if (byCommand.has(record.command)) {
+      duplicates.add(planned.get(record.command));
+    } else {
       byCommand.set(record.command, record);
     }
   }
-  const results = selected.map((item) => resultOf(item, byCommand.get(item.command), options.requireExitCodes));
+  const results = selected.map((item) => resultOf(item, byCommand.get(item.command), options.requireExitCodes, duplicates.has(item.name)));
   const failed = results.filter((item) => !item.passed);
   const timeouts = results.filter((item) => item.timeout);
+  const missing = results.filter(item => !item.captured).map(item => item.name);
+  const completed = results.filter(item => item.completed).length;
+  const complete = selected.length === corpus.commands.length && completed === selected.length && missing.length === 0
+    && duplicates.size === 0 && unexpected === 0 && !run.killed && captureError === null;
   return {
     schema: RESULT_SCHEMA,
     corpusSchema: corpus.schema,
     startedAt: new Date().toISOString(),
-    complete: selected.length === corpus.commands.length,
+    complete,
     expected: corpus.commands.length,
     selected: selected.length,
+    captured: byCommand.size,
+    completed,
+    missing,
+    duplicates: [...duplicates],
+    unexpected,
+    captureError,
     passed: results.length - failed.length,
     failed: failed.length,
     timeouts: timeouts.length,
@@ -344,18 +331,20 @@ function buildSummary(corpus, selected, capture, run, options) {
 function writeSummary(options, summary) {
   const jsonPath = path.join(options.out, "corpus-summary.json");
   const textPath = path.join(options.out, "corpus-summary.txt");
-  fs.writeFileSync(jsonPath, `${JSON.stringify(summary, null, 2)}\n`);
+  fs.writeFileSync(jsonPath, `${JSON.stringify(summary, null, 2)}\n`, { flag: "wx" });
   const lines = [];
-  lines.push(`corpus: ${String(summary.passed)}/${String(summary.selected)} passed  failed=${String(summary.failed)}  timeouts=${String(summary.timeouts)}  complete=${String(summary.complete)}`);
+  lines.push(`corpus: ${summary.passed}/${summary.selected} passed  captured=${summary.captured}/${summary.expected}  completed=${summary.completed}  missing=${summary.missing.length}  failed=${summary.failed}  timeouts=${summary.timeouts}  complete=${summary.complete}`);
+  if (summary.duplicates.length || summary.unexpected) lines.push(`coverage: duplicates=${summary.duplicates.join(",") || "none"} unexpected=${summary.unexpected}`);
+  if (summary.captureError) lines.push(`capture: ${summary.captureError}`);
   lines.push(`process: exit=${String(summary.processExit)}  watchdog=${String(summary.killedByWatchdog)}  exitCodes=${summary.requireExitCodes ? "required" : "informational"}  commandTimeout=${String(summary.commandTimeoutMs)}ms  totalTimeout=${String(summary.totalTimeoutMs)}ms`);
   lines.push("");
   for (const item of summary.results) {
-    const state = item.passed ? "ok  " : "FAIL";
-    const tail = item.error.length > 0 ? `  ${item.error}` : "";
+    const state = !item.captured ? "MISS" : item.passed ? "ok  " : "FAIL";
+    const tail = `  outcome=${item.outcome}` + (item.error.length > 0 ? `  ${item.error}` : "");
     lines.push(`${state} ${item.name.padEnd(10)} ${String(Math.round(item.elapsedMs)).padStart(7)}ms  exit=${item.exitCode === null ? "?" : String(item.exitCode)}/${item.expectedExit === null ? "?" : String(item.expectedExit)}  records=${String(item.records)}  stops=${String(item.stops)}${tail}`);
   }
   lines.push("");
-  fs.writeFileSync(textPath, `${lines.join("\n")}\n`);
+  fs.writeFileSync(textPath, `${lines.join("\n")}\n`, { flag: "wx" });
   process.stdout.write(`${lines.join("\n")}\n`);
 }
 
@@ -391,33 +380,40 @@ async function main() {
     return 0;
   }
   try {
-    plantCorpusHome(NAS_ROOT);
+    const inputs = previewInputs();
+    assertOutput(inputs, options.out);
+    const absent = selected.filter(item => !regularFile(inputs.source, path.join("bin", item.name)));
+    if (absent.length) throw new CliError(`Missing installed corpus programs: ${absent.map(item => item.name).join(", ")}`);
   } catch (error) {
     process.stderr.write(`ztrace-corpus: 无法准备 /temp/test：${error instanceof Error ? error.message : String(error)}\n`);
     return 2;
   }
   try {
     fs.mkdirSync(options.out, { recursive: true });
+    if (fs.readdirSync(options.out).length > 0) throw new CliError("Use a fresh output directory");
   } catch (error) {
     process.stderr.write(`ztrace-corpus: 无法建立输出目录：${error instanceof Error ? error.message : String(error)}\n`);
     return 2;
   }
-  const run = await runZtrace(options, selected);
-  let capture;
+  let run = { code: null, killed: false };
+  let capture = null;
+  let captureError = null;
   try {
+    run = await runZtrace(options, selected);
     capture = readCapture(options.out);
   } catch (error) {
-    process.stderr.write(`ztrace-corpus: ${error instanceof Error ? error.message : String(error)}\n`);
-    return 1;
+    captureError = error instanceof Error ? error.message : String(error);
   }
-  const summary = buildSummary(corpus, selected, capture, run, options);
+  const summary = buildSummary(corpus, selected, capture, run, options, captureError);
   writeSummary(options, summary);
   return summary.failed === 0 && summary.complete && run.code === 0 && !run.killed ? 0 : 1;
 }
 
-main().then((code) => {
-  process.exitCode = code;
-}).catch((error) => {
-  process.stderr.write(`ztrace-corpus: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-  process.exitCode = 1;
-});
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    process.exitCode = await main();
+  } catch (error) {
+    process.stderr.write(`ztrace-corpus: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
+}

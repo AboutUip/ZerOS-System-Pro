@@ -1,0 +1,2 @@
+module obr.clipboard
+zdll obr.clipboard.zdll

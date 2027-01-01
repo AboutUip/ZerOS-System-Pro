@@ -37,6 +37,7 @@
 - [mul · 5](./InstructionRegistry.md#n5)
 - [nop · 0](./InstructionRegistry.md#n0)
 - [or · 10](./InstructionRegistry.md#n10)
+- [platform · 56](./InstructionRegistry.md#n56)
 - [rem · 8](./InstructionRegistry.md#n8)
 - [repeat · 30](./InstructionRegistry.md#n30)
 - [sar · 14](./InstructionRegistry.md#n14)

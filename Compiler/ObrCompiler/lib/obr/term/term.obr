@@ -1,4 +1,4 @@
-/* 兼容入口：终端前台组统一走私有 ABI。 */
+/* 通过终端描述符查询或设置前台进程组。 */
 #VERSION 2
 import obr.term.term;
 import obr.abi.core;

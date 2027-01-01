@@ -1,12 +1,7 @@
-/* 兼容入口：让出处理器统一走私有 ABI。 */
 #VERSION 2
 import obr.proc.yield;
-import obr.abi.core;
+import obr.zcp3;
 
 @Fails deRfun obr::yield::once(): void {
-  long status = obr::abi::yieldOnce();
-  if (status == 0L) {
-    return;
-  }
-  throw fail.of(obr::yield::Status::Denied);
+  obr::zcp3::yield();
 }

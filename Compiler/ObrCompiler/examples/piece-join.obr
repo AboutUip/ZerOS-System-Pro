@@ -1,17 +1,6 @@
-/* 开发者把路径段接起来，再拆出上一级和最后一段。
-   join(["a", "b"]) 是 "a/b"。段尾的斜杠不会变成双斜杠。
-   join(["/usr", "bin"]) 是 "/usr/bin"。join(["/usr", "..", "bin"]) 是 "/bin"。
-   parent("/usr/bin") 是 "/usr"。parent("/") 没有上一级。
-   name("/usr/bin") 是 "bin"。name("/") 没有名字。
-   空段跳过。什么都不剩，是空输入。结果超过路径八位组上限，try 接住。
-   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   不打开文件。沙盒里要和 piece-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
-   编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/piece-join.obr examples/piece-host.obr lib/obr/fs/piece.obr
-   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/piece-join.obr lib/obr/fs/piece.obr lib/obr/proc/proc.obr
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者把路径段接起来，再拆出上一级和最后一段。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.fs.piece;
 
 /* 把 unit 反复和自己拼接 times 次。0 次就是 unit 本身。用来做出整段相同的路径。 */

@@ -9,7 +9,10 @@ set(BOARD_INCLUDE "${SOURCE}/../../ZerOS-PRO/Hardware/Motherboard")
 set(LIB_INCLUDE "${SOURCE}/lib")
 
 function(run_or_fail)
-  execute_process(COMMAND ${ARGV} WORKING_DIRECTORY "${WORK}"
+  if("${ARGV0}" STREQUAL "${OBRC}")
+    set(includes -I "${LIB_INCLUDE}")
+  endif()
+  execute_process(COMMAND ${ARGV} ${includes} WORKING_DIRECTORY "${WORK}" ENCODING UTF-8
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
   if(NOT result EQUAL 0)
     message(FATAL_ERROR "command failed: ${ARGV}\nstdout:\n${output}\nstderr:\n${error}")
@@ -19,9 +22,9 @@ function(run_or_fail)
 endfunction()
 
 function(run_expect_fail)
-  execute_process(COMMAND ${ARGV} WORKING_DIRECTORY "${WORK}"
+  execute_process(COMMAND ${ARGV} WORKING_DIRECTORY "${WORK}" ENCODING UTF-8
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
-  if(result EQUAL 0)
+  if(NOT result EQUAL 1)
     message(FATAL_ERROR "command unexpectedly succeeded: ${ARGV}\nstdout:\n${output}\nstderr:\n${error}")
   endif()
   set(RUN_OUTPUT "${output}" PARENT_SCOPE)
@@ -162,39 +165,20 @@ if(unresolved_name EQUAL -1)
 endif()
 assert_missing("${WORK}/unresolved.zbin" "unresolved link")
 
-# 6. Negative: legacy-only flags and options do not silently fall back.
-run_expect_fail("${OBRC}" zcp3-subset.obr -zbin -zap -o bad-zap.bin)
-assert_missing("${WORK}/bad-zap.bin" "-zap")
-run_expect_fail("${OBRC}" zcp3lib.obr -c -zbin -S -I . -o bad-source.zlo)
-assert_missing("${WORK}/bad-source.zlo" "-S")
-run_or_fail("${OBRC}" zcp3-subset.obr -zbin -pie -o pie-ok.bin)
-assert_magic("${WORK}/pie-ok.bin" "5a42494e" "ZBIN executable accepts -pie")
-run_or_fail("${OBRC}" zcp3-subset.obr -zbin -flat -o flat-ok.bin)
-assert_magic("${WORK}/flat-ok.bin" "5a42494e" "ZBIN executable accepts compatibility -flat")
-run_or_fail("${OBRC}" zcp3-subset.obr -zbin -slot 1 -o slot-ok.bin)
-assert_magic("${WORK}/slot-ok.bin" "5a42494e" "ZBIN executable accepts compatibility -slot 1")
-run_or_fail("${OBRC}" zcp3-subset.obr -zbin -pie -flat -slot 15 -o compat-ok.bin)
-assert_magic("${WORK}/compat-ok.bin" "5a42494e" "ZBIN executable accepts combined compatibility layout flags")
-run_expect_fail("${OBRC}" zcp3-subset.obr -zbin -slot 16 -o bad-slot.bin)
-assert_missing("${WORK}/bad-slot.bin" "-slot out of range")
-
-# 7. Default path is ZBIN/ZCP3; --legacy selects the old ZPB1/ZNB1/ZLO1 path.
+# Default ZBIN emission and explicit ZCP3 must agree.
 run_or_fail("${OBRC}" zcp3-subset.obr -debug -o default.bin)
 assert_magic("${WORK}/default.bin" "5a42494e" "default executable is ZBIN")
 run_or_fail("${OBRC}" zcp3lib.obr -c -I . -o default-object.zlo)
 assert_magic("${WORK}/default-object.zlo" "5a42494e" "default object is ZBIN")
-run_or_fail("${OBRC}" zcp3-subset.obr --legacy -debug -o legacy.bin)
-file(READ "${WORK}/legacy.bin" legacy_hex HEX LIMIT 4)
-if(legacy_hex STREQUAL "5a42494e")
-  message(FATAL_ERROR "legacy --legacy unexpectedly wrote ZBIN")
+file(SHA256 "${WORK}/default.bin" default_hash)
+if(NOT default_hash STREQUAL app_hash)
+  message(FATAL_ERROR "default compiler output differs from explicit ZCP3")
 endif()
-if(NOT legacy_hex STREQUAL "5a504231" AND NOT legacy_hex STREQUAL "5a4e4231")
-  message(FATAL_ERROR "legacy --legacy output magic changed: ${legacy_hex}")
+run_expect_fail("${OBRC}" zcp3-w43-main-args.obr --freestanding -o invalid-entry.zo)
+assert_missing("${WORK}/invalid-entry.zo" "freestanding process arguments")
+if(NOT RUN_ERROR MATCHES "cannot receive process arguments")
+  message(FATAL_ERROR "unexpected entry diagnostic: ${RUN_ERROR}")
 endif()
-run_or_fail("${OBRC}" zcp3lib.obr -c --legacy -I . -o legacy.zlo)
-assert_magic("${WORK}/legacy.zlo" "5a4c4f31" "legacy ZLO1")
-run_expect_fail("${OBRC}" zcp3-subset.obr --legacy -zbin -o conflict.bin)
-assert_missing("${WORK}/conflict.bin" "legacy/zbin conflict")
 
 # 8. Expanded language slice: strings/arrays/structs/statics/defer/switch/goto/
 #    for-in/block instructions/svc ABI compile deterministically with RO/DATA.
@@ -348,7 +332,7 @@ endif()
 
 # 13. W35 expansion: classes/interfaces/virtual dispatch/constructors/destructors,
 #     span/map/set, aggregate lists, async/await, memory::scan/spread, low-level
-#     obr::zcp3 intrinsics/atomics/queue/svc and --guest-panic compile deterministically.
+#     obr::zcp3 intrinsics/atomics/queue/svc compile deterministically.
 run_or_fail("${OBRC}" zcp3-w35.obr -zbin -debug -I "${SOURCE}/lib" -I "${MEMORY_INCLUDE}" -o w35.zbin)
 assert_magic("${WORK}/w35.zbin" "5a42494e" "ZBIN W35 executable")
 run_or_fail("${OBRC}" zcp3-w35.obr -zbin -debug -I "${SOURCE}/lib" -I "${MEMORY_INCLUDE}" -o w35b.zbin)
@@ -398,29 +382,22 @@ foreach(mnemonic "movev r0" "locate r0" "spread r0" "transcode r0" "vector r0" "
   endif()
 endforeach()
 
-run_or_fail("${OBRC}" zcp3-w35-guest-panic.obr -zbin --guest-panic -debug -o w35-panic-guest.zbin)
+run_or_fail("${OBRC}" zcp3-w35-guest-panic.obr -zbin -debug -o w35-panic-guest.zbin)
 assert_magic("${WORK}/w35-panic-guest.zbin" "5a42494e" "ZBIN W35 guest-panic executable")
-run_or_fail("${OBRC}" zcp3-w35-guest-panic.obr -zbin --guest-panic -debug -o w35-panic-guest-b.zbin)
+run_or_fail("${OBRC}" zcp3-w35-guest-panic.obr -zbin -debug -o w35-panic-guest-b.zbin)
 file(SHA256 "${WORK}/w35-panic-guest.zbin" w35_guest_hash)
 file(SHA256 "${WORK}/w35-panic-guest-b.zbin" w35_guest_b_hash)
 if(NOT w35_guest_hash STREQUAL w35_guest_b_hash)
   message(FATAL_ERROR "W35 guest-panic ZBIN executable is not deterministic")
 endif()
 run_or_fail("${ZBINTOOL}" debug w35-panic-guest.zbin --text)
-string(FIND "${RUN_OUTPUT}" "svc r0" w35_guest_svc)
-if(w35_guest_svc EQUAL -1)
-  message(FATAL_ERROR "W35 guest-panic disassembly missing svc: ${RUN_OUTPUT}")
+if(NOT RUN_OUTPUT MATCHES "svc r[0-9]+,r63")
+  message(FATAL_ERROR "missing stack-based service call")
 endif()
-run_or_fail("${OBRC}" zcp3-w35-guest-panic.obr -zbin -debug -o w35-panic-plain.zbin)
-file(SHA256 "${WORK}/w35-panic-guest.zbin" w35_guest_hash_again)
-file(SHA256 "${WORK}/w35-panic-plain.zbin" w35_plain_hash)
-if(w35_guest_hash_again STREQUAL w35_plain_hash)
-  message(FATAL_ERROR "--guest-panic must change the emitted panic ABI")
-endif()
-run_or_fail("${ZBINTOOL}" debug w35-panic-plain.zbin --text)
-string(FIND "${RUN_OUTPUT}" "svc r0" w35_plain_svc)
-if(NOT w35_plain_svc EQUAL -1)
-  message(FATAL_ERROR "plain ZCP3 panic unexpectedly emits svc: ${RUN_OUTPUT}")
+run_or_fail("${OBRC}" zcp3-w35-guest-panic.obr --freestanding -debug -o w35-firmware.zbin)
+run_or_fail("${ZBINTOOL}" debug w35-firmware.zbin --text)
+if(RUN_OUTPUT MATCHES "svc r[0-9]+" OR NOT RUN_OUTPUT MATCHES "halt")
+  message(FATAL_ERROR "freestanding panic must halt without a process service")
 endif()
 
 # 14. W43 C1 default-cutover blockers: platform intrinsic envelopes, query/
@@ -435,17 +412,22 @@ if(NOT w43_platform_hash STREQUAL w43_platform_b_hash)
   message(FATAL_ERROR "W43 platform executable is not deterministic")
 endif()
 run_or_fail("${ZBINTOOL}" debug w43-platform.zbin --text)
-string(FIND "${RUN_OUTPUT}" "svc r0" w43_platform_svc)
-if(w43_platform_svc EQUAL -1)
-  message(FATAL_ERROR "W43 platform disassembly missing intrinsic svc: ${RUN_OUTPUT}")
+foreach(selector 65544 131073 196609 262145 327681 393217)
+  if(NOT RUN_OUTPUT MATCHES "platform r0,r[0-9]+,r[0-9]+,0,0,${selector}([^0-9]|$)")
+    message(FATAL_ERROR "W43 platform disassembly missing selector ${selector}")
+  endif()
+endforeach()
+if(RUN_OUTPUT MATCHES "svc r0,")
+  message(FATAL_ERROR "W43 emitted a service trap for a platform operation")
 endif()
 
 run_or_fail("${OBRC}" zcp3-w43-main-args.obr -zbin -debug -o w43-main-args.zbin)
 assert_magic("${WORK}/w43-main-args.zbin" "5a42494e" "ZBIN W43 main-args executable")
 run_or_fail("${ZBINTOOL}" debug w43-main-args.zbin --text)
-string(FIND "${RUN_OUTPUT}" "svc r0" w43_main_args_svc)
-if(w43_main_args_svc EQUAL -1)
-  message(FATAL_ERROR "W43 main-args disassembly missing query/core svc: ${RUN_OUTPUT}")
+string(REGEX MATCHALL "svc r[0-9]+," entry_calls "${RUN_OUTPUT}")
+list(LENGTH entry_calls call_count)
+if(NOT call_count EQUAL 1 OR NOT RUN_OUTPUT MATCHES "mov r61,r63")
+  message(FATAL_ERROR "expected shared thread header and only the exit service")
 endif()
 
 run_or_fail("${OBRC}" zcp3-w43-lang.obr -zbin -debug -o w43-lang.zbin)
@@ -457,25 +439,14 @@ if(NOT w43_lang_hash STREQUAL w43_lang_b_hash)
   message(FATAL_ERROR "W43 language executable is not deterministic")
 endif()
 
-# W43 accepts -pie/-flat/-slot compatibility flags without legacy layout math.
-run_or_fail("${OBRC}" zcp3-w43-lang.obr -zbin -pie -o w43-pie.zbin)
-assert_magic("${WORK}/w43-pie.zbin" "5a42494e" "ZBIN W43 -pie executable")
-run_or_fail("${OBRC}" zcp3-w43-lang.obr -zbin -flat -o w43-flat.zbin)
-assert_magic("${WORK}/w43-flat.zbin" "5a42494e" "W43 -flat compatibility executable")
-file(SHA256 "${WORK}/w43-lang.zbin" w43_lang_base_hash)
-file(SHA256 "${WORK}/w43-flat.zbin" w43_lang_flat_hash)
-if(NOT w43_lang_base_hash STREQUAL w43_lang_flat_hash)
-  message(FATAL_ERROR "ZBIN legacy layout compatibility flag changed image bytes")
-endif()
-
 # 15. W44 migrated query/xchg/port wrappers, floating % lowering and located
 #     rejection of legacy raw __zap__ blocks.
 run_or_fail("${OBRC}" zcp3-w44-platform.obr -zbin -debug -I "${LIB_INCLUDE}" -I "${MEMORY_INCLUDE}" -I "${BOARD_INCLUDE}" -o w44-platform.zbin)
 assert_magic("${WORK}/w44-platform.zbin" "5a42494e" "ZBIN W44 platform executable")
 run_or_fail("${ZBINTOOL}" debug w44-platform.zbin --text)
-string(FIND "${RUN_OUTPUT}" "svc r0" w44_platform_svc)
-if(w44_platform_svc EQUAL -1)
-  message(FATAL_ERROR "W44 platform disassembly missing intrinsic svc: ${RUN_OUTPUT}")
+string(FIND "${RUN_OUTPUT}" "platform r0" w44_platform_call)
+if(w44_platform_call EQUAL -1)
+  message(FATAL_ERROR "W44 platform disassembly missing platform instruction: ${RUN_OUTPUT}")
 endif()
 
 run_or_fail("${OBRC}" zcp3-w44-fmod.obr -zbin -debug -o w44-fmod.zbin)
@@ -489,7 +460,7 @@ endif()
 file(WRITE "${WORK}/w44-raw-zap.obr" [=[
 #VERSION 2
 import board;
-deRfun legacyWrapper(long field, long* slot): void {
+deRfun unregisteredWrapper(long field, long* slot): void {
   __zap__ {
     or r6, r2, r2
     or r2, r1, r1
@@ -501,7 +472,7 @@ deRfun legacyWrapper(long field, long* slot): void {
 }
 deRfun main(): int {
   long slot = 0L;
-  legacyWrapper(0L, &slot);
+  unregisteredWrapper(0L, &slot);
   return 0;
 }
 ]=])
@@ -522,8 +493,11 @@ if(NOT w48_driver_kind STREQUAL "0300")
 endif()
 run_expect_fail("${OBRC}" zcp3-w43-lang.obr -zbin -driver -shared -o w48-driver-shared.zo)
 assert_missing("${WORK}/w48-driver-shared.zo" "W48 driver+shared refusal")
-run_expect_fail("${OBRC}" zcp3-w43-lang.obr --legacy -driver -o w48-driver-legacy.zo)
-assert_missing("${WORK}/w48-driver-legacy.zo" "W48 legacy -driver refusal")
+run_expect_fail("${OBRC}" zcp3-w43-lang.obr --freestanding -driver -o invalid-driver.zo)
+assert_missing("${WORK}/invalid-driver.zo" "driver with firmware startup")
+if(NOT RUN_ERROR MATCHES "freestanding")
+  message(FATAL_ERROR "unexpected driver diagnostic: ${RUN_ERROR}")
+endif()
 
 file(WRITE "${WORK}/w48-local-halt.obr" [=[
 #VERSION 2

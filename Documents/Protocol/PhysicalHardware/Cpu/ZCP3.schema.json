@@ -4,8 +4,8 @@
   "version": 3,
   "fullName": "ZerOS CPU Protocol",
   "document": "PhysicalHardware/Cpu/ZCP3.md",
-  "documentSha256": "6ef817d2021bb5903b2b12c45a0ae20db82d7ef3c85d729e6f3b804f908dc96f",
-  "fieldTableSha256": "d02d7e9bea12f29200c1ed676f19b8a334f2925e72528764ab37fbc7f069a3c0",
+  "documentSha256": "caa1753d8f93cf73d1f26b0e5c1544596a5d0fb606bf9e43e5f640eebb0fa8c4",
+  "fieldTableSha256": "e392ac57ed13530e849e0a65d9f1c2d746e2126546a8fdce6f928572914eaed5",
   "tables": [
     {
       "name": "Config",
@@ -364,6 +364,11 @@
           "code": 55,
           "name": "f128op",
           "contract": "I 子操作 0..14 的 binary128 运算/转换；D/A/B 为寄存器对低字基址（高字在 rN+1，N≤62）"
+        },
+        {
+          "code": 56,
+          "name": "platform",
+          "contract": "仅监督态，I 为平台操作选择器，A 指向 B 个连续参数字，D=结果"
         }
       ]
     }

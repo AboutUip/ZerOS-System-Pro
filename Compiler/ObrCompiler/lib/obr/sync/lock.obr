@@ -1,4 +1,4 @@
-/* 统一阻塞互斥锁；管道描述符与等待细节留在私有 ABI。 */
+/* 阻塞互斥锁；以管道的读端取得锁、写端释放锁。 */
 #VERSION 2
 import obr.sync.lock;
 import obr.abi.core;

@@ -1,22 +1,6 @@
-/* 开发者把已经发布的环境变量收成 long。
-   已发布的块里有 PORT=80、OFFSET=-3、MODE=80x、BLANK=、BIG=9223372036854775808。
-   number("PORT") 是 80。number("OFFSET") 是 -3，开头的减号由 parse 接受。
-   没有 NOSUCH 时 try 接住 obr::env::Status::Missing。
-   MODE 不是十进制，是 obr::num::Status::NotDigit。
-   BLANK 的值是空串，是 obr::num::Status::Empty。
-   BIG 放不进有符号 64 位，是 obr::num::Status::Overflow。
-   这三个状态不在 obr::env 里。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   不手写八位组。名字是字符串，结果是 long。
-   这一片不是整库升级。
-   沙盒宿主 examples/env-number-host.obr 把这几条种进 get 已经在读的那一截。
-   编译并跑宿主（在 Compiler/ObrCompiler）：
-   obrc examples/env-number-host.obr lib/obr/env/env.obr lib/obr/text/num.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
-   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/env-number.obr lib/obr/env/env.obr lib/obr/text/num.obr lib/obr/text/text.obr lib/obr/proc/proc.obr
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者把已经发布的环境变量收成 long。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.env.env;
 import obr.text.num;
 

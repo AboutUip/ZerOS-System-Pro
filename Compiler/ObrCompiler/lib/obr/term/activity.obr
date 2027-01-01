@@ -1,22 +1,128 @@
 #VERSION 2
 import obr.term.activity;
-import obr.proc.proc;
-import obr.sys.os;
-import memory;
+import obr.abi.core;
+import obr.text.width;
 
-deRfun obr::activity::start(long row, long col, long frames, long count, long width, long periodMs): long {
-  long home = obr::proc::home();
-  memory::store64(8L, home + 128L);
-  memory::store64(row, home + 192L);
-  memory::store64(col, home + 256L);
-  memory::store64(frames, home + 320L);
-  memory::store64(count, home + 384L);
-  memory::store64(width, home + 448L);
-  memory::store64(periodMs, home + 512L);
-  return obr::os::svc(77L);
+private deRfun activityDecimal(long value): string {
+  string digit = "" + (char)(48L + value % 10L);
+  return value < 10L ? digit : activityDecimal(value / 10L) + digit;
 }
 
-deRfun obr::activity::stop(): long {
-  memory::store64(9L, obr::proc::home() + 128L);
-  return obr::os::svc(77L);
+private deRfun activityValid(array[long] cells): boolean {
+  for (int i = 0; i < length(cells); i += 2) {
+    long scalar = cells[i];
+    long color = cells[i + 1];
+    if (scalar < 32L || (scalar >= 127L && scalar < 160L) || scalar > 1114111L
+        || (scalar >= 55296L && scalar <= 57343L) || obr::width::scalar(scalar) != 1L
+        || color < 0L || color > 16777215L) { return false; }
+  }
+  return true;
+}
+
+private deRfun activityRender(long row, long col, array[long] cells, long first, long width): string {
+  string esc = "" + (char)27;
+  string csi = esc + "[";
+  string output = esc + "7" + csi + activityDecimal(row + 1L) + ";" + activityDecimal(col + 1L) + "H" + csi + "0m";
+  long previous = -1L;
+  for (long i = 0L; i < width; i++) {
+    int index = (int)(first + i * 2L);
+    long color = cells[index + 1];
+    if (color != previous) {
+      output = output + csi + "48;2;" + activityDecimal(color / 65536L) + ";"
+        + activityDecimal(color / 256L % 256L) + ";" + activityDecimal(color % 256L) + "m";
+      previous = color;
+    }
+    output = output + (char)cells[index];
+  }
+  return output + esc + "8";
+}
+
+private deRfun activityTerminal(long fd, long group, long* columns, long* rows): long {
+  long mode = 0L; long foreground = 0L;
+  long status = obr::abi::terminal(fd, columns, rows, &mode, &foreground);
+  if (status != 0L) { return status; }
+  return group > 0L && group == foreground ? 0L : -13L;
+}
+
+private deRfun activityWrite(long fd, string frame): long {
+  long status = obr::abi::writeText(fd, frame);
+  return status < 0L ? status : 0L;
+}
+
+deRfun obr::activity::start(obr::activity::State* state, long fd, long row, long col, array[long] frames,
+                           long count, long width, long periodMs, array[long] base): long {
+  if (state == null || fd < 0L || row < 0L || col < 0L || count < 1L || count > 32L
+      || width < 1L || width > 32L || periodMs < 30L || periodMs > 5000L
+      || frames == null || base == null || (long)length(frames) != count * width * 2L
+      || (long)length(base) != width * 2L) { return -22L; }
+  if (state.frames != null) { return -16L; }
+  if (!activityValid(frames) || !activityValid(base)) { return -22L; }
+  long group = obr::abi::getpgid(obr::abi::pid());
+  if (group < 0L) { return group; }
+  long columns = 0L; long rows = 0L;
+  long status = activityTerminal(fd, group, &columns, &rows);
+  if (status != 0L) { return status; }
+  if (row >= rows || col >= columns || width > columns - col) { return -22L; }
+
+  array[string] output = new array[string]((int)count);
+  for (long i = 0L; i < count; i++) { output[(int)i] = activityRender(row, col, frames, i * width * 2L, width); }
+  array[long] restore = new array[long]((int)(width * 2L));
+  for (int i = 0; i < length(restore); i++) { restore[i] = base[i]; }
+  long wall = 0L; long now = 0L;
+  status = obr::abi::clock(&now, &wall);
+  if (status != 0L) { return status; }
+  state.fd = fd; state.group = group; state.rows = rows; state.columns = columns;
+  state.row = row; state.col = col; state.width = width;
+  state.period = periodMs * 1000000L; state.epoch = now; state.shown = 0L;
+  state.base = restore; state.frames = output;
+  // Keep the baseline on write failure as a prefix may already be visible.
+  return activityWrite(fd, output[0]);
+}
+
+deRfun obr::activity::stop(obr::activity::State* state): long {
+  if (state == null) { return -22L; }
+  if (state.frames == null) { return 0L; }
+  long columns = 0L; long rows = 0L;
+  long status = activityTerminal(state.fd, state.group, &columns, &rows);
+  if (status != 0L) { return status; }
+  if (state.row < rows && state.col < columns) {
+    long room = columns - state.col;
+    long width = state.width < room ? state.width : room;
+    status = activityWrite(state.fd, activityRender(state.row, state.col, state.base, 0L, width));
+    if (status != 0L) { return status; }
+  }
+  state.frames = null; state.base = null;
+  return 0L;
+}
+
+deRfun obr::activity::read(obr::activity::State* state, long fd, long address, long count): long {
+  if (state == null || count <= 0L) { return -22L; }
+  while (state.frames != null) {
+    long columns = 0L; long rows = 0L;
+    long status = activityTerminal(state.fd, state.group, &columns, &rows);
+    if (status != 0L) { return status; }
+    if (columns != state.columns || rows != state.rows) {
+      status = obr::activity::stop(state);
+      return status == 0L ? -116L : status;
+    }
+    long now = 0L; long wall = 0L;
+    status = obr::abi::clock(&now, &wall);
+    if (status != 0L) { return status; }
+    if (now < state.epoch || now > 9223372036854775807L - state.period) { return -75L; }
+    long elapsed = now - state.epoch;
+    long index = elapsed / state.period % (long)length(state.frames);
+    if (index != state.shown) {
+      status = activityWrite(state.fd, state.frames[(int)index]);
+      if (status != 0L) { return status; }
+      state.shown = index;
+      // Rendering can block. Skip missed frames but still give input a turn.
+      status = obr::abi::clock(&now, &wall);
+      if (status != 0L) { return status; }
+      if (now < state.epoch || now > 9223372036854775807L - state.period) { return -75L; }
+      elapsed = now - state.epoch;
+    }
+    long got = obr::abi::readUntil(fd, address, count, now + (state.period - elapsed % state.period));
+    if (got != -110L && got != -11L) { return got; }
+  }
+  return obr::abi::read(fd, address, count);
 }

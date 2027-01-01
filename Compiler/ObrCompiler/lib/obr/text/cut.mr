@@ -1,13 +1,8 @@
 /* 按调用方给出的分隔，把一段正文切成 array[string]。
-   不替换 obr.text.words：空白切开、引号和 join 仍在那里，签名和行为不动。
-   也不改 obr.text.text、obr.fs.piece、obr.fs.path、obr.text.lead、obr.text.tail、obr.text.find。
-   也不改 obr.sys、obr.sys.os、obr.env.args、obr.text.num、obr.text.hex。
-   入参是两份字符串，不是窗口里的八位组，调用方不传 home。
    不打开文件，不读目录，不改工作目录。
    比较按 Unicode 标量，和字符串 == 已经在用的那一套相同。
    分隔本身不留在各段里。对不上时整段是唯一的一段。
-   末尾的分隔留下一个空段。分隔是空串，是这一片自己的 Missing。
-   这一片不是整库升级。 */
+   末尾的分隔留下一个空段。分隔是空串，是这一片自己的 Missing。 */
 namespace obr {
 namespace cut {
 /* parts 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。

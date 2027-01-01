@@ -1,3 +1,4 @@
+#include "../support/Path.hpp"
 #include "../Diagnostic.hpp"
 #include "../Utf8.hpp"
 #include "../image/Zbin.hpp"
@@ -36,7 +37,7 @@ std::string trim(std::string_view text) {
 }
 
 std::vector<std::uint8_t> readBinaryFile(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   if (!input) fail("cannot open " + path);
   std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),
                                   std::istreambuf_iterator<char>());
@@ -51,7 +52,7 @@ void requireUtf8NoNul(const std::string& text, const std::string& label) {
 }
 
 std::string readTextFile(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   if (!input) fail("cannot open " + path);
   std::ostringstream buffer;
   buffer << input.rdbuf();
@@ -61,7 +62,7 @@ std::string readTextFile(const std::string& path) {
 }
 
 void writeBinaryFile(const std::string& path, const std::vector<std::uint8_t>& bytes) {
-  std::ofstream output(path, std::ios::binary);
+  std::ofstream output(obr::host::nativePath(path), std::ios::binary);
   if (!output) fail("cannot write " + path);
   if (!bytes.empty()) {
     output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
@@ -70,7 +71,7 @@ void writeBinaryFile(const std::string& path, const std::vector<std::uint8_t>& b
 }
 
 void writeTextFile(const std::string& path, const std::string& text) {
-  std::ofstream output(path, std::ios::binary);
+  std::ofstream output(obr::host::nativePath(path), std::ios::binary);
   if (!output) fail("cannot write " + path);
   output.write(text.data(), static_cast<std::streamsize>(text.size()));
   if (!output) fail("cannot write " + path);
@@ -922,7 +923,7 @@ int commandDebug(const std::vector<std::string>& args) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int toolMain(int argc, char** argv) {
   try {
     if (argc < 2) {
       printUsage();

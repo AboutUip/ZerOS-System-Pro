@@ -1,4 +1,4 @@
-/* 文件系统变更监视；服务 102 的序列和结果槽都留在私有 ABI。 */
+/* 读取文件系统变更序列，并按路径或全局轮询该序列之后的变更。 */
 import obr.fs.watch;
 import obr.abi.core;
 import obr.sys.status;

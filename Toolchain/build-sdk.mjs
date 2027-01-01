@@ -2,7 +2,7 @@
  * Build the self-contained Obr SDK directory.
  *
  * Usage:
- *   node Toolchain/build-sdk.mjs <sdkDir> [--repo <repoRoot>] [--version 1.0.0]
+ *   node Toolchain/build-sdk.mjs <sdkDir> [--repo <repoRoot>] [--compiler-dir <dir>] [--vsix <file>] [--version 1.0.0]
  *
  * Layout:
  *   bin/             obrc, obrld, obrar and MinGW runtime DLLs
@@ -17,11 +17,37 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { computeProtocolFingerprint } from "./release-integrity.mjs";
+import { isCliMain } from "./Build/CliMain.mjs";
+import { computeProtocolFingerprint, inspectLanguageToolsArchive, readImageFile } from "./release-integrity.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const defaultRepo = path.resolve(here, "..");
+const windowsDlls = ["libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"];
+
+export function sdkCompilerFiles(platform = process.platform) {
+  if (platform === "linux") return ["obrc", "obrld", "obrar"];
+  if (platform === "win32") return ["obrc.exe", "obrld.exe", "obrar.exe", ...windowsDlls];
+  throw new Error(`unsupported SDK compiler platform: ${platform}`);
+}
+
+export function sdkSampleArgs(output) {
+  return [path.join("examples", "hello.obr"), "-I", "include", "-I", "lib", "-o", output];
+}
+
+export function checkSdkSample(sdkDirInput, output, platform = process.platform) {
+  const sdkDir = path.resolve(sdkDirInput);
+  const compiler = path.join(sdkDir, "bin", sdkCompilerFiles(platform)[0]);
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    if (/^(?:OBR|ZEROS_ZBIN_)/i.test(name) || (platform === "win32" && /^path$/i.test(name))) delete env[name];
+  }
+  if (platform === "win32") env.Path = [path.dirname(compiler),
+    ...(process.env.SystemRoot ? [path.join(process.env.SystemRoot, "System32")] : [])].join(path.delimiter);
+  const stdout = execFileSync(compiler, sdkSampleArgs(path.resolve(output)), { cwd: sdkDir, env, windowsHide: true, encoding: "utf8" });
+  return { stdout, image: readImageFile(output, { role: "exec" }) };
+}
 
 function sha256Bytes(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
@@ -31,14 +57,23 @@ function hashFile(file) {
   return sha256Bytes(fs.readFileSync(file));
 }
 
-function walkFiles(dir, out = []) {
+function walkFiles(dir, excludedDirs, out = []) {
+  if (excludedDirs.has(dir)) return out;
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walkFiles(full, out);
+    if (entry.isDirectory()) walkFiles(full, excludedDirs, out);
     else if (entry.isFile()) out.push(full);
   }
   return out;
+}
+
+export function sdkPublicHeaderPaths(repo) {
+  const excludedDirs = new Set(["ZerOS-PRO/Hardware/Nas/Root", "ZerOS-PRO/Hardware/Nic/Server/target"]
+    .map(relative => path.join(repo, relative)));
+  if (process.env.ZEROS_GUEST_ROOT) excludedDirs.add(path.resolve(process.env.ZEROS_GUEST_ROOT));
+  return ["ZerOS-PRO/Hardware", "Driver", "ZerOS-PRO/Boot"].flatMap(relative =>
+    walkFiles(path.join(repo, relative), excludedDirs).filter(file => file.endsWith(".mr")));
 }
 
 function copyTree(from, to, filter = () => true) {
@@ -60,11 +95,13 @@ function parseArgs(argv) {
   const args = { sdkDir: null, repo: defaultRepo, version: "1.0.0" };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--repo" || arg === "--version") {
+    if (arg === "--repo" || arg === "--version" || arg === "--vsix" || arg === "--compiler-dir") {
       const value = argv[index + 1];
       if (value === undefined) throw new Error(`${arg} requires a value`);
       index += 1;
       if (arg === "--repo") args.repo = path.resolve(value);
+      else if (arg === "--vsix") args.vsix = path.resolve(value);
+      else if (arg === "--compiler-dir") args.compilerDir = path.resolve(value);
       else args.version = value;
     } else if (!arg.startsWith("--") && args.sdkDir === null) {
       args.sdkDir = path.resolve(arg);
@@ -72,7 +109,7 @@ function parseArgs(argv) {
       throw new Error(`unknown argument ${arg}`);
     }
   }
-  if (args.sdkDir === null) throw new Error("usage: build-sdk.mjs <sdkDir> [--repo root] [--version x]");
+  if (args.sdkDir === null) throw new Error("usage: build-sdk.mjs <sdkDir> [--repo root] [--compiler-dir dir] [--vsix file] [--version x]");
   if (!/^[0-9A-Za-z][0-9A-Za-z._-]*$/.test(args.version)) throw new Error(`invalid version ${args.version}`);
   return args;
 }
@@ -80,14 +117,26 @@ function parseArgs(argv) {
 export function buildSdk(sdkDirInput, options = {}) {
   const repo = path.resolve(options.repo ?? defaultRepo);
   const version = options.version ?? "1.0.0";
+  const platform = options.platform ?? process.platform;
+  const binaries = sdkCompilerFiles(platform);
   const sdkDir = path.resolve(sdkDirInput);
   const compilerDir = path.join(repo, "Compiler", "ObrCompiler");
+  const compilerProducts = path.resolve(options.compilerDir ?? compilerDir);
   const toolsDir = path.join(repo, "Compiler", "ObrLanguageTools");
   const pkg = JSON.parse(fs.readFileSync(path.join(toolsDir, "package.json"), "utf8"));
   const vsixName = `${pkg.name}-${pkg.version}.vsix`;
-  const vsixSource = path.join(toolsDir, vsixName);
+  const vsixSource = path.resolve(options.vsix ?? path.join(toolsDir, vsixName));
   if (!fs.existsSync(vsixSource)) {
     throw new Error(`language tools VSIX missing: ${vsixSource}; run node Compiler/ObrLanguageTools/pack.mjs first`);
+  }
+  const vsixProblems = [];
+  inspectLanguageToolsArchive(toolsDir, pkg, vsixSource, vsixProblems);
+  if (vsixProblems.length) throw new Error(`rebuild the Obr Language Tools VSIX: ${vsixProblems.join("; ")}`);
+  const protocol = computeProtocolFingerprint(repo);
+  if (!protocol?.ok) throw new Error(`invalid SDK protocol input: ${protocol?.problems.join("; ") ?? "protocol registry missing"}`);
+  for (const name of binaries) {
+    const source = path.join(compilerProducts, name);
+    if (!fs.statSync(source, { throwIfNoEntry: false })?.isFile()) throw new Error(`compiler file missing: ${source}`);
   }
   if (fs.existsSync(sdkDir)) fs.rmSync(sdkDir, { recursive: true, force: true });
   fs.mkdirSync(sdkDir, { recursive: true });
@@ -96,9 +145,8 @@ export function buildSdk(sdkDirInput, options = {}) {
   const binDir = path.join(sdkDir, "bin");
   fs.mkdirSync(binDir, { recursive: true });
   const compilerFiles = [];
-  for (const name of ["obrc.exe", "obrld.exe", "obrar.exe", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"]) {
-    const source = path.join(compilerDir, name);
-    if (!fs.existsSync(source)) throw new Error(`compiler file missing: ${source}`);
+  for (const name of binaries) {
+    const source = path.join(compilerProducts, name);
     fs.copyFileSync(source, path.join(binDir, name));
     compilerFiles.push({ name, size: fs.statSync(source).size, sha256: hashFile(source) });
   }
@@ -109,14 +157,8 @@ export function buildSdk(sdkDirInput, options = {}) {
   /* Public headers from hardware/drivers/firmware. */
   const includeDir = path.join(sdkDir, "include");
   fs.mkdirSync(includeDir, { recursive: true });
-  const headerSources = [];
-  for (const root of [path.join(repo, "ZerOS-PRO", "Hardware"), path.join(repo, "Driver"), path.join(repo, "ZerOS-PRO", "Boot")]) {
-    for (const full of walkFiles(root)) {
-      if (full.endsWith(".mr")) headerSources.push(full);
-    }
-  }
   const headers = new Map();
-  for (const source of headerSources) {
+  for (const source of sdkPublicHeaderPaths(repo)) {
     const base = path.basename(source);
     if (headers.has(base)) {
       throw new Error(`duplicate public header basename ${base}: ${headers.get(base)} / ${source}`);
@@ -136,7 +178,7 @@ export function buildSdk(sdkDirInput, options = {}) {
   /* Sample and README. */
   const examplesDir = path.join(sdkDir, "examples");
   fs.mkdirSync(examplesDir, { recursive: true });
-  fs.writeFileSync(path.join(examplesDir, "hello.obr"), "#VERSION 2\ndeRfun main(): int {\n  return 0;\n}\n");
+  fs.writeFileSync(path.join(examplesDir, "hello.obr"), "#VERSION 2\nimport memory;\nimport obr.sys.math;\ndeRfun main(): int {\n  return obr::math::abs(0);\n}\n");
   fs.writeFileSync(path.join(sdkDir, "README.md"), [
     "# ZerOS Obr SDK",
     "",
@@ -144,7 +186,7 @@ export function buildSdk(sdkDirInput, options = {}) {
     "",
     "## Layout",
     "",
-    "- `bin/` — `obrc`, `obrld`, `obrar` and the MinGW runtime DLLs they need.",
+    "- `bin/` — `obrc`, `obrld`, `obrar` and any platform runtime dependencies.",
     "- `include/` — public hardware, driver and firmware headers (`memory.mr`, `board.mr`, `gpu.mr`, ...).",
     "- `lib/` — the Obr standard library in module layout (`lib/obr/...`).",
     "- `docs/` — protocol documents, Obr language/library skills and debug guides.",
@@ -154,21 +196,20 @@ export function buildSdk(sdkDirInput, options = {}) {
     "",
     "## Build a program",
     "",
-    "```powershell",
-    `& .\\bin\\obrc.exe .\\examples\\hello.obr -I .\\include -I .\\lib -pie -slot 0 -o .\\hello`,
+    platform === "win32" ? "```powershell" : "```sh",
+    `${platform === "win32" ? "& .\\bin\\obrc.exe" : "./bin/obrc"} ${sdkSampleArgs("hello.zbin").join(" ")}`,
     "```",
     "",
   ].join("\n"));
 
-  const protocol = computeProtocolFingerprint(repo);
   fs.writeFileSync(path.join(sdkDir, "sdk.json"), `${JSON.stringify({
     schema: "zeros.sdk.config/1",
     version,
     compiler: {
-      obrc: "bin/obrc.exe",
-      obrld: "bin/obrld.exe",
-      obrar: "bin/obrar.exe",
-      runtimeDlls: ["bin/libgcc_s_seh-1.dll", "bin/libstdc++-6.dll", "bin/libwinpthread-1.dll"],
+      obrc: `bin/${binaries[0]}`,
+      obrld: `bin/${binaries[1]}`,
+      obrar: `bin/${binaries[2]}`,
+      runtimeDlls: binaries.slice(3).map(name => `bin/${name}`),
     },
     includePaths: ["include", "lib"],
     docs: "docs",
@@ -180,7 +221,7 @@ export function buildSdk(sdkDirInput, options = {}) {
       sha256: hashFile(vsixSource),
     },
     headers: [...headers.keys()].sort((left, right) => left.localeCompare(right, "en")),
-    protocolFingerprint: protocol?.fingerprint ?? null,
+    protocolFingerprint: protocol.fingerprint,
   }, null, 2)}\n`);
 
   /* Exact SDK manifest excludes itself. */
@@ -221,7 +262,7 @@ export function buildSdk(sdkDirInput, options = {}) {
       headers: [...headers.keys()].sort((left, right) => left.localeCompare(right, "en")),
       standardLibraryFiles: files.filter((name) => name.startsWith("lib/")).length,
       docsFiles: files.filter((name) => name.startsWith("docs/")).length,
-      protocolFingerprint: protocol?.fingerprint ?? null,
+      protocolFingerprint: protocol.fingerprint,
     },
     languageTools: {
       id: `${pkg.publisher}.${pkg.name}`,
@@ -244,10 +285,10 @@ export function buildSdk(sdkDirInput, options = {}) {
 
 function main(argv) {
   const args = parseArgs(argv);
-  const result = buildSdk(args.sdkDir, { repo: args.repo, version: args.version });
+  const result = buildSdk(args.sdkDir, args);
   process.stdout.write(`sdk ok files=${result.files} directories=${result.directories} tree=${result.treeSha256} path=${result.sdkDir}\n`);
 }
 
-if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliMain(import.meta)) {
   main(process.argv.slice(2));
 }

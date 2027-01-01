@@ -35,8 +35,6 @@ namespace sema {
     unitStructs_ = &unit.structConstants;
     unitClasses_ = &unit.classConstants;
     shared_ = unit.shared;
-    pie_ = unit.pie;
-    zcp3_ = unit.zcp3;
     version_ = unit.version;
     currentModule_.clear();
     if (!unit.interfaces.empty() && version_ < 2) fail("interface 需要 #VERSION 2");
@@ -114,7 +112,7 @@ namespace sema {
     std::size_t checked = 0;
     for (;;) {
       if (checked < functions_->size()) {
-        if ((*functions_)[checked].opcode.empty()) {
+        if (!(*functions_)[checked].intrinsic) {
           self_ = static_cast<int>(checked);
           checkFunction((*functions_)[checked]);
         }
@@ -126,7 +124,6 @@ namespace sema {
     }
     appendPendingValueHelpers();
     checkMain();
-    unit.staticCount = staticNext_;
   }
 
   void Checker::checkMain() {
@@ -309,7 +306,7 @@ namespace sema {
         if (param.type == TypeKind::None) fail("没有类型 " + param.typeName);
         /* M-C：out/ref 只面向普通与导入函数。指令头/编译器内建库的出参继续 `long*` + `&x`
            （同一 ABI 槽），它们的调用点是逐函数手写的种植管道。 */
-        if (param.mode != ParamMode::None && !function.opcode.empty()) {
+        if (param.mode != ParamMode::None && function.intrinsic) {
           fail("指令和库函数的出参继续写 long* + &x，不用 out/ref " + function.name);
         }
       }
@@ -389,7 +386,7 @@ namespace sema {
        基类只有带参构造时编译失败。显式链式调用必须是构造体第一条语句、必须调用直接基类。 */
     std::size_t startIndex = 0;
     bool explicitChain = false;
-    if (!function.imported && function.opcode.empty() && isConstructor(function)) {
+    if (!function.imported && !function.intrinsic && isConstructor(function)) {
       if (!function.body.empty()) {
         checkStmt(function.body[0]);
         startIndex = 1;
@@ -437,7 +434,7 @@ namespace sema {
       if (isCtorChainCall(function, function.body[index])) fail("基类构造必须是派生构造的第一条语句 " + function.name);
     }
     /* 析构自动链（Plan 2 M2）：每个 return 前和函数末尾插基类析构调用；析构体里自己调基类析构会调两次，拒绝。 */
-    if (!function.imported && function.opcode.empty() && function.destruct) {
+    if (!function.imported && !function.intrinsic && function.destruct) {
       rejectBaseDtorCalls(function.body, function);
       const ClassDecl* self = findClass(function.owner);
       std::string cursor = self == nullptr ? std::string() : self->base;

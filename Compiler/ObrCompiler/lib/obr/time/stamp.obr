@@ -1,4 +1,4 @@
-/* 统一时间接口；时钟缓冲与系统调用细节留在私有 ABI。 */
+/* 读取实时钟和单调时钟，并提供按秒和纳秒指定的暂停。 */
 import obr.time.stamp;
 import obr.abi.core;
 import obr.sys.status;

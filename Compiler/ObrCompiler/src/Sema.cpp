@@ -6,40 +6,17 @@
 #include "type/Alias.hpp"
 #include "type/Type.hpp"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace obr {
-namespace {
-
-void markExprUsed(const Expr& expr, std::vector<Function>& functions) {
-  if ((expr.kind == Expr::Kind::Call || expr.kind == Expr::Kind::VirtualCall || expr.kind == Expr::Kind::FnAddr) &&
-      expr.integer >= 0 && expr.integer < static_cast<long long>(functions.size())) {
-    functions[static_cast<std::size_t>(expr.integer)].used = true;
-  }
-  for (const Expr& child : expr.kids) markExprUsed(child, functions);
-}
-
-void markStmtUsed(const Stmt& stmt, std::vector<Function>& functions) {
-  markExprUsed(stmt.expr, functions);
-  for (const Stmt& child : stmt.body) markStmtUsed(child, functions);
-  for (const Stmt& child : stmt.other) markStmtUsed(child, functions);
-}
-
-}  // namespace
-
 void check(Unit& unit) {
   sema::Checker{}.run(unit);
-  markUsed(unit);
-}
-
-void markUsed(Unit& unit) {
-  for (Function& function : unit.functions) function.used = false;
-  for (const Function& function : unit.functions) {
-    for (const Stmt& stmt : function.body) markStmtUsed(stmt, unit.functions);
-  }
 }
 
 std::string paramSignature(const Function& function) {
@@ -58,13 +35,8 @@ std::string signatureOf(const Function& function) {
   return paramSignature(function) + ":" + typeText(function.ret, function.retName, function.retAlt, function.retAltName, function.retPointee, function.retVolatilePointee, ParamMode::None, function.retConstPointee, function.retPtrDepth);
 }
 
-bool sameSignature(const Function& left, const Function& right) { return signatureOf(left) == signatureOf(right); }
-
-bool alreadyVisible(const Function& function, int index) {
-  for (const int item : function.visible) {
-    if (item == index) return true;
-  }
-  return false;
+bool sameSignature(const Function& left, const Function& right) {
+  return left.name == right.name && signatureOf(left) == signatureOf(right);
 }
 
 bool linkAllows(const std::vector<std::string>& links, const std::string& caller) {
@@ -122,7 +94,9 @@ bool typeTaken(const Unit& unit, const std::string& name) {
 
 /* 分离编译/链接时的全局符号判定。独立函数，避免把 combine 撑成巨型方法。 */
 void markSeparateExports(Unit& unit, const std::vector<SourceFile>& sources,
-                         const std::vector<HeaderFile>& headers, bool linkMode) {
+                         const std::vector<HeaderFile>& headers) {
+  if (std::none_of(sources.begin(), sources.end(),
+                               [](const SourceFile& source) { return source.separate; })) return;
   auto importedHeaders = [&](const SourceFile& source) {
     std::set<std::string> modules;
     std::vector<std::string> queue = source.imports;
@@ -150,7 +124,7 @@ void markSeparateExports(Unit& unit, const std::vector<SourceFile>& sources,
   std::map<std::string, std::set<std::string>> importsBySource;
   for (const SourceFile& source : sources) importsBySource[source.path] = importedHeaders(source);
   for (Function& function : unit.functions) {
-    if (function.imported || !function.opcode.empty()) continue;
+    if (function.imported || function.intrinsic) continue;
     const SourceFile* source = nullptr;
     for (const SourceFile& item : sources) {
       if (item.path == function.origin) source = &item;
@@ -158,38 +132,10 @@ void markSeparateExports(Unit& unit, const std::vector<SourceFile>& sources,
     if (source == nullptr || !source->separate) continue;
     if (declares(importsBySource[source->path], function)) function.separateExport = true;
   }
-  if (!linkMode) return;
-  for (const HeaderFile& header : headers) {
-    bool imported = false;
-    for (const auto& entry : importsBySource) {
-      if (entry.second.contains(header.name)) imported = true;
-    }
-    if (!imported) continue;
-    for (const Function& decl : header.decls) {
-      if (decl.isPrivate) continue;
-      std::vector<Function*> candidates;
-      for (Function& function : unit.functions) {
-        if (function.imported || !function.opcode.empty() || function.origin.empty()) continue;
-        if (!sameSignature(decl, function)) continue;
-        for (const SourceFile& source : sources) {
-          if (source.path == function.origin && source.separate) candidates.push_back(&function);
-        }
-      }
-      bool marked = false;
-      for (Function* candidate : candidates) {
-        if (importsBySource[candidate->origin].contains(header.name)) {
-          candidate->separateExport = true;
-          marked = true;
-        }
-      }
-      if (!marked && candidates.size() == 1) candidates[0]->separateExport = true;
-    }
-  }
 }
 
-Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers, bool linkMode,
-             bool allowNewFloatTypes) {
-  resolveTypeAliases(sources, headers, allowNewFloatTypes);
+Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers) {
+  resolveTypeAliases(sources, headers);
   Unit unit;
   for (const HeaderFile& header : headers) {
     for (const UsingDecl& original : header.usings) {
@@ -344,7 +290,21 @@ Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers, b
       unit.enums.push_back(std::move(decl));
     }
   }
+  // Header matching and visibility use the same type spelling as overload
+  // checks. Build the indices once, before creating any dynamic imports.
+  using BySignature = std::unordered_map<std::string, std::vector<int>>;
+  std::unordered_map<std::string, const HeaderFile*> headerByName;
+  std::unordered_map<std::string, BySignature> declarations;
+  std::unordered_set<std::string> wantedHeaders;
+  for (const HeaderFile& header : headers) {
+    headerByName[header.name] = &header;
+    auto& index = declarations[header.name];
+    for (std::size_t i = 0; i < header.decls.size(); ++i)
+      index[signatureOf(header.decls[i])].push_back(static_cast<int>(i));
+  }
+  BySignature implementations;
   for (SourceFile& source : sources) {
+    if (source.dyn || source.separate) wantedHeaders.insert(source.imports.begin(), source.imports.end());
     std::map<std::string, int> seen;
     for (Function& function : source.functions) {
       function.origin = source.path;
@@ -353,35 +313,33 @@ Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers, b
       function.fromHeader = false;
       function.links = source.links;
       bindOpcode(function);
-      /* 界面库里整段只有 __zap__ 的，调用处按 r1 起摆参数再贴上，不建帧。 */
-      if (function.opcode.empty() && function.module == "obr.draw.ui" && function.body.size() == 1
+      /* 界面库的内联平台操作由 ZCP3 平台层按签名降级。 */
+      if (!function.intrinsic && function.module == "obr.draw.ui" && function.body.size() == 1
           && function.body[0].kind == Stmt::Kind::Zap) {
-        function.opcode = "library";
-        function.opcodeArg0 = 1;
+        function.intrinsic = true;
       }
       /* 返回类型不参与重载。参数类型或个数不同才是另一份函数。 */
       const std::string key = paramSignature(function);
       if (!seen.insert({key, 1}).second) {
         fail(source.path + ":" + std::to_string(function.line > 0 ? function.line : 1) + ": 函数重复 " + function.name);
       }
+      const auto signature = signatureOf(function);
       if (!source.imports.empty()) {
         int matches = 0;
         for (const std::string& imported : source.imports) {
-          const HeaderFile* header = nullptr;
-          for (const HeaderFile& item : headers) {
-            if (item.name == imported) header = &item;
-          }
-          if (header == nullptr) fail("没有头文件 " + imported);
-          for (const Function& decl : header->decls) {
-            if (sameSignature(decl, function)) {
-              matches += 1;
-              /* 头文件声明为 private 时，同签名实现也是 private（不能 export）。 */
-              if (decl.isPrivate) function.isPrivate = true;
-            }
+          const auto header = headerByName.find(imported);
+          if (header == headerByName.end()) fail("没有头文件 " + imported);
+          const auto& index = declarations.at(imported);
+          const auto matching = index.find(signature);
+          if (matching == index.end()) continue;
+          for (int i : matching->second) {
+            ++matches;
+            if (header->second->decls[i].isPrivate) function.isPrivate = true;
           }
         }
         if (matches > 1) fail("函数头重复 " + function.name);
       }
+      implementations[signature].push_back(static_cast<int>(unit.functions.size()));
       unit.functions.push_back(std::move(function));
     }
   }
@@ -402,25 +360,10 @@ Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers, b
     for (const Function& decl : header.decls) {
       const bool opcode = matchesOpcode(decl);
       const bool library = libraryFunction(decl);
-      bool wanted = false;
-      if (!opcode && !library) {
-        for (const SourceFile& source : sources) {
-          if (!source.dyn && !source.separate) continue;
-          for (const std::string& imported : source.imports) {
-            if (imported == header.name) wanted = true;
-          }
-        }
-        if (!wanted) continue;
-      }
-      bool defined = false;
-      for (const Function& function : unit.functions) {
-        if (sameSignature(function, decl)) defined = true;
-      }
-      if (defined) {
-        /* 同目录 .obr 已经有同签名函数体：不再收成内建库或指令桩。
-           math 和 ui 的普通函数体直接参与编译。os/smp 在 bindOpcode 里改成贴 __zap__。
-           font 以及 ui 里整段 __zap__ 的，参数从 r1 起再贴上。
-           atomic 以及其余内建库仍不能再写函数体。 */
+      if (!opcode && !library && !wantedHeaders.contains(header.name)) continue;
+      auto& matches = implementations[signatureOf(decl)];
+      if (!matches.empty()) {
+        /* 已有实现的声明只绑定一次，平台原语在调用点降级。 */
         const bool replaced = decl.name.rfind("obr::math::", 0) == 0 || decl.name.rfind("obr::os::", 0) == 0
           || decl.name.rfind("obr::smp::", 0) == 0 || decl.name.rfind("obr::font::", 0) == 0
           || decl.name.rfind("obr::ui::", 0) == 0;
@@ -428,11 +371,10 @@ Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers, b
           fail(library ? "库函数不能再写函数体 " + decl.name : "指令不能再写函数体 " + decl.name);
         }
         if (replaced && decl.name.rfind("obr::font::", 0) == 0) {
-          for (Function& function : unit.functions) {
-            if (!sameSignature(function, decl)) continue;
+          for (int index : matches) {
+            Function& function = unit.functions[index];
             if (function.body.size() != 1 || function.body[0].kind != Stmt::Kind::Zap) continue;
-            function.opcode = "library";
-            function.opcodeArg0 = 1;
+            function.intrinsic = true;
           }
         }
         continue;
@@ -445,43 +387,43 @@ Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers, b
       function.module = header.name;
       function.fromHeader = true;
       if (function.file.empty()) function.file = header.path;
-      if (library) function.opcode = "library";
+      if (library) function.intrinsic = true;
       else if (opcode) bindOpcode(function);
       else {
         function.imported = true;
         function.dynamicImport = dynamicHeaders.find(header.name) != dynamicHeaders.end();
       }
+      matches.push_back(static_cast<int>(unit.functions.size()));
       unit.functions.push_back(std::move(function));
     }
   }
-  markSeparateExports(unit, sources, headers, linkMode);
-  for (std::size_t index = 0; index < unit.functions.size(); index += 1) {
-    Function& function = unit.functions[index];
-    for (std::size_t other = 0; other < unit.functions.size(); other += 1) {
-      const Function& candidate = unit.functions[other];
-      if (candidate.origin == function.origin) {
-        function.visible.push_back(static_cast<int>(other));
-        continue;
-      }
-      const SourceFile* source = nullptr;
-      for (const SourceFile& item : sources) {
-        if (item.path == function.origin) source = &item;
-      }
-      if (source == nullptr) continue;
-      for (const std::string& imported : source->imports) {
-        for (const HeaderFile& header : headers) {
-          if (header.name != imported) continue;
-          for (const Function& decl : header.decls) {
-            /* M-J：private 头函数只对实现模块（source.moduleName == 模块名）可见。 */
-            if (decl.isPrivate && source->moduleName != header.name) continue;
-            if (sameSignature(decl, candidate) && !alreadyVisible(function, static_cast<int>(other)) && linkAllows(candidate.links, function.origin)) {
-              function.visible.push_back(static_cast<int>(other));
-            }
-          }
+  markSeparateExports(unit, sources, headers);
+  // The caller's file, not its individual function, controls imports and
+  // #LINK. Restore declaration order after gathering matching overloads.
+  std::unordered_map<std::string, std::vector<int>> visibleByOrigin;
+  for (std::size_t i = 0; i < unit.functions.size(); ++i)
+    visibleByOrigin[unit.functions[i].origin].push_back(static_cast<int>(i));
+  for (const auto& source : sources) {
+    auto& visible = visibleByOrigin[source.path];
+    for (const auto& imported : source.imports) {
+      const auto header = headerByName.find(imported);
+      if (header == headerByName.end()) continue;
+      for (const auto& [signature, indices] : declarations.at(imported)) {
+        if (source.moduleName != imported && std::all_of(indices.begin(), indices.end(), [&](int index) {
+              return header->second->decls[index].isPrivate;
+            })) continue;
+        const auto matching = implementations.find(signature);
+        if (matching == implementations.end()) continue;
+        for (int index : matching->second) {
+          const auto& candidate = unit.functions[index];
+          if (candidate.origin != source.path && linkAllows(candidate.links, source.path)) visible.push_back(index);
         }
       }
     }
+    std::sort(visible.begin(), visible.end());
+    visible.erase(std::unique(visible.begin(), visible.end()), visible.end());
   }
+  for (Function& function : unit.functions) function.visible = visibleByOrigin.at(function.origin);
   return unit;
 }
 

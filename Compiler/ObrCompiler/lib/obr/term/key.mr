@@ -1,0 +1,40 @@
+#VERSION 2
+
+namespace obr {
+namespace term {
+namespace key {
+enum Kind : long { Idle = 0, Key = 1, Text = 2, PasteBegin = 3, PasteText = 4, PasteEnd = 5, Unknown = 6, Reply = 7, ProbeTimeout = 8 }
+enum Flag : long { Disambiguate = 1, ReportEvents = 2, AlternateKeys = 4, ReportAll = 8, AssociatedText = 16 }
+
+deRfun stateBytes(): long;
+deRfun init(long* state, long escapeTimeout): long;
+deRfun resetInput(long* state): void;
+deRfun setPaste(long* state, long enabled): long;
+deRfun flags(long* state): long;
+// Caller polls at this monotonic deadline for a probe or legacy Esc;
+// -1 means no timer. CSI/SS3 and negotiated Esc frames complete by framing.
+deRfun deadline(long* state): long;
+// 'used' reports input consumed, including when no complete event is ready.
+// out = [kind, value, aux]; nonzero return is also the kind (negative on error).
+deRfun read(long* state, byte* src, long length, long now, long* used, long* out): long;
+// Query immediately after a Key event: [shifted key, base layout key], 0 if absent.
+deRfun alternates(long* state, long* out): void;
+// Query immediately after Key: true for an ambiguous legacy ESC prefix only.
+deRfun legacyAlt(long* state): boolean;
+
+// Application handshake: probe, read an on-time Reply event, then enable.
+deRfun probe(long* state, long now, long timeout, byte* dst, long capacity): long;
+deRfun enable(long* state, long requested, byte* dst, long capacity): long;
+deRfun disable(long* state, byte* dst, long capacity): long;
+// Terminal side: call with a complete Kitty CSI ... u VT frame, including ESC [.
+deRfun control(long* state, byte* frame, long length, byte* reply, long capacity): long;
+
+// 'associated' is -1 for none, or the optional Kitty associated text scalar.
+deRfun encodeKey(long* state, long event, long associated, byte* dst, long capacity): long;
+// An event of zero denotes a pure text commit; alternates are zero if absent.
+deRfun encodeEvent(long* state, long event, long shifted, long base, long* text, long count, byte* dst, long capacity): long;
+deRfun encodeText(long scalar, byte* dst, long capacity): long;
+deRfun encodePaste(long* state, byte* src, long length, byte* dst, long capacity): long;
+}
+}
+}

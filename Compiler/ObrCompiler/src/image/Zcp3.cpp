@@ -424,6 +424,8 @@ const std::array<Zcp3OpcodeInfo, kZcp3OpcodeCount> kZcp3Opcodes = {{
      "I 子操作 0..12 的 binary32 运算/转换；D/A/B 为寄存器，binary32 位型在低 32 位、高 32 位清零"},
     {55, "f128op", static_cast<std::uint8_t>(DAB | kI), false, 0, 14, 0, 0,
      "I 子操作 0..14 的 binary128 运算/转换；D/A/B 为寄存器对低字基址（高字在 rN+1，N≤62）"},
+    {56, "platform", static_cast<std::uint8_t>(DAB | kI), false, 0, 0xffffffffULL, 0, 0,
+     "仅监督态，I 为平台操作选择器，A 指向 B 个连续参数字，D=结果"},
 }};
 
 const Zcp3OpcodeInfo* findZcp3Opcode(std::uint16_t opcode) noexcept {

@@ -1,0 +1,103 @@
+import obr.fs.opens;
+import obr.abi.core;
+import obr.sys.status;
+import obr.text.text;
+import memory;
+
+const long OpensPageLimit = 65536L;
+const long OpensHeader = 16L;
+const long OpensRecord = 48L;
+
+private deRfun openEntry(long address, obr::opens::Entry* entry): void {
+  entry.pid = memory::load64(address);
+  entry.fd = memory::load64(address + 8L);
+  entry.device = memory::load64(address + 16L);
+  entry.object = memory::load64(address + 24L);
+  entry.kind = memory::load64(address + 32L);
+  entry.pathBytes = memory::load64(address + 40L);
+  entry.path = address + OpensRecord;
+}
+
+private deRfun validatePage(obr::opens::Scan* scan, long used): long {
+  long bad = (long)obr::status::Status::Io;
+  if (used < OpensHeader) { return bad; }
+  long cursor = memory::load64(scan.buffer);
+  long end = memory::load64(scan.buffer + 8L);
+  if (end == 1L) {
+    if (cursor != 0L) { return bad; }
+  } else if (end != 0L || cursor == 0L || cursor == scan.cursor || used == OpensHeader) {
+    return bad;
+  }
+  long lastPid = scan.lastPid;
+  long lastFd = scan.lastFd;
+  long offset = OpensHeader;
+  while (offset < used) {
+    if (used - offset < OpensRecord) { return bad; }
+    obr::opens::Entry item;
+    openEntry(scan.buffer + offset, &item);
+    if (item.pathBytes < 0L || item.pathBytes > used - offset - OpensRecord
+        || item.pid == 0L || (ulong)item.pid < (ulong)lastPid
+        || (item.pid == lastPid && (ulong)item.fd <= (ulong)lastFd)) { return bad; }
+    if (item.kind == 0L && (item.device != 0L || item.object != 0L)) { return bad; }
+    long at = 0L;
+    while (at < item.pathBytes) {
+      long scalar = 0L;
+      at = obr::text::next(item.path, item.pathBytes, at, &scalar);
+      if (at < 0L || scalar == 0L) { return bad; }
+    }
+    lastPid = item.pid;
+    lastFd = item.fd;
+    offset = offset + OpensRecord + item.pathBytes;
+  }
+  scan.lastPid = lastPid;
+  scan.lastFd = lastFd;
+  scan.cursor = cursor;
+  scan.end = end;
+  scan.offset = OpensHeader;
+  scan.used = used;
+  return 0L;
+}
+
+deRfun obr::opens::page(obr::opens::Scan* scan): long {
+  scan.used = 0L;
+  scan.offset = 0L;
+  if (scan.end == 1L) { return 0L; }
+  if (scan.buffer == 0L) {
+    scan.capacity = 4096L;
+    scan.buffer = obr::abi::alloc(scan.capacity);
+    if (scan.buffer == 0L) { return (long)obr::status::Status::NoMemory; }
+  }
+  long cursor = scan.cursor;
+  array[long, 2] input;
+  input[0] = (long)&cursor;
+  input[1] = 8L;
+  array[long, 2] output;
+  while (true) {
+    output[0] = scan.buffer;
+    output[1] = scan.capacity;
+    long used = 0L;
+    long required = 0L;
+    long status = obr::abi::request(99L, (long)&input[0], 1L, (long)&output[0], 1L, 0L, &used, &required);
+    if (status == 0L) { return validatePage(scan, used); }
+    if (status != 11L) { return obr::abi::requestStatus(status); }
+    if (required <= scan.capacity || required > OpensPageLimit) { return (long)obr::status::Status::Io; }
+    long grown = obr::abi::alloc(required);
+    if (grown == 0L) { return (long)obr::status::Status::NoMemory; }
+    obr::abi::free(scan.buffer, scan.capacity);
+    scan.buffer = grown;
+    scan.capacity = required;
+  }
+}
+
+deRfun obr::opens::next(obr::opens::Scan* scan, obr::opens::Entry* entry): boolean {
+  if (scan.offset >= scan.used) { return false; }
+  openEntry(scan.buffer + scan.offset, entry);
+  scan.offset = scan.offset + OpensRecord + entry.pathBytes;
+  return true;
+}
+
+deRfun obr::opens::close(obr::opens::Scan* scan): void {
+  if (scan.buffer != 0L) { obr::abi::free(scan.buffer, scan.capacity); }
+  obr::opens::Scan empty;
+  *scan = empty;
+}

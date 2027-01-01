@@ -1,5 +1,4 @@
-/* 统一终端接口：模式字、窗口大小、描述符/控制终端路径、前台组和控制终端归属。
-   失败是 @Fails，状态使用 obr.sys.status::Status；调用方不接触 home 或窗口。 */
+/* ZKABI2 终端模式、行列、路径和前台进程组。失败使用 obr.sys.status::Status。 */
 namespace obr {
 namespace termio {
 /* 终端行列数。 */
@@ -9,7 +8,7 @@ struct Size {
 }
 /* 读取终端模式字。 */
 @Fails deRfun mode(long fd): long;
-/* 设置终端模式字，返回旧模式字。 */
+/* 读当前终端属性后更新模式，返回读取到的模式字。调用方须序列化变更。 */
 @Fails deRfun setMode(long fd, long mode): long;
 /* 读取终端行列数。 */
 @Fails deRfun size(long fd): obr::termio::Size;
@@ -21,11 +20,7 @@ struct Size {
 @Fails deRfun path(): string;
 /* 读取 fd 的前台进程组号。 */
 @Fails deRfun foreground(long fd): long;
-/* 设置 fd 的前台进程组号。 */
+/* 读当前终端属性后更新前台组。调用方须序列化变更。 */
 @Fails deRfun setForeground(long fd, long pgid): void;
-/* 把 fd 收为当前进程的控制终端。 */
-@Fails deRfun claim(long fd): void;
-/* 放开 fd 的控制终端归属。 */
-@Fails deRfun release(long fd): void;
 }
 }

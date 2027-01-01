@@ -1,16 +1,6 @@
-/* 开发者在一段字符串里找另一段从哪一个标量开始。
-   at("hello", "ll") 是 2。at("hello", "he") 是 0。at("hello", "hello") 是 0。
-   交回第一处。后面还有同一段时，仍是第一处。
-   空的要找段，对不上，或它更长，try 接住，状态和枚举名比较。
-   比较按 Unicode 标量，和字符串 == 相同。一个汉字、一个表情都是一个标量。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   不打开文件。沙盒里要和 find-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
-   编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/find-at.obr examples/find-host.obr lib/obr/text/find.obr
-   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/find-at.obr lib/obr/text/find.obr lib/obr/proc/proc.obr
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者在一段字符串里找另一段从哪一个标量开始。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.text.find;
 
 /* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */

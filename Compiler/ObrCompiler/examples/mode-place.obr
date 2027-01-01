@@ -1,29 +1,6 @@
-/* 开发者改一条路径的权限位。
-   沙盒替身从 "/tmp/note" 开始，属主是 uid 0，权限是 0，调用者 uid 是 0。
-   五次调用按这个顺序，结果必须是：
-   place("/tmp/note", 511) 成功。记下的权限是 511。
-   place("/tmp/note", 4096) 成功。记下的权限是 0。
-   place("/tmp/note", -1) 成功。记下的权限是 4095。
-   place("/missing", 7) 是 Missing，号码 101。替身交回 -2。"/tmp/note" 的权限仍是 4095。
-   调用者变成 uid 7，不是属主，能力位 3 是清的。
-   place("/tmp/note", 63) 是 Denied，号码 -1。替身交回 -1。权限仍是 4095。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   只 import obr.fs.mode。五次的状态和记下的权限都对上时 main 才返回 0。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/mode-place.obr examples/mode-place-host.obr lib/obr/fs/mode.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o mode-place
-   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
-   obrc examples/mode-place.obr lib/obr/fs/mode.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o mode-place-link */
+/* 开发者改一条路径的权限位。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.fs.mode;
 
 deRfun main(): int {

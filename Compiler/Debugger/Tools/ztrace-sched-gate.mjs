@@ -1,3 +1,4 @@
+import { commandCompleted, currentCapture } from "./ztrace-completion.mjs";
 /**
  * 调度门禁。
  *
@@ -24,10 +25,10 @@ const QUIET_TAIL = 40;
 
 /** 开机后立刻连着跑。54 条语料里 pwd 不在第二条，xargs 也不挨着第一条。 */
 const SUITE = [
-  { name: "echo", command: "echo ok", exit: 0 },
-  { name: "pwd", command: "pwd", exit: 0 },
+  { name: "echo", command: "/bin/echo ok", exit: 0 },
+  { name: "pwd", command: "/bin/pwd", exit: 0 },
   { name: "xargs", command: "xargs echo < /temp/test/test.txt", exit: 0 },
-  { name: "yes", command: "yes --help", exit: 1 },
+  { name: "yes", command: "yes --ztrace-invalid-option", exit: 1 },
 ];
 
 class CliError extends Error {}
@@ -41,7 +42,7 @@ function usage() {
     "  node Compiler/Debugger/Tools/ztrace-sched-gate.mjs --suite --out <dir>",
     "",
     "判定：客核心的系统调用还没有回复，之后的记录里监督核不再出现，只剩固件。",
-    "套件固定为 echo、紧接着的 pwd、xargs 重定向、yes --help。",
+    "套件依次调用外部 echo、pwd、xargs 重定向及 yes 非法选项。",
   ].join("\n");
 }
 
@@ -50,12 +51,11 @@ function parseArgs(argv) {
     capture: null,
     suite: false,
     out: path.resolve(process.cwd(), "ztrace-sched-suite"),
-    url: "http://localhost:5173/",
     timeoutMs: 20000,
     keyDelay: 80,
     help: false,
   };
-  const valueFlags = new Set(["--capture", "--out", "--url", "--timeout", "--key-delay"]);
+  const valueFlags = new Set(["--capture", "--out", "--timeout", "--key-delay"]);
   for (let index = 0; index < argv.length; index += 1) {
     const raw = argv[index] ?? "";
     const equal = raw.indexOf("=");
@@ -81,7 +81,6 @@ function parseArgs(argv) {
     }
     if (flag === "--capture") options.capture = path.resolve(process.cwd(), value);
     else if (flag === "--out") options.out = path.resolve(process.cwd(), value);
-    else if (flag === "--url") options.url = value;
     else if (flag === "--timeout") options.timeoutMs = Number(value);
     else options.keyDelay = Number(value);
   }
@@ -93,6 +92,7 @@ function parseArgs(argv) {
 
 function readCapture(file) {
   const capture = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!currentCapture(capture)) throw new CliError("Expected current ZBIN/ZCP3/ZKABI2 debug capture");
   if (!Array.isArray(capture?.commands)) {
     throw new CliError("capture.json 的 commands 不是数组");
   }
@@ -146,8 +146,7 @@ function unrepliedUserSvc(entries, until) {
 
 function commandFailed(record) {
   const error = typeof record?.error === "string" ? record.error : "";
-  const prompts = record?.status !== null && typeof record?.status === "object" ? Number(record.status.Prompts) : 0;
-  return error.length > 0 || !(prompts >= 1);
+  return error.length > 0 || !commandCompleted(record);
 }
 
 /** 失败的命令里，客调用已经交出，但之后既没有分发也没有回复。监督核还在采样时也能看出来。 */
@@ -247,7 +246,7 @@ function runSuite(options) {
     const args = [
       ZTRACE_PATH,
       "--out", options.out,
-      "--url", options.url,
+      "--fixtures",
       "--timeout", String(options.timeoutMs),
       "--key-delay", String(options.keyDelay),
       "--keep-going",
@@ -263,14 +262,17 @@ function runSuite(options) {
 function suiteExitMismatch(capture) {
   const lines = [];
   for (const item of SUITE) {
-    const record = capture.commands.find((command) => command?.command === item.command);
+    const matches = capture.commands.filter((command) => command?.command === item.command);
+    if (matches.length > 1) {
+      lines.push(`${item.name} duplicate command records`);
+      continue;
+    }
+    const [record] = matches;
     if (record === undefined) {
       lines.push(`${item.name} missing from capture`);
       continue;
     }
-    if (typeof record.error === "string" && record.error.length > 0) {
-      lines.push(`${item.name} ${record.error}`);
-    }
+    if (!commandCompleted(record)) lines.push(`${item.name} ${record.error ?? "unverified completion"}`);
     if (record.exitCode !== item.exit) {
       lines.push(`${item.name} exit ${record.exitCode === undefined ? "?" : String(record.exitCode)}/${String(item.exit)}`);
     }

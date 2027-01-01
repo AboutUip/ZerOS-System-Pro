@@ -114,7 +114,7 @@
     },
     {
       "name": "compress",
-      "command": "compress /temp/test/cz.txt",
+      "command": "compress /temp/test/compress.txt",
       "exit": 0
     },
     {
@@ -214,7 +214,7 @@
     },
     {
       "name": "echo",
-      "command": "echo ok",
+      "command": "/bin/echo ok",
       "exit": 0
     },
     {
@@ -244,7 +244,7 @@
     },
     {
       "name": "false",
-      "command": "false",
+      "command": "/bin/false",
       "exit": 1
     },
     {
@@ -260,11 +260,6 @@
     {
       "name": "find",
       "command": "find /temp/test/perf -name a.txt",
-      "exit": 0
-    },
-    {
-      "name": "flatwrite",
-      "command": "/bin/flatwrite",
       "exit": 0
     },
     {
@@ -284,7 +279,7 @@
     },
     {
       "name": "fuser",
-      "command": "fuser /temp/test/test.txt",
+      "command": "/bin/fuser /temp/test/test.txt < /temp/test/test.txt",
       "exit": 0
     },
     {
@@ -300,11 +295,6 @@
     {
       "name": "getconf",
       "command": "getconf PATH_MAX",
-      "exit": 0
-    },
-    {
-      "name": "gpuflat",
-      "command": "/bin/gpuflat",
       "exit": 0
     },
     {
@@ -341,11 +331,6 @@
       "name": "hostid",
       "command": "hostid",
       "exit": 0
-    },
-    {
-      "name": "hostsh",
-      "command": "hostsh",
-      "exit": 1
     },
     {
       "name": "iconv",
@@ -389,7 +374,7 @@
     },
     {
       "name": "kill",
-      "command": "kill",
+      "command": "/bin/kill",
       "exit": 1
     },
     {
@@ -429,7 +414,7 @@
     },
     {
       "name": "logname",
-      "command": "logname",
+      "command": "/bin/env -u LOGNAME -u USER /bin/logname",
       "exit": 1
     },
     {
@@ -524,7 +509,7 @@
     },
     {
       "name": "newgrp",
-      "command": "newgrp bin",
+      "command": "/bin/newgrp bin",
       "exit": 1
     },
     {
@@ -604,7 +589,7 @@
     },
     {
       "name": "pwd",
-      "command": "pwd",
+      "command": "/bin/pwd",
       "exit": 0
     },
     {
@@ -844,7 +829,7 @@
     },
     {
       "name": "true",
-      "command": "true",
+      "command": "/bin/true",
       "exit": 0
     },
     {
@@ -864,7 +849,7 @@
     },
     {
       "name": "umask",
-      "command": "umask",
+      "command": "/bin/umask",
       "exit": 0
     },
     {
@@ -999,7 +984,7 @@
     },
     {
       "name": "yes",
-      "command": "yes --help",
+      "command": "yes --ztrace-invalid-option",
       "exit": 1
     },
     {

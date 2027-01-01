@@ -1,3 +1,4 @@
+#include "../support/Path.hpp"
 #include "Support.hpp"
 
 #include <algorithm>
@@ -111,22 +112,14 @@ void extractLocation(const std::string& message, std::optional<std::string>& fil
 std::string classifyError(const std::string& message, Stage stage) {
   using namespace codes;
   // Options and CLI compatibility checks.
-  if (containsAny(message, {"不能与", "cannot be combined", "is supported only by",
-                            "只属于旧", "属于旧布局", "只用于", "不能同时",
-                            "只能和 -c", "只能用于完整", "只配 ZBIN",
-                            "一次只接受一个主", "只在链接阶段使用",
-                            "动态库必须", "动态库不要", "可重定位程序必须"})) {
+  if (containsAny(message, {"不能与", "cannot be combined", "--freestanding requires", "不能同时",
+                            "一次只接受一个主", "只能和 -c"})) {
     return std::string(kCliConflict);
   }
-  if (containsAny(message, {"-slot 超出", "-slot 不是十进制", "-slot 缺少",
-                            "-slot 超出编译器核心槽上限", "-version 只接受",
+  if (containsAny(message, {"-version 只接受",
                             "--language-version 只接受", "--heap-bytes 必须",
                             "heap-bytes must", "-module-version 不合法",
-                            "-module-abi 缺少", "-module-abi 不是",
-                            "-module-abi 超出", "-const-base 缺少",
-                            "-const-base 只接受", "-const-base 超出",
-                            "-static-base 缺少", "-static-base 只接受",
-                            "-static-base 超出"})) {
+                            "-module-abi 缺少", "-module-abi 不是", "-module-abi 超出"})) {
     return std::string(kCliInvalidValue);
   }
   // IO failures.
@@ -149,10 +142,6 @@ std::string classifyError(const std::string& message, Stage stage) {
     return std::string(kBackendZcp3);
   }
   if (stage == Stage::Lint) return std::string(kLintInternal);
-  if ((stage == Stage::Lower || stage == Stage::Emit || stage == Stage::Validate) &&
-      !containsAny(message, {"ZCP3", "ZBIN"})) {
-    return std::string(kBackendLegacy);
-  }
   // Module/manifest diagnostics also occur while parsing headers.
   if (containsAny(message, {"清单"})) return std::string(kModManifest);
   if (containsAny(message, {"没有头文件", "星号导入没有匹配模块", "找不到模块"}) ||
@@ -173,10 +162,9 @@ std::string classifyError(const std::string& message, Stage stage) {
   }
   if (stage == Stage::Resolve || stage == Stage::Sema || stage == Stage::Cli) {
     if (containsAny(message, {"只支持 ZCP3", "只支持 ZCP3/ZBIN", "ZBIN 不支持",
-                              "--legacy 不支持", "-legacy 不支持",
                               "只属于 ZCP3", "需要 #VERSION 2",
                               "只支持语言版本 2", "只支持 #VERSION 2",
-                              "只支持旧后端", "仅 ZCP3"})) {
+                              "仅 ZCP3"})) {
       return std::string(kSemaFeatureGate);
     }
     if (containsAny(message, {"main 只能", "main 要么", "缺少 main", "入口 main"})) {
@@ -237,7 +225,7 @@ std::string classifyError(const std::string& message, Stage stage) {
   if (stage == Stage::Sema) return std::string(kSemaOther);
   if (stage == Stage::Resolve) return std::string(kSemaOther);
   if (stage == Stage::Lower || stage == Stage::Emit || stage == Stage::Validate) {
-    return std::string(kBackendLegacy);
+    return std::string(kBackendZcp3);
   }
   if (stage == Stage::Parse) return std::string(kFrontParse);
   return std::string(kInternal);
@@ -366,7 +354,7 @@ bool OutputRouter::flush(std::string& error) {
   error.clear();
   bool ok = true;
   if (!logFile_.empty()) {
-    std::ofstream output(logFile_, std::ios::binary | std::ios::trunc);
+    std::ofstream output(obr::host::nativePath(logFile_), std::ios::binary | std::ios::trunc);
     if (!output) {
       error = "写不出 " + logFile_;
       ok = false;
@@ -401,7 +389,7 @@ Session::Session(OutputRouter& router)
 
 void Session::configure(SessionConfig config) { config_ = std::move(config); }
 
-void Session::legacyStderrLine(std::string_view line) {
+void Session::writeStderrLine(std::string_view line) {
   if (config_.diagnosticFormat == DiagnosticFormat::Json || line.empty()) return;
   std::string text(line);
   if (text.back() != '\n') text.push_back('\n');
@@ -454,7 +442,7 @@ void Session::reportThrownError(const Error& error) {
   extractLocation(message, record.file, record.line);
   const ErrorDoc* doc = findErrorDoc(record.code);
   if (doc != nullptr && !doc->fix.empty()) record.help = doc->fix;
-  record.legacyHuman = true;
+  record.rawHuman = true;
   add(std::move(record));
 }
 
@@ -466,7 +454,7 @@ void Session::reportException(const std::exception& error) {
   record.message = std::string("内部错误: ") + error.what();
   const ErrorDoc* doc = findErrorDoc(record.code);
   if (doc != nullptr && !doc->fix.empty()) record.help = doc->fix;
-  record.legacyHuman = true;
+  record.rawHuman = true;
   add(std::move(record));
 }
 
@@ -577,7 +565,7 @@ std::string Session::formatTimingsJson() const {
 
 std::string Session::renderHuman(const DiagnosticRecord& record) const {
   if (record.suppressHuman) return {};
-  if (record.legacyHuman) return record.message + "\n";
+  if (record.rawHuman) return record.message + "\n";
   std::string out;
   if (record.file) {
     out += *record.file;

@@ -1,0 +1,31 @@
+namespace obr {
+namespace opens {
+/* Zero-initialize before use. Keep one Scan per enumeration and close it on exit. */
+struct Scan {
+  long buffer;
+  long capacity;
+  long used;
+  long offset;
+  long cursor;
+  long end;
+  long lastPid;
+  long lastFd;
+}
+
+struct Entry {
+  long pid;
+  long fd;
+  long device;
+  long object;
+  long kind;
+  /* Borrowed UTF-8 bytes, valid until the next page call or close. */
+  long path;
+  long pathBytes;
+}
+
+/* Load and validate one page, retrying SMALL with the same cursor. Returns an SDK status. */
+deRfun page(obr::opens::Scan* scan): long;
+deRfun next(obr::opens::Scan* scan, obr::opens::Entry* entry): boolean;
+deRfun close(obr::opens::Scan* scan): void;
+}
+}

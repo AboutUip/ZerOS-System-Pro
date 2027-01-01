@@ -1,8 +1,7 @@
-/* 兼容入口：进程身份读取与真实 uid/gid 切换统一走私有 ABI。 */
+/* 进程身份和凭证查询。 */
 #VERSION 2
 import obr.proc.id;
 import obr.abi.core;
-import obr.sys.status;
 
 deRfun obr::id::uid(): long {
   return obr::abi::uid();
@@ -33,29 +32,11 @@ deRfun obr::id::tid(): long {
 }
 
 @Fails deRfun obr::id::assume(long uid): void {
-  long status = obr::abi::syscallRaw(105L, uid, 0L, 0L, 0L, 0L, 0L);
-  if (status == 0L) {
-    return;
-  }
-  if (status == -22L) {
-    throw fail.of(obr::id::Status::Argument);
-  }
-  if (status == -3L) {
-    throw fail.of(obr::id::Status::Missing);
-  }
-  throw fail.of(obr::id::Status::Denied);
+  if (uid < 0L) { throw fail.of(obr::id::Status::Argument); }
+  throw fail.of(obr::id::Status::Unsupported);
 }
 
 @Fails deRfun obr::id::enter(long gid): void {
-  long status = obr::abi::syscallRaw(106L, gid, 0L, 0L, 0L, 0L, 0L);
-  if (status == 0L) {
-    return;
-  }
-  if (status == -22L) {
-    throw fail.of(obr::id::Status::Argument);
-  }
-  if (status == -3L) {
-    throw fail.of(obr::id::Status::Missing);
-  }
-  throw fail.of(obr::id::Status::Denied);
+  if (gid < 0L) { throw fail.of(obr::id::Status::Argument); }
+  throw fail.of(obr::id::Status::Unsupported);
 }

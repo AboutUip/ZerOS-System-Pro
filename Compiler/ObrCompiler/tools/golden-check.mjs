@@ -5,7 +5,7 @@
 // 对 examples/ 下每个 .obr 用 obrc.exe 编译，记录：
 //   - 编译退出码与诊断首行（负例必须 compile-reject 且诊断逐字不变）；
 //   - 编译产物二进制的 SHA-256（正例；纯结构重构必须逐字节一致）。
-// 记录写在 tools/golden/examples-sha256.json（与 pristine/ 同为拆分对照依据）。
+// 记录写在 tools/golden/zbin-examples-sha256.json。仅用于同源构建之间的比较。
 // 比对任一不一致即退出码 1；全部一致退出码 0。
 //
 // 调用方式与 regress.mjs 保持一致：从仓库根目录运行，输入路径带 Compiler/ObrCompiler/ 前缀，
@@ -21,44 +21,32 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..", "..");        // 仓库根
 const examplesDir = path.join(root, "Compiler/ObrCompiler/examples");
-const obrc = path.join(root, "Compiler/ObrCompiler/obrc.exe");
-const recordPath = path.join(here, "golden", "examples-sha256.json");
+const obrc = path.resolve(process.env.OBRC || path.join(root, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc"));
+const recordPath = path.join(here, "golden", "zbin-examples-sha256.json");
 const write = process.argv.includes("--write");
 
-const files = fs.readdirSync(examplesDir).filter((f) => f.endsWith(".obr")).sort();
+const files = fs.readdirSync(examplesDir).filter((f) => f.endsWith(".obr") &&
+  (f.startsWith("bad-") || /\bdeRfun\s+main\s*\(/u.test(fs.readFileSync(path.join(examplesDir, f), 'utf8')))).sort();
 const libDir = path.join(root, "Compiler/ObrCompiler/lib");
-function extraLibsFor(file) {
-  const source = fs.readFileSync(path.join(examplesDir, file), "utf8");
-  const extra = [];
-  if (source.includes("import obr.text.fmt")) {
-    extra.push(path.join(libDir, "obr", "text", "fmt.obr"), path.join(libDir, "obr", "text", "text.obr"));
-  }
-  if (source.includes("import obr.sys.io")) {
-    extra.push(path.join(libDir, "obr", "sys", "io.obr"), path.join(libDir, "obr", "sys", "print.obr"),
-      path.join(libDir, "obr", "proc", "proc.obr"), path.join(libDir, "obr", "sys", "oct.obr"), path.join(libDir, "obr", "text", "text.obr"));
-  }
-  if (source.includes("import obr.sys.oct") && !source.includes("import obr.sys.io")) {
-    extra.push(path.join(libDir, "obr", "sys", "oct.obr"));
-  }
-  return extra;
-}
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "obrc-golden-"));
 const outcomes = {};
 for (const file of files) {
   const name = file.replace(/\.obr$/, "");
   const out = path.join(scratch, `${name}.bin`);
-  const extra = extraLibsFor(file);
-  const args = [`Compiler/ObrCompiler/examples/${file}`, ...extra];
-  if (extra.length > 0) {
-    args.push("-I", "ZerOS-PRO/Hardware/Memory", "-I", "ZerOS-PRO/Hardware/Motherboard");
-  }
-  const compile = spawnSync(obrc, [...args, "-o", out], { encoding: "utf8" });
+  const args = [`Compiler/ObrCompiler/examples/${file}`, "-I", libDir,
+    "-I", "ZerOS-PRO/Hardware/Memory", "-I", "ZerOS-PRO/Hardware/Motherboard"];
+  if (file === "program.obr") args.push("Compiler/ObrCompiler/examples/math-impl.obr");
+  const compile = spawnSync(obrc, [...args, "-o", out], { cwd: root, encoding: "utf8" });
+  if (compile.error) throw compile.error;
+  if (compile.status !== 0 && compile.status !== 1) throw new Error(`${file}: unexpected exit ${compile.status}`);
   const diag = `${compile.stderr || ""}${compile.stdout || ""}`.trim().split(/\r?\n/)[0] || "";
   if (compile.status !== 0) {
+    if (!file.startsWith('bad-') || !diag) throw new Error(`${file}: unexpected rejection ${diag}`);
     outcomes[name] = { status: "reject", diag };
     continue;
   }
   const bytes = fs.readFileSync(out);
+  if (bytes.toString("ascii", 0, 4) !== "ZBIN" || bytes.readUInt16LE(6) !== 1) throw new Error(`${file}: expected executable ZBIN`);
   outcomes[name] = {
     status: "ok",
     sha256: crypto.createHash("sha256").update(bytes).digest("hex"),

@@ -5,8 +5,6 @@
 namespace obr {
 
 void check(Unit& unit);
-void markUsed(Unit& unit);
-Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers, bool linkMode = false,
-             bool allowNewFloatTypes = true);
+Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers);
 
 }  // namespace obr

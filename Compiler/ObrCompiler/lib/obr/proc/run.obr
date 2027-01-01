@@ -1,4 +1,3 @@
-/* 兼容入口：拉起、传参与等待退出统一走私有 ABI；旧 Status 枚举值保持不变。 */
 #VERSION 2
 import obr.proc.run;
 import obr.abi.core;
@@ -6,8 +5,9 @@ import obr.sys.status;
 
 @Fails deRfun obr::run::status(string path, array[string] args): long {
   long code = 0L;
-  long status = obr::abi::runLegacy(path, args, &code);
-  if (status == 0L) {
+  long child = obr::abi::spawn(path, args, null, -1L, -1L, 0L);
+  long status = child < 0L ? child : obr::abi::wait(child, &code);
+  if (status >= 0L) {
     return code;
   }
   if (status == (long)obr::status::Status::Denied) {

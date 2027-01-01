@@ -1,4 +1,4 @@
-/* 兼容入口：会话号读取与创建统一走私有 ABI。 */
+/* 查询会话号或创建新会话。 */
 #VERSION 2
 import obr.proc.sid;
 import obr.abi.core;

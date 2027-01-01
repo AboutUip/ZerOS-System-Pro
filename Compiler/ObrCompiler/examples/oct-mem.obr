@@ -1,14 +1,13 @@
-/* M-I：memcpy/memset/memcmp 并入 obr.sys.oct——copy/zero/eq 的完整化。
-   span 版与旧 (address, count) 转调都跑一遍，失败值（下标越界）被 try 接住。
-   全部通过时 main 返回 0。
-   编译：obrc oct-mem.obr lib/obr/sys/oct.obr -I ZerOS-PRO/Hardware/Memory */
+/* 对拍按字节地址和按 span 的清零、复制与比较。 */
 #VERSION 2
+#DYN
 import obr.sys.oct;
 
 deRfun main(): long {
-  long a0 = 1048576L;
-  long b0 = 12582912L;
-  long z0 = 14680064L;
+  array[byte, 48] storage;
+  long a0 = (long)&storage[0];
+  long b0 = (long)&storage[16];
+  long z0 = (long)&storage[32];
   long len = 16L;
   var[span[byte]] a = span[byte](a0, len);
   var[span[byte]] b = span[byte](b0, len);
@@ -40,7 +39,7 @@ deRfun main(): long {
   if (obr::oct::get(a0) != 65L) {
     return 6;
   }
-  if (obr::oct::get(a0 + 3L * 8L) != 200L) {
+  if (obr::oct::get(a0 + 3L) != 200L) {
     return 7;
   }
   /* memcpy：span 版返回搬运个数；memcmp：span 对 span。 */

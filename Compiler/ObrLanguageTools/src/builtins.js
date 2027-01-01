@@ -269,7 +269,7 @@ function staticMembers(type) {
 // 硬件指令声明头（ZerOS-PRO/Hardware/Memory/memory.mr）与 lib/obr/sys/oct.mr、
 // lib/obr/sys/atomic.mr 暴露在 memory 命名空间下的准确签名。
 const memorySymbols = [
-  ownerRoutine("memory", "alloc", ["long bytes"], "byte*", "从显式 DATA 堆申请按字节计数的块；成功返回至少 16 字节对齐且清零的载荷。bytes <= 0、超限或堆耗尽返回 null（不 halt）。仅 ZCP3/ZBIN 可执行/驱动支持，legacy 与 -shared 拒绝。"),
+  ownerRoutine("memory", "alloc", ["long bytes"], "byte*", "从显式 DATA 堆申请按字节计数的块；成功返回至少 16 字节对齐且清零的载荷。bytes <= 0、超限或堆耗尽返回 null（不 halt）。仅可执行映像和驱动支持。"),
   ownerRoutine("memory", "free", ["byte* block"], "long", "释放 memory::alloc 返回的载荷。null 是无害空操作；成功返回 0，未对齐/非法/重复释放/块头块尾损坏返回 -22。只回收显式块，不回收自动对象。"),
   ownerRoutine("memory", "loadOctet", ["long address"], "long", "从位地址读取一个八位组。地址是位地址，相邻八位组隔 8 位。"),
   ownerRoutine("memory", "load16", ["long address"], "long", "从位地址读取 16 位值。"),
@@ -297,7 +297,7 @@ const memorySymbols = [
   ownerRoutine("memory", "copy", ["span[byte] from", "span[byte] to"], "long", "copy 包装层的 span 形态，实现位于 lib/obr/sys/oct.mr；按八位组区复制。"),
   ownerRoutine("memory", "fill", ["span[byte] buf", "long octet"], "long", "填充 span[byte] 为指定八位组，返回处理的八位组数（lib/obr/sys/oct.mr 包装层）。"),
   ownerRoutine("memory", "eq", ["span[byte] a", "span[byte] b"], "long", "比较两个 span[byte]：相同返回 1，不同返回 0，长度不齐也是 0（lib/obr/sys/oct.mr 包装层）。"),
-  ownerRoutine("memory", "fence", [], "void", "内存栅栏（release+acquire 全屏障）：guest 映像编译为一次轻量 svc 86，裸映像/内核走 dwell 0；声明位于 lib/obr/sys/atomic.mr。")
+  ownerRoutine("memory", "fence", [], "void", "当前地址空间的全序内存栅栏，对应 ZCP3 fence 指令；声明位于 lib/obr/sys/atomic.mr。")
 ];
 
 const builtinNamespaces = {
@@ -320,6 +320,7 @@ const zap = {
   mac: "mac r结果, r目标, r标量, r源, r字数",
   wxor: "wxor r结果, r目标, r源, r字数",
   "gpu.accel": "gpu.accel r结果, r操作, rA, rB, rC, rD",
+  platform: "platform rD, rA, rB, 0, 0, selector — 仅监督态；D 返回结果，A 指向 B 个 u64 参数字，I 为 u32（组号 << 16 | 操作号）。",
   lea: "lea r目的, r基址, 位移", aidx: "aidx r结果, r数组, r下标",
   place: "place r目的, 立即数", call: "call 标号", ret: "ret", halt: "halt",
   jmp: "jmp 目标", jz: "jz r条件, 标号", jnz: "jnz r条件, 标号",

@@ -1,9 +1,4 @@
-/* 不带 home 的流。调用方不传界限起点。
-   函数体在库里取 home，再交给 obr.sys.io 的同名函数。
-   这一层不持有 4096 八位组缓冲，也不再实现读写。
-   失败值原样交出去，不另造状态号。
-   lineEnd 和 lineFirst 不在这里：那两个本来就不要 home。
-   源码库。不要和 obr.sys.print 写同一个流。 */
+/* obr.sys.io 的流入口。偏移、缓冲地址及容量按字节计；失败值原样传递。 */
 namespace obr {
 namespace flow {
 /* 追加字符串。失败值与 obr::io::print 相同。 */

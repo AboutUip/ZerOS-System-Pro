@@ -10,16 +10,14 @@ exports.protocolSourceIdentity = protocolConstants.PROTOCOL_SOURCE_IDENTITY;
 async function decode({ file }) {
   const { readFile } = require("node:fs/promises");
   const bytes = await readFile(file);
-  const magic = bytes.toString("ascii", 0, 4);
-  if (magic === "ZBIN") {
-    const debug = await readFile(file + ".debug").catch(() => null);
-    return require("../codecs/zbinView").formatZbinText(bytes, debug);
-  }
-  if (magic === "ZLO1" || magic === "ZLA1") return require("../codecs/objectView").formatObjectText(bytes);
-  if (magic !== "ZPB1" && magic !== "ZNB1") throw new Error("不是 ZBIN / ZPB1 / ZNB1 / ZLO1 / ZLA1 映像");
-  const debug = await readFile(file + ".debug", "utf8").catch(() => "");
-  return magic === "ZPB1" ? require("../codecs/imageView").formatImageText(bytes, debug) :
-    require("../codecs/nativeView").formatNativeText(bytes, debug);
+  const { formatZbinImage, isZbin, parseZbin } = require("../codecs/zbinView");
+  if (!isZbin(bytes)) throw new Error("不是 ZBIN 容器");
+  const image = parseZbin(bytes);
+  const debug = await readFile(file + ".debug").catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  return formatZbinImage(image, debug);
 }
 
 if (!isMainThread) {
@@ -32,6 +30,7 @@ if (!isMainThread) {
       const worker = new Worker(__filename, { workerData: { file: uri.fsPath } });
       worker.once("message", resolve);
       worker.once("error", e => resolve({ error: e.message }));
+      worker.once("exit", code => resolve({ error: `ZBIN 预览进程提前退出：${code}` }));
     });
     if (result.error) return vscode.window.showErrorMessage(result.error);
     const doc = await vscode.workspace.openTextDocument({ language: "zap-binary", content: result.text });

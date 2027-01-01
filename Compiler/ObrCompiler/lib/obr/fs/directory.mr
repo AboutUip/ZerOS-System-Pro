@@ -5,6 +5,7 @@ import obr.fs.info;
 namespace obr {
 namespace directory {
 /* 一项目录记录。 */
+/* 时间单位与 obr::info::Info 一致，未提供的 access/change 为 -1。 */
 struct Entry {
   string name;
   obr::info::Kind kind;

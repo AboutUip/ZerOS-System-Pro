@@ -1,6 +1,5 @@
-# 路径相对本文件。私有 ABI 窗口运行时，不对外作为普通库使用。
+# 路径相对本文件。ZKABI2 客户端及兼容签名。
 module obr.abi.core
 impl core.obr
-impl ../proc/proc.obr
 impl ../text/text.obr
 impl ../sys/status.obr

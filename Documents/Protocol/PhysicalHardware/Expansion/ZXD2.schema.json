@@ -4,8 +4,8 @@
   "version": 2,
   "fullName": "ZerOS Expansion Data Exchange Protocol",
   "document": "PhysicalHardware/Expansion/ZXD2.md",
-  "documentSha256": "188c3e06cb4b7fbbdd61fd207c28947b19c50b05df2fae630ccbe7888c29b5c1",
-  "fieldTableSha256": "85d65a99985dd941a5f05f2c1d9447089f25e6bbb52b1960892836cc3ae26c63",
+  "documentSha256": "5653142eabb1045009ee43086ad87a8d970f1576da5480f62ac7d144d87dde71",
+  "fieldTableSha256": "e4e82a7d2dd2814fb4adee6f362d5802c5d217da0e01f330863185126a4befba",
   "tables": [
     {
       "name": "Config",
@@ -164,6 +164,86 @@
           "code": 17,
           "name": "EXISTS",
           "contract": "排他创建的目标已存在"
+        },
+        {
+          "code": 18,
+          "name": "NOTDIR",
+          "contract": "要求目录的路径分量是其他对象"
+        },
+        {
+          "code": 19,
+          "name": "ISDIR",
+          "contract": "不接受目录的操作遇到目录"
+        },
+        {
+          "code": 20,
+          "name": "NOTEMPTY",
+          "contract": "要求为空的目录仍有内容"
+        },
+        {
+          "code": 21,
+          "name": "NOTTY",
+          "contract": "句柄不对应终端"
+        },
+        {
+          "code": 22,
+          "name": "NAMETOOLONG",
+          "contract": "路径或单段名称超过预算"
+        },
+        {
+          "code": 23,
+          "name": "NOSPACE",
+          "contract": "存储介质无可用空间"
+        },
+        {
+          "code": 24,
+          "name": "BADHANDLE",
+          "contract": "未打开的描述符或非法句柄"
+        },
+        {
+          "code": 25,
+          "name": "TOOBIG",
+          "contract": "参数或负载超过可接受大小"
+        },
+        {
+          "code": 26,
+          "name": "NODATA",
+          "contract": "对象存在但指定的属性不存在"
+        },
+        {
+          "code": 27,
+          "name": "NOTSEEKABLE",
+          "contract": "当前流不支持定位"
+        },
+        {
+          "code": 28,
+          "name": "HANDLELIMIT",
+          "contract": "主体可用的句柄槽已用尽"
+        },
+        {
+          "code": 29,
+          "name": "INTERRUPTED",
+          "contract": "等待被可处理信号中断，未提交数据"
+        },
+        {
+          "code": 30,
+          "name": "NOCTTY",
+          "contract": "当前进程没有控制终端"
+        },
+        {
+          "code": 31,
+          "name": "ACCESS",
+          "contract": "路径或对象访问模式不允许该操作"
+        },
+        {
+          "code": 32,
+          "name": "NOEXEC",
+          "contract": "程序映像或依赖格式不合法，未启动或替换任务"
+        },
+        {
+          "code": 33,
+          "name": "CROSSDEVICE",
+          "contract": "操作跨越不能原子更名的文件系统边界，未提交"
         }
       ]
     }

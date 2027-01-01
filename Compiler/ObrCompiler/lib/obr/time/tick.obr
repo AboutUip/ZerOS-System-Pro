@@ -1,4 +1,4 @@
-/* 兼容入口：实时钟秒/纳秒统一走私有 ABI 的实时钟接口。 */
+/* 读取实时钟的秒和纳秒。 */
 #VERSION 2
 import obr.time.tick;
 import obr.abi.core;

@@ -1,23 +1,6 @@
-/* 开发者读一个文件描述符的前台进程组。
-   沙盒替身只接受系统调用 145，并且后五个参数都是 0。
-   描述符 0 交回 7。front(0) 必须是 7。0 或 1 都不能接受。
-   描述符 1 交回 0。front(1) 必须是 0，不能抛出。7 不能接受。
-   描述符 2 交回 -25。front(2) 必须是 NotTerminal，号码 53。
-   描述符 3 交回 -22。front(3) 必须是 Argument，号码 54。
-   描述符 4 交回 -9。front(4) 必须是 Denied，号码 -1。
-   描述符原样送进调用，包括 0。调用前不拒绝。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/term-front.obr examples/term-front-host.obr lib/obr/term/term.obr
-        -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys 一起编，包含路径与 signal-hand 相同（只检查能编过，不启动机器）：
-   obrc examples/term-front.obr lib/obr/term/term.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者读一个文件描述符的前台进程组。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.term.term;
 
 deRfun main(): int {

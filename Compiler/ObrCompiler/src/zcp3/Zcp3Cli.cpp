@@ -1,3 +1,4 @@
+#include "../support/Path.hpp"
 #include "Zcp3Backend.hpp"
 
 #include "../Diagnostic.hpp"
@@ -13,7 +14,7 @@ namespace obr {
 namespace {
 
 std::vector<uint8_t> readBinaryFile(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   if (!input) fail("打不开 " + path);
   std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
   if (!input && !input.eof()) fail("读不出 " + path);
@@ -21,7 +22,7 @@ std::vector<uint8_t> readBinaryFile(const std::string& path) {
 }
 
 void writeBinaryFile(const std::string& path, const std::vector<uint8_t>& bytes) {
-  std::ofstream output(path, std::ios::binary);
+  std::ofstream output(obr::host::nativePath(path), std::ios::binary);
   if (!output) fail("写不出 " + path);
   if (!bytes.empty()) {
     output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
@@ -30,7 +31,7 @@ void writeBinaryFile(const std::string& path, const std::vector<uint8_t>& bytes)
 }
 
 bool existsFile(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   return static_cast<bool>(input);
 }
 
@@ -44,31 +45,10 @@ void writeZcp3UnitArtifacts(const Zcp3UnitResult& result, const std::string& out
   }
 }
 
-int writeZcp3CompiledUnit(Unit& unit, const std::string& output, bool compileOnly, bool shared, bool debug,
-                          bool guestPanic, bool driver, uint64_t heapBytes, bool bitMemory, bool optimize) {
-  if (driver && (compileOnly || shared)) {
-    fail("-zbin -driver cannot be combined with -c or -shared");
-  }
-  const ZbinKind kind = compileOnly ? ZbinKind::Object
-      : (shared ? ZbinKind::Shared : (driver ? ZbinKind::Driver : ZbinKind::Executable));
-  const uint64_t stackBytes = (kind == ZbinKind::Executable || kind == ZbinKind::Driver) ? 65536u : 0u;
-  const Zcp3UnitResult result = compileZcp3Unit(unit, kind, stackBytes, guestPanic, heapBytes, bitMemory, optimize);
-  writeZcp3UnitArtifacts(result, output, debug);
-  return 0;
-}
-
 int linkZbinCli(const std::vector<std::string>& inputs, const std::string& output,
-                bool shared, bool driver, bool debug, bool writeZap, bool pie, bool flat, int slot,
-                bool objectMode, bool dynamicAll, const std::vector<std::string>& dynamicModules,
+                bool shared, bool driver, bool debug,
+                bool dynamicAll, const std::vector<std::string>& dynamicModules,
                 bool entrySet, const std::string& entrySymbol, uint64_t stackBytes) {
-  // ZBIN executables are loader-relocated. -pie/-flat/-slot are accepted as
-  // build-command compatibility flags; the unified ZCP3 layout is independent
-  // of legacy core-slot and task-window address math.
-  (void)pie;
-  (void)flat;
-  (void)slot;
-  if (objectMode) fail("-zbin 不接受旧 --object 对象级链接");
-  if (writeZap) fail("-zap 是旧 ZAP 文本；-zbin 用 -debug 写 obr-zbin-debug 侧车");
   if (shared && entrySet) fail("-zbin -shared 不能指定 --entry");
   if (shared && driver) fail("-zbin -driver cannot be combined with -shared");
   std::vector<std::string> rootPaths;
@@ -79,8 +59,6 @@ int linkZbinCli(const std::vector<std::string>& inputs, const std::string& outpu
     if (bytes.size() < 4) fail("不是 ZBIN 对象/归档: " + path);
     const bool magic = bytes[0] == 'Z' && bytes[1] == 'B' && bytes[2] == 'I' && bytes[3] == 'N';
     if (!magic) {
-      const bool legacyMagic = bytes[0] == 'Z' && (bytes[1] == 'L' || bytes[1] == 'Z' || bytes[1] == 'P' || bytes[1] == 'N');
-      if (legacyMagic) fail("旧 ZLO1/ZLA1 对象不能直接用于 -zbin；请用 obrc -c -zbin 编译: " + path);
       fail("不是 ZBIN 对象/归档: " + path);
     }
     const ZbinImage image = parseZbinBytes(bytes, path);
@@ -192,7 +170,7 @@ int linkZbinCli(const std::vector<std::string>& inputs, const std::string& outpu
   }
   writeBinaryFile(output, bytes);
   if (debug) {
-    std::ofstream sidecar(output + ".debug", std::ios::binary);
+    std::ofstream sidecar(obr::host::nativePath(output + ".debug"), std::ios::binary);
     if (!sidecar) fail("写不出 " + output + ".debug");
     sidecar.write(debugText.data(), static_cast<std::streamsize>(debugText.size()));
     if (!sidecar) fail("写不出 " + output + ".debug");

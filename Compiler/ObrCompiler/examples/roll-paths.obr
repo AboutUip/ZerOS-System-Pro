@@ -1,18 +1,6 @@
-/* 开发者把一个目录这一层的名字收成完整路径。
-   「/tmp」里先是「a」再是「b」，结果必须先是「/tmp/a」再是「/tmp/b」。
-   「/empty」没有名字，数组长度是 0，这次成功。
-   「/missing」让 names 失败。状态必须是 dir 已有的 Missing，不另造号码。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   沙盒里要和 roll-host.obr 一起编，由那份替身扮演 dir::names。
-   编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/roll-paths.obr examples/roll-host.obr lib/obr/fs/roll.obr lib/obr/fs/piece.obr
-   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/roll-paths.obr lib/obr/fs/roll.obr lib/obr/fs/dir.obr lib/obr/fs/piece.obr
-        lib/obr/proc/proc.obr lib/obr/text/text.obr ../../ZerOS-PRO/Resource/User/obr.sys.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
-   这一片不是整库升级。 */
+/* 开发者把一个目录这一层的名字收成完整路径。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.fs.dir;
 import obr.fs.roll;
 

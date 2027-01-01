@@ -1,12 +1,8 @@
 /* 把一条路径字符串收成绝对路径。
-   调用方只给字符串，不写 home，也不写八位组。
    这一文件不打开文件，不读目录，不改工作目录。
-   不 import obr.sys、obr.sys.os 或 memory。
-   不改 obr::dir::current、obr::dir::change、obr::piece::join、parent、name。
    「.」和「..」不在这里再写一套删除。绝对路径和接上当前目录之后的整条都交给 join。
    超长、空结果、当前目录失败都沿原来的状态交回，这里不另定数字。
-   一段路径很短，一次调用里做完，不按字节让出。
-   不新增指令。这一片不是整库升级。 */
+   一段路径很短，一次调用里做完，不按字节让出。 */
 #VERSION 2
 import obr.fs.place;
 import obr.fs.piece;

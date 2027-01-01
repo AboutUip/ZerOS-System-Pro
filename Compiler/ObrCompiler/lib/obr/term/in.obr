@@ -1,26 +1,39 @@
-/* 兼容入口：控制台行读取统一走私有 ABI。 */
 #VERSION 2
+import memory;
 import obr.term.in;
-import obr.abi.core;
+import obr.fs.stream;
 import obr.sys.status;
+import obr.text.text;
 
+/* Read exactly one line without consuming bytes from the next stdin reader. */
 @Fails deRfun obr::in::line(): string {
-  string text = "";
-  long status = obr::abi::consoleLine(&text);
-  if (status == 0L) {
-    return text;
+  array[long, 1024] buffer;
+  long address = (long)&buffer[0];
+  long count = 0L;
+  boolean overflow = false;
+  boolean newline = false;
+  while (true) {
+    long unit = 0L;
+    long got = obr::stream::read(obr::stream::StandardIn, (long)&unit, 1L);
+    if (got == (long)obr::status::Status::Again) { throw fail.of(obr::in::Status::Again); }
+    if (got == (long)obr::status::Status::Busy) { throw fail.of(obr::in::Status::Busy); }
+    if (got < 0L) { throw fail.of(obr::in::Status::Io); }
+    if (got == 0L) {
+      if (count == 0L) { throw fail.of(obr::in::Status::End); }
+      break;
+    }
+    if (unit == 10L) { newline = true; break; }
+    if (count < 8192L) {
+      memory::storeOctet(unit, address + count);
+      count = count + 1L;
+    } else {
+      overflow = true;
+    }
   }
-  if (status == 8L) {
-    throw fail.of(obr::in::Status::End);
-  }
-  if (status == 11L) {
-    throw fail.of(obr::in::Status::Busy);
-  }
-  if (status == 13L || status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::in::Status::Argument);
-  }
-  if (status == 14L) {
-    throw fail.of(obr::in::Status::Again);
-  }
-  throw fail.of(obr::in::Status::Io);
+  if (overflow) { throw fail.of(obr::in::Status::Argument); }
+  if (newline && count > 0L && (long)memory::loadOctet(address + count - 1L) == 13L) { count = count - 1L; }
+  long ok = 0L;
+  string text = obr::text::decode(address, count, &ok);
+  if (ok != 1L) { throw fail.of(obr::in::Status::Argument); }
+  return text;
 }

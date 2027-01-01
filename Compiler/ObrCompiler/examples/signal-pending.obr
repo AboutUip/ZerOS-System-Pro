@@ -1,21 +1,6 @@
-/* 开发者读出自己的待处理信号位。
-   沙盒替身在系统调用 138、六个参数都是 0 时交回 2。
-   这是信号 1 的待处理位，掩码值是 2。pending() 必须是这个数。
-   别的号码，或六个参数里有一个不是 0，不能当成这一掩码。
-   交回 0 表示什么都没有待处理。这次种下的掩码有信号 1，例子不接受 0。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   这一次调用不失败，也不另设状态。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/signal-pending.obr examples/signal-pending-host.obr lib/obr/proc/signal.obr
-        -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys 一起编，包含路径与 obr.proc.proc 相同（只检查能编过，不启动机器）：
-   obrc examples/signal-pending.obr lib/obr/proc/signal.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者读出自己的待处理信号位。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.proc.signal;
 
 deRfun main(): int {

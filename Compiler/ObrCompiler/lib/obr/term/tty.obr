@@ -1,4 +1,4 @@
-/* 兼容入口：控制终端路径统一走私有 ABI。 */
+/* 查询描述符对应的终端路径。 */
 #VERSION 2
 import obr.term.tty;
 import obr.abi.core;

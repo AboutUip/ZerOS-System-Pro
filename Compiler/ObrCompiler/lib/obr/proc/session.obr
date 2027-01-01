@@ -1,135 +1,35 @@
-/* 兼容入口：会话表读取统一走私有 ABI。 */
 #VERSION 2
 import obr.proc.session;
 import obr.abi.core;
 import obr.sys.status;
 
 deRfun obr::session::count(): long {
-  return obr::abi::sessionCount();
+  long count = 0L;
+  array[long, 7] fields;
+  long status = obr::abi::accountingRecord(2L, -1L, &count, &fields[0]);
+  return status == 0L ? count : status;
 }
 
-@Fails deRfun obr::session::pid(long index): long {
-  long pid = 0L;
-  long user = 0L;
-  long tty = 0L;
-  long sid = 0L;
-  long state = 0L;
-  long start = 0L;
-  long end = 0L;
-  long status = obr::abi::sessionRead(index, &pid, &user, &tty, &sid, &state, &start, &end);
-  if (status == 0L) {
-    return pid;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::session::Status::Missing);
-  }
-  throw fail.of(obr::session::Status::Denied);
+private @Fails deRfun sessionField(long index, int field): long {
+  if (index < 0L) { throw fail.of(obr::session::Status::Missing); }
+  long count = 0L;
+  array[long, 7] fields;
+  long status = obr::abi::accountingRecord(2L, index, &count, &fields[0]);
+  if (status == (long)obr::status::Status::Missing) { throw fail.of(obr::session::Status::Missing); }
+  if (status != 0L) { throw fail.of(status); }
+  return fields[field];
 }
 
-@Fails deRfun obr::session::user(long index): long {
-  long pid = 0L;
-  long user = 0L;
-  long tty = 0L;
-  long sid = 0L;
-  long state = 0L;
-  long start = 0L;
-  long end = 0L;
-  long status = obr::abi::sessionRead(index, &pid, &user, &tty, &sid, &state, &start, &end);
-  if (status == 0L) {
-    return user;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::session::Status::Missing);
-  }
-  throw fail.of(obr::session::Status::Denied);
-}
+@Fails deRfun obr::session::pid(long index): long { return sessionField(index, 0)?; }
 
-@Fails deRfun obr::session::tty(long index): long {
-  long pid = 0L;
-  long user = 0L;
-  long tty = 0L;
-  long sid = 0L;
-  long state = 0L;
-  long start = 0L;
-  long end = 0L;
-  long status = obr::abi::sessionRead(index, &pid, &user, &tty, &sid, &state, &start, &end);
-  if (status == 0L) {
-    return tty;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::session::Status::Missing);
-  }
-  throw fail.of(obr::session::Status::Denied);
-}
+@Fails deRfun obr::session::user(long index): long { return sessionField(index, 1)?; }
 
-@Fails deRfun obr::session::sid(long index): long {
-  long pid = 0L;
-  long user = 0L;
-  long tty = 0L;
-  long sid = 0L;
-  long state = 0L;
-  long start = 0L;
-  long end = 0L;
-  long status = obr::abi::sessionRead(index, &pid, &user, &tty, &sid, &state, &start, &end);
-  if (status == 0L) {
-    return sid;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::session::Status::Missing);
-  }
-  throw fail.of(obr::session::Status::Denied);
-}
+@Fails deRfun obr::session::tty(long index): long { return sessionField(index, 2)?; }
 
-@Fails deRfun obr::session::state(long index): long {
-  long pid = 0L;
-  long user = 0L;
-  long tty = 0L;
-  long sid = 0L;
-  long state = 0L;
-  long start = 0L;
-  long end = 0L;
-  long status = obr::abi::sessionRead(index, &pid, &user, &tty, &sid, &state, &start, &end);
-  if (status == 0L) {
-    return state;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::session::Status::Missing);
-  }
-  throw fail.of(obr::session::Status::Denied);
-}
+@Fails deRfun obr::session::sid(long index): long { return sessionField(index, 3)?; }
 
-@Fails deRfun obr::session::start(long index): long {
-  long pid = 0L;
-  long user = 0L;
-  long tty = 0L;
-  long sid = 0L;
-  long state = 0L;
-  long start = 0L;
-  long end = 0L;
-  long status = obr::abi::sessionRead(index, &pid, &user, &tty, &sid, &state, &start, &end);
-  if (status == 0L) {
-    return start;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::session::Status::Missing);
-  }
-  throw fail.of(obr::session::Status::Denied);
-}
+@Fails deRfun obr::session::state(long index): long { return sessionField(index, 4)?; }
 
-@Fails deRfun obr::session::end(long index): long {
-  long pid = 0L;
-  long user = 0L;
-  long tty = 0L;
-  long sid = 0L;
-  long state = 0L;
-  long start = 0L;
-  long end = 0L;
-  long status = obr::abi::sessionRead(index, &pid, &user, &tty, &sid, &state, &start, &end);
-  if (status == 0L) {
-    return end;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::session::Status::Missing);
-  }
-  throw fail.of(obr::session::Status::Denied);
-}
+@Fails deRfun obr::session::start(long index): long { return sessionField(index, 5)?; }
+
+@Fails deRfun obr::session::end(long index): long { return sessionField(index, 6)?; }

@@ -7,11 +7,14 @@
 
 const {
   parseZbinDebug,
+  parseZbinArchiveDebug,
   hex16,
   zbinCodeHash,
   formatZbinErrorLocation,
   validateString,
 } = require("./debugSidecar");
+const protocolConstants = require("../src/protocolConstants.generated.js");
+const { SOFTWARE_FORMATS, protocolById } = protocolConstants;
 
 const MAGIC = [0x5a, 0x42, 0x49, 0x4e]; // ZBIN
 const HEADER_BYTES = 64;
@@ -22,13 +25,25 @@ const PATCH_BYTES = 8;
 const CODE_ALIGNMENT = 16;
 const STACK_ALIGNMENT = 16;
 
-const KIND_NAME = {
-  1: "executable",
-  2: "shared",
-  3: "driver",
-  4: "object",
-  5: "archive",
-};
+const FORMATS = new Map(SOFTWARE_FORMATS.filter(format => format.magic === "ZBIN")
+  .map(format => [format.kindCode, format]));
+const OPCODES = new Map(protocolById("ZCP3").tables.find(table => table.name === "Instruction").rows
+  .map(row => [row.code, row.name]));
+
+function decodeZcp3Instruction(code, offset) {
+  const opcode = code.readUInt16LE(offset);
+  const name = OPCODES.get(opcode);
+  if (name === undefined) fail(`ZCP3 unknown opcode ${opcode} at CODE+${offset}`);
+  if (code[offset + 7] !== 0) fail(`ZCP3 nonzero reserved byte at CODE+${offset}`);
+  const [d, a, b, c, w] = code.subarray(offset + 2, offset + 7);
+  const immediate = code.readBigUInt64LE(offset + 8);
+  if (name === "platform") {
+    if (c !== 0 || w !== 0) fail(`ZCP3 platform C and W must be zero at CODE+${offset}`);
+    if (d > 63 || a > 63 || b > 63) fail(`ZCP3 platform D, A and B must be registers r0..r63 at CODE+${offset}`);
+    if (immediate > 0xffffffffn) fail(`ZCP3 platform selector must fit u32 at CODE+${offset}`);
+  }
+  return { name, d, a, b, c, w, immediate };
+}
 
 const SECTION_NAME = {
   1: "CODE",
@@ -108,10 +123,6 @@ function sliceChecked(bytes, offset, size, what) {
   const length = numberFromU64(size, `${what} size`);
   if (start > bytes.length || length > bytes.length - start) fail(`${what}: range out of bounds`);
   return bytes.subarray(start, start + length);
-}
-
-function kindName(kind) {
-  return KIND_NAME[kind] || "unknown";
 }
 
 function protection(rights) {
@@ -292,8 +303,7 @@ function parseArchiveMembers(data, label) {
     if (object[4] !== 1 || object[5] !== 0 || object[6] !== 4 || object[7] !== 0) {
       fail(`${label} MEMBERS object must be kind=4 (nested archives rejected): ${name}`);
     }
-    parseZbin(object);
-    members.push({ name, object: Buffer.from(object), bytes: objectSize });
+    members.push({ name, object, image: parseZbin(object), bytes: objectSize });
   }
   if (members.length === 0) fail(`${label} MEMBERS requires at least one member`);
   return members;
@@ -307,8 +317,9 @@ function isZbin(bytes) {
 function parseZbin(input) {
   if (!input || typeof input.length !== "number") fail("expected byte array");
   const bytes = Buffer.isBuffer(input) ? input : Buffer.from(input);
-  if (bytes.length < HEADER_BYTES) fail(`header truncated (${bytes.length} < 64 B)`);
+  if (bytes.length < 4) fail(`header truncated (${bytes.length} < 64 B)`);
   if (!isZbin(bytes)) fail("magic is not ASCII ZBIN");
+  if (bytes.length < HEADER_BYTES) fail(`header truncated (${bytes.length} < 64 B)`);
   const formatVersion = u16(bytes, 4, "ZBIN header");
   const kind = u16(bytes, 6, "ZBIN header");
   const fileBytes = u64(bytes, 8, "ZBIN header");
@@ -318,8 +329,9 @@ function parseZbin(input) {
   const stackBytes = u64(bytes, 40, "ZBIN header");
   const flags = u64(bytes, 48, "ZBIN header");
   const reserved = u64(bytes, 56, "ZBIN header");
-  if (formatVersion !== 1) fail(`unsupported formatVersion ${formatVersion}`);
-  if (!KIND_NAME[kind]) fail(`unknown kind ${kind}`);
+  const format = FORMATS.get(kind);
+  if (!format) fail(`unknown kind ${kind}`);
+  if (!format.versions.includes(formatVersion)) fail(`unsupported formatVersion ${formatVersion}`);
   if (fileBytes !== BigInt(bytes.length)) {
     fail(`fileBytes does not equal actual length (${fileBytes.toString()} vs ${bytes.length}): truncated or trailing bytes`);
   }
@@ -417,7 +429,7 @@ function parseZbin(input) {
   const base = {
     formatVersion,
     kind,
-    kindName: kindName(kind),
+    kindName: format.kind,
     fileBytes,
     entry,
     directory,
@@ -505,6 +517,9 @@ function validateZbinDebug(debugInput, image) {
   const expectedHash = zbinCodeHash(image.code.data);
   if (debug.codeHash !== expectedHash) {
     throw new Error(`ZBIN debug sidecar codeHash mismatch: sidecar=${debug.codeHash} image=${expectedHash}`);
+  }
+  for (let offset = 0; offset < image.code.data.length; offset += CODE_ALIGNMENT) {
+    decodeZcp3Instruction(image.code.data, offset);
   }
   return debug;
 }
@@ -594,9 +609,16 @@ function formatZbinErrorMap(debugInput) {
 
 function formatZbinText(bytes, debugInput = null) {
   const image = parseZbin(bytes);
-  const debug = debugInput === null || debugInput === undefined || debugInput.length === 0
-    ? null
-    : validateZbinDebug(debugInput, image);
+  return formatZbinImage(parseZbin(bytes), debugInput);
+}
+
+function formatZbinImage(image, debugInput, memberEntries = null) {
+  let debug = null;
+  let memberMaps = null;
+  if (debugInput !== null && debugInput !== undefined) {
+    if (image.kind === 5) memberMaps = parseZbinArchiveDebug(debugInput, image.members);
+    else debug = validateZbinDebug(debugInput, image);
+  }
   const lines = [
     `; ZBIN format=${image.formatVersion} kind=${image.kind}(${image.kindName}) ` +
       `bytes=${image.fileBytes.toString()} entry=${image.entry.toString()} stack=${image.stackBytes.toString()}`,
@@ -626,7 +648,19 @@ function formatZbinText(bytes, debugInput = null) {
   }
   for (let index = 0; index < image.members.length; index += 1) {
     const member = image.members[index];
-    lines.push(`MEMBER ${index} name=${member.name} bytes=${member.bytes}`);
+    lines.push(`MEMBER ${index} name=${JSON.stringify(member.name)} bytes=${member.bytes}`);
+    const text = formatZbinImage(member.image, null, memberMaps?.get(member.name) ?? null);
+    for (const line of text.trimEnd().split("\n")) lines.push(`  ${line}`);
+  }
+  if (image.code !== null) {
+    lines.push("; ZCP3 disassembly (CODE byte offsets)");
+    const code = image.code.data;
+    for (let offset = 0; offset < code.length; offset += CODE_ALIGNMENT) {
+      const { name, d, a, b, c, w, immediate } = decodeZcp3Instruction(code, offset);
+      const site = memberEntries?.[offset / CODE_ALIGNMENT];
+      const source = site ? `  ; ${site.file || "-"}:${site.line} ${site.function || "-"}` : "";
+      lines.push(`${hex16(offset)}: ${name} D=${d} A=${a} B=${b} C=${c} W=${w} I=${hex16(immediate)}${source}`);
+    }
   }
   if (debug !== null) {
     lines.push(
@@ -644,11 +678,14 @@ function formatZbinText(bytes, debugInput = null) {
 }
 
 module.exports = {
+  protocolSourceIdentity: protocolConstants.PROTOCOL_SOURCE_IDENTITY,
   isZbin,
   parseZbin,
+  decodeZcp3Instruction,
   parseZbinWithDebug,
   validateZbinDebug,
   formatZbinText,
+  formatZbinImage,
   formatZbinDebugText,
   formatZbinErrorMap,
   findDebugEntryAtPc,

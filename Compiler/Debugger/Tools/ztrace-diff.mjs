@@ -9,7 +9,7 @@
  */
 import fs from "node:fs";
 
-const CAPTURE_SCHEMAS = new Set(["zeros.ztrace.capture/1", "zeros.ztrace.capture/2"]);
+const CAPTURE_SCHEMAS = new Set(["zeros.ztrace.capture/2"]);
 
 class CliError extends Error {}
 

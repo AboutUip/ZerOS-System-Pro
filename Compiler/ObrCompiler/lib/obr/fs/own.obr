@@ -1,4 +1,4 @@
-/* 兼容入口：路径属主/属组修改统一走私有 ABI。 */
+/* 按路径修改属主和属组。 */
 #VERSION 2
 import obr.fs.own;
 import obr.abi.core;

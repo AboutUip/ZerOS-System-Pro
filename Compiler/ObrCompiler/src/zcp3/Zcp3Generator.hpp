@@ -90,6 +90,7 @@ inline constexpr uint16_t kTrapset = 52;
 inline constexpr uint16_t kSum16 = 53;
 inline constexpr uint16_t kF32Op = 54;
 inline constexpr uint16_t kF128Op = 55;
+inline constexpr uint16_t kPlatform = 56;
 /* f32op / f128op I sub-operations */
 inline constexpr uint64_t kFloatAdd = 0;
 inline constexpr uint64_t kFloatSub = 1;
@@ -113,10 +114,13 @@ inline constexpr uint64_t kFloatToF32 = 14;
    comparisons against zero can read it directly. */
 inline constexpr uint8_t kZeroReg = 32;
 
+// All eight memory::scan modes share this byte-addressed helper.
+inline constexpr char kScanHelper[] = "__zcp3_scan";
+
 class Generator {
  public:
-  Generator(Unit& unit, ZbinKind kind, uint64_t stackBytes, bool guestPanic = false,
-            uint64_t heapBytes = kDefaultHeapBytes, bool bitMemory = false,
+  Generator(Unit& unit, ZbinKind kind, uint64_t stackBytes, bool freestanding = false,
+            uint64_t heapBytes = kDefaultHeapBytes,
             bool optimize = true);
   Zcp3UnitResult run();
 
@@ -166,8 +170,7 @@ class Generator {
   ZbinKind kind_;
   uint64_t stackBytes_;
   uint64_t heapBytes_ = kDefaultHeapBytes;
-  bool bitMemory_ = false;
-  bool guestPanic_ = false;
+  bool freestanding_ = false;
   bool optimize_ = true;
   bool blockLowerDisabled_ = false;
   std::vector<char> liveFunctions_;
@@ -194,6 +197,8 @@ class Generator {
   std::size_t heapBaseSymbol_ = 0;
   bool memHeapPrepared_ = false;
   std::size_t memFreeHeadSymbol_ = 0;
+  bool heapScopesPrepared_ = false;
+  std::size_t heapScopesSymbol_ = 0;
   std::map<std::string, std::size_t> roLiteralSymbols_;
   std::map<std::pair<uint64_t, uint64_t>, std::size_t> longDoubleConstants_;
   std::vector<std::size_t> unitStringSymbols_;
@@ -206,12 +211,7 @@ class Generator {
   std::size_t panicPtrSymbol_ = 0;
   std::size_t panicLenSymbol_ = 0;
   bool panicSymbolsReady_ = false;
-  bool panicGuestReady_ = false;
-  std::size_t panicEnvSymbol_ = 0;
-  std::size_t panicIovecSymbol_ = 0;
-  std::size_t panicIovecExitSymbol_ = 0;
-  std::size_t panicCodeWriteSymbol_ = 0;
-  std::size_t panicCodeExitSymbol_ = 0;
+
   bool memClockReady_ = false;
   std::size_t memClockHertzSymbol_ = 0;
   std::size_t memClockExecutedSymbol_ = 0;
@@ -228,6 +228,7 @@ class Generator {
   std::size_t maxTemp_ = 0;
   std::size_t frameWords_ = 1;
   std::vector<std::size_t> frameConsts_;
+  int mainReturnLabel_ = -1;
   std::vector<std::size_t> blockFrameGuardConsts_;
   std::map<int, ParamMode> slotModes_;
   std::vector<LoopTarget> loops_;
@@ -263,7 +264,7 @@ class Generator {
   std::size_t ensureConstClass(int index);
   void writeConstAggregateWord(uint64_t offset, const Expr& value);
   std::size_t ensureRawPanicBytes(int index);
-  std::size_t ensureGuestPanicSymbols();
+  void emitProcessService(bool write);
   void ensureMemClockSymbols();
   std::size_t ensureScanvScratch();
   void ensureHeap();
@@ -397,6 +398,16 @@ class Generator {
 
   void compileExpr(const Expr& expr);
   void compileAddress(const Expr& expr);
+  struct CompoundLocation {
+    std::size_t target;
+    std::size_t index = 0;
+    int64_t memberOffset = 0;
+    std::size_t indexedOffset = 0;
+    bool list = false;
+  };
+  CompoundLocation captureCompoundLocation(const Expr& lhs);
+  void loadCompoundAddress(const CompoundLocation& location);
+  void emitIndexedAddress(std::size_t ptrTemp, std::size_t idxTemp, bool isList, int stride);
   void compileName(const Expr& expr);
   void compileUnary(const Expr& expr);
   void compileUpdate(const Expr& expr);
@@ -478,7 +489,7 @@ class Generator {
   void emitUiQueryService(std::size_t fieldTemp, std::size_t slotTemp);
   void emitPortStoredService(uint64_t operation, const std::vector<std::size_t>& args,
                              std::size_t slotTemp);
-  void emitServiceCall(uint64_t group, uint64_t operation, const std::vector<std::size_t>& args,
+  void emitPlatformCall(uint64_t group, uint64_t operation, const std::vector<std::size_t>& args,
                        bool hasResult);
   void emitMainArgsPrologue();
   void emitInterfaceCallOnTemp(const std::string& ifaceName, int methodIndex,
@@ -491,6 +502,8 @@ class Generator {
   void emitHelperAlloc();
   void emitHelperMemAlloc();
   void emitHelperMemFree();
+  void emitHelperHeapMark();
+  void emitHelperHeapRewind();
   void emitHelperStrEq();
   void emitHelperStrAt();
   void emitHelperCharBox();
@@ -517,7 +530,7 @@ class Generator {
   void emitHelperSetAdd();
   void emitHelperSetHas();
   void emitHelperSetRemove();
-  void emitHelperLegacyScan();
+  void emitHelperScan();
   void emitHelperSpreadExpand();
   void emitHelperKeyEq();
   void emitHelperTextFrom();

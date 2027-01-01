@@ -1,12 +1,8 @@
-/* M-B：obr.sys.oct 的 span 形态与旧 (address, count) 实现逐字节一致。
-   旧实现是迁移前 obr.sys.oct.obr 的原文（memory::* 直调）；span 实现与 lib/obr/sys/oct.obr 一致。
-   两套在两片互不相交的八位组区跑同一序列，逐字节对拍 + 返回值对拍。结果 0。 */
+/* 在两段独立的缓冲区比较直接字节访问和 span 访问。 */
 #VERSION 2
 import octmem;
 
-/* ---- 旧实现（迁移前 obr.sys.oct.obr 原文） ---- */
-
-deRfun oldRaw(long addr): long {
+deRfun rawByte(long addr): long {
   long value = memory::loadOctet(addr);
   if (value < 0L) {
     value = value + 256L;
@@ -14,23 +10,23 @@ deRfun oldRaw(long addr): long {
   return value;
 }
 
-deRfun oldGet(long addr): long {
-  return oldRaw(addr);
+deRfun rawGet(long addr): long {
+  return rawByte(addr);
 }
 
-deRfun oldPut(long addr, long index, long value): void {
-  memory::storeOctet(value, addr + index * 8L);
+deRfun rawPut(long addr, long index, long value): void {
+  memory::storeOctet(value, addr + index);
 }
 
-deRfun oldCopy(long from, long to, long count): void {
+deRfun rawCopy(long from, long to, long count): void {
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(oldRaw(from + index * 8L), to + index * 8L);
+    memory::storeOctet(rawByte(from + index), to + index);
     index = index + 1L;
   }
 }
 
-deRfun oldEq(long addr, long count, string text): long {
+deRfun rawEq(long addr, long count, string text): long {
   int rawLen = length(text);
   long need = rawLen;
   if (need != count) {
@@ -39,7 +35,7 @@ deRfun oldEq(long addr, long count, string text): long {
   int index = 0;
   while (index < rawLen) {
     long value = text[index];
-    if (oldRaw(addr + index * 8L) != value) {
+    if (rawByte(addr + index) != value) {
       return 0L;
     }
     index = index + 1;
@@ -88,43 +84,44 @@ deRfun newEq(span[byte] buf, string text): long {
 }
 
 deRfun main(): long {
-  long a = 1048576L;
-  long b = 12582912L;
+  array[byte, 64] storage;
+  long a = (long)&storage[0];
+  long b = (long)&storage[32];
   long len = 16L;
   /* 同一图案两套 put（含 200 这种高位八位组）。 */
   long i = 0L;
   while (i < len) {
-    oldPut(a, i, i * 7L + 3L);
+    rawPut(a, i, i * 7L + 3L);
     newPut(span[byte](b, len), i, i * 7L + 3L);
     i = i + 1L;
   }
-  oldPut(a, 3L, 200L);
+  rawPut(a, 3L, 200L);
   newPut(span[byte](b, len), 3L, 200L);
   /* get 逐字节对拍。 */
   i = 0L;
   while (i < len) {
-    if (oldGet(a + i * 8L) != newGet(span[byte](b, len), i)) return 1;
+    if (rawGet(a + i) != newGet(span[byte](b, len), i)) return 1;
     i = i + 1L;
   }
-  if (oldGet(a + 24L) != 200L) return 2;
+  if (rawGet(a + 3L) != 200L) return 2;
   if (newGet(span[byte](b, len), 3L) != 200L) return 3;
   /* copy 对拍：两套各拷一份，逐字节比两片结果。 */
-  oldCopy(a, a + 4096L, len);
-  if (newCopy(span[byte](b, len), span[byte](b + 4096L, len)) != len) return 4;
+  rawCopy(a, a + 16L, len);
+  if (newCopy(span[byte](b, len), span[byte](b + 16L, len)) != len) return 4;
   i = 0L;
   while (i < len) {
-    if (oldGet(a + 4096L + i * 8L) != newGet(span[byte](b + 4096L, len), i)) return 5;
-    if (oldGet(a + 4096L + i * 8L) != oldGet(a + i * 8L)) return 6;
+    if (rawGet(a + 16L + i) != newGet(span[byte](b + 16L, len), i)) return 5;
+    if (rawGet(a + 16L + i) != rawGet(a + i)) return 6;
     i = i + 1L;
   }
   /* eq 对拍：相同的两段都判 1，长度不齐都判 0。 */
-  oldPut(a, 0L, 72L);
-  oldPut(a, 1L, 105L);
+  rawPut(a, 0L, 72L);
+  rawPut(a, 1L, 105L);
   newPut(span[byte](b, len), 0L, 72L);
   newPut(span[byte](b, len), 1L, 105L);
-  if (oldEq(a, 2L, "Hi") != 1L) return 7;
+  if (rawEq(a, 2L, "Hi") != 1L) return 7;
   if (newEq(span[byte](b, 2L), "Hi") != 1L) return 8;
-  if (oldEq(a, 3L, "Hi") != newEq(span[byte](b, 3L), "Hi")) return 9;
-  if (oldEq(a, 1L, "Hi") != newEq(span[byte](b, 1L), "Hi")) return 10;
+  if (rawEq(a, 3L, "Hi") != newEq(span[byte](b, 3L), "Hi")) return 9;
+  if (rawEq(a, 1L, "Hi") != newEq(span[byte](b, 1L), "Hi")) return 10;
   return 0;
 }

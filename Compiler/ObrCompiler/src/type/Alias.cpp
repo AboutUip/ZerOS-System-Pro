@@ -320,7 +320,6 @@ bool parseTypeDesc(const std::string& raw, TypeDesc& out, int line) {
 
 class AliasResolver {
  public:
-  explicit AliasResolver(bool allowNewFloatTypes) : allowNewFloatTypes_(allowNewFloatTypes) {}
 
   void run(std::vector<SourceFile>& sources, std::vector<HeaderFile>& headers) {
     collect(sources, headers);
@@ -331,7 +330,6 @@ class AliasResolver {
   }
 
  private:
-  bool allowNewFloatTypes_ = true;
   std::vector<AliasInfo> aliases_;
   std::map<std::string, std::vector<int>> aliasesByFull_;
   std::map<std::string, std::vector<std::string>> typeFiles_;
@@ -708,23 +706,6 @@ class AliasResolver {
     ctx.line = info.line;
     const std::string raw = typeDescText(aliasTypeDesc(info.decl));
     const std::string expanded = expandDesc(raw, ctx, info.line, true);
-    if (!allowNewFloatTypes_) {
-      if (expanded.find("float32") != std::string::npos) {
-        failAt(info.file, info.line, "float32 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
-      }
-      if (expanded.find("long double") != std::string::npos) {
-        failAt(info.file, info.line, "long double 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
-      }
-      if (expanded.find("fixed<") != std::string::npos) {
-        failAt(info.file, info.line, "定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-      }
-      if (expanded.find("vector<") != std::string::npos) {
-        failAt(info.file, info.line, "向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-      }
-      if (expanded.find("complex<") != std::string::npos) {
-        failAt(info.file, info.line, "complex 复数值类型只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-      }
-    }
     info.resolvedDesc = expanded;
     info.resolved = true;
     info.resolving = false;
@@ -1052,11 +1033,29 @@ void AliasResolver::expandFunction(Function& fn, const std::string& file, const 
   for (const std::string& param : fn.typeParams) ctx.params.insert(param);
   const auto ownerParams = templateParams_.find(fn.owner);
   if (ownerParams != templateParams_.end()) ctx.params.insert(ownerParams->second.begin(), ownerParams->second.end());
+  // combine() matches declarations against definitions before CheckerScope runs.
+  // Resolve lexical type names now so a local T* and its qualified spelling
+  // produce one signature. Never match by suffix across sibling namespaces.
+  const auto qualify = [&](std::string& name) {
+    if (name.empty() || ctx.scope.empty() || ctx.params.count(name) || name.find("::") != std::string::npos) return;
+    for (const auto& scope : scopeChain(ctx.scope)) {
+      if (scope.empty()) break;
+      const auto candidate = scope + "::" + name;
+      if (typeFiles_.contains(candidate)) {
+        name = candidate;
+        return;
+      }
+    }
+  };
   expandTuple(fn.ret, fn.retPointee, fn.retPtrDepth, fn.retAlt, fn.retName, fn.retAltName,
               fn.retVolatilePointee, fn.retConstPointee, ctx, ctx.line);
+  qualify(fn.retName);
+  qualify(fn.retAltName);
   for (Param& param : fn.params) {
     expandTuple(param.type, param.pointee, param.ptrDepth, param.alt, param.typeName, param.altName,
                 param.volatilePointee, param.constPointee, ctx, ctx.line);
+    qualify(param.typeName);
+    qualify(param.altName);
   }
   for (std::string& bound : fn.typeParamBounds) bound = expandNamed(bound, ctx, ctx.line);
   for (Stmt& stmt : fn.body) expandStmt(stmt, ctx);
@@ -1192,9 +1191,8 @@ void AliasResolver::filterAliasUsings(std::vector<SourceFile>& sources, std::vec
 
 }  // namespace
 
-void resolveTypeAliases(std::vector<SourceFile>& sources, std::vector<HeaderFile>& headers,
-                        bool allowNewFloatTypes) {
-  AliasResolver resolver(allowNewFloatTypes);
+void resolveTypeAliases(std::vector<SourceFile>& sources, std::vector<HeaderFile>& headers) {
+  AliasResolver resolver;
   resolver.run(sources, headers);
 }
 

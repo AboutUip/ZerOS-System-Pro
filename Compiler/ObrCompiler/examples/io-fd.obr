@@ -1,46 +1,24 @@
-/* M-I：obr.sys.io 的 fd 面——read/write/writeAll/writeText 与 lineOpen/readLine/lineClose。
-   没有交互终端、标准输入也没有字节时必须结束：无输入的 read 按非阻塞约定得到 0，
-   readLine 因此返回 1，不睡。退出码经服务 28 交回。编译（客程序再加 -pie -slot 0）：
-   obrc io-fd.obr lib/obr/sys/io.obr lib/obr/sys/print.obr lib/obr/proc/proc.obr
-        lib/obr/sys/oct.obr lib/obr/text/text.obr -I ZerOS-PRO/Hardware/Memory
-        -I ZerOS-PRO/Hardware/Motherboard */
+/* 输入和输出应重定向到可定位的文件。按字节偏移写出首行和结束标记。 */
 #VERSION 2
+#DYN
 import obr.sys.io;
-import obr.proc.proc;
-
-@Fails deRfun demo(long home): long {
-  long raw = obr::proc::alloc(home, 512L);
-  if (raw < home) {
-    return 4L;
-  }
-  var[span[byte]] buf = span[byte](raw, 64L);
-  long state = obr::io::lineOpen(home, 0L);
+@Fails deRfun demo(): long {
+  array[byte, 64] raw;
+  span[byte] buf = span[byte]((long)&raw[0], 64L);
+  long state = obr::io::lineOpen(0L)?;
+  defer obr::io::lineClose(state);
   long used = 0L;
-  long status = obr::io::readLine(home, state, buf, used);
-  obr::io::lineClose(home, state);
-  if (status == 0L) {
-    if (obr::io::writeAll(home, 1L, 0L, buf.sub(0L, used)) != used) {
-      return 1;
-    }
+  long status = obr::io::readLine(state, buf, used)?;
+  long written = 0L;
+  if (status == 0L || used > 0L) {
+    written = obr::io::writeAll(1L, 0L, buf.sub(0L, used))?;
+    if (written != used) return 1L;
   }
-  long got = obr::io::read(home, 0L, 0L, buf);
-  if (got < 0L) {
-    return 2;
-  }
-  if (obr::io::writeText(home, 1L, 0L, "ok\n") != 3L) {
-    return 3;
-  }
-  return 0;
+  long got = obr::io::read(0L, 0L, buf)?;
+  if (got < 0L) return 2L;
+  if ((obr::io::writeText(1L, written, "ok\n")?) != 3L) return 3L;
+  return 0L;
 }
-
 deRfun main(): long {
-  long home = obr::proc::home();
-  long code = 9L;
-  try {
-    code = demo(home);
-  } catch (fail e) {
-    code = 9L;
-  }
-  obr::proc::exit(home, code);
-  return code;
+  try { return demo()?; } catch (fail e) { return 9L; }
 }

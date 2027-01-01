@@ -1,0 +1,223 @@
+#VERSION 2
+import obr.clipboard;
+import obr.abi.core;
+import memory;
+
+const long ClipMagic = 0x3142435aL;
+const long ClipVersion = 1L;
+const long ClipHeaderBytes = 48L;
+const long ClipMax = 1048576L;
+const long ClipRead = 1L;
+const long ClipWrite = 2L;
+const long ClipResult = 3L;
+const long ClipConfirmRead = 4L;
+const long ClipConfirmWrite = 5L;
+const long ClipSendHeader = 1L;
+const long ClipSendBody = 2L;
+const long ClipReadHeader = 3L;
+const long ClipReadBody = 4L;
+
+struct ClipboardFrame {
+  long magic; long version; long op; long id; long status; long bytes;
+}
+
+struct ClipboardRequest {
+  ClipboardFrame frame;
+  long capacity;
+  long offset;
+  long phase;
+  boolean reading;
+}
+
+export deRfun obr::clipboard::stateBytes(): long { return 16L; }
+export deRfun obr::clipboard::maxTextBytes(): long { return ClipMax; }
+
+export deRfun obr::clipboard::init(long* state): void {
+  state[0] = 0L;
+  state[1] = 0L;
+}
+
+export deRfun obr::clipboard::handle(long* state): long { return state[0]; }
+export deRfun obr::clipboard::pending(long* state): boolean { return state[0] > 0L; }
+
+export deRfun obr::clipboard::events(long* state): long {
+  if (state[0] == 0L) return 0L;
+  ClipboardRequest* request = (ClipboardRequest*)state[1];
+  return request.phase <= ClipSendBody ? 6L : 5L;
+}
+
+private deRfun clipOpen(): long {
+  array[long, 2] args;
+  array[long, 2] input;
+  array[long, 2] output;
+  args[0] = 5L; args[1] = 3L;
+  long fd = 0L;
+  input[0] = (long)&args[0]; input[1] = 16L;
+  output[0] = (long)&fd; output[1] = 8L;
+  long used = 0L;
+  long detail = 0L;
+  long status = obr::abi::request(22L, (long)&input[0], 1L, (long)&output[0], 1L, 0L, &used, &detail);
+  if (status != 0L) return obr::abi::requestStatus(status);
+  return used == 8L && fd > 0L ? fd : -67L;
+}
+
+private deRfun clipSpan(long address, long bytes): boolean {
+  return bytes == 0L || (address > 0L && address <= 0x1000000000000000L - bytes);
+}
+
+private deRfun clipBody(ClipboardRequest* request): long {
+  return (long)request + sizeof(ClipboardRequest);
+}
+
+// Disown the lease before closing. No result is observable if close detects
+// revocation, or if any final frame validation failed.
+private deRfun clipEnd(long* state, long result, long target, long* bytes): long {
+  long fd = state[0];
+  ClipboardRequest* request = (ClipboardRequest*)state[1];
+  obr::clipboard::init(state);
+  long closed = obr::abi::close(fd);
+  if (result >= 0L && closed == 0L) {
+    if (result > 0L && memory::moveBytes(target, clipBody(request), result) != result) result = -14L;
+    if (result >= 0L) *bytes = result;
+  }
+  long size = sizeof(ClipboardRequest) + request.capacity;
+  memory::repeat((long)request, 0L, size);
+  obr::abi::free((long)request, size);
+  if (result < 0L) return result;
+  return closed != 0L ? closed : 1L;
+}
+
+export deRfun obr::clipboard::cancel(long* state): long {
+  if (!obr::clipboard::pending(state)) return 0L;
+  long bytes = 0L;
+  long status = clipEnd(state, 0L, 0L, &bytes);
+  return status == 1L ? 0L : status;
+}
+
+private deRfun clipBegin(long* state, long op, long address, long bytes): long {
+  if (obr::clipboard::pending(state)) return -16L;
+  if (bytes < 0L) return -22L;
+  if (bytes > ClipMax) return -90L;
+  boolean reading = op == ClipRead || op == ClipConfirmRead;
+  if (!reading && !clipSpan(address, bytes)) return -14L;
+  long size = sizeof(ClipboardRequest) + bytes;
+  ClipboardRequest* request = (ClipboardRequest*)obr::abi::alloc(size);
+  if ((long)request == 0L) return -12L;
+  long fd = clipOpen();
+  if (fd < 0L) {
+    obr::abi::free((long)request, size);
+    return fd;
+  }
+  request.capacity = bytes;
+  request.offset = 0L;
+  request.phase = ClipSendHeader;
+  request.reading = reading;
+  request.frame.magic = ClipMagic;
+  request.frame.version = ClipVersion;
+  request.frame.op = op;
+  request.frame.id = fd;
+  request.frame.status = 0L;
+  request.frame.bytes = bytes;
+  state[0] = fd;
+  state[1] = (long)request;
+  if (!reading && bytes > 0L && memory::moveBytes(clipBody(request), address, bytes) != bytes) {
+    obr::clipboard::cancel(state);
+    return -14L;
+  }
+  return 0L;
+}
+
+export deRfun obr::clipboard::beginRead(long* state, long capacity): long {
+  return clipBegin(state, ClipRead, 0L, capacity);
+}
+
+export deRfun obr::clipboard::beginWrite(long* state, long address, long bytes): long {
+  return clipBegin(state, ClipWrite, address, bytes);
+}
+
+export deRfun obr::clipboard::beginConfirmedRead(long* state, long capacity): long {
+  return clipBegin(state, ClipConfirmRead, 0L, capacity);
+}
+
+export deRfun obr::clipboard::beginConfirmedWrite(long* state, long address, long bytes): long {
+  return clipBegin(state, ClipConfirmWrite, address, bytes);
+}
+
+private deRfun clipStatus(long status): long {
+  switch (status) {
+    case 1L: return -13L;
+    case 2L: return -19L;
+    case 3L: return -90L;
+    case 4L: return -116L;
+    case 5L: return -71L;
+    case 6L: return -110L;
+    case 7L: return -1L;
+    case 8L: return -5L;
+    default: return -71L;
+  }
+}
+
+private deRfun clipResult(ClipboardRequest* request, long lease): long {
+  if (request.frame.magic != ClipMagic || request.frame.version != ClipVersion || request.frame.op != ClipResult
+      || request.frame.id != lease || request.frame.bytes < 0L) return -71L;
+  if (request.frame.status != 0L) return request.frame.bytes == 0L ? clipStatus(request.frame.status) : -71L;
+  long n = request.frame.bytes;
+  return n <= (request.reading ? request.capacity : 0L) ? n : -71L;
+}
+
+private deRfun clipCopyStatus(ClipboardRequest* request, long address, long capacity): long {
+  if (!request.reading) return 0L;
+  if (capacity < request.capacity) return -90L;
+  return clipSpan(address, request.capacity) ? 0L : -14L;
+}
+
+export deRfun obr::clipboard::step(long* state, long ready, long address, long capacity, long* bytes): long {
+  *bytes = 0L;
+  long fd = state[0];
+  if (fd == 0L) return -9L;
+  if ((long)(ready & 4L) != 0L) return clipEnd(state, -116L, 0L, bytes);
+  if ((long)(ready & obr::clipboard::events(state)) == 0L) return 0L;
+  ClipboardRequest* request = (ClipboardRequest*)state[1];
+  long status = clipCopyStatus(request, address, capacity);
+  if (status != 0L) return clipEnd(state, status, 0L, bytes);
+  long phase = request.phase;
+  boolean header = phase == ClipSendHeader || phase == ClipReadHeader;
+  long buffer = header ? (long)&request.frame : clipBody(request);
+  long total = header ? ClipHeaderBytes : request.frame.bytes;
+  long count = total - request.offset;
+  if (count > 4096L) count = 4096L;
+  long at = buffer + request.offset;
+  // The sole lease-holder owns the matching ring cursor. After watch reports
+  // ready, the next operation must consume a positive prefix or reject a stale lease.
+  long n = phase <= ClipSendBody ? obr::abi::write(fd, at, count) : obr::abi::read(fd, at, count);
+  if (n <= 0L || n > count) return clipEnd(state, n < 0L ? n : -71L, 0L, bytes);
+  request.offset += n;
+  if (request.offset != total) return 0L;
+  request.offset = 0L;
+  if (phase == ClipSendHeader && !request.reading && request.capacity > 0L) request.phase = ClipSendBody;
+  else if (phase <= ClipSendBody) request.phase = ClipReadHeader;
+  else if (phase == ClipReadHeader) {
+    long result = clipResult(request, fd);
+    if (result <= 0L) return clipEnd(state, result, 0L, bytes);
+    request.phase = ClipReadBody;
+  } else return clipEnd(state, total, address, bytes);
+  return 0L;
+}
+
+export deRfun obr::clipboard::finishUntil(long* state, long address, long capacity, long deadline): long {
+  if (!obr::clipboard::pending(state)) return -9L;
+  long bytes = 0L;
+  long status = clipCopyStatus((ClipboardRequest*)state[1], address, capacity);
+  if (status != 0L) return clipEnd(state, status, 0L, &bytes);
+  while (true) {
+    long ready = obr::abi::watch(obr::clipboard::handle(state), obr::clipboard::events(state), deadline);
+    if (ready < 0L) return clipEnd(state, ready, 0L, &bytes);
+    status = obr::clipboard::step(state, ready, address, capacity, &bytes);
+    if (status != 0L) return status > 0L ? bytes : status;
+  }
+  return -67L;
+}
+
+export deRfun obr::clipboard::finish(long* state, long address, long capacity): long {
+  return obr::clipboard::finishUntil(state, address, capacity, 0L);
+}

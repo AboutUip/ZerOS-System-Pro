@@ -1,10 +1,8 @@
-/* Regression fixture: loop head, conditional even/odd counters, published
-   final values. The boot-time counterpart is
-   dev/Temp/irqwait/compiler-loop-regression.mjs. */
+/* Three adjacent byte-addressed u64 registers in the test mapping. */
 deRfun main(): int {
   volatile long* countOut = (volatile long*)600000000L;
-  volatile long* otherOut = (volatile long*)600000064L;
-  volatile long* doneOut = (volatile long*)600000192L;
+  volatile long* otherOut = countOut + 1L;
+  volatile long* doneOut = countOut + 2L;
   long i = 0L;
   long count = 0L;
   long other = 0L;

@@ -1,0 +1,27 @@
+#VERSION 2
+
+namespace obr {
+namespace clipboard {
+deRfun stateBytes(): long;
+deRfun maxTextBytes(): long;
+deRfun init(long* state): void;
+deRfun pending(long* state): boolean;
+// Reserve one lease without waiting for the browser. Write snapshots the source.
+deRfun beginRead(long* state, long capacity): long;
+deRfun beginWrite(long* state, long address, long bytes): long;
+deRfun beginConfirmedRead(long* state, long capacity): long;
+deRfun beginConfirmedWrite(long* state, long address, long bytes): long;
+// Borrow the lease and mask for watch (read/close or write/close); 0 when idle.
+deRfun handle(long* state): long;
+deRfun events(long* state): long;
+// Consume one watch result and transfer at most one fragment. Returns 0 pending,
+// 1 complete (bytes set), or a negative error (transaction ended). A read
+// copies into caller memory only on successful completion and lease close.
+deRfun step(long* state, long ready, long address, long capacity, long* bytes): long;
+// Synchronous convenience for callers that need to wait; uses the same steps.
+deRfun finish(long* state, long address, long capacity): long;
+deRfun finishUntil(long* state, long address, long capacity, long deadline): long;
+// Close a pending transaction; a submitted native write may already have happened.
+deRfun cancel(long* state): long;
+}
+}

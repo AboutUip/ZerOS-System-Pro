@@ -1,8 +1,2 @@
-# 路径相对本文件。公开无 home 标准错误。
 module obr.sys.stderr
 impl stderr.obr
-impl ../fs/stream.obr
-impl ../abi/core.obr
-impl ../proc/proc.obr
-impl ../text/text.obr
-impl status.obr

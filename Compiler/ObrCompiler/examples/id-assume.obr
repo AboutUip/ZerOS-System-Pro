@@ -1,26 +1,6 @@
-/* 开发者改自己的用户号。
-   沙盒替身从用户号 0、有效用户号 0、组号 0、有效组号 0 开始，能力第 7 位置上。
-   assume(7) 交回 0。记下的用户号和有效用户号都写成 7，并清掉许可、有效、可继承能力。
-   随后 uid() 和 euid() 都必须是 7。读回 0 就不是这次改号。能力还在，后面的 assume(0) 就不会被拒绝。
-   assume(7) 再来一次仍交回 0：有效用户号已经是 7，有效组号等于真实组号，这次不看能力第 7 位。uid() 仍是 7。
-   assume(0) 交回 -1，必须是 Denied，号码 -1。uid() 仍是 7。这次不把根能力装回去。
-   assume(-1) 交回 -22，必须是 Argument，号码 58。uid() 仍是 7。
-   assume(8) 交回 -3，必须是 Missing，号码 59。uid() 仍是 7。
-   -3 在这里只充当槽对不上。8 本身不是内核里缺失的用户。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   只 import obr.proc.id。这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/id-assume.obr examples/id-assume-host.obr lib/obr/proc/id.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-   和真实 obr.sys 一起编，只检查能编过，不启动机器：
-   obrc examples/id-assume.obr lib/obr/proc/id.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者改自己的用户号。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.proc.id;
 
 /* 这一次必须失败，而且号码和枚举都要对上。

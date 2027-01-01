@@ -1,3 +1,4 @@
+#include "../support/Path.hpp"
 #include "Zbin.hpp"
 
 #include "../Diagnostic.hpp"
@@ -571,7 +572,7 @@ ZbinImage parseZbinBytes(const std::vector<uint8_t>& data, const std::string& la
 }
 
 ZbinImage readZbin(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   if (!input) fail("打不开 " + path);
   std::vector<uint8_t> data((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
   return parseZbinBytes(data, path);
@@ -691,7 +692,7 @@ std::vector<uint8_t> encodeZbin(const ZbinImage& image) {
 
 void writeZbin(const std::string& path, const ZbinImage& image) {
   const std::vector<uint8_t> bytes = encodeZbin(image);
-  std::ofstream output(path, std::ios::binary);
+  std::ofstream output(obr::host::nativePath(path), std::ios::binary);
   if (!output) fail("写不出 " + path);
   output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
   if (!output) fail("写不出 " + path);

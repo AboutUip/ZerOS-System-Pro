@@ -2,20 +2,21 @@
  * ZTrace Perf — 可执行程序性能剖析入口。
  *
  * 这是 ztrace 的同目录兄弟产品线，不改 ztrace.mjs：
- *   1. 预检服务与 boot/debug；
  *   2. 用现有 ztrace 抓 warmup / baseline / repeat；
  *   3. 读取 capture.json，做程序窗口、阶段、服务、执行、采样和镜像归因；
  *   4. 写 perf.txt / perf.json / perf.log 和原始 capture。
  */
-import { spawnSync } from "node:child_process";
+import { runCaptureChild } from "./ztrace-child.mjs";
+import { assertOutput, previewInputs } from "./ztrace-preview.mjs";
+import { commandCompleted, currentCapture } from "./ztrace-completion.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildDebugMap,
-  GUEST_ROOT,
   imageBrief,
   loadDebugMap,
+  parseCodeBase,
   REPO_ROOT,
   resolveProgram,
 } from "./ztrace-perf-image.mjs";
@@ -23,7 +24,6 @@ import { aggregateSamples, analyzeCommand, compareReports, PERF_SCHEMA, renderTe
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ZTRACE_PATH = path.join(SCRIPT_DIR, "ztrace.mjs");
-const DEBUG_PATH = path.join(GUEST_ROOT, "boot/debug");
 
 class CliError extends Error {}
 class PreflightError extends Error {}
@@ -54,9 +54,9 @@ function usage() {
     "  --key-delay <ms>         打字间隔，默认 1000；长路径可调大（键盘环只有 5 个槽）",
     "",
     "分析：",
-    "  --profile quick|deep     quick 默认；deep 用 obrc -debug -zap 重建目标并校验哈希，",
-    "                           生成函数/源行映射和静态 opcode 统计",
-    "  --map <host-file>        显式 .debug；不会做二进制哈希校验，报告标 verified:false",
+    "  --profile quick|deep     quick 默认；deep 采更多基线样本",
+    "  --map <host-file>        ZBIN 调试侧车；默认读取映像旁的 .debug，存在时必须通过校验",
+    "  --code-base <addr>       目标 CODE 装载字节地址（十进制/0x）；未提供时不归属采样 PC",
     "  --probe                  读取硬件 PerfProbe：输入/显示/帧时间戳（需 Debug 开）",
     "  --probe-mode event|counter|off  探针模式，默认 event；counter 只留计数，off 完全不开探针页",
     "  --scenario <file>        事件驱动场景：按键/文本时间线（ztrace --scenario，CDP 键盘）",
@@ -77,8 +77,8 @@ function explain() {
     "# ztrace-perf 指标口径",
     "",
     "command 窗口：Command.At → CommandEnd.At；不用 elapsedMs（它包含按键和采集）。",
-    "shell_parse：command 起点 → svc 17 起点。",
-    "spawn：svc 17 起点 → Install 起点。",
+    "shell_parse：command 起点 → ZKABI2 spawn 起点。",
+    "spawn：ZKABI2 spawn 起点 → Install 起点。",
     "install：Install → InstallEnd。",
     "program：InstallEnd → 目标核 ProcessExit/TaskExit；没有退出事件时用 CommandEnd 并标 derived。",
     "teardown：program 结束 → CommandEnd。",
@@ -86,7 +86,7 @@ function explain() {
     "wait：CoreStop(wait) → Wake 的配对；与 svc 可能重叠，不重复相加。",
     "residual：program 窗口 − services − display；是“用户执行/未细分”的残差，不是精确 CPU 时间。",
     "exec：trace 的 Exec 计数，按核；目标核与壳共享时，计数包含同核壳/服务，报告标 shared-core。",
-    "insn：目标核程序窗口内的 Insn 采样；ZPB1 用指令号映射 .debug，ZNB1 用位地址/八位组偏移。",
+    "insn：ZCP3 Insn.A0 为字节 PC；用实际 CODE 基址和 16 字节指令边界精确定位。",
     "static/executed：镜像静态指令数 / 目标核执行条数；只作候选指标，不是因果。",
     "memory：报告里的宿主访存批次总耗时；是宿主侧批次，可能与其他 span 重叠。",
     "display：Gpu/Frame span 的最大值，避免嵌套重复相加。",
@@ -155,6 +155,7 @@ function parseArgs(argv) {
     keyDelay: 1000,
     profile: "quick",
     map: null,
+    codeBase: null,
     compare: null,
     probe: false,
     probeMode: "event",
@@ -164,7 +165,7 @@ function parseArgs(argv) {
     explain: false,
     help: false,
   };
-  const values = new Set(["--program", "--args", "--arg", "--stdin", "--repeat", "--warmup", "--retry", "--baseline", "--timeout", "--key-delay", "--profile", "--map", "--compare", "--scenario", "--probe-mode", "--out"]);
+  const values = new Set(["--program", "--args", "--arg", "--stdin", "--repeat", "--warmup", "--retry", "--baseline", "--timeout", "--key-delay", "--profile", "--map", "--code-base", "--compare", "--scenario", "--probe-mode", "--out"]);
   const flags = new Set(["--json", "--probe", "--explain", "--help"]);
   for (let index = 0; index < argv.length; index += 1) {
     const raw = argv[index] ?? "";
@@ -201,6 +202,13 @@ function parseArgs(argv) {
       if (value !== "quick" && value !== "deep") throw new CliError("--profile 只支持 quick 或 deep");
       options.profile = value;
     } else if (flag === "--map") options.map = value;
+    else if (flag === "--code-base") {
+      try {
+        options.codeBase = parseCodeBase(value);
+      } catch (error) {
+        throw new CliError(error.message);
+      }
+    }
     else if (flag === "--compare") options.compare = path.resolve(process.cwd(), value);
     else if (flag === "--scenario") options.scenario = path.resolve(process.cwd(), value);
     else if (flag === "--probe-mode") {
@@ -218,44 +226,6 @@ function logLine(lines, message) {
   const line = `${new Date().toISOString()} ${message}`;
   lines.push(line);
   if (process.env.ZTRACE_PERF_DEBUG === "1") process.stderr.write(`${line}\n`);
-}
-
-async function checkHttp(url, expected, label) {
-  let response;
-  try {
-    response = await fetch(url, { signal: AbortSignal.timeout(5000) });
-  } catch (error) {
-    throw new PreflightError(`${label} ${url} 不可达：${error instanceof Error ? error.message : String(error)}`);
-  }
-  try {
-    await response.body?.cancel();
-  } catch {
-    /* 只关心状态码。 */
-  }
-  if (response.status !== expected) {
-    throw new PreflightError(`${label} ${url} 返回 ${response.status}，需要 ${expected}`);
-  }
-}
-
-async function preflight(options, lines) {
-  if (Number(process.versions.node.split(".")[0]) < 22) {
-    throw new PreflightError(`需要 Node 22+，当前 ${process.versions.node}`);
-  }
-  await checkHttp("http://localhost:5173/", 200, "预览");
-  await checkHttp("http://127.0.0.1:8765/", 426, "NAS");
-  if (!fs.existsSync(DEBUG_PATH)) throw new PreflightError(`缺少 ${DEBUG_PATH}`);
-  const bytes = fs.readFileSync(DEBUG_PATH);
-  if (bytes.length !== 1 || bytes[0] !== 1) {
-    throw new PreflightError(`${DEBUG_PATH} 必须是单个字节 0x01；当前 ${bytes.toString("hex")}`);
-  }
-  if (!fs.existsSync(ZTRACE_PATH)) throw new PreflightError(`找不到 ${ZTRACE_PATH}`);
-  logLine(lines, `preflight ok url=5173 nas=426 debug=01`);
-}
-
-function guestFileExists(guest) {
-  const clean = String(guest).replace(/^\/+/, "");
-  const host = path.join(GUEST_ROOT, ...clean.split("/"));
-  return fs.existsSync(host);
 }
 
 function loadScenario(file) {
@@ -281,61 +251,44 @@ function buildCommand(program, options) {
   const args = [...splitArgs(options.args), ...options.argList];
   let text = [program.guest, ...args.map(quoteGuest)].join(" ");
   if (options.stdin !== null) {
-    if (!guestFileExists(options.stdin)) throw new CliError(`--stdin 目标不存在：${options.stdin}`);
+    if (!/^\/(?:temp\/test|share\/man)\/[\w./-]+$/u.test(options.stdin) || options.stdin.split("/").includes("..")) throw new CliError("--stdin must use a synthetic fixture path");
     text += ` < ${quoteGuest(options.stdin)}`;
   }
   if (/[\x00-\x1f\x7f]/.test(text)) throw new CliError("命令含控制字符");
   return text;
 }
 
-function runZtrace(command, outDir, options, lines) {
+async function runZtrace(command, outDir, options, lines) {
   const args = [
     ZTRACE_PATH,
     "--out", outDir,
     "--timeout", String(options.timeoutMs),
     "--key-delay", String(options.keyDelay),
     "--keep-going",
-    "--url",
-    options.probeMode === "counter"
-      ? "http://localhost:5173/?perf=counter"
-      : options.probeMode === "off"
-        ? "http://localhost:5173/?perf=off"
-        : "http://localhost:5173/",
+    "--probe-mode", options.probeMode,
+    "--fixtures",
     "--command", command,
   ];
-  if (options.scenarioFile) {
+  if (options.scenarioFile && !options.isBaseline) {
     args.push("--scenario", options.scenarioFile);
   }
-  if (options.probe) {
-    args.push(
-      "--eval",
-      "(() => { const p = globalThis.ZerOSDebug?.perf; return p ? p.snapshot(8192) : null; })()",
-    );
-  }
-  logLine(lines, `run ztrace command=${JSON.stringify(command)} out=${outDir}`);
-  const result = spawnSync(process.execPath, args, {
-    cwd: REPO_ROOT,
-    encoding: "utf8",
-    timeout: Math.max(180000, options.timeoutMs + 180000),
-    maxBuffer: 64 * 1024 * 1024,
-    windowsHide: true,
-  });
-  if (result.error) throw new Error(`ztrace 启动失败：${result.error.message}`);
-  if (result.stdout) logLine(lines, `ztrace stdout: ${String(result.stdout).trim().split(/\r?\n/).slice(-3).join(" | ")}`);
-  if (result.stderr) logLine(lines, `ztrace stderr: ${String(result.stderr).trim().split(/\r?\n/).slice(-3).join(" | ")}`);
-  logLine(lines, `ztrace exit=${result.status}`);
+  if (options.probe) args.push("--probe");
+  if (options.stdin && !options.isBaseline) args.push("--fixture-input", options.stdin);
+  const result = await runCaptureChild(args, Math.max(180000, options.timeoutMs + 180000));
+  logLine(lines, `ztrace exit=${result.code} watchdog=${result.killed}`);
   const capturePath = path.join(outDir, "capture.json");
   if (!fs.existsSync(capturePath)) {
     throw new Error(`ztrace 没有写出 capture.json；见 ${path.join(outDir, "capture.log")}`);
   }
-  return { capturePath, status: result.status };
+  return { capturePath, status: result.code };
 }
 
 function validCommand(command) {
   if (!command || typeof command !== "object") return "missing command";
   if (typeof command.error === "string" && command.error.length > 0) return command.error;
-  if (!command.windows || !Number.isFinite(Number(command.windows.commandMs))) return "no command window";
-  const commandMs = Number(command.windows.commandMs);
+  if (!commandCompleted(command)) return "terminal completion was not verified";
+  const commandMs = command.windows?.commandMs ?? command.windows?.observedMs;
+  if (!Number.isFinite(commandMs)) return "no command window";
   if (commandMs <= 1) return `command window too short (${commandMs}ms)`;
   const start = Number(command.windows.commandStartAt);
   const end = Number(command.windows.commandEndAt);
@@ -346,6 +299,7 @@ function validCommand(command) {
 }
 
 function probeSnapshotFromCapture(capture) {
+  if (Object.hasOwn(capture.commands?.[0] ?? {}, "probe")) return capture.commands[0].probe;
   const evals = Array.isArray(capture?.evals) ? capture.evals : [];
   for (let index = evals.length - 1; index >= 0; index -= 1) {
     const item = evals[index];
@@ -394,8 +348,8 @@ function bootTimeline(capture) {
     pageAt: t0 > 0 ? t0 : null,
     promptAt: promptAt > 0 ? promptAt : null,
     pageToLogoMs: interval("page", "logo"),
-    logoToTermUpMs: interval("logo", "term-up") ?? interval("logo", "prompt"),
-    pageToTermUpMs: interval("page", "term-up") ?? interval("page", "prompt"),
+    logoToTermUpMs: interval("logo", "term-up"),
+    pageToTermUpMs: interval("page", "term-up"),
     termUpToPromptMs: promptAt > 0 && at("term-up") !== null ? Number((promptAt - at("term-up")).toFixed(1)) : null,
     pageToPromptMs: promptAt > 0 && t0 > 0 ? Number((promptAt - t0).toFixed(1)) : null,
     marks: marks.map((mark) => ({ name: String(mark.Name), atMs: rel(Number(mark.At)) })),
@@ -409,7 +363,7 @@ function bootText(boot) {
     "",
     "启动时间线（页面 __zerosBoot）:",
     `  page -> logo        ${f(boot.pageToLogoMs)}`,
-    `  logo -> ready       ${f(boot.logoToTermUpMs)}   (Starting 可见时长；无 term-up 时用 prompt 标记)`,
+    `  logo -> term-up     ${f(boot.logoToTermUpMs)}`,
     `  term-up -> prompt   ${f(boot.termUpToPromptMs)}`,
     `  page -> prompt      ${f(boot.pageToPromptMs)}`,
   ].join("\n");
@@ -419,12 +373,14 @@ function buildReport({ outDir, capturePath, capture, options, program, debugInfo
   const aggregate = aggregateSamples(analyses, { baseline });
   const verdict = aggregate.findings.find((finding) => finding.level === "candidate") ?? aggregate.findings[0] ?? null;
   const limitations = [];
-  if (debugInfo === null) {
-    appendLimitation(limitations, "没有 .debug 源行映射；热点只到指令地址。用 --profile deep 生成并校验。");
-  } else if (debugInfo.status !== "ok") {
-    appendLimitation(limitations, `源行映射不可用：${debugInfo.status}${debugInfo.message ? `：${debugInfo.message}` : ""}`);
-  } else if (debugInfo.verified !== true) {
-    appendLimitation(limitations, "源行映射未做二进制哈希校验（--map 显式文件）。");
+  if (analyses.some(analysis => analysis.windowSource === "submit-to-visible-prompt")) {
+    appendLimitation(limitations, "Wall time includes terminal display and grid polling; it is an upper bound, not a Shell execution span.");
+  }
+  if (debugInfo.status !== "ok") {
+    appendLimitation(limitations, "没有 ZBIN 调试侧车；用 obrc -debug 在编译映像时生成。");
+  }
+  if (options.codeBase === null) {
+    appendLimitation(limitations, "未提供目标 CODE 装载地址；Insn 样本只显示原始 ZCP3 PC，不归属映像。");
   }
   if (aggregate.quality.sharedCoreRuns > 0) {
     appendLimitation(limitations, "目标核与命令壳共享；Exec 计数包含同核壳/服务，程序执行条数不能精确分割。");
@@ -433,7 +389,7 @@ function buildReport({ outDir, capturePath, capture, options, program, debugInfo
     appendLimitation(limitations, "部分样本没有 ProcessExit/TaskExit；退出码未知，完成性只按提示符判断。");
   }
   if (analyses.some((analysis) => analysis.spawn?.replyObserved === false)) {
-    appendLimitation(limitations, "部分样本没有观察到 svc 17 的 SvcReply；spawn 时长由 svc 起点到 Install 起点推导。");
+    appendLimitation(limitations, "部分样本没有观察到 ZKABI2 spawn 的 SvcReply；spawn 时长由 svc 起点到 Install 起点推导。");
   }
   if (options.probe) {
     const probes = analyses.map((analysis) => analysis.probe).filter((probe) => probe !== null);
@@ -463,7 +419,7 @@ function buildReport({ outDir, capturePath, capture, options, program, debugInfo
       node: process.version,
       platform: process.platform,
       arch: process.arch,
-      url: "http://localhost:5173/",
+      url: capture?.url ?? null,
       captureSchema: capture?.schema ?? null,
       debug: capture?.debug ?? null,
       probeMode: options.probeMode,
@@ -476,13 +432,13 @@ function buildReport({ outDir, capturePath, capture, options, program, debugInfo
       targetId: program.targetId,
       image: imageBrief(program.image),
       source: program.source,
-      map: debugInfo === null ? null : {
-        status: debugInfo.status ?? "ok",
+      codeBase: options.codeBase === null ? null : `0x${options.codeBase.toString(16)}`,
+      map: {
+        status: debugInfo.status,
         verified: debugInfo.verified === true,
         path: debugInfo.path ?? null,
         hash: debugInfo.hash ?? null,
         debugBytes: debugInfo.debugBytes ?? null,
-        zapBytes: debugInfo.zapBytes ?? null,
       },
     },
     capturePath,
@@ -516,34 +472,22 @@ async function main() {
   }
   const logLines = [];
   let program;
+  let debugInfo;
   try {
     program = resolveProgram(options.program);
+    debugInfo = options.map === null ? await buildDebugMap(program) : loadDebugMap(options.map, program.image);
   } catch (error) {
     throw new CliError(error instanceof Error ? error.message : String(error));
   }
   const outDir = makeOutDir(options, program);
+  try { assertOutput(previewInputs(), outDir); } catch (error) { throw new PreflightError(error.message); }
   fs.mkdirSync(outDir, { recursive: true });
+  if (fs.readdirSync(outDir).length > 0) throw new CliError("Use a fresh output directory");
   const logPath = path.join(outDir, "perf.log");
   const flushLog = () => fs.writeFileSync(logPath, `${logLines.join("\n")}\n`);
   logLine(logLines, `program ${program.guest} host=${program.host}`);
   logLine(logLines, `image ${program.image.kind}/${program.image.mode} bytes=${program.image.bytes} instr=${program.image.instructions}`);
-  await preflight(options, logLines);
-
-  let debugInfo = null;
-  if (options.map !== null) {
-    debugInfo = loadDebugMap(options.map);
-    logLine(logLines, `map explicit=${options.map} verified=false`);
-  } else if (options.profile === "deep") {
-    logLine(logLines, "building verified debug map");
-    debugInfo = await buildDebugMap(program);
-    logLine(logLines, `map status=${debugInfo.status}${debugInfo.verified ? " verified" : ""}`);
-  } else {
-    const sidecar = `${program.host}.debug`;
-    if (fs.existsSync(sidecar)) {
-      debugInfo = loadDebugMap(sidecar);
-      logLine(logLines, `map sidecar=${sidecar} verified=false`);
-    }
-  }
+  logLine(logLines, `map status=${debugInfo.status}${debugInfo.verified ? ` verified=${debugInfo.path}` : ""}`);
 
   let scenario = null;
   if (options.scenario !== null) {
@@ -582,7 +526,7 @@ async function main() {
       fs.mkdirSync(runDir, { recursive: true });
       let run;
       try {
-        run = runZtrace(item.command, runDir, options, logLines);
+        run = await runZtrace(item.command, runDir, { ...options, isBaseline: item.role === "baseline" }, logLines);
       } catch (error) {
         lastReason = error instanceof Error ? error.message : String(error);
         logLine(logLines, `ztrace failed ${index} ${item.role} attempt=${attempt}: ${lastReason}`);
@@ -592,6 +536,9 @@ async function main() {
       let capture;
       try {
         capture = JSON.parse(fs.readFileSync(run.capturePath, "utf8"));
+        if (!currentCapture(capture) || capture.commands?.length !== 1 || capture.commands[0]?.command !== item.command) {
+          throw new Error("Capture protocol or measured command identity mismatch");
+        }
       } catch (error) {
         lastReason = `capture.json 读取失败：${error instanceof Error ? error.message : String(error)}`;
         logLine(logLines, `capture failed ${index} ${item.role} attempt=${attempt}`);
@@ -600,7 +547,7 @@ async function main() {
       }
       if (firstCapture === null) firstCapture = capture;
       const command = capture.commands?.[0];
-      const reason = validCommand(command);
+      const reason = validCommand(command) ?? (run.status !== 0 ? `capture process exit=${run.status}` : null);
       if (reason !== null) {
         lastReason = reason;
         logLine(logLines, `invalid ${index} ${item.role} attempt=${attempt}: ${reason}`);
@@ -616,12 +563,9 @@ async function main() {
             commandIndex: 0,
             program,
             debugMap: debugInfo?.status === "ok" ? debugInfo.debug : null,
-            zapProfile: debugInfo?.status === "ok" ? debugInfo.zap : null,
+            codeBase: options.codeBase,
             probe: options.probe ? probeSnapshotFromCapture(capture) : null,
           });
-        }
-        if (analysis.spawn === null || analysis.install === null || analysis.program.wallMs <= 1 || analysis.exec.total === 0) {
-          throw new Error(`没有有效的 spawn/install/program 窗口（spawn=${analysis.spawn !== null}, install=${analysis.install !== null}, program=${analysis.program.wallMs}ms, exec=${analysis.exec.total}）`);
         }
         analysis.capturePath = run.capturePath;
         analysis.runIndex = index;
@@ -693,7 +637,7 @@ async function main() {
     process.stdout.write(`\nperf.json: ${path.join(outDir, "perf.json")}\n`);
     process.stdout.write(`perf.txt:  ${path.join(outDir, "perf.txt")}\n`);
   }
-  return 0;
+  return invalid.length === 0 && analyses.length === options.repeat ? 0 : 1;
 }
 
 main().then((code) => {
@@ -701,7 +645,6 @@ main().then((code) => {
 }).catch((error) => {
   if (error instanceof PreflightError) {
     process.stderr.write(`ztrace-perf preflight: ${error.message}\n`);
-    process.stderr.write("启动 Vite/NAS，并确认 boot/debug 是单个字节 0x01。\n");
     process.exitCode = 2;
     return;
   }

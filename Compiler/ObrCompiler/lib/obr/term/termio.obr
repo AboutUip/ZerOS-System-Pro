@@ -1,9 +1,10 @@
-/* 统一终端接口；ioctl 请求号、缓冲与旧状态转换都在私有 ABI。 */
+/* ZKABI2 终端属性、路径与前台进程组。 */
 import obr.term.termio;
 import obr.abi.core;
 import obr.sys.status;
 
 @Fails deRfun obr::termio::mode(long fd): long {
+  if (fd < 0L) { throw fail.of(obr::status::Status::BadHandle); }
   long value = 0L;
   long status = obr::abi::termMode(fd, &value);
   if (status != 0L) {
@@ -13,6 +14,8 @@ import obr.sys.status;
 }
 
 @Fails deRfun obr::termio::setMode(long fd, long mode): long {
+  if (fd < 0L) { throw fail.of(obr::status::Status::BadHandle); }
+  if (mode < 0L || mode > 7L) { throw fail.of(obr::status::Status::Invalid); }
   long old = 0L;
   long status = obr::abi::setTermMode(fd, mode, &old);
   if (status != 0L) {
@@ -22,6 +25,7 @@ import obr.sys.status;
 }
 
 @Fails deRfun obr::termio::size(long fd): obr::termio::Size {
+  if (fd < 0L) { throw fail.of(obr::status::Status::BadHandle); }
   long rows = 0L;
   long cols = 0L;
   long status = obr::abi::termSize(fd, &rows, &cols);
@@ -35,6 +39,7 @@ import obr.sys.status;
 }
 
 @Fails deRfun obr::termio::isTerminal(long fd): boolean {
+  if (fd < 0L) { return false; }
   long value = 0L;
   long status = obr::abi::termMode(fd, &value);
   if (status == 0L) {
@@ -43,13 +48,14 @@ import obr.sys.status;
   if (status == (long)obr::status::Status::NotTerminal
       || status == (long)obr::status::Status::NoTerminal
       || status == (long)obr::status::Status::BadHandle
-      || status == (long)obr::status::Status::Invalid) {
+      || status == -116L) { /* ESTALE: the handle no longer resolves. */
     return false;
   }
   throw fail.of((obr::status::Status)status);
 }
 
 @Fails deRfun obr::termio::pathOf(long fd): string {
+  if (fd < 0L) { throw fail.of(obr::status::Status::BadHandle); }
   string out = "";
   long status = obr::abi::termPathAt(fd, &out);
   if (status != 0L) {
@@ -68,6 +74,7 @@ import obr.sys.status;
 }
 
 @Fails deRfun obr::termio::foreground(long fd): long {
+  if (fd < 0L) { throw fail.of(obr::status::Status::BadHandle); }
   long group = 0L;
   long status = obr::abi::termForeground(fd, &group);
   if (status != 0L) {
@@ -78,20 +85,6 @@ import obr.sys.status;
 
 @Fails deRfun obr::termio::setForeground(long fd, long pgid): void {
   long status = obr::abi::setTermForeground(fd, pgid);
-  if (status != 0L) {
-    throw fail.of((obr::status::Status)status);
-  }
-}
-
-@Fails deRfun obr::termio::claim(long fd): void {
-  long status = obr::abi::claimTerminal(fd);
-  if (status != 0L) {
-    throw fail.of((obr::status::Status)status);
-  }
-}
-
-@Fails deRfun obr::termio::release(long fd): void {
-  long status = obr::abi::releaseTerminal(fd);
   if (status != 0L) {
     throw fail.of((obr::status::Status)status);
   }

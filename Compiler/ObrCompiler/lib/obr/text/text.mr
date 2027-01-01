@@ -1,29 +1,26 @@
-/* 位元线上的计数字符串，以及 UTF-8 和 string 的互转。
-   计数字符串的长度是一个 64 位字，八位组从 +64 起、相邻隔 8 位。整段长度由调用方缓冲决定，不设固定 8192 上限。
-   string 里是 Unicode 标量。放进计数字符串、参数块或文件时写成 UTF-8。
-   不解码的程序仍按八位组调用内核。 */
+/* string 保存 Unicode 标量。缓冲地址、长度和容量以字节计。 */
 namespace obr {
 namespace text {
-/* 把字符串按 UTF-8 写到 address。成功返回 0。标量不合法时返回 7，原处不动。 */
+/* 写长度字（u64），随后写 UTF-8。成功返回 0；标量非法返回 7，不写缓冲。 */
 deRfun put(long address, string text): long;
-/* 读出长度字。长度是八位组数，不是标量个数。 */
 deRfun len(long address): long;
-/* 读第 index 个八位组。调用方自己保证下标在长度以内。 */
+/* 调用方保证 index 在长度以内；返回原始带符号字节。 */
 deRfun at(long address, long index): long;
-/* 按码点比较。相同是 1。string 的 == 只比引用，内容要走这里。 */
+/* 比较字符串内容；相同为 1。 */
 deRfun same(string left, string right): long;
-/* 这段字符串按 UTF-8 占多少个八位组。标量不在 Unicode 范围时返回 -1。 */
+/* 计算 UTF-8 字节数；标量非法返回 -1。 */
 deRfun span(string text): long;
-/* 把字符串按 UTF-8 写到 addr，相邻隔 8 位。room 是能写的八位组数。
-   成功返回写下的个数。放不下或标量不合法返回 -1，已经写下的前缀留着。 */
+/* 写整段 UTF-8，返回字节数；容量不足或标量非法返回 -1，保留已写前缀。 */
 deRfun encode(long addr, long room, string text): long;
-/* 从隔 8 位的 UTF-8 里取出一个标量。index 是字节下标。
-   成功时 *scalar 是码点，返回下一字节下标。截断、过短编码或越界返回 -1，*scalar 不动。 */
+/* 写入能放下的最长完整标量前缀，推进标量下标 cursor，返回字节数。
+   数据非法返回 -1，cursor 不变；已经写入的前缀可能保留。 */
+deRfun encodeChunk(long addr, long room, string text, long* cursor): long;
+/* 成功写出 scalar 并返回下一字节下标；非法、截断或越界返回 -1，scalar 不变。 */
 deRfun next(long addr, long count, long index, long* scalar): long;
-/* 把 scalars 的前 count 个码点收成一份字符串。个数为 0 得到空字符串。
-   个数为负、超过数组长度、或标量不在 Unicode 范围时停机。 */
+/* 用数组前 count 个 Unicode 标量构造字符串。非法输入停机。 */
 deRfun from(array[long] scalars, long count): string;
-/* 解开一段 UTF-8。成功时 *ok 为 1，空字节串得到空字符串。不合法时 *ok 为 0，返回空字符串。 */
+/* 成功时 ok=1；非法 UTF-8 时 ok=0，返回空字符串。 */
 deRfun decode(long addr, long count, long* ok): string;
+
 }
 }

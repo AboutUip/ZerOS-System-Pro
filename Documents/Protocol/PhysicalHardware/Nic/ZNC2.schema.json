@@ -4,8 +4,8 @@
   "version": 2,
   "fullName": "ZerOS NIC Protocol",
   "document": "PhysicalHardware/Nic/ZNC2.md",
-  "documentSha256": "c0aa8e7ff584cf212aeb59e4bda915a40aa955c1c6b0aa741799ad639ea804d5",
-  "fieldTableSha256": "0fdcd0b44e65fddac55bc0bc6f22ca54f3c3022d08bbfa914776aac1dbcc9485",
+  "documentSha256": "0b59b05dcbde688b8b23b32b434d33ebd09bf67acb4004eef37c381c6ebd07b2",
+  "fieldTableSha256": "8f819dc9e2f21ba25fb2d45305dc197391c01dbecfca51b000b267215c7cbd4a",
   "tables": [
     {
       "name": "Config",
@@ -84,6 +84,11 @@
           "code": 7,
           "name": "statsQueue",
           "contract": "queue -> txFrames rxFrames dropped backlog ; 队列计数与该 RX 队列的 dropped/backlog"
+        },
+        {
+          "code": 256,
+          "name": "attach",
+          "contract": "rxQueues txQueues name:ascii -> kind rxQueues txQueues mtu mac flags ; 仅本地授权通道选择链路，名称占用请求余下字节"
         }
       ]
     }

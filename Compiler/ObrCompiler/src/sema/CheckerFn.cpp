@@ -63,7 +63,7 @@ std::string Checker::fnSignatureOf(const Function& function, bool closure) const
 }
 
 /* ZCP3 的间接调用与直接调用共享聚合 ABI：按值 struct/union/span 逐字展平，
-   聚合返回使用隐藏目的槽。legacy 没有这条编组路径，仍明确拒绝聚合 fn 签名。 */
+   聚合返回使用隐藏目的槽。 */
 void Checker::validateFnTypeText(const std::string& text) const {
   std::vector<std::string> params;
   std::string ret;
@@ -74,47 +74,9 @@ void Checker::validateFnTypeText(const std::string& text) const {
   const bool mentionsClosure = text.find("closure(") != std::string::npos;
   if (mentionsClosure) {
     if (version_ < 2) fail("闭包需要 #VERSION 2");
-    if (!zcp3_) fail("closure 闭包只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-    if (shared_ || pie_) fail("闭包不能跨映像传递：动态库/PIE 不使用 closure");
+
+    if (shared_) fail("闭包不能跨映像传递：动态库 不使用 closure");
   }
-  if (zcp3_) return;
-  if (text.find("float32") != std::string::npos || text.find("long double") != std::string::npos) {
-    fail("float32/long double 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
-  }
-  auto rejectAggregate = [&](const std::string& desc) {
-    std::string rest;
-    fnParamMode(desc, rest);
-    {
-      std::string base;
-      int stars = 0;
-      if (pointerDescriptorStars(rest, base, stars)) validatePointerDescShape(rest);
-    }
-    {
-      std::string elem;
-      long long count = 0;
-      if (splitFixedArrayText(rest, elem, count)) {
-        fail("定长数组只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-      }
-      {
-        int frac = 0;
-        std::string velem;
-        long long vcount = 0;
-        if (splitFixedTypeText(rest, frac)) {
-          fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-        }
-        if (splitVectorTypeText(rest, velem, vcount)) {
-          fail("向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-        }
-      }
-    }
-    if (rest.rfind("span[", 0) == 0) {
-      fail("fn 的签名只接受单字类型，span 要写成 span 变量再多加一层地址或用指针 " + desc);
-    }
-    if (findStruct(rest) != nullptr) fail("fn 的签名只接受单字类型，结构体要传指针 " + desc);
-    if (findUnion(rest) != nullptr) fail("fn 的签名只接受单字类型，union 要传指针 " + desc);
-  };
-  for (const std::string& param : params) rejectAggregate(param);
-  if (ret != "void") rejectAggregate(ret);
 }
 
 /* `&函数名`：值 = 函数标签的代码地址。导入函数没有本映像的地址，
@@ -159,7 +121,7 @@ void Checker::checkExprFnAddress(Expr& expr) {
   if (found < 0) fail("& 只能取变量或函数的地址（不支持闭包/绑定方法）");
   Function& target = (*functions_)[static_cast<std::size_t>(found)];
   if (target.imported) fail("不能取导入函数的地址：函数指针不能跨映像传递 " + name);
-  if (!target.opcode.empty()) fail("指令函数没有地址 " + name);
+  if (target.intrinsic) fail("指令函数没有地址 " + name);
   /* 取地址等于拿到调用能力：@Callfun 与 private 的边界同直接调用一致。 */
   if (target.callfunNone) fail("取地址被 @Callfun 禁止 " + name);
   if (!target.callfun.empty()) {
@@ -331,8 +293,7 @@ const Field* Checker::findMemberField(const Expr& object, const std::string& nam
   return nullptr;
 }
 
-/* 跨映像：函数指针值在一个映像内部一致（链接映像=指令编号、原生=位地址）。
-   导入/导出函数、动态库与 PIE 的签名面都拒绝，避免把一边的地址带到另一边。 */
+/* 重定位后的函数指针只在本映像内传递，不允许跨映像导入或导出。 */
 void Checker::validateFnTypes() {
   const auto descClosure = [](const std::string& text) {
     return text.find("closure(") != std::string::npos;
@@ -375,14 +336,14 @@ void Checker::validateFnTypes() {
     if (usesClosure) {
       if (function.imported) fail("闭包不能跨映像传递 " + function.name);
       if (function.exported) fail("闭包不能跨映像传递：导出函数不能用 closure 参数或返回 " + function.name);
-      if (!function.opcode.empty()) fail("指令函数不能用闭包 " + function.name);
-      if (shared_ || pie_) fail("闭包不能跨映像传递：动态库/PIE 不使用 closure " + function.name);
+      if (function.intrinsic) fail("指令函数不能用闭包 " + function.name);
+      if (shared_) fail("闭包不能跨映像传递：动态库 不使用 closure " + function.name);
       continue;
     }
     if (function.imported) fail("函数指针不能跨映像传递 " + function.name);
     if (function.exported) fail("函数指针不能跨映像传递：导出函数不能用 fn 参数或返回 " + function.name);
-    if (!function.opcode.empty()) fail("指令函数不能用函数指针 " + function.name);
-    if (shared_ || pie_) fail("函数指针不能跨映像传递：动态库/PIE 不使用 fn " + function.name);
+    if (function.intrinsic) fail("指令函数不能用函数指针 " + function.name);
+    if (shared_) fail("函数指针不能跨映像传递：动态库 不使用 fn " + function.name);
   }
 }
 

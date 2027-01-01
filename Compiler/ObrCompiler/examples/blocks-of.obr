@@ -1,30 +1,6 @@
-/* 开发者读出路径上已经存好的块数。
-   沙盒替身的当前目录保持 "/"。六次调用按这个顺序，结果必须是：
-   of("/bin/echo") 返回 1。结果是 5 时这一次失败。
-   of("/bin") 返回 0，不抛。
-   of("") 返回 0，不抛。
-   of("/bin/ls") 返回 1。结果是 4 时这一次失败。
-   of("/missing") 是 Missing，号码 86。那个字没有写入。
-   of("/deny") 是 Denied，号码 -1。
-   "/deny" 是替身的选择。替身交回 -14，什么都不写，库收成 Denied。
-   真实内核遇到未知路径会交回 -2。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   只 import obr.stat.blocks。六次都对上时 main 才返回 0。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/blocks-of.obr examples/blocks-of-host.obr lib/obr/stat/blocks.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o blocks-of
-   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
-   obrc examples/blocks-of.obr lib/obr/stat/blocks.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o blocks-of-link */
+/* 开发者读出路径上已经存好的块数。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.stat.blocks;
 
 deRfun main(): int {

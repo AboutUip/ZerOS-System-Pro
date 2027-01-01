@@ -2,7 +2,6 @@
 module obr.fs.attr
 impl attr.obr
 impl ../abi/core.obr
-impl ../proc/proc.obr
 impl ../mem/heap.obr
 impl ../text/text.obr
 impl ../sys/status.obr

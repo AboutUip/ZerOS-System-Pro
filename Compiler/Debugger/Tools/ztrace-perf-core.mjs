@@ -4,13 +4,13 @@
  * 纯函数：只读 capture.json 的数据，不访问页面、不写产品文件。
  * 所有推导字段都带 source/derived 标记；没有直接事件的地方不猜。
  */
-import { mapSample } from "./ztrace-perf-image.mjs";
+import { INSTRUCTION_BYTES, mapSample, parseCodeBase } from "./ztrace-perf-image.mjs";
+import { protocolById } from "./protocol-constants.generated.mjs";
 
 const OP = {
   Svc: 1,
   SvcReply: 2,
   CoreStop: 5,
-  Prompt: 6,
   Command: 7,
   CommandEnd: 8,
   Install: 9,
@@ -34,48 +34,9 @@ const OP = {
 };
 
 export const PERF_SCHEMA = "zeros.ztrace.perf/1";
-export const SERVICE_NAMES = {
-  1: "yield",
-  2: "alloc",
-  3: "free",
-  4: "stat",
-  5: "open",
-  6: "close",
-  7: "read",
-  8: "write",
-  9: "readdir",
-  10: "mkdir",
-  11: "unlink",
-  12: "load",
-  13: "unload",
-  14: "chmod",
-  15: "chown",
-  16: "chdir",
-  17: "spawn",
-  18: "kill",
-  19: "sigtake",
-  20: "pipe",
-  21: "wait",
-  22: "loadlib",
-  23: "devio",
-  24: "dup",
-  25: "dup2",
-  26: "font",
-  27: "exit",
-  28: "exit-status",
-  29: "getcwd",
-  30: "clock",
-  31: "utime",
-  32: "ident",
-  33: "task",
-  34: "list",
-  35: "prompt",
-  36: "command",
-  37: "frame",
-  38: "frameWait",
-  39: "present",
-  40: "feed",
-};
+const serviceOperations = protocolById("ZKABI2").tables.find(({ name }) => name === "KABIOperation").rows;
+export const SERVICE_NAMES = Object.fromEntries(serviceOperations.map(({ code, name }) => [code, name]));
+const SPAWN_SERVICE = serviceOperations.find(({ name }) => name === "spawn").code;
 export const PORT_KINDS = { 1: "xchg", 2: "fill", 3: "carry", 4: "offer" };
 export const STOP_REASONS = { 0: "halt", 1: "yield", 2: "svc", 3: "fail" };
 
@@ -172,13 +133,6 @@ function pairSpans(entries, startOp, endOp) {
     });
   }
   return { paired, unpaired };
-}
-
-function commandSpan(entries, startAt, endAt) {
-  const command = entries.find((entry) => entry.Op === OP.Command && (startAt === null || Number(entry.At) === startAt));
-  const end = entries.find((entry) => entry.Op === OP.CommandEnd && (command === undefined || Number(entry.At) >= Number(command.At)));
-  const prompt = entries.find((entry) => entry.Op === OP.Prompt && (command === undefined || Number(entry.At) >= Number(command.At)));
-  return { command, end, prompt };
 }
 
 function findExits(entries, start, end, programCore) {
@@ -502,63 +456,68 @@ function summarizeProbe(snapshot, traceEntries = []) {
   };
 }
 
-function summarizeInsn(entries, programStart, programEnd, programCore, image, debugMap) {
+function summarizeInsn(entries, programStart, programEnd, programCore, image, debugMap, loadBase) {
   const all = entries.filter(
     (entry) => entry.Op === OP.Insn && number(entry.Core) === programCore
       && number(entry.At) >= programStart && number(entry.At) <= programEnd,
   ).sort((left, right) => number(left.At) - number(right.At));
-  const staticInstructions = Number.isFinite(image?.instructions) ? image.instructions : null;
-  const inRange = [];
-  const outOfRange = [];
-  for (const entry of all) {
-    const pc = field64(entry, "A0");
-    if (staticInstructions !== null && pc >= staticInstructions) outOfRange.push(entry);
-    else inRange.push(entry);
-  }
+  const base = loadBase == null || !image ? null : parseCodeBase(loadBase);
+  const codeBytes = BigInt(image?.codeBytes ?? 0);
+  if (base !== null && base + codeBytes > (1n << 64n)) throw new Error("Loaded CODE range exceeds u64");
+  const totals = { targetSamples: 0, targetUnits: 0, outsideSamples: 0, outsideUnits: 0,
+    unclassifiedSamples: 0, unclassifiedUnits: 0 };
   const buckets = new Map();
-  const bucketFor = (entry) => {
-    const pc = field64(entry, "A0");
-    const mapped = mapSample(debugMap, pc, image?.mode === "native" ? "native" : "zap");
-    const label = mapped
-      ? (mapped.function || `${mapped.file}:${mapped.line}`)
-      : `#${pc}`;
-    const key = mapped ? `${label}\t${mapped.file}\t${mapped.line}` : `#${pc}\t\t`;
-    const current = buckets.get(key) ?? {
+  let previous = null;
+  let hasMapped = false;
+  for (const entry of all) {
+    const pc = BigInt.asUintN(64, BigInt(field64(entry, "A0")));
+    const units = Math.max(1, number(field64(entry, "A1"), 1));
+    const offset = base === null ? null : pc - base;
+    if (offset !== null && (offset < 0n || offset >= codeBytes || offset % INSTRUCTION_BYTES !== 0n)) {
+      totals.outsideSamples += 1;
+      totals.outsideUnits += units;
+      previous = null;
+      continue;
+    }
+    if (offset === null) {
+      totals.unclassifiedSamples += 1;
+      totals.unclassifiedUnits += units;
+    } else {
+      totals.targetSamples += 1;
+      totals.targetUnits += units;
+    }
+    const mapped = offset === null ? null : mapSample(debugMap, pc, base);
+    const pcLabel = `0x${pc.toString(16)}`;
+    const hasSource = Boolean(mapped?.line && mapped.file);
+    hasMapped ||= hasSource;
+    const label = mapped?.function || (hasSource ? `${mapped.file}:${mapped.line}` : pcLabel);
+    const key = `${label}\t${mapped?.file ?? ""}\t${mapped?.line ?? 0}`;
+    const bucket = buckets.get(key) ?? {
       name: label,
       file: mapped?.file ?? "",
       line: mapped?.line ?? 0,
+      pc: pcLabel,
       units: 0,
       samples: 0,
       sampleMs: 0,
     };
-    return current;
-  };
-  let previous = null;
-  for (const entry of inRange) {
-    const bucket = bucketFor(entry);
-    const units = Math.max(1, number(field64(entry, "A1"), 1));
     bucket.units += units;
     bucket.samples += 1;
-    buckets.set(`${bucket.name}\t${bucket.file}\t${bucket.line}`, bucket);
+    buckets.set(key, bucket);
     if (previous !== null) {
       const delta = number(entry.At) - number(previous.entry.At);
       if (delta > 0 && delta <= 50_000) {
-        const previousBucket = buckets.get(previous.key);
-        if (previousBucket !== undefined) previousBucket.sampleMs += delta / 1000;
+        previous.bucket.sampleMs += delta / 1000;
       }
     }
-    previous = { entry, key: `${bucket.name}\t${bucket.file}\t${bucket.line}` };
+    previous = { entry, bucket };
   }
-  const targetUnits = inRange.reduce((sum, entry) => sum + Math.max(1, number(field64(entry, "A1"), 1)), 0);
-  const outsideUnits = outOfRange.reduce((sum, entry) => sum + Math.max(1, number(field64(entry, "A1"), 1)), 0);
   return {
+    ...totals,
     samples: all.length,
-    units: targetUnits + outsideUnits,
-    targetSamples: inRange.length,
-    targetUnits,
-    outsideSamples: outOfRange.length,
-    outsideUnits,
-    mapped: debugMap !== null && debugMap !== undefined,
+    units: totals.targetUnits + totals.outsideUnits + totals.unclassifiedUnits,
+    codeBase: base === null ? null : `0x${base.toString(16)}`,
+    mapped: hasMapped,
     top: [...buckets.values()].sort((a, b) => (b.sampleMs || b.units) - (a.sampleMs || a.units)).slice(0, 12),
     source: "entries",
   };
@@ -575,21 +534,21 @@ function pct(value, total) {
 
 /**
  * 分析一个 command 窗口。
- * options: { program, commandIndex, debugMap, zapProfile, baselineMs }
+ * options: { program, commandIndex, debugMap, codeBase, baselineMs }
  */
 export function analyzeCommand(capture, options = {}) {
   const commandIndex = Number.isInteger(options.commandIndex) ? options.commandIndex : 0;
   const command = capture?.commands?.[commandIndex];
   if (!command) throw new Error(`capture 没有第 ${commandIndex} 条命令`);
   const entries = Array.isArray(command.entries) ? command.entries : [];
-  const commandStart = number(command.windows?.commandStartAt, NaN);
-  const commandEnd = number(command.windows?.commandEndAt, NaN);
+  const commandStart = command.windows?.commandStartAt ?? NaN;
+  const commandEnd = command.windows?.commandEndAt ?? NaN;
+  const windowSource = command.windows?.source ?? "trace-command-span";
   if (!Number.isFinite(commandStart) || !Number.isFinite(commandEnd)) {
     throw new Error(`命令 ${JSON.stringify(command.command)} 没有完整 Command/CommandEnd 窗口`);
   }
   const commandMs = (commandEnd - commandStart) / 1000;
-  const prompts = command.windows?.promptAt;
-  const promptAt = Number.isFinite(Number(prompts)) ? Number(prompts) : null;
+  const promptAt = Number.isFinite(command.windows?.promptAt) ? command.windows.promptAt : null;
   const svc = pairSpans(entries, OP.Svc, OP.SvcReply);
   const installs = pairSpans(entries, OP.Install, OP.InstallEnd);
   const ports = pairSpans(entries, OP.Port, OP.PortEnd);
@@ -602,34 +561,39 @@ export function analyzeCommand(capture, options = {}) {
   const commandSpanId = number(entries.find((entry) => entry.Op === OP.Command)?.Span, 0);
   parentOf.set(commandSpanId, 0);
 
-  /* svc 17 的回复偶尔不在环里（spawn 返回前子任务已开始）；用未配对起点兜底，
+  /* spawn 的回复偶尔不在环里（spawn 返回前子任务已开始）；用未配对起点兜底，
      不把有 Install 的外部程序误判成内建。 */
   const spawn = [...svc.paired, ...svc.unpaired]
-    .filter((span) => span.a0 === 17 && span.start >= commandStart && span.start <= commandEnd)
+    .filter((span) => span.a0 === SPAWN_SERVICE && span.start >= commandStart && span.start <= commandEnd)
     .sort((left, right) => left.start - right.start)[0] ?? null;
   const install = installs.paired
     .filter((span) => span.start >= (spawn?.start ?? commandStart) && span.end <= commandEnd)
+    .filter((span) => !options.program?.image || span.a1 === options.program.image.bytes)
     .sort((left, right) => left.start - right.start)[0] ?? null;
-  const builtin = spawn === null;
+  const builtin = spawn === null && install === null && !options.program;
+  const observedProgram = install !== null;
+  const targetUnconfirmed = Boolean(options.program) && !observedProgram;
 
-  const programCore = install?.a0 ?? (spawn?.core ?? number(entries.find((entry) => entry.Op === OP.Command)?.Core, 6));
-  const programStart = install?.end ?? spawn?.end ?? spawn?.start ?? commandStart;
-  const exit = findExits(entries, programStart, commandEnd, programCore);
+  const programCore = install?.a0 ?? spawn?.core ?? number(entries.find((entry) => entry.Op === OP.Command)?.Core, 6);
+  const sampleStart = install?.end ?? spawn?.end ?? spawn?.start ?? commandStart;
+  const programStart = targetUnconfirmed ? commandEnd : sampleStart;
+  const exit = targetUnconfirmed ? null : findExits(entries, programStart, commandEnd, programCore);
   const programEnd = exit?.at ?? commandEnd;
   const programMs = Math.max(0, programEnd - programStart) / 1000;
   const shellMs = spawn ? Math.max(0, spawn.start - commandStart) / 1000 : 0;
-  const spawnMs = spawn && install ? Math.max(0, install.start - spawn.start) / 1000 : (spawn ? Math.max(0, programStart - spawn.start) / 1000 : 0);
+  const spawnMs = spawn && install ? Math.max(0, install.start - spawn.start) / 1000 : (spawn?.end ? Math.max(0, spawn.end - spawn.start) / 1000 : 0);
   const installMs = install ? Math.max(0, install.end - install.start) / 1000 : 0;
-  const startupMs = Math.max(0, programStart - (install?.end ?? spawn?.end ?? spawn?.start ?? commandStart)) / 1000;
+  const startupMs = targetUnconfirmed ? 0 : Math.max(0, programStart - (install?.end ?? spawn?.end ?? spawn?.start ?? commandStart)) / 1000;
   const teardownMs = exit ? Math.max(0, commandEnd - exit.at) / 1000 : 0;
-  const promptMs = promptAt !== null ? Math.max(0, promptAt - commandEnd) / 1000 : 0;
-  const phaseSum = shellMs + spawnMs + installMs + startupMs + programMs + teardownMs + promptMs;
+  const promptMs = promptAt !== null && windowSource !== "submit-to-visible-prompt"
+    ? Math.max(0, promptAt - commandEnd) / 1000 : null;
+  const phaseSum = shellMs + spawnMs + installMs + startupMs + programMs + teardownMs;
   const phaseSumErrorMs = Math.abs(commandMs - phaseSum);
   const unaccountedMs = Math.max(0, commandMs - phaseSum);
-  const programCoreShared = programCore === number(entries.find((entry) => entry.Op === OP.Command)?.Core, -1);
+  const programCoreShared = observedProgram && programCore === number(entries.find((entry) => entry.Op === OP.Command)?.Core, -1);
 
   const roots = new Set([number(entries.find((entry) => entry.Op === OP.Command)?.Span, 0), spawn?.id ?? 0, install?.id ?? 0]);
-  const inProgram = (span) => !builtin && span.end !== null
+  const inProgram = (span) => observedProgram && span.end !== null
     && span.start >= programStart && span.end <= programEnd
     && scopeMatches(span, programStart, programEnd, programCore, parentOf, roots);
 
@@ -665,7 +629,7 @@ export function analyzeCommand(capture, options = {}) {
 
   const waitRows = [];
   for (const span of waits.paired) {
-    if (builtin || span.start < programStart || span.end > programEnd) continue;
+    if (!observedProgram || span.start < programStart || span.end > programEnd) continue;
     if (span.core !== programCore && !parentChain(span, parentOf).some((id) => roots.has(id))) continue;
     waitRows.push({
       core: span.core,
@@ -699,20 +663,21 @@ export function analyzeCommand(capture, options = {}) {
     const core = number(entry.Core);
     execByCore.set(core, (execByCore.get(core) ?? 0) + number(entry.A0));
   }
-  const targetExec = execByCore.get(programCore) ?? 0;
+  const targetExec = observedProgram ? execByCore.get(programCore) ?? 0 : 0;
   const kernelExec = execByCore.get(2) ?? 0;
   const execTotal = [...execByCore.values()].reduce((sum, value) => sum + value, 0);
 
-  const insn = summarizeInsn(entries, programStart, programEnd, programCore, options.program?.image, options.debugMap ?? null);
+  const insn = summarizeInsn(entries, sampleStart, programEnd, programCore, options.program?.image,
+    options.debugMap, observedProgram ? options.codeBase : null);
   const probe = summarizeProbe(options.probe ?? null, entries);
   const staticInstructions = Number.isFinite(options.program?.image?.instructions) ? options.program.image.instructions : null;
   const staticPerExecuted = staticInstructions !== null && targetExec > 0 ? staticInstructions / targetExec : null;
-  const ips = programMs > 0 ? targetExec / (programMs / 1000) : null;
+  const ips = programMs > 0 && targetExec > 0 ? targetExec / (programMs / 1000) : null;
 
   const memoryRaw = parseMemoryReport(command.report);
   const memory = memoryRaw === null ? null : {
     ...memoryRaw,
-    target: memoryRaw.core.find((row) => row.core === programCore) ?? null,
+    target: observedProgram ? memoryRaw.core.find((row) => row.core === programCore) ?? null : null,
   };
   const gpu = parseGpu(entries, commandStart, commandEnd);
   const displayMs = Math.max(gpu.gpuMs, gpu.frameMs);
@@ -740,16 +705,16 @@ export function analyzeCommand(capture, options = {}) {
   const residualShare = pct(residualMs, programMs);
   const waitShare = pct(waitMs, programMs);
   const queueShare = pct(queueMs, programMs);
-  const memoryCoreMs = memory?.target?.totalMs ?? memory?.totalMs ?? 0;
+  const memoryCoreMs = memory?.target?.totalMs ?? 0;
   const memoryShare = pct(memoryCoreMs, programMs);
   const svcPer1kExec = targetExec > 0 ? (svcCount / targetExec) * 1000 : null;
 
   const findings = [];
   if (builtin) {
-    addFinding(findings, "builtin", "observation", "E1", "没有外部程序 Install/Spend；这是内建或没有程序窗口。", []);
+    addFinding(findings, "builtin", "observation", "E1", "没有外部程序 Install/spawn 事件，也没有指定外部程序。", []);
   }
-  if (options.program?.image?.mode === "interpreter") {
-    addFinding(findings, "interpreter", "observation", "E1", "目标是 ZPB1，按解释器执行；CPU 执行成本不能按原生指令假设。", []);
+  if (options.program && install === null) {
+    addFinding(findings, "install-unobserved", "limitation", "E1", "没有目标 Install 事件；程序窗口及其执行核未独立确认。", []);
   }
   if (programCoreShared) {
     addFinding(
@@ -771,7 +736,7 @@ export function analyzeCommand(capture, options = {}) {
       [`image=${options.program?.guest ?? "?"}`, `instructions=${staticInstructions}`, `executed=${targetExec}`],
     );
   }
-  if (prePostShare >= 50) {
+  if (observedProgram && prePostShare >= 50) {
     addFinding(
       findings,
       "pre-post",
@@ -794,15 +759,12 @@ export function analyzeCommand(capture, options = {}) {
   const topService = services[0];
   if (topService !== undefined && programMs > 0 && topService.totalMs / programMs >= 0.4) {
     const share = (topService.totalMs / programMs) * 100;
-    const listNote = topService.name === "list"
-      ? "目录应答已经在监督核窗口里，这段时间是客机逐项再读，不是又一次几 KB 传输。"
-      : "这段时间在内核服务里，不在客程序自己的循环里。";
     addFinding(
       findings,
       "service-dominates",
       "candidate",
       "E2",
-      `${topService.name} 占程序窗口 ${share.toFixed(1)}%（${topService.totalMs.toFixed(1)}ms，${topService.count} 次）。${listNote}`,
+      `${topService.name} 占程序窗口 ${share.toFixed(1)}%（${topService.totalMs.toFixed(1)}ms，${topService.count} 次）。`,
       [`service=${topService.name}`, `ms=${topService.totalMs.toFixed(1)}`, `count=${topService.count}`],
     );
   }
@@ -826,7 +788,7 @@ export function analyzeCommand(capture, options = {}) {
       waitRows.slice(0, 5).map((row) => `${row.reason} core=${row.core} ${row.ms.toFixed(1)}ms`),
     );
   }
-  if (displayShare >= 20) {
+  if (observedProgram && displayShare >= 20) {
     addFinding(
       findings,
       "display",
@@ -859,13 +821,15 @@ export function analyzeCommand(capture, options = {}) {
   if (insn.targetSamples > 0 && insn.targetSamples < 100) {
     addFinding(findings, "sample-low", "limitation", "E1", `目标核只有 ${insn.targetSamples} 条 Insn 采样；短程序热点置信度低，需要增加 repeat/采样。`, []);
   }
-  if (!exit) {
+  const exitCode = command.exitCode ?? null;
+  const exitCodeSource = command.exitCodeSource ?? "none";
+  if (exitCode === null) {
     addFinding(findings, "exit-unknown", "limitation", "E1", "命令窗口内没有看到 ProcessExit/TaskExit；退出码未知，程序完成性只按提示符判断。", []);
-  } else if (exit.code !== 0) {
-    addFinding(findings, "exit-nonzero", "candidate", "E2", `程序以非 0 退出（${exit.code}）；这不是一个纯成功样本，先确认程序是否按预期完成。`, [`exit=${exit.code}`, `source=${exit.source}`]);
+  } else if (exitCode !== 0) {
+    addFinding(findings, "exit-nonzero", "observation", "E1", `命令退出码为 ${exitCode}；核对该命令的预期退出码。`, [`exit=${exitCode}`, `source=${exitCodeSource}`]);
   }
-  if (options.debugMap === null || options.debugMap === undefined) {
-    addFinding(findings, "unmapped", "limitation", "E1", "没有可用的 .debug 对照表；热点只能到指令地址，不能给函数/源行。", []);
+  if (!insn.mapped) {
+    addFinding(findings, "unmapped", "limitation", "E1", "没有可定位到源码的 ZCP3 样本；需有效侧车、装载基址及 Insn 事件。", []);
   }
   if (probe !== null && probe.dropped > 0) {
     addFinding(findings, "probe-dropped", "limitation", "E1", `PerfProbe 丢弃 ${probe.dropped} 条记录；输入/显示样本不完整。`, [`records=${probe.records}`]);
@@ -889,6 +853,7 @@ export function analyzeCommand(capture, options = {}) {
     commandStart,
     commandEnd,
     commandMs,
+    windowSource,
     promptAt,
     builtin,
     spawn: spawn === null ? null : {
@@ -908,21 +873,21 @@ export function analyzeCommand(capture, options = {}) {
       ms: installMs,
     },
     program: {
-      core: programCore,
+      core: targetUnconfirmed ? null : programCore,
       sharedCore: programCoreShared,
-      start: programStart,
-      end: programEnd,
-      wallMs: programMs,
-      windowSource: exit ? "process-exit" : "command-end",
+      start: targetUnconfirmed ? null : programStart,
+      end: targetUnconfirmed ? null : programEnd,
+      wallMs: targetUnconfirmed ? null : programMs,
+      windowSource: observedProgram ? exit?.source ?? "command-end" : "unconfirmed",
       exit,
     },
     phases: {
-      shellMs,
-      spawnMs,
-      installMs,
-      startupMs,
-      programMs,
-      teardownMs,
+      shellMs: targetUnconfirmed && !spawn ? null : shellMs,
+      spawnMs: targetUnconfirmed && !spawn?.end ? null : spawnMs,
+      installMs: targetUnconfirmed ? null : installMs,
+      startupMs: targetUnconfirmed ? null : startupMs,
+      programMs: targetUnconfirmed ? null : programMs,
+      teardownMs: targetUnconfirmed ? null : teardownMs,
       promptMs,
       unaccountedMs,
     },
@@ -956,10 +921,10 @@ export function analyzeCommand(capture, options = {}) {
     coreStops: Object.fromEntries([...coreStops.entries()].sort((a, b) => b[1] - a[1]).map(([key, value]) => [STOP_REASONS[key] ?? `reason-${key}`, value])),
     hostEvents: Object.fromEntries([...hostEvents.entries()].sort((a, b) => b[1] - a[1])),
     attribution: {
-      prePostMs,
-      prePostShare,
-      programMs,
-      programShare,
+      prePostMs: targetUnconfirmed ? null : prePostMs,
+      prePostShare: targetUnconfirmed ? null : prePostShare,
+      programMs: targetUnconfirmed ? null : programMs,
+      programShare: targetUnconfirmed ? null : programShare,
       svcMs,
       svcShare,
       queueMs,
@@ -968,8 +933,8 @@ export function analyzeCommand(capture, options = {}) {
       waitShare,
       displayMs,
       displayShare,
-      residualMs,
-      residualShare,
+      residualMs: targetUnconfirmed ? null : residualMs,
+      residualShare: targetUnconfirmed ? null : residualShare,
       memoryMs: memoryCoreMs,
       memoryGlobalMs: memory?.totalMs ?? null,
       memoryShare,
@@ -987,10 +952,11 @@ export function analyzeCommand(capture, options = {}) {
       pending: command.status?.Pending ?? null,
       faults: Array.isArray(command.faults) ? command.faults.length : null,
       stops: Array.isArray(command.stops) ? command.stops.length : null,
-      exitKnown: exit !== null,
-      exitCode: exit === null ? null : exit.code,
+      exitKnown: exitCode !== null,
+      exitCode,
+      exitCodeSource,
       sharedCore: programCoreShared,
-      mapped: options.debugMap !== null && options.debugMap !== undefined,
+      mapped: insn.mapped,
       targetSamples: insn.targetSamples,
       targetUnits: insn.targetUnits,
       outsideUnits: insn.outsideUnits,
@@ -999,7 +965,7 @@ export function analyzeCommand(capture, options = {}) {
       unaccountedMs,
       phaseSumErrorMs,
       programPartsErrorMs,
-      commandEndedAtPrompt: promptAt !== null && Math.abs(promptAt - commandEnd) < 1000,
+      commandEndedAtPrompt: promptMs !== null && Math.abs(promptAt - commandEnd) < 1000,
     },
   };
 }
@@ -1077,7 +1043,7 @@ export function aggregateSamples(samples, options = {}) {
   ];
   const summary = {};
   for (const field of fields) {
-    const values = samples.map((sample) => Number(get(sample, field))).filter((value) => Number.isFinite(value));
+    const values = samples.map((sample) => get(sample, field)).filter(Number.isFinite);
     summary[field] = stats(values);
   }
   const representative = [...samples].sort((left, right) => left.commandMs - right.commandMs)[Math.floor(samples.length / 2)];
@@ -1124,6 +1090,8 @@ export function compareReports(base, head) {
   if (!base || !head || base.schema !== PERF_SCHEMA || head.schema !== PERF_SCHEMA) {
     throw new Error("--compare 需要两份 zeros.ztrace.perf/1");
   }
+  const baseWindow = base.aggregate?.representative?.windowSource ?? "trace-command-span";
+  const headWindow = head.aggregate?.representative?.windowSource ?? "trace-command-span";
   const fields = [
     ["wall", "commandMs"],
     ["shell", "phases.shellMs"],
@@ -1137,7 +1105,7 @@ export function compareReports(base, head) {
     ["memoryTarget", "attribution.memoryMs"],
   ];
   const rows = [];
-  for (const [name, key] of fields) {
+  for (const [name, key] of baseWindow === headWindow ? fields : []) {
     const left = base.aggregate?.summary?.[key] ?? null;
     const right = head.aggregate?.summary?.[key] ?? null;
     if (left === null || right === null || !Number.isFinite(left.median) || !Number.isFinite(right.median)) continue;
@@ -1159,14 +1127,16 @@ export function compareReports(base, head) {
       generatedAt: base.generatedAt ?? null,
       program: base.program?.guest ?? null,
       samples: base.aggregate?.samples ?? null,
+      windowSource: baseWindow,
     },
     head: {
       generatedAt: head.generatedAt ?? null,
       program: head.program?.guest ?? null,
       samples: head.aggregate?.samples ?? null,
+      windowSource: headWindow,
     },
     rows,
-    verdict: rows.some((row) => row.verdict === "changed") ? "changed" : "within-noise",
+    verdict: rows.length === 0 ? "not-comparable" : rows.some((row) => row.verdict === "changed") ? "changed" : "within-noise",
   };
 }
 
@@ -1191,7 +1161,7 @@ export function renderText(report) {
   line.push(`program: ${report.program.guest}`);
   line.push(`image: ${report.program.image.kind}/${report.program.image.mode}  ${report.program.image.bytes} B` + (report.program.image.instructions !== null ? `  ${report.program.image.instructions} instr  code=${report.program.image.codeBytes} B` : ""));
   line.push(`samples: ${aggregate.samples} valid, ${report.invalid.length} invalid, warmup=${report.warmup}`);
-  line.push(`wall: median ${formatMs(med("commandMs"))} (${formatMs(s.commandMs?.min)} .. ${formatMs(s.commandMs?.max)})`);
+  line.push(`wall (${sample.windowSource ?? "trace-command-span"}): median ${formatMs(med("commandMs"))} (${formatMs(s.commandMs?.min)} .. ${formatMs(s.commandMs?.max)})`);
   const mainFinding = aggregate.findings.find((finding) => finding.level === "candidate") ?? aggregate.findings[0];
   if (mainFinding !== undefined) line.push(`结论: ${mainFinding.text}`);
   line.push("");
@@ -1214,7 +1184,7 @@ export function renderText(report) {
   line.push(`  exit ${sample.program.exit === null || sample.program.exit === undefined ? "unknown" : sample.program.exit.code}`);
   line.push(`  exec target ${sample.exec.target}  kernel core2 ${sample.exec.kernel}  total ${sample.exec.total}`);
   line.push(`  ips ${sample.exec.ips === null ? "?" : Math.round(sample.exec.ips)} instr/s  static/executed ${sample.exec.staticPerExecuted === null ? "?" : sample.exec.staticPerExecuted.toFixed(2)}x`);
-  line.push(`  Insn target ${sample.insn.targetSamples} samples / ${sample.insn.targetUnits} units  outside ${sample.insn.outsideSamples}/${sample.insn.outsideUnits}`);
+  line.push(`  Insn target ${sample.insn.targetSamples} samples / ${sample.insn.targetUnits} units  outside ${sample.insn.outsideSamples}/${sample.insn.outsideUnits}  unclassified ${sample.insn.unclassifiedSamples}/${sample.insn.unclassifiedUnits}`);
   line.push(`  source map ${sample.quality.mapped ? "yes" : "no"}`);
   line.push("");
   line.push("热点服务（程序窗口）:");

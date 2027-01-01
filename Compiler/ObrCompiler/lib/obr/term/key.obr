@@ -1,0 +1,817 @@
+#VERSION 2
+import obr.term.key;
+
+const long TK_FLAGS = 0L;
+const long TK_STACK_SIZE = 1L;
+const long TK_STACK = 2L; // eight slots
+const long TK_PROBE = 10L;
+const long TK_PROBE_END = 11L;
+const long TK_PASTE_ENABLED = 12L;
+const long TK_PASTE = 13L;
+const long TK_PASTE_MATCH = 14L;
+const long TK_PASTE_REPLAY = 15L;
+const long TK_UTF_NEED = 16L;
+const long TK_UTF_CODE = 17L;
+const long TK_UTF_MIN = 18L;
+const long TK_UTF_KIND = 19L;
+const long TK_ESC = 20L;
+const long TK_FRAME_LEN = 21L;
+const long TK_ESC_END = 22L;
+const long TK_TEXT_POS = 23L;
+const long TK_ESC_MS = 24L;
+const long TK_SHIFTED = 25L;
+const long TK_BASE = 26L; // nonnegative layout alternate; -1 marks a legacy Alt event
+const long TK_FRAME_AT = 216L;
+const long TK_FRAME_MAX = 64L;
+
+const long TK_KEY = 1L;
+const long TK_TEXT = 2L;
+const long TK_BEGIN = 3L;
+const long TK_PASTE_TEXT = 4L;
+const long TK_END = 5L;
+const long TK_UNKNOWN = 6L;
+const long TK_REPLY = 7L;
+const long TK_PROBE_TIMEOUT = 8L;
+
+export deRfun obr::term::key::stateBytes(): long { return TK_FRAME_AT + TK_FRAME_MAX; }
+
+export deRfun obr::term::key::init(long* state, long escapeTimeout): long {
+  if (escapeTimeout < 1L) return -1L;
+  for (long i = 0L; i < TK_FRAME_AT / 8L; i += 1L) state[i] = 0L;
+  state[TK_ESC_MS] = escapeTimeout;
+  return 0L;
+}
+
+export deRfun obr::term::key::resetInput(long* state): void {
+  for (long i = TK_PASTE; i <= TK_TEXT_POS; i += 1L) state[i] = 0L;
+  state[TK_PROBE] = 0L;
+  state[TK_SHIFTED] = 0L;
+  state[TK_BASE] = 0L;
+}
+
+export deRfun obr::term::key::setPaste(long* state, long enabled): long {
+  if (enabled != 0L && enabled != 1L) return -1L;
+  if (state[TK_PASTE] != 0L) return -3L;
+  state[TK_PASTE_ENABLED] = enabled;
+  return 0L;
+}
+
+export deRfun obr::term::key::flags(long* state): long { return state[TK_FLAGS]; }
+
+export deRfun obr::term::key::deadline(long* state): long {
+  long end = -1L;
+  // A raw ESC is ambiguous only in legacy mode. CSI/SS3 own their suffix
+  // through a final byte or a stream boundary, even across timed reads.
+  if ((state[TK_ESC] == 1L && !tkBit(state[TK_FLAGS], 1L))
+      || (state[TK_UTF_NEED] != 0L && state[TK_UTF_KIND] == TK_KEY)) {
+    end = state[TK_ESC_END];
+  }
+  if (state[TK_PROBE] == 1L && (end < 0L || state[TK_PROBE_END] < end)) return state[TK_PROBE_END];
+  return end;
+}
+
+deRfun tkBit(long value, long flag): boolean { return value / flag % 2L == 1L; }
+
+deRfun tkSupported(long value): long { return (long)((int)value & 31); }
+
+deRfun tkReportText(long flags): boolean { return tkBit(flags, 8L) && tkBit(flags, 16L); }
+
+deRfun tkScalar(long value): boolean {
+  return value >= 0L && value <= 1114111L && (value < 55296L || value > 57343L);
+}
+
+deRfun tkPrintable(long value): boolean {
+  return tkScalar(value) && value >= 32L && (value < 127L || value > 159L);
+}
+
+deRfun tkEvent(long code, long mods, long phase): long {
+  return code + mods * 2097152L + phase * 536870912L;
+}
+
+deRfun tkOut(long* out, long kind, long value, long aux): long {
+  out[0] = kind;
+  out[1] = value;
+  out[2] = aux;
+  return kind;
+}
+
+deRfun tkLegacyByte(long* out, long value, long alt): long {
+  if (value >= 32L && value < 127L) {
+    if (alt == 0L) return tkOut(out, TK_TEXT, value, 0L);
+    if (value >= 65L && value <= 90L) return tkOut(out, TK_KEY, tkEvent(value + 32L, 3L, 1L), 0L);
+    return tkOut(out, TK_KEY, tkEvent(value, 2L, 1L), 0L);
+  }
+  if (value == 9L || value == 13L || value == 27L || value == 127L) {
+    return tkOut(out, TK_KEY, tkEvent(value, alt, 1L), 0L);
+  }
+  // CR is Enter; LF may be an actual Ctrl+J in raw mode. BS may be Ctrl+H.
+  long key = value + 96L;
+  if (value == 0L) key = 32L;
+  else if (value >= 28L) key = value + 64L;
+  return tkOut(out, TK_KEY, tkEvent(key, 4L + alt, 1L), 0L);
+}
+
+export deRfun obr::term::key::legacyAlt(long* state): boolean { return state[TK_BASE] == -1L; }
+
+deRfun tkUtfOut(long* out, long kind, long value): long {
+  if (kind == TK_KEY) return tkOut(out, kind, tkEvent(value, 2L, 1L), 0L);
+  return tkOut(out, kind, value, 0L);
+}
+
+deRfun tkUtfStart(long* state, long* out, long value, long kind): long {
+  if (value < 194L || value > 244L) return tkUtfOut(out, kind, 65533L);
+  state[TK_UTF_KIND] = kind;
+  if (value < 224L) {
+    state[TK_UTF_NEED] = 1L;
+    state[TK_UTF_CODE] = value - 192L;
+    state[TK_UTF_MIN] = 128L;
+  } else if (value < 240L) {
+    state[TK_UTF_NEED] = 2L;
+    state[TK_UTF_CODE] = value - 224L;
+    state[TK_UTF_MIN] = 2048L;
+  } else {
+    state[TK_UTF_NEED] = 3L;
+    state[TK_UTF_CODE] = value - 240L;
+    state[TK_UTF_MIN] = 65536L;
+  }
+  return 0L;
+}
+
+deRfun tkUtfContinue(long* state, long* out, long value): long {
+  state[TK_UTF_CODE] = state[TK_UTF_CODE] * 64L + value - 128L;
+  state[TK_UTF_NEED] -= 1L;
+  if (state[TK_UTF_NEED] != 0L) return 0L;
+  long scalar = state[TK_UTF_CODE];
+  if (scalar < state[TK_UTF_MIN] || !tkScalar(scalar)) scalar = 65533L;
+  return tkUtfOut(out, state[TK_UTF_KIND], scalar);
+}
+
+// Decimal field at *pos, stopping at the delimiter; '-' and empty are invalid.
+deRfun tkNumber(byte* frame, long length, long* pos): long {
+  long i = *pos;
+  long number = 0L;
+  while (i < length) {
+    long digit = (long)frame[i] - 48L;
+    if (digit < 0L || digit > 9L) break;
+    number = number * 10L + digit;
+    if (number > 1114111L || i - *pos >= 7L) return -1L;
+    i += 1L;
+  }
+  if (i == *pos) return -1L;
+  *pos = i;
+  return number;
+}
+
+deRfun tkLetterKey(long finalByte): long {
+  if (finalByte == 65L) return 57352L;
+  if (finalByte == 66L) return 57353L;
+  if (finalByte == 67L) return 57351L;
+  if (finalByte == 68L) return 57350L;
+  if (finalByte == 70L) return 57357L;
+  if (finalByte == 72L) return 57356L;
+  if (finalByte >= 80L && finalByte <= 83L && finalByte != 82L) return 57364L + finalByte - 80L;
+  return 0L;
+}
+
+deRfun tkTildeKey(long number): long {
+  if (number == 1L || number == 7L) return 57356L;
+  if (number == 2L) return 57348L;
+  if (number == 3L) return 57349L;
+  if (number == 4L || number == 8L) return 57357L;
+  if (number == 5L) return 57354L;
+  if (number == 6L) return 57355L;
+  if (number == 11L || number == 12L || number == 13L || number == 14L || number == 15L) return 57364L + number - 11L;
+  if (number >= 17L && number <= 21L) return 57369L + number - 17L;
+  if (number == 23L || number == 24L) return 57374L + number - 23L;
+  if (number == 29L) return 57363L;
+  return 0L;
+}
+
+// Return a key, leaving the optional associated text in the existing frame.
+deRfun tkKitty(long* state, byte* frame, long length, long* out): long {
+  long pos = 0L;
+  long code = tkNumber(frame, length, &pos);
+  if (!tkScalar(code)) return 0L;
+  long shifted = 0L;
+  long base = 0L;
+  if (pos < length && (long)frame[pos] == 58L) {
+    pos += 1L;
+    if (pos >= length) return 0L;
+    if ((long)frame[pos] != 58L) shifted = tkNumber(frame, length, &pos);
+    if (pos < length && (long)frame[pos] == 58L) {
+      pos += 1L;
+      base = tkNumber(frame, length, &pos);
+    }
+    if (!tkScalar(shifted) || !tkScalar(base)) return 0L;
+  }
+  long mods = 1L;
+  long phase = 1L;
+  if (pos < length && (long)frame[pos] == 59L) {
+    pos += 1L;
+    if (pos < length && (long)frame[pos] != 59L && (long)frame[pos] != 58L) mods = tkNumber(frame, length, &pos);
+    if (pos < length && (long)frame[pos] == 58L) {
+      pos += 1L;
+      phase = tkNumber(frame, length, &pos);
+    }
+  }
+  if (mods < 1L || mods > 256L || phase < 1L || phase > 3L) return 0L;
+  if (phase != 1L && !tkBit(state[TK_FLAGS], 2L)) return 0L;
+  long text = 0L;
+  if (pos < length && (long)frame[pos] == 59L) {
+    if (phase == 3L || !tkReportText(state[TK_FLAGS])) return 0L;
+    pos += 1L;
+    text = pos;
+    while (true) {
+      if (!tkPrintable(tkNumber(frame, length, &pos))) return 0L;
+      if (pos == length) break;
+      if ((long)frame[pos] != 58L) return 0L;
+      pos += 1L;
+    }
+  }
+  if (pos != length || (code == 0L && (text == 0L || mods != 1L || phase != 1L || shifted != 0L || base != 0L))) return 0L;
+  if (code == 0L) {
+    pos = text;
+    long first = tkNumber(frame, length, &pos);
+    state[TK_TEXT_POS] = pos < length ? -(pos + 1L) : 0L;
+    return tkOut(out, TK_TEXT, first, 0L);
+  }
+  if (tkBit(state[TK_FLAGS], 4L)) {
+    state[TK_SHIFTED] = shifted;
+    state[TK_BASE] = base;
+  }
+  state[TK_TEXT_POS] = text;
+  return tkOut(out, TK_KEY, tkEvent(code, mods - 1L, phase), text != 0L ? 1L : 0L);
+}
+
+deRfun tkCsi(long* state, byte* frame, long length, long finalByte, long* out): long {
+  if (finalByte == 117L && length > 0L && (long)frame[0] == 63L) {
+    long pos = 1L;
+    long flags = tkNumber(frame, length, &pos);
+    if (flags < 0L || pos != length || state[TK_PROBE] != 1L) return 0L;
+    state[TK_PROBE] = 2L;
+    return tkOut(out, TK_REPLY, flags, 0L);
+  }
+  if (finalByte == 117L && state[TK_FLAGS] != 0L) return tkKitty(state, frame, length, out);
+  if (finalByte == 90L && length == 0L) return tkOut(out, TK_KEY, tkEvent(9L, 1L, 1L), 0L);
+  if (length == 0L) {
+    long simple = tkLetterKey(finalByte);
+    if (simple != 0L) return tkOut(out, TK_KEY, tkEvent(simple, 0L, 1L), 0L);
+    return 0L;
+  }
+  long pos = 0L;
+  long number = tkNumber(frame, length, &pos);
+  long mods = 1L;
+  long phase = 1L;
+  if (pos < length && (long)frame[pos] == 59L) {
+    pos += 1L;
+    mods = tkNumber(frame, length, &pos);
+    if (pos < length && (long)frame[pos] == 58L) {
+      if (!tkBit(state[TK_FLAGS], 2L)) return 0L;
+      pos += 1L;
+      phase = tkNumber(frame, length, &pos);
+    }
+  }
+  long maxMods = state[TK_FLAGS] != 0L ? 256L : 16L;
+  if (number < 0L || pos != length || mods < 1L || mods > maxMods || phase < 1L || phase > 3L) return 0L;
+  if (finalByte == 126L && number == 200L && length == 3L && state[TK_PASTE_ENABLED] != 0L) {
+    state[TK_PASTE] = 1L;
+    return tkOut(out, TK_BEGIN, 0L, 0L);
+  }
+  long code = 0L;
+  if (finalByte == 126L) code = tkTildeKey(number);
+  else if (number == 1L) code = tkLetterKey(finalByte);
+  if (code == 0L) return 0L;
+  return tkOut(out, TK_KEY, tkEvent(code, mods - 1L, phase), 0L);
+}
+
+deRfun tkSs3(long finalByte): long {
+  if (finalByte >= 112L && finalByte <= 121L) return 57399L + finalByte - 112L;
+  if (finalByte == 77L) return 57414L;
+  if (finalByte == 106L) return 57411L;
+  if (finalByte == 107L) return 57413L;
+  if (finalByte == 109L) return 57412L;
+  if (finalByte == 110L) return 57409L;
+  if (finalByte == 111L) return 57410L;
+  if (finalByte == 88L) return 57415L;
+  if (finalByte == 82L) return 57366L;
+  return tkLetterKey(finalByte);
+}
+
+deRfun tkPasteMarker(long position, boolean end): long {
+  if (position == 0L) return 27L;
+  if (position == 1L) return 91L;
+  if (position == 2L) return 50L;
+  if (position == 3L) return 48L;
+  if (position == 4L) return end ? 49L : 48L;
+  return 126L;
+}
+
+export deRfun obr::term::key::read(long* state, byte* src, long length, long now, long* used, long* out): long {
+  *used = 0L;
+  tkOut(out, 0L, 0L, 0L);
+  if (length < 0L || now < 0L || now > 9223372036854775807L - state[TK_ESC_MS]) return -1L;
+  state[TK_SHIFTED] = 0L;
+  state[TK_BASE] = 0L;
+  byte* frame = (byte*)state + TK_FRAME_AT;
+  if (state[TK_TEXT_POS] != 0L) {
+    long pos = state[TK_TEXT_POS];
+    boolean pure = pos < 0L;
+    if (pure) pos = -pos;
+    long scalar = tkNumber(frame, state[TK_FRAME_LEN], &pos);
+    if (pure) {
+      state[TK_TEXT_POS] = pos < state[TK_FRAME_LEN] ? -(pos + 1L) : 0L;
+      return tkOut(out, TK_TEXT, scalar, 0L);
+    }
+    state[TK_TEXT_POS] = pos < state[TK_FRAME_LEN] ? pos + 1L : 0L;
+    return tkOut(out, TK_TEXT, scalar, state[TK_TEXT_POS] != 0L ? 1L : 2L);
+  }
+  if (state[TK_PROBE] == 1L && now >= state[TK_PROBE_END]) {
+    state[TK_PROBE] = 0L;
+    return tkOut(out, TK_PROBE_TIMEOUT, 0L, 0L);
+  }
+  if (state[TK_UTF_NEED] != 0L && state[TK_UTF_KIND] == TK_KEY && now >= state[TK_ESC_END]) {
+    state[TK_UTF_NEED] = 0L;
+    state[TK_BASE] = -1L;
+    return tkUtfOut(out, TK_KEY, 65533L);
+  }
+  if (state[TK_ESC] == 1L && !tkBit(state[TK_FLAGS], 1L) && now >= state[TK_ESC_END]) {
+    state[TK_ESC] = 0L;
+    return tkLegacyByte(out, 27L, 0L);
+  }
+  while (*used < length || state[TK_PASTE_REPLAY] != 0L) {
+    if (state[TK_PASTE_REPLAY] != 0L) {
+      long index = state[TK_PASTE_REPLAY] - 1L;
+      state[TK_PASTE_REPLAY] += 1L;
+      if (index + 1L == state[TK_PASTE_MATCH]) {
+        state[TK_PASTE_REPLAY] = 0L;
+        state[TK_PASTE_MATCH] = 0L;
+      }
+      return tkOut(out, TK_PASTE_TEXT, tkPasteMarker(index, true), 0L);
+    }
+    long value = (long)src[*used];
+    if (state[TK_UTF_NEED] != 0L) {
+      if (state[TK_UTF_KIND] == TK_KEY) state[TK_BASE] = -1L;
+      if (value < 128L || value > 191L) {
+        state[TK_UTF_NEED] = 0L;
+        return tkUtfOut(out, state[TK_UTF_KIND], 65533L);
+      }
+      *used += 1L;
+      long result = tkUtfContinue(state, out, value);
+      if (result != 0L) return result;
+      continue;
+    }
+    if (state[TK_PASTE] != 0L) {
+      long prefix = state[TK_PASTE_MATCH];
+      if (value == tkPasteMarker(prefix, true)) {
+        *used += 1L;
+        state[TK_PASTE_MATCH] += 1L;
+        if (prefix == 5L) {
+          state[TK_PASTE_MATCH] = 0L;
+          state[TK_PASTE] = 0L;
+          return tkOut(out, TK_END, 0L, 0L);
+        }
+      } else if (prefix != 0L) {
+        state[TK_PASTE_REPLAY] = 1L;
+      } else {
+        *used += 1L;
+        if (value < 128L) return tkOut(out, TK_PASTE_TEXT, value, 0L);
+        long result = tkUtfStart(state, out, value, TK_PASTE_TEXT);
+        if (result != 0L) return result;
+      }
+      continue;
+    }
+    long mode = state[TK_ESC];
+    if (mode == 0L) {
+      *used += 1L;
+      if (value == 27L) {
+        state[TK_ESC] = 1L;
+        state[TK_ESC_END] = now + state[TK_ESC_MS];
+      } else if (value < 128L) return tkLegacyByte(out, value, 0L);
+      else {
+        long result = tkUtfStart(state, out, value, TK_TEXT);
+        if (result != 0L) return result;
+      }
+      continue;
+    }
+    if (mode == 1L) {
+      // Keep the second Escape for its own sequence.
+      if (value == 27L) {
+        state[TK_ESC] = 0L;
+        return tkLegacyByte(out, 27L, 0L);
+      }
+      *used += 1L;
+      state[TK_FRAME_LEN] = 0L;
+      if (value == 91L) state[TK_ESC] = 2L;
+      else if (value == 79L) state[TK_ESC] = 3L;
+      else {
+        state[TK_ESC] = 0L;
+        state[TK_BASE] = -1L;
+        if (value < 128L) return tkLegacyByte(out, value, 2L);
+        long result = tkUtfStart(state, out, value, TK_KEY);
+        if (result != 0L) return result;
+      }
+      continue;
+    }
+    if (value == 27L || value < 32L || value > 126L) {
+      // A new escape, control or UTF-8 lead is not part of this broken frame.
+      state[TK_ESC] = 0L;
+      return tkOut(out, TK_UNKNOWN, 0L, 0L);
+    }
+    *used += 1L;
+    if (value >= 64L) {
+      state[TK_ESC] = 0L;
+      if (mode == 2L) {
+        long result = tkCsi(state, frame, state[TK_FRAME_LEN], value, out);
+        if (result != 0L) return result;
+      } else if (mode == 3L) {
+        long code = tkSs3(value);
+        if (code != 0L) return tkOut(out, TK_KEY, tkEvent(code, 0L, 1L), 0L);
+      }
+      return tkOut(out, TK_UNKNOWN, 0L, 0L);
+    }
+    if (mode == 2L && state[TK_FRAME_LEN] < TK_FRAME_MAX) {
+      frame[state[TK_FRAME_LEN]] = (byte)value;
+      state[TK_FRAME_LEN] += 1L;
+    } else state[TK_ESC] = 4L;
+  }
+  return 0L;
+}
+
+export deRfun obr::term::key::alternates(long* state, long* out): void {
+  out[0] = state[TK_SHIFTED];
+  out[1] = state[TK_BASE] < 0L ? 0L : state[TK_BASE];
+}
+
+deRfun tkDigits(long number): long {
+  long size = 1L;
+  while (number >= 10L) {
+    number /= 10L;
+    size += 1L;
+  }
+  return size;
+}
+
+deRfun tkWriteNumber(byte* dst, long pos, long number): long {
+  long end = pos + tkDigits(number);
+  long i = end;
+  while (i > pos) {
+    i -= 1L;
+    dst[i] = (byte)(48L + number % 10L);
+    number /= 10L;
+  }
+  return end;
+}
+
+// CSI mode controls and legacy-form functional keys (with optional Kitty phase).
+deRfun tkSequence(byte* dst, long cap, long prefix, long first, long second, long phase, long finalByte): long {
+  long size = 3L;
+  if (prefix != 0L) size += 1L;
+  if (first >= 0L) size += tkDigits(first);
+  if (second >= 0L) size += 1L + tkDigits(second);
+  if (phase != 0L) size += 1L + tkDigits(phase);
+  if (cap < size) return -2L;
+  dst[0] = (byte)27L;
+  dst[1] = (byte)91L;
+  long pos = 2L;
+  if (prefix != 0L) {
+    dst[pos] = (byte)prefix;
+    pos += 1L;
+  }
+  if (first >= 0L) pos = tkWriteNumber(dst, pos, first);
+  if (second >= 0L) {
+    dst[pos] = (byte)59L;
+    pos = tkWriteNumber(dst, pos + 1L, second);
+  }
+  if (phase != 0L) {
+    dst[pos] = (byte)58L;
+    pos = tkWriteNumber(dst, pos + 1L, phase);
+  }
+  dst[pos] = (byte)finalByte;
+  return size;
+}
+
+deRfun tkPush(long* state, long flags): void {
+  long size = state[TK_STACK_SIZE];
+  state[TK_STACK + size] = state[TK_FLAGS];
+  state[TK_STACK_SIZE] = size + 1L;
+  state[TK_FLAGS] = flags;
+}
+
+deRfun tkPop(long* state, long count): void {
+  if (count == 0L) return;
+  long size = state[TK_STACK_SIZE] - count;
+  if (size < 0L) {
+    state[TK_FLAGS] = 0L;
+    state[TK_STACK_SIZE] = 0L;
+  } else {
+    state[TK_FLAGS] = state[TK_STACK + size];
+    state[TK_STACK_SIZE] = size;
+  }
+}
+
+export deRfun obr::term::key::probe(long* state, long now, long timeout, byte* dst, long capacity): long {
+  if (now < 0L || timeout < 1L || now > 9223372036854775807L - timeout) return -1L;
+  if (state[TK_PROBE] != 0L) return -3L;
+  long length = tkSequence(dst, capacity, 63L, -1L, -1L, 0L, 117L);
+  if (length > 0L) {
+    state[TK_PROBE] = 1L;
+    state[TK_PROBE_END] = now + timeout;
+  }
+  return length;
+}
+
+export deRfun obr::term::key::enable(long* state, long requested, byte* dst, long capacity): long {
+  if (requested < 0L || requested > 31L) return -1L;
+  if (state[TK_PROBE] != 2L || state[TK_STACK_SIZE] == 8L) return -3L;
+  long length = tkSequence(dst, capacity, 62L, requested, -1L, 0L, 117L);
+  if (length > 0L) tkPush(state, requested);
+  return length;
+}
+
+export deRfun obr::term::key::disable(long* state, byte* dst, long capacity): long {
+  if (state[TK_STACK_SIZE] == 0L) return -3L;
+  long length = tkSequence(dst, capacity, 60L, 1L, -1L, 0L, 117L);
+  if (length > 0L) tkPop(state, 1L);
+  return length;
+}
+
+export deRfun obr::term::key::control(long* state, byte* frame, long length, byte* reply, long capacity): long {
+  if (length < 4L || length > 24L) return -1L;
+  if ((long)frame[0] != 27L || (long)frame[1] != 91L || (long)frame[length - 1L] != 117L) return -1L;
+  long op = (long)frame[2];
+  if (op == 63L && length == 4L) return tkSequence(reply, capacity, 63L, state[TK_FLAGS], -1L, 0L, 117L);
+  if (op != 60L && op != 61L && op != 62L) return -1L;
+  long finalPos = length - 1L;
+  long pos = 3L;
+  long value = op == 60L ? 1L : 0L;
+  long mode = 1L;
+  if (pos < finalPos) value = tkNumber(frame, finalPos, &pos);
+  if (pos < finalPos && (long)frame[pos] == 59L && op == 61L) {
+    pos += 1L;
+    mode = tkNumber(frame, finalPos, &pos);
+  }
+  if (pos != finalPos || value < 0L || mode < 1L || mode > 3L) return -1L;
+  if (op == 60L) {
+    if (value >= state[TK_STACK_SIZE] && value > 0L) {
+      state[TK_FLAGS] = 0L;
+      state[TK_STACK_SIZE] = 0L;
+    } else tkPop(state, value);
+  }
+  else {
+    long flags = tkSupported(value);
+    if (mode == 2L) flags = (long)((int)state[TK_FLAGS] | (int)flags);
+    if (mode == 3L) flags = state[TK_FLAGS] - (long)((int)state[TK_FLAGS] & (int)flags);
+    if (op == 62L) {
+      if (state[TK_STACK_SIZE] == 8L) {
+        for (long i = 0L; i < 7L; i += 1L) state[TK_STACK + i] = state[TK_STACK + i + 1L];
+        state[TK_STACK_SIZE] = 7L;
+      }
+      tkPush(state, flags);
+    } else state[TK_FLAGS] = flags;
+  }
+  return 0L;
+}
+
+deRfun tkUtfSize(long scalar): long {
+  long length = 1L;
+  if (scalar >= 65536L) length = 4L;
+  else if (scalar >= 2048L) length = 3L;
+  else if (scalar >= 128L) length = 2L;
+  return length;
+}
+
+deRfun tkWriteUtf(long scalar, byte* dst, long capacity, long prefix): long {
+  long length = tkUtfSize(scalar);
+  if (capacity < length + prefix) return -2L;
+  if (prefix != 0L) dst[0] = (byte)27L;
+  long pos = prefix + length;
+  while (pos > prefix + 1L) {
+    pos -= 1L;
+    dst[pos] = (byte)(128L + scalar % 64L);
+    scalar /= 64L;
+  }
+  long lead = 0L;
+  if (length == 2L) lead = 192L;
+  else if (length == 3L) lead = 224L;
+  else if (length == 4L) lead = 240L;
+  dst[prefix] = (byte)(lead + scalar);
+  return prefix + length;
+}
+
+export deRfun obr::term::key::encodeText(long scalar, byte* dst, long capacity): long {
+  if (!tkPrintable(scalar)) return -1L;
+  return tkWriteUtf(scalar, dst, capacity, 0L);
+}
+
+deRfun tkSpecial(long code, long mods, long phase, byte* dst, long cap): long {
+  long letter = 0L;
+  long number = -1L;
+  long finalByte = 126L;
+  if (code == 57348L) number = 2L;
+  if (code == 57349L) number = 3L;
+  if (code == 57350L) letter = 68L;
+  if (code == 57351L) letter = 67L;
+  if (code == 57352L) letter = 65L;
+  if (code == 57353L) letter = 66L;
+  if (code == 57354L) number = 5L;
+  if (code == 57355L) number = 6L;
+  if (code == 57356L) letter = 72L;
+  if (code == 57357L) letter = 70L;
+  if (code == 57363L) number = 29L;
+  if (code == 57364L || code == 57365L || code == 57367L) letter = 80L + code - 57364L;
+  if (code == 57366L) number = 13L;
+  if (code == 57368L) number = 15L;
+  if (code >= 57369L && code <= 57373L) number = 17L + code - 57369L;
+  if (code >= 57374L && code <= 57375L) number = 23L + code - 57374L;
+  if (letter != 0L) {
+    finalByte = letter;
+    if (mods != 0L || phase != 0L) number = 1L;
+  }
+  if (number < 0L && letter == 0L) return -3L;
+  long second = mods == 0L && phase == 0L ? -1L : mods + 1L;
+  return tkSequence(dst, cap, 0L, number, second, phase, finalByte);
+}
+
+deRfun tkReserved(long code): boolean { return code >= 57344L && code <= 63743L; }
+
+deRfun tkWriteSs3(long letter, byte* dst, long cap): long {
+  if (cap < 3L) return -2L;
+  dst[0] = (byte)27L;
+  dst[1] = (byte)79L;
+  dst[2] = (byte)letter;
+  return 3L;
+}
+
+deRfun tkLegacyEncode(long code, long mods, byte* dst, long cap): long {
+  // Ignore locks only for the legacy wire format; keymap matching stays exact.
+  mods %= 64L;
+  if (code >= 57417L && code <= 57426L) {
+    long navigation = code >= 57425L ? code - 77L : code - 67L;
+    return tkSpecial(navigation, mods, 0L, dst, cap);
+  }
+  if (code >= 57399L && code <= 57415L && mods == 0L) {
+    long letter = 112L + code - 57399L;
+    if (code == 57409L) letter = 110L;
+    if (code == 57410L) letter = 111L;
+    if (code == 57411L) letter = 106L;
+    if (code == 57412L) letter = 109L;
+    if (code == 57413L) letter = 107L;
+    if (code == 57414L) letter = 77L;
+    if (code == 57415L) letter = 88L;
+    return tkWriteSs3(letter, dst, cap);
+  }
+  if (mods == 0L && code >= 57364L && code <= 57367L) return tkWriteSs3(80L + code - 57364L, dst, cap);
+  if (tkReserved(code)) {
+    if (mods > 15L) return -3L;
+    return tkSpecial(code, mods, 0L, dst, cap);
+  }
+  long alt = tkBit(mods, 2L) ? 1L : 0L;
+  if (alt != 0L && (code == 27L || code == 79L || code == 91L)) return -3L;
+  long other = mods - 2L * alt;
+  if (mods < 8L) {
+    if (code == 9L && tkBit(mods, 1L)) {
+      if (alt != 0L) return -3L;
+      return tkSequence(dst, cap, 0L, -1L, -1L, 0L, 90L);
+    }
+    if (code == 127L && tkBit(mods, 4L)) return tkWriteUtf(8L, dst, cap, alt);
+    if (code == 27L || code == 9L || code == 13L || code == 127L || (code == 32L && other <= 1L)) {
+      return tkWriteUtf(code, dst, cap, alt);
+    }
+  }
+  if (other == 4L) {
+    if (code >= 97L && code <= 122L) code -= 96L;
+    else if (code == 32L || code == 64L) code = 0L;
+    else if (code >= 91L && code <= 95L) code -= 64L;
+    else if (code == 63L) code = 127L;
+    else return -3L;
+    if (alt != 0L && code == 27L) return -3L;
+  } else if (other == 1L && code >= 97L && code <= 122L) code -= 32L;
+  else if (other != 0L || (!tkPrintable(code) && code != 9L && code != 13L && code != 27L && code != 127L)) return -3L;
+  if (alt != 0L && code == 79L) return -3L;
+  return tkWriteUtf(code, dst, cap, alt);
+}
+
+deRfun tkWritePacket(long code, long mods, long phase, long shifted, long base, long* text, long count, byte* dst, long capacity): long {
+  long length = 3L + tkDigits(code);
+  if (shifted != 0L || base != 0L) length += 1L;
+  if (shifted != 0L) length += tkDigits(shifted);
+  if (base != 0L) length += 1L + tkDigits(base);
+  if (mods != 0L || phase != 0L || count != 0L) length += 1L + tkDigits(mods + 1L);
+  if (phase != 0L) length += 1L + tkDigits(phase);
+  for (long i = 0L; i < count; i += 1L) length += 1L + tkDigits(text[i]);
+  if (length > TK_FRAME_MAX + 3L) return -1L;
+  if (capacity < length) return -2L;
+  dst[0] = (byte)27L;
+  dst[1] = (byte)91L;
+  long pos = tkWriteNumber(dst, 2L, code);
+  if (shifted != 0L || base != 0L) {
+    dst[pos] = (byte)58L;
+    pos += 1L;
+    if (shifted != 0L) pos = tkWriteNumber(dst, pos, shifted);
+    if (base != 0L) {
+      dst[pos] = (byte)58L;
+      pos = tkWriteNumber(dst, pos + 1L, base);
+    }
+  }
+  if (mods != 0L || phase != 0L || count != 0L) {
+    dst[pos] = (byte)59L;
+    pos = tkWriteNumber(dst, pos + 1L, mods + 1L);
+  }
+  if (phase != 0L) {
+    dst[pos] = (byte)58L;
+    pos = tkWriteNumber(dst, pos + 1L, phase);
+  }
+  for (long i = 0L; i < count; i += 1L) {
+    dst[pos] = i == 0L ? (byte)59L : (byte)58L;
+    pos = tkWriteNumber(dst, pos + 1L, text[i]);
+  }
+  dst[pos] = (byte)117L;
+  return length;
+}
+
+export deRfun obr::term::key::encodeEvent(long* state, long event, long shifted, long base, long* text, long count, byte* dst, long capacity): long {
+  if (event < 0L || event >= 2147483648L || capacity < 0L || count < 0L || count > 32L) return -1L;
+  if (!tkScalar(shifted) || !tkScalar(base)) return -1L;
+  long code = event % 2097152L;
+  long mods = event / 2097152L % 256L;
+  long phase = event / 536870912L;
+  if (event != 0L && (code == 0L || phase == 0L || !tkScalar(code))) return -1L;
+  if (event == 0L && (count == 0L || shifted != 0L || base != 0L)) return -1L;
+  if ((phase == 3L && count != 0L) || (shifted != 0L && !tkBit(mods, 1L))) return -1L;
+  long utfBytes = 0L;
+  for (long i = 0L; i < count; i += 1L) {
+    if (!tkPrintable(text[i])) return -1L;
+    utfBytes += tkUtfSize(text[i]);
+  }
+  long flags = state[TK_FLAGS];
+  boolean reportAll = tkBit(flags, 8L);
+  boolean conventional = code == 9L || code == 13L || code == 127L;
+  boolean reportPhase = phase > 1L && tkBit(flags, 2L) && (!conventional || reportAll);
+  if (phase == 3L && !reportPhase) return 0L;
+  boolean reportText = count != 0L && tkReportText(flags);
+  boolean disambiguate = tkBit(flags, 1L) && !conventional && (mods % 64L > 1L || code == 27L || tkReserved(code));
+  if (!tkBit(flags, 4L)) { shifted = 0L; base = 0L; }
+  if (reportPhase || reportText || disambiguate || (event != 0L && reportAll)) {
+    if (count != 0L && !reportText) return -3L;
+    if (count == 0L && shifted == 0L && base == 0L && ((code >= 57348L && code <= 57357L) || (code >= 57363L && code <= 57375L))) {
+      return tkSpecial(code, mods, reportPhase ? phase : 0L, dst, capacity);
+    }
+    return tkWritePacket(code, mods, reportPhase ? phase : 0L, shifted, base, text, count, dst, capacity);
+  }
+  if (count == 0L) return tkLegacyEncode(code, mods, dst, capacity);
+  if (mods % 64L > 1L) return -3L;
+  if (capacity < utfBytes) return -2L;
+  long pos = 0L;
+  for (long i = 0L; i < count; i += 1L) pos += tkWriteUtf(text[i], dst + pos, utfBytes - pos, 0L);
+  return pos;
+}
+
+export deRfun obr::term::key::encodeKey(long* state, long event, long associated, byte* dst, long capacity): long {
+  if (event == 0L || associated < -1L) return -1L;
+  return obr::term::key::encodeEvent(state, event, 0L, 0L, &associated, associated >= 0L ? 1L : 0L, dst, capacity);
+}
+
+deRfun tkSafePaste(byte* src, long length): boolean {
+  long i = 0L;
+  while (i < length) {
+    long lead = (long)src[i];
+    i += 1L;
+    if (lead == 9L || lead == 10L || (lead >= 32L && lead < 127L)) continue;
+    if (lead < 194L || lead > 244L) return false;
+    long need = 1L;
+    long scalar = lead - 192L;
+    long min = 128L;
+    if (lead >= 240L) {
+      need = 3L;
+      scalar = lead - 240L;
+      min = 65536L;
+    } else if (lead >= 224L) {
+      need = 2L;
+      scalar = lead - 224L;
+      min = 2048L;
+    }
+    if (length - i < need) return false;
+    while (need > 0L) {
+      long c = (long)src[i];
+      if (c < 128L || c > 191L) return false;
+      scalar = scalar * 64L + c - 128L;
+      need -= 1L;
+      i += 1L;
+    }
+    if (scalar < min || !tkPrintable(scalar)) return false;
+  }
+  return true;
+}
+
+export deRfun obr::term::key::encodePaste(long* state, byte* src, long length, byte* dst, long capacity): long {
+  if (length < 0L || capacity < 0L) return -1L;
+  if (state[TK_PASTE_ENABLED] == 0L) return -3L;
+  if (capacity < 12L || length > capacity - 12L) return -2L;
+  if (!tkSafePaste(src, length)) return -1L;
+  for (long i = 0L; i < 6L; i += 1L) {
+    dst[i] = (byte)tkPasteMarker(i, false);
+    dst[length + 6L + i] = (byte)tkPasteMarker(i, true);
+  }
+  for (long i = 0L; i < length; i += 1L) dst[6L + i] = src[i];
+  return length + 12L;
+}

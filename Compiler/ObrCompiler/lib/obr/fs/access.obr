@@ -1,4 +1,4 @@
-/* 兼容入口：路径访问检查统一走私有 ABI。 */
+/* 按给定访问模式检查路径权限。 */
 #VERSION 2
 import obr.fs.access;
 import obr.abi.core;

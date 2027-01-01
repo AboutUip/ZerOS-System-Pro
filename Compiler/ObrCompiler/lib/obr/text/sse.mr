@@ -1,5 +1,5 @@
 /* 独立 SSE 字节流。初始化后可以交替向任意多个 reader 喂入数据。
-   bytes 是客机位地址，相邻八位组间隔 8；调用返回后可复用该输入内存。
+   bytes 是客机字节地址；调用返回后可复用该输入内存。
    maxBytes 限制单行字节数及未消费 data 的总 UTF-8 字节数（含每条 data 行追加的 LF），
    不限制流的总长度。UTF-8 跨块解码，畸形序列换成 U+FFFD，忽略起始 BOM。
    注释与非 data 字段不产生事件。空 data 字段仍产生事件，next 按 FIFO 取出。
@@ -12,6 +12,7 @@ struct SseReader {
   boolean finished;
   boolean skipLf;
   boolean firstScalar;
+  boolean strict;
   int utfNeed;
   long utfScalar;
   long utfLow;
@@ -31,6 +32,8 @@ struct SseReader {
 namespace obr {
 namespace sse {
 deRfun init(SseReader* r, long maxBytes): void;
+/* 严格协议读取：畸形 UTF-8、未终结 data 或截断的标量返回 Invalid。 */
+deRfun initStrict(SseReader* r, long maxBytes): void;
 deRfun feed(SseReader* r, long bytes, long count): long;
 deRfun finish(SseReader* r): long;
 deRfun next(SseReader* r, string* data): boolean;

@@ -5,26 +5,24 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
-const { check, executable, parseDiagnostic, parseJsonDiagnostics, parseLegacyDiagnostic } = require("../src/compiler");
+const { check, executable, parseJsonDiagnostics } = require("../src/compiler");
 const { Project } = require("../src/project");
 const { request } = require("../src/query");
 const root = path.resolve(__dirname, "../../..");
 const compiler = executable(root, process.env.OBRC);
 const file = path.join(root, "Compiler", "ObrLanguageTools", "test", "sample.obr");
 
-test("真实 obrc -c -S：独立编译、未保存快照、失败传播、无源码目录残留", { skip: !fs.existsSync(compiler) }, async () => {
+test("真实 obrc lint：未保存快照、结构化错误、无源码目录残留", { skip: !fs.existsSync(compiler) }, async () => {
   const signal = new AbortController().signal;
   const opt = { compiler, file, dirs: [path.join(root, "Compiler/ObrCompiler/lib")], signal };
   const valid = await check({ ...opt, snapshot: "import obr.sys.math;\ndeRfun value(int x): int { return obr::math::abs(x); }" });
   assert.equal(valid.ok, true, valid.output);
-  assert.ok(["lint-json", "legacy"].includes(valid.mode));
+  assert.equal(valid.mode, "lint-json");
   assert.deepEqual(valid.diagnostics, []);
   const error = await check({ ...opt, snapshot: "deRfun value(): int {\n return missingName;\n}" });
   assert.equal(error.ok, false);
   assert.match(error.output, /missingName/);
-  if (error.output.includes("sample.obr:")) {
-    assert.equal(parseDiagnostic(error.output, file, ["", " return missingName;", "}"])[0].line, 1);
-  }
+  assert.ok(error.diagnostics.some(item => item.line === 1 && /missingName/.test(item.message)));
   assert.ok(!fs.existsSync(file));
   assert.ok(!fs.existsSync(path.join(path.dirname(file), "sample.zlo")));
 });
@@ -33,12 +31,13 @@ test("真实标准库：中文悬浮、命名空间以及 -I 解析", async () =
   const proc = path.join(root, "Compiler/ObrCompiler/lib/obr/proc/proc.mr");
   const project = new Project();
   project.configure(root, [proc]);
-  const code = "import obr.proc.proc;\ndeRfun value(): long { return obr::proc::home(); }";
+  const code = "import obr.proc.proc;\ndeRfun value(long pid, long* code): long { return obr::proc::reap(pid, 0L, code); }";
   project.set(file, code, 1);
-  const found = await request(project, { root, file, line: 1, col: code.split("\n")[1].indexOf("home"), action: "hover" });
-  assert.equal(found[0].full, "obr::proc::home");
-  assert.match(found[0].doc, /界限起点/);
-  const impl = await request(project, { root, file, line: 1, col: code.split("\n")[1].indexOf("home"), action: "implementation" });
+  const col = code.split("\n")[1].indexOf("reap");
+  const found = await request(project, { root, file, line: 1, col, action: "hover" });
+  assert.equal(found[0].full, "obr::proc::reap");
+  assert.match(found[0].doc, /回收指定子进程/);
+  const impl = await request(project, { root, file, line: 1, col, action: "implementation" });
   assert.equal(impl[0].file, proc.replace(/\.mr$/, ".obr"));
   assert.deepEqual((await request(project, { root, file, action: "compiler" })).dirs, [path.join(root, "Compiler/ObrCompiler/lib")]);
 });
@@ -59,33 +58,27 @@ test("JSON lint 诊断映射：保留 code/severity/help/stage，过滤其它文
     { line: 1, start: 2, end: 3, message: "warn msg", severity: "warning", code: "W1", help: "read help", stage: "sema" },
     { line: 0, start: 0, end: 5, message: "no code, no column", severity: "error" }
   ]);
-  assert.deepEqual(parseDiagnostic(input, file, lines), parsed);
   assert.equal(parseJsonDiagnostics("not json", file, lines), null);
-  assert.deepEqual(parseLegacyDiagnostic(`${path.basename(file)}:2:3: bad`, file, lines),
-    [{ line: 1, start: 2, end: 3, message: "bad" }]);
 });
 
 function mockCompiler(dir, name, behavior) {
-  const script = path.join(dir, name);
+  const script = path.join(dir, name.replace(/\.js$/, ".cjs"));
   const source = `"use strict";
 const args = process.argv.slice(2);
 const behavior = ${JSON.stringify(behavior)};
-if (!behavior.oldCompiler && args.includes("--lint") && args.some(a => a.startsWith("--diagnostic-format=json"))) {
+require("node:fs").appendFileSync(__filename + ".calls", JSON.stringify(args) + "\\n");
+if (args[0] === "--lint" && args[1] === "--diagnostic-format=json") {
   const input = args[2];
+  if (behavior.output !== undefined) {
+    process.stderr.write(behavior.output);
+    process.exit(behavior.code);
+  }
   const diagnostics = (behavior.diagnostics || []).map(item => ({
     ...item, file: item.file === "@CURRENT@" ? input : item.file
   }));
   process.stdout.write(JSON.stringify({ diagnostics }));
   const error = diagnostics.some(item => item.severity === "error");
   process.exit(behavior.code !== undefined ? behavior.code : (error ? 1 : 0));
-}
-if (args[0] === "--legacy" && args.includes("-c") && args.includes("-S")) {
-  const input = args[3];
-  if (behavior.legacyFail === true) {
-    process.stderr.write(input + ":2:3: legacy missingName\\n");
-    process.exit(1);
-  }
-  process.exit(0);
 }
 process.stderr.write("mock: unsupported arguments " + args.join(" ") + "\\n");
 process.exit(2);
@@ -94,7 +87,7 @@ process.exit(2);
   return script;
 }
 
-test("编译器适配：优先新 --lint JSON（错误/警告），旧版拒绝参数时回退 --legacy -c -S", async t => {
+test("编译器适配：lint JSON 错误和警告；输出无效时记录失败，不重试", async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "obr-tools-compiler-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const snapshot = "#VERSION 2\ndeRfun value(): int {\n  return 1;\n}";
@@ -138,18 +131,14 @@ test("编译器适配：优先新 --lint JSON（错误/警告），旧版拒绝�
   ]);
   assert.match(failed.output, /boom error/);
 
-  const legacyFail = mockCompiler(dir, "old-fail.js", { oldCompiler: true, legacyFail: true });
-  const fallback = await check({ ...base, compiler: legacyFail });
-  assert.equal(fallback.ok, false);
-  assert.equal(fallback.mode, "legacy");
-  assert.match(fallback.output, /legacy missingName/);
-  assert.deepEqual(fallback.diagnostics, [
-    { line: 1, start: 2, end: 3, message: "legacy missingName" }
-  ]);
-
-  const legacyValid = mockCompiler(dir, "old-valid.js", { oldCompiler: true, legacyFail: false });
-  const fallbackOk = await check({ ...base, compiler: legacyValid });
-  assert.equal(fallbackOk.ok, true, fallbackOk.output);
-  assert.equal(fallbackOk.mode, "legacy");
-  assert.deepEqual(fallbackOk.diagnostics, []);
+  for (const code of [0, 2]) {
+    const invalid = mockCompiler(dir, `bad-lint-${code}.js`, { output: "unsupported arguments", code });
+    const result = await check({ ...base, compiler: invalid });
+    assert.equal(result.ok, false);
+    assert.equal(result.exitCode, code);
+    assert.match(result.output, /lint JSON.*\nunsupported arguments/);
+    assert.deepEqual(result.diagnostics, []);
+    const calls = fs.readFileSync(invalid + ".calls", "utf8").trim().split("\n").map(JSON.parse);
+    assert.deepEqual(calls.map(args => args.slice(0, 2)), [["--lint", "--diagnostic-format=json"]]);
+  }
 });

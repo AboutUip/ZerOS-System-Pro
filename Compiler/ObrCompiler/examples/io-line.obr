@@ -1,13 +1,11 @@
-/* M-I：obr.sys.io 的行切分纯函数——lineEnd/lineFirst 不碰设备，能直接跑原生映像。
-   行尾去掉 \n 和紧邻的 \r；没有换行、used 越界走失败值。全部通过时 main 返回 0。
-   编译：obrc io-line.obr lib/obr/sys/io.obr lib/obr/sys/print.obr lib/obr/proc/proc.obr
-              lib/obr/sys/oct.obr lib/obr/text/text.obr -I ZerOS-PRO/Hardware/Memory
-              -I ZerOS-PRO/Hardware/Motherboard */
+/* 按字节切分 LF 和 CRLF，并校验无换行、长度越界。 */
 #VERSION 2
+#DYN
 import obr.sys.io;
 
 deRfun main(): long {
-  long base = 1048576L;
+  long storage = 0L;
+  long base = (long)&storage;
   var[span[byte]] buf = span[byte](base, 8L);
   buf[0] = (byte)97;
   buf[1] = (byte)98;
@@ -42,7 +40,7 @@ deRfun main(): long {
     if (consumed != 3L || line.count != 2L) {
       return 6;
     }
-    if (line.data != base + 4L * 8L) {
+    if (line.data != base + 4L) {
       return 7;
     }
     /* 空行：只有一个 \n，得到 0 个码点的 span。 */

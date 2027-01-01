@@ -102,6 +102,7 @@ export function plantCorpusHome(root) {
   const compressed = compressZ(Buffer.from("hi\n"));
   writeFile(root, "temp/test/test.txt", text);
   writeFile(root, "temp/test/cz.txt", Buffer.from("hi\n"));
+  writeFile(root, "temp/test/compress.txt", Buffer.from("hi\n"));
   writeFile(root, "temp/test/gone.txt", Buffer.from("gone\n"));
   writeFile(root, "temp/test/perf/a.txt", Buffer.from("k a\n"));
   writeFile(root, "temp/test/perf/b.txt", Buffer.from("k b\n"));
@@ -115,4 +116,7 @@ export function plantCorpusHome(root) {
   writeFile(root, "temp/test/sample.uu", Buffer.from("begin 666 /temp/test/ud.out\n#:&D*\nend\n"));
   writeFile(root, "temp/test/fix.diff", Buffer.from("--- /temp/test/test.txt\n+++ /temp/test/test.txt\n@@ -1 +1 @@\n Hello\n"));
   writeFile(root, "share/man/ls", Buffer.from("ls\n"));
+  for (const directory of ["var/mail", "var/spool/at", "var/spool/lp", "var/spool/nqs", "var/spool/uucp"]) {
+    fs.mkdirSync(path.join(root, directory), { recursive: true });
+  }
 }

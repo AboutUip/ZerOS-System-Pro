@@ -1,12 +1,8 @@
 /* 在一段正文里找另一段从哪一个标量开始。
-   不替换 obr.text.text、obr.fs.piece、obr.fs.path、obr.text.words、obr.text.lead、obr.text.tail：它们已有的入口签名保持原样。
-   也不改 obr.sys、obr.sys.os、obr.env.args、obr.text.num、obr.text.hex。
-   入参是两份字符串，不是窗口里的八位组，调用方不传 home。
    不打开文件，不读目录，不改工作目录。
    比较按 Unicode 标量，和字符串 == 已经在用的那一套相同。
    空的要找段，对不上，或它比正文长，是这一片自己的 Missing。
-   交回的是第一处。后面还有一处也不再交。
-   这一片不是整库升级。 */
+   交回的是第一处。后面还有一处也不再交。 */
 namespace obr {
 namespace find {
 /* at 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。

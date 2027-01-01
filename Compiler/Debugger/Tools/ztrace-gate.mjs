@@ -18,7 +18,7 @@ const REPO_ROOT = path.resolve(SCRIPT_DIR, "../../..");
 const CORPUS_PATH = path.join(SCRIPT_DIR, "ztrace-corpus.json");
 const CHECK_PATH = path.join(SCRIPT_DIR, "ztrace-check.mjs");
 const DIFF_PATH = path.join(SCRIPT_DIR, "ztrace-diff.mjs");
-const CAPTURE_SCHEMAS = new Set(["zeros.ztrace.capture/1", "zeros.ztrace.capture/2"]);
+const CAPTURE_SCHEMAS = new Set(["zeros.ztrace.capture/2"]);
 const GATE_SCHEMA = "zeros.ztrace.gate/1";
 
 class CliError extends Error {}

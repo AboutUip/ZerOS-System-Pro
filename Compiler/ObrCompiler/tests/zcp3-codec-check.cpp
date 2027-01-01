@@ -1,4 +1,5 @@
 #include "../src/Diagnostic.hpp"
+#include "../src/support/Path.hpp"
 #include "../src/image/Zcp3.hpp"
 
 #include <array>
@@ -151,7 +152,7 @@ struct RegistryRow {
 };
 
 std::vector<RegistryRow> readRegistryRows(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   if (!input) testFail("cannot open InstructionRegistry.md at " + path);
   std::vector<RegistryRow> rows;
   std::string line;
@@ -199,8 +200,8 @@ int main() {
   {
     const std::vector<RegistryRow> rows = readRegistryRows(ZCP3_INSTRUCTION_REGISTRY_MD);
     registryRows = rows.size();
-    require(rows.size() == kZcp3OpcodeCount, "registry row count must be 56");
-    require(kZcp3Opcodes.size() == kZcp3OpcodeCount, "metadata count must be 56");
+    require(rows.size() == kZcp3OpcodeCount, "registry row count must be 57");
+    require(kZcp3Opcodes.size() == kZcp3OpcodeCount, "metadata count must be 57");
     std::set<std::string> names;
     for (std::uint16_t index = 0; index < kZcp3OpcodeCount; ++index) {
       const Zcp3OpcodeInfo& info = kZcp3Opcodes[index];
@@ -221,12 +222,12 @@ int main() {
       require(byName != nullptr && byName->opcode == index, "findZcp3OpcodeByName " + std::string(info.name));
       require(findZcp3Opcode(index) == &kZcp3Opcodes[index], "findZcp3Opcode valid");
     }
-    require(findZcp3Opcode(56) == nullptr, "opcode 56 unknown");
+    require(findZcp3Opcode(57) == nullptr, "opcode 57 unknown");
     require(findZcp3Opcode(65535) == nullptr, "opcode 65535 unknown");
     require(findZcp3OpcodeByName("bogus") == nullptr, "unknown mnemonic null");
-    expectThrowsContains([]() { (void)zcp3OpcodeInfo(56); },
+    expectThrowsContains([]() { (void)zcp3OpcodeInfo(57); },
                          {"UnknownOpcode", "field=opcode", "instruction #0", "pc=0x0000000000000000"},
-                         "zcp3OpcodeInfo(56) throws located error");
+                         "zcp3OpcodeInfo(57) throws located error");
     for (std::uint16_t opcode = 0; opcode < kZcp3OpcodeCount; ++opcode) {
       const bool expectSigned = opcode == 18 || opcode == 19 || opcode == 23 || opcode == 24 ||
                                 opcode == 25 || opcode == 26;
@@ -594,10 +595,10 @@ int main() {
   {
     Zcp3ErrorInfo error;
     std::array<std::uint8_t, 16> bytes{};
-    bytes[0] = 56;
+    bytes[0] = 57;
     Zcp3Instruction decoded;
     checkError(tryDecodeZcp3(bytes, decoded, error), error, Zcp3ErrorCode::UnknownOpcode, Zcp3Field::Opcode,
-               "decode unknown opcode 56");
+               "decode unknown opcode 57");
     bytes = kZcp3ExampleConstR1;
     bytes[0] = 0xff;
     bytes[1] = 0xff;
@@ -612,10 +613,10 @@ int main() {
     checkError(tryDecodeZcp3(bytes, decoded, error), error, Zcp3ErrorCode::ReservedByteNonZero,
                Zcp3Field::Reserved, "decode nop reserved byte");
     Zcp3Instruction invalid;
-    invalid.opcode = 56;
+    invalid.opcode = 57;
     std::array<std::uint8_t, 16> out{};
     checkError(tryEncodeZcp3(invalid, out, error), error, Zcp3ErrorCode::UnknownOpcode, Zcp3Field::Opcode,
-               "encode unknown opcode 56");
+               "encode unknown opcode 57");
     invalid.opcode = 65535;
     checkError(tryEncodeZcp3(invalid, out, error), error, Zcp3ErrorCode::UnknownOpcode, Zcp3Field::Opcode,
                "encode unknown opcode 65535");
@@ -809,7 +810,7 @@ int main() {
     }
     text = "; header comment\n" + text + "\n# trailing comment\n";
     const std::vector<Zcp3Instruction> assembled = assembleZcp3(text, 0x8000);
-    require(assembled == instructions, "multi-line assemble matches 56 instructions");
+    require(assembled == instructions, "multi-line assemble matches 57 instructions");
     const std::vector<std::uint8_t> bytes = assembleZcp3Bytes(text, 0x8000);
     require(bytes.size() == instructions.size() * kZcp3InstructionBytes, "assembled bytes size");
     const std::vector<Zcp3Instruction> disassembled = disassembleZcp3Bytes(bytes, 0x8000);

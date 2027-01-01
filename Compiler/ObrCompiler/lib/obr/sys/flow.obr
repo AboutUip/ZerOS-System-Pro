@@ -1,62 +1,49 @@
-/* 不带 home 参数的流兼容层。每次调用经私有 ABI 取窗口，再交给 obr::io。
-   不持有缓冲，不实现读写，失败值原样交出去。 */
+/* 将流操作和失败值交给 obr::io。 */
 #VERSION 2
 #DYN
 import obr.sys.flow;
 import obr.sys.io;
-import obr.abi.core;
 
 @Fails deRfun obr::flow::print(string text): void {
-  long window = obr::abi::home();
-  obr::io::print(window, text);
+  obr::io::print(text);
 }
 
 @Fails deRfun obr::flow::println(string text): void {
-  long window = obr::abi::home();
-  obr::io::println(window, text);
+  obr::io::println(text);
 }
 
 @Fails deRfun obr::flow::printBytes(span[byte] buf): void {
-  long window = obr::abi::home();
-  obr::io::printBytes(window, buf);
+  obr::io::printBytes(buf);
 }
 
 @Fails deRfun obr::flow::flush(): void {
-  long window = obr::abi::home();
-  obr::io::flush(window);
+  obr::io::flush();
 }
 
 @Fails deRfun obr::flow::read(long fd, long offset, span[byte] buf): long {
-  long window = obr::abi::home();
-  return obr::io::read(window, fd, offset, buf);
+  return obr::io::read(fd, offset, buf);
 }
 
 @Fails deRfun obr::flow::write(long fd, long offset, span[byte] buf): long {
-  long window = obr::abi::home();
-  return obr::io::write(window, fd, offset, buf);
+  return obr::io::write(fd, offset, buf);
 }
 
 @Fails deRfun obr::flow::writeAll(long fd, long offset, span[byte] buf): long {
-  long window = obr::abi::home();
-  return obr::io::writeAll(window, fd, offset, buf);
+  return obr::io::writeAll(fd, offset, buf);
 }
 
 @Fails deRfun obr::flow::writeText(long fd, long offset, string text): long {
-  long window = obr::abi::home();
-  return obr::io::writeText(window, fd, offset, text);
+  return obr::io::writeText(fd, offset, text);
 }
 
 @Fails deRfun obr::flow::lineOpen(long fd): long {
-  long window = obr::abi::home();
-  return obr::io::lineOpen(window, fd);
+  return obr::io::lineOpen(fd);
 }
 
 deRfun obr::flow::lineClose(long state): void {
-  long window = obr::abi::home();
-  obr::io::lineClose(window, state);
+  obr::io::lineClose(state);
 }
 
 @Fails deRfun obr::flow::readLine(long state, span[byte] line, out long used): long {
-  long window = obr::abi::home();
-  return obr::io::readLine(window, state, line, used);
+  return obr::io::readLine(state, line, used);
 }

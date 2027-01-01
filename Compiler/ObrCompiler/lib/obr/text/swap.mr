@@ -1,16 +1,11 @@
 /* 把正文里要换的标量换成另一段。
    once 只换第一处。all 换每一处不重叠的匹配。
-   不替换 obr.text.find、obr.text.lead、obr.text.tail、obr.text.cut：它们已有的入口签名保持原样。
-   也不改 obr.text.text、obr.fs.piece、obr.fs.path、obr.text.words。
-   也不改 obr.sys、obr.sys.os、obr.env.args、obr.text.num、obr.text.hex。
-   入参是三份字符串，不是窗口里的八位组，调用方不传 home。
    不打开文件，不读目录，不改工作目录。
    比较按 Unicode 标量，和字符串 == 已经在用的那一套相同。
    空的要换段，或正文里没有这段，是这一片自己的 Missing。不另起状态码。
    once 只换第一处。后面还有同一段也留着。
    all 后一处从上一处结束之后再找，不在匹配内部，也不在刚换进去的内容里再找。
-   对不上时不把原文交回去。once 的签名和行为不变。
-   这一片不是整库升级。 */
+   对不上时不把原文交回去。once 的签名和行为不变。 */
 namespace obr {
 namespace swap {
 /* once 和 all 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。

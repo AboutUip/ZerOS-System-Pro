@@ -1,25 +1,6 @@
-/* 开发者派生一次，拿回子进程号。
-   第一次 once() 必须交回 7，而且不抛。交回 0 则这一次失败。
-   第二次 once() 必须交回 0，而且不抛。交回 7 则这一次失败。
-   第三次 once() 必须失败，收成 Full，号码 71。
-   第四次 once() 必须失败，收成 Denied，号码 -1。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   只 import obr.proc.fork。四次调用按这个顺序。都对上时 main 才返回 0。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/fork-once.obr examples/fork-once-host.obr lib/obr/proc/fork.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o fork-once
-   和真实 obr.sys 一起编，只检查能编过，不启动机器：
-   obrc examples/fork-once.obr lib/obr/proc/fork.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o fork-once-link */
+/* 开发者派生一次，拿回子进程号。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.proc.fork;
 
 deRfun main(): int {

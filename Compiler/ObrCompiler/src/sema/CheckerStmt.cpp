@@ -522,30 +522,13 @@ bool literalShape(const Expr& expr) {
   return false;
 }
 
-/* panic/assert 的消息要按八位组写 fd 2：把 UTF-8 字节序列收成「一个字节一个标量」
-   的静态串（下标 < 0x80 原样，>= 0x80 编成 U+00XX 两字节），串表解码后每个标量
-   正好是一个 UTF-8 八位组，发送循环按 `and 255` 原样写出。 */
-std::string bytesAsScalars(const std::string& text) {
-  std::string out;
-  for (const char unit : text) {
-    const unsigned char octet = static_cast<unsigned char>(unit);
-    if (octet < 0x80) {
-      out.push_back(static_cast<char>(octet));
-    } else {
-      out.push_back(static_cast<char>(0xC0 | (octet >> 6)));
-      out.push_back(static_cast<char>(0x80 | (octet & 0x3F)));
-    }
-  }
-  return out;
-}
-
 }  // namespace
 
 int Checker::allocStaticMessage(const std::string& text) {
   /* panic/assert 的 file:line 与消息走 const string 静态串表（不依赖 .debug 读表）。 */
-  if (shared_) fail("动态库里不能写 panic/assert（消息串表只在程序入口初始化）");
   if (unitStrings_ == nullptr) fail("字符串常量表还没有准备");
-  unitStrings_->push_back(bytesAsScalars(text));
+  // ZCP3 emits both a scalar string and its original wire UTF-8 bytes.
+  unitStrings_->push_back(text);
   return static_cast<int>(unitStrings_->size()) - 1;
 }
 

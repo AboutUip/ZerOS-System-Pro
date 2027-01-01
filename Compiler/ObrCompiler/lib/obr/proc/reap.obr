@@ -1,29 +1,25 @@
-/* 兼容入口：回收已退出子进程统一走私有 ABI 的 wait/status 输出。 */
 #VERSION 2
 import obr.proc.reap;
 import obr.abi.core;
 import obr.sys.status;
 
-@Fails deRfun obr::reap::once(): long {
-  long status = 0L;
-  long pid = obr::abi::reapLegacy(&status);
-  if (pid >= 0L) {
-    return pid;
-  }
-  if (pid == (long)obr::status::Status::NoChild) {
+private @Fails deRfun reapExited(long* code): long {
+  long state = 0L;
+  long pid = obr::abi::waitChild(0L, 1L, &state, code);
+  if (pid >= 0L) { return pid; }
+  if (pid == (long)obr::status::Status::Missing) {
     throw fail.of(obr::reap::Status::None);
   }
   throw fail.of(obr::reap::Status::Denied);
 }
 
+@Fails deRfun obr::reap::once(): long {
+  long code = 0L;
+  return reapExited(&code)?;
+}
+
 @Fails deRfun obr::reap::code(): long {
-  long status = 0L;
-  long pid = obr::abi::reapLegacy(&status);
-  if (pid >= 0L) {
-    return status;
-  }
-  if (pid == (long)obr::status::Status::NoChild) {
-    throw fail.of(obr::reap::Status::None);
-  }
-  throw fail.of(obr::reap::Status::Denied);
+  long code = 0L;
+  if ((reapExited(&code)?) == 0L) { throw fail.of(obr::reap::Status::None); }
+  return code * 256L;
 }

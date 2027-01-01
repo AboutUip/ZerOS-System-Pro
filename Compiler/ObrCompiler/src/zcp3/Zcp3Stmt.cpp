@@ -1,6 +1,6 @@
 #include "Zcp3Generator.hpp"
 
-#include "../Codegen.hpp"
+#include "../support/Lowering.hpp"
 #include "../Diagnostic.hpp"
 #include "../Utf8.hpp"
 #include "../image/Zcp3.hpp"
@@ -78,7 +78,7 @@ std::string Generator::symbolNameFor(const Function& function) const {
   std::vector<std::size_t> sameBase;
   for (std::size_t index = 0; index < unit_.functions.size(); index += 1) {
     const Function& item = unit_.functions[index];
-    if (!item.opcode.empty()) continue;
+    if (item.intrinsic) continue;
     if (linkSymbol(item.name) == base) sameBase.push_back(index);
   }
   if (sameBase.size() <= 1) return base;
@@ -132,7 +132,7 @@ void Generator::buildSymbols() {
   std::map<std::string, int> seen;
   for (std::size_t index = 0; index < unit_.functions.size(); index += 1) {
     const Function& fn = unit_.functions[index];
-    if (fn.imported || !fn.opcode.empty() || isPlatformSkippedFunction(fn)) continue;
+    if (fn.imported || fn.intrinsic || isPlatformSkippedFunction(fn)) continue;
     const std::string name = symbolNameFor(fn);
     if (name.empty()) fail("ZCP3 backend: empty symbol name for " + fn.name);
     const auto inserted = seen.emplace(name, static_cast<int>(index));
@@ -223,9 +223,19 @@ void Generator::emitFunction(Function& function, std::size_t symbolIndex) {
   const std::size_t frameConst = emitConst(30, 0);
   frameConsts_.push_back(frameConst);
   emitRegOp(op::kSub, 63, 63, 30);
-  emitStore(63, 62, 8, 0);
+  if (function.name == "main" && !freestanding_) {
+    mainReturnLabel_ = newLabel();
+    // main never returns through r62. Its aligned frame prefix belongs to TLS;
+    // locals and temporaries start at +16, including in inlined functions.
+    emitMov(61, 63);
+    emitStore(61, 1, 8, 0);
+    emitStore(61, kZeroReg, 8, 8);
+  } else {
+    emitStore(63, 62, 8, 0);
+  }
   const bool mainArgs = function.name == "main" && function.params.size() == 1;
   if (mainArgs) {
+    if (freestanding_) failAt("--freestanding main cannot receive process arguments");
     emitMainArgsPrologue();
     nextTemp_ = 0;
   }
@@ -293,6 +303,10 @@ void Generator::emitFunction(Function& function, std::size_t symbolIndex) {
   popScope(true);
   emitConst(0, 0);
   if (currentFails_ || currentAddressed_) emitConst(1, 0);
+  if (mainReturnLabel_ >= 0) {
+    bindLabel(mainReturnLabel_);
+    mainReturnLabel_ = -1;
+  }
   emitEpilogue();
   const std::size_t frameBytes =
       ((16u + frameWords_ * 8u + maxTemp_ * 8u + 15u) / 16u) * 16u;
@@ -1085,6 +1099,7 @@ void Generator::compileReturn(const Stmt& stmt) {
   } else if (anyDefers) {
     emitAllCleanups();
   }
+  if (currentFn_->name == "main" && currentFn_->ret == TypeKind::Void) emitConst(0, 0);
   if (currentFails_ || currentAddressed_) emitConst(1, 0);
   emitEpilogue();
 }
@@ -1112,11 +1127,7 @@ void Generator::compileAssert(const Stmt& stmt) {
   emitSymbolAddress(1, symbol);
   const std::size_t raw = ensureRawPanicBytes(stmt.slot);
   emitSymbolAddress(2, raw);
-  std::vector<uint32_t> scalars;
-  if (!utf8Scalars(unit_.strings[static_cast<std::size_t>(stmt.slot)], scalars)) {
-    failAt("panic message is not valid UTF-8");
-  }
-  emitConst(3, static_cast<uint64_t>(scalars.size()));
+  emitConst(3, symbols_[raw].size);
   helperCallSymbol("__zcp3_panic");
   bindLabel(ok);
 }
@@ -1126,18 +1137,14 @@ void Generator::compilePanic(const Stmt& stmt) {
   emitSymbolAddress(1, symbol);
   const std::size_t raw = ensureRawPanicBytes(stmt.slot);
   emitSymbolAddress(2, raw);
-  std::vector<uint32_t> scalars;
-  if (!utf8Scalars(unit_.strings[static_cast<std::size_t>(stmt.slot)], scalars)) {
-    failAt("panic message is not valid UTF-8");
-  }
-  emitConst(3, static_cast<uint64_t>(scalars.size()));
+  emitConst(3, symbols_[raw].size);
   helperCallSymbol("__zcp3_panic");
 }
 
 void Generator::compileZap(const Stmt& stmt) {
   // ZCP3 __zap__ accepts canonical registered ZCP3 instruction lines
   // (mnemonic D,A,B,C,W,I) and emits them in place with per-line source sites.
-  // No unregistered opcodes or legacy ZAP register-only forms are accepted.
+  // Only registered ZCP3 instructions are accepted.
   const int savedLine = site_.line;
   std::size_t start = 0;
   int lineOffset = 0;

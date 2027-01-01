@@ -1,248 +1,495 @@
-/* 私有 ABI 窗口运行时。调用方不接触 home；本模块把旧服务适配成直接结果。 */
+/* ZKABI2 同步客户库。所有客户缓冲使用字节地址。 */
 import obr.abi.core;
-import obr.proc.proc;
 import obr.sys.status;
 import obr.text.text;
-import obr.sys.os;
+import obr.zcp3;
+import obr.sys.atomic;
 import memory;
 
-/* 私有窗口布局。公开库只拿字段值，不接触这些偏移。 */
-const long AbiPathMax = 8192L;
-const long AbiMetaDataBits = 393216L;
-const long AbiMetaCtxLenSlot = 704L;
-const long AbiMetaKindSlot = 768L;
-const long AbiMetaSizeSlot = 832L;
-const long AbiMetaModeSlot = 896L;
-const long AbiMetaUidSlot = 960L;
-const long AbiMetaGidSlot = 1024L;
-const long AbiMetaDevSlot = 1088L;
-const long AbiMetaInoSlot = 1152L;
-const long AbiMetaNlinkSlot = 1216L;
-const long AbiMetaModifySlot = 1280L;
-const long AbiMetaAccessSlot = 1344L;
-const long AbiMetaChangeSlot = 1408L;
-const long AbiCStringMax = 8192L;
-/* 参数块布局与内核 spawn.obr 的 userArgsOk 是同一份：argv 128 项/8192 字节，
-   环境 128 项/16384 字节，全部偏移按位地址计。 */
-const long AbiArgBlockBits = 4194304L;
-const long AbiArgWords = 3332L;
-const long AbiArgSlots = 128L;
-const long AbiEnvSlots = 128L;
-const long AbiArgOctets = 8192L;
-const long AbiEnvOctets = 16384L;
-const long AbiArgCountAt = 0L;
-const long AbiEnvCountAt = 64L;
-const long AbiArgBytesAt = 128L;
-const long AbiEnvBytesAt = 192L;
-const long AbiArgLenAt = 256L;
-const long AbiEnvLenAt = 8448L;
-const long AbiArgTextAt = 16640L;
-const long AbiEnvTextAt = 82176L;
-const long AbiListBatchOctets = 131072L;
-const long AbiDirRecordHeadBits = 576L;
-const long AbiNameOctets = 512L;
-/* 终端 ioctl 请求号与 TtyName 缓冲上限；调用方不写这些数。 */
-const long AbiIoctlGetTermios = 0x5401L;
-const long AbiIoctlSetTermios = 0x5402L;
-const long AbiIoctlDrain = 0x5403L;
-const long AbiIoctlFlush = 0x5404L;
-const long AbiIoctlPtyFg = 0x540FL;
-const long AbiIoctlPtySetFg = 0x5410L;
-const long AbiIoctlTermSize = 0x5413L;
-const long AbiIoctlWinPlace = 0x5414L;
-const long AbiIoctlPtyNumber = 0x80045430L;
-const long AbiIoctlPtyLatch = 0x40045431L;
-const long AbiIoctlClaimCtty = 0x540EL;
-const long AbiIoctlReleaseCtty = 0x5422L;
-const long AbiTermPathOctets = 256L;
-const long AbiRunCore = 4L;
-const long AbiDirectWriteOctets = 4194304L;
-
-deRfun obr::abi::home(): long {
-  return obr::proc::home();
+struct KabiSq {
+  long endpoint; long generation; long queue; long tag;
+  long op; long object;
+  long input; long inputs; long output; long outputs;
+  long deadline; long reply;
+}
+struct KabiCq {
+  long endpoint; long generation; long queue; long tag;
+  long status; long used; long detail; long timestamp;
+}
+struct KabiVectors {
+  long head; long headBytes; long body; long bodyBytes;
 }
 
-deRfun obr::abi::bytes(): long {
-  return obr::proc::bytes(obr::abi::home());
+const long KabiInvalid = 1L;
+const long KabiDenied = 3L;
+const long KabiOverflow = 5L;
+const long KabiSmall = 11L;
+const long KabiLost = 15L;
+const long KabiLastStatus = 33L;
+const long KabiMax = 9223372036854775807L;
+const ulong KabiWordMax = (ulong)-1L;
+
+private deRfun kabiSpan(long address, long bytes): boolean {
+  return address > 0L && bytes >= 0L && address <= KabiMax - bytes;
 }
 
-/* 服务 5 的请求路径在 home+16384；路径过长或编码失败统一交 TooLong。 */
-deRfun obr::abi::open(string path, long flags): long {
-  long count = obr::text::span(path);
-  if (count < 0L || count > 8192L) {
-    return (long)obr::status::Status::TooLong;
-  }
-  long home = obr::abi::home();
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return (long)obr::status::Status::TooLong;
-  }
-  long status = obr::proc::open(home, flags);
-  if (status != 0L) {
-    return obr::status::fromKernel(status);
-  }
-  long fd = obr::proc::slot(home, 192L);
-  if (fd < 0L) {
-    return (long)obr::status::Status::BadHandle;
-  }
-  return fd;
+/* Positive Wire ranges may end at 2^64; the last addressed byte must fit. */
+private deRfun kabiWireSpan(ulong address, ulong bytes): boolean {
+  return bytes != (ulong)0L && bytes - (ulong)1L <= KabiWordMax - address;
 }
 
-/* 服务 78：状态槽只在这里读，公开返回值是字节数/错误。 */
-deRfun obr::abi::readInto(long fd, long offset, long address, long count): long {
-  long home = obr::abi::home();
-  long status = obr::proc::readInto(home, fd, offset, address, count);
-  if (status != 0L) {
-    return obr::status::fromKernel(status);
+private deRfun kabiVectorBytes(ulong table, ulong count, ulong* total): long {
+  *total = (ulong)0L;
+  if (count == (ulong)0L) { return table == (ulong)0L ? 0L : KabiInvalid; }
+  if (table == (ulong)0L || table % (ulong)8L != (ulong)0L) { return KabiInvalid; }
+  if (count > KabiWordMax / (ulong)16L || !kabiWireSpan(table, count * (ulong)16L)) {
+    return KabiOverflow;
   }
-  long got = obr::proc::slot(home, 320L);
-  if (got < 0L || got > count) {
-    return (long)obr::status::Status::Io;
-  }
-  return got;
-}
-
-/* 服务 79：状态槽只在这里读，公开返回值是字节数/错误，允许短写。 */
-deRfun obr::abi::writeFrom(long fd, long offset, long address, long count): long {
-  long home = obr::abi::home();
-  long status = obr::proc::writeFrom(home, fd, offset, address, count);
-  if (status != 0L) {
-    return obr::status::fromKernel(status);
-  }
-  long wrote = obr::proc::slot(home, 320L);
-  if (wrote < 0L || wrote > count) {
-    return (long)obr::status::Status::Io;
-  }
-  return wrote;
-}
-
-deRfun obr::abi::close(long fd): long {
-  return obr::status::fromKernel(obr::proc::close(obr::abi::home(), fd));
-}
-
-deRfun obr::abi::seek(long fd, long offset, long whence): long {
-  long result = obr::proc::seek(obr::abi::home(), fd, offset, whence);
-  if (result < 0L) {
-    return obr::status::fromKernel(result);
-  }
-  return result;
-}
-
-deRfun obr::abi::alloc(long size): long {
-  return obr::proc::alloc(obr::abi::home(), size);
-}
-
-deRfun obr::abi::free(long block, long size): long {
-  long status = obr::proc::free(obr::abi::home(), block, size);
-  if (status == 0L) {
-    return 0L;
-  }
-  return (long)obr::status::Status::Invalid;
-}
-
-deRfun obr::abi::exit(long code): long {
-  return obr::proc::exit(obr::abi::home(), code);
-}
-
-/* 把 UTF-8 文本分块写进 fd；读写失败映射为公共负状态。 */
-deRfun obr::abi::writeText(long fd, string text): long {
-  long home = obr::abi::home();
-  long bits = obr::abi::bytes();
-  long total = 0L;
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long got = obr::text::encode(bits, 4096L, part);
-    if (got < 0L) {
-      return (long)obr::status::Status::Invalid;
-    }
-    long done = 0L;
-    while (done < got) {
-      long status = obr::proc::writeFrom(home, fd, 0L, bits + done * 8L, got - done);
-      if (status != 0L) {
-        return obr::status::fromKernel(status);
-      }
-      long wrote = obr::proc::slot(home, 320L);
-      if (wrote < 1L || wrote > got - done) {
-        return (long)obr::status::Status::Io;
-      }
-      done = done + wrote;
-      total = total + wrote;
-    }
-    at = at + room;
-  }
-  return total;
-}
-
-/* ---------- 私有窗口辅助 ---------- */
-
-/* 经系统调用帧入口发一条调用；参数槽与 obr.sys.invoke 保持同一布局。 */
-deRfun abiSyscall(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
-  long home = obr::abi::home();
-  memory::store64(nr, home);
-  memory::store64(a2, home + 128L);
-  memory::store64(a1, home + 384L);
-  memory::store64(a0, home + 448L);
-  memory::store64(a4, home + 512L);
-  memory::store64(a5, home + 576L);
-  memory::store64(a3, home + 640L);
-  memory::store64(nr, home + 1024L);
-  memory::store64(nr, home + 1088L);
-  memory::store64(0L, home + 1152L);
-  return obr::os::svc(16L);
-}
-
-/* 把路径写成服务 4/5/9/10/11/102 用的计数字符串（长度字 + UTF-8 八位组）。 */
-deRfun abiPathPut(string path): long {
-  long count = obr::text::span(path);
-  if (count < 0L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  if (count > 8192L) {
-    return (long)obr::status::Status::TooLong;
-  }
-  long home = obr::abi::home();
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return (long)obr::status::Status::TooLong;
+  ulong index = (ulong)0L;
+  while (index < count) {
+    ulong item = table + index * (ulong)16L;
+    ulong address = (ulong)memory::load64((long)item);
+    ulong bytes = (ulong)memory::load64((long)(item + (ulong)8L));
+    if (bytes == (ulong)0L) { return KabiInvalid; }
+    if (!kabiWireSpan(address, bytes) || *total > KabiWordMax - bytes) { return KabiOverflow; }
+    *total = *total + bytes;
+    index = index + (ulong)1L;
   }
   return 0L;
 }
 
-/* 把路径写成内核 C 字符串（结尾 0）到窗口指定位置，返回八位组数或负状态。 */
-deRfun abiCString(string path, long atBit, long maxOctets): long {
-  long count = obr::text::span(path);
-  if (count < 0L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  if (count >= maxOctets) {
-    return (long)obr::status::Status::TooLong;
-  }
-  long wrote = obr::text::encode(atBit, maxOctets - 1L, path);
-  if (wrote != count) {
-    return (long)obr::status::Status::TooLong;
-  }
-  memory::storeOctet(0L, atBit + count * 8L);
+deRfun obr::abi::entryAddress(): long {
+  long thread = obr::zcp3::threadBase();
+  if (!kabiSpan(thread, 16L) || thread % 16L != 0L) { return 0L; }
+  long entry = memory::load64(thread);
+  if (!kabiSpan(entry, 40L)) { return 0L; }
+  return entry;
+}
+
+deRfun obr::abi::entryCount(boolean environment): long {
+  long entry = obr::abi::entryAddress();
+  if (entry == 0L) { return 0L; }
+  long field = environment ? 16L : 0L;
+  long count = memory::load64(entry + field);
+  if (count < 0L || count > KabiMax / 16L) { return (long)obr::status::Status::Invalid; }
   return count;
 }
 
-deRfun abiSaveArgBlock(long base, array[long] saved): void {
-  long index = 0L;
-  while (index < AbiArgWords) {
-    saved[(int)index] = memory::load64(base + index * 64L);
-    index = index + 1L;
+deRfun obr::abi::entryItem(boolean environment, long index, long* address, long* bytes): long {
+  long count = obr::abi::entryCount(environment);
+  if (index < 0L || index >= count) { return (long)obr::status::Status::Invalid; }
+  long field = environment ? 24L : 8L;
+  long table = memory::load64(obr::abi::entryAddress() + field);
+  if (!kabiSpan(table, count * 16L)) { return (long)obr::status::Status::Invalid; }
+  long item = table + index * 16L;
+  long at = memory::load64(item);
+  long size = memory::load64(item + 8L);
+  if (!(size == 0L && at == 0L) && !kabiSpan(at, size)) {
+    return (long)obr::status::Status::Invalid;
+  }
+  *address = at;
+  *bytes = size;
+  return 0L;
+}
+
+deRfun obr::abi::request(long op, long input, long inputs, long output, long outputs,
+                        long deadline, long* used, long* detail): long {
+  *used = 0L;
+  *detail = 0L;
+  long entry = obr::abi::entryAddress();
+  if (entry == 0L) { return KabiDenied; }
+  long binding = memory::load64(entry + 32L);
+  if (!kabiSpan(binding, 24L)) { return KabiDenied; }
+
+  KabiSq sq;
+  sq.endpoint = memory::load64(binding);
+  sq.generation = memory::load64(binding + 8L);
+  sq.queue = memory::load64(binding + 16L);
+  if (sq.endpoint == 0L || sq.generation == 0L || sq.queue == 0L) { return KabiDenied; }
+  ulong inputBytes = (ulong)0L;
+  long shape = kabiVectorBytes((ulong)input, (ulong)inputs, &inputBytes);
+  if (shape != 0L) { return shape; }
+  ulong capacity = (ulong)0L;
+  shape = kabiVectorBytes((ulong)output, (ulong)outputs, &capacity);
+  if (shape != 0L) { return shape; }
+
+  long tagAddress = obr::zcp3::threadBase() + 8L;
+  long lastTag = memory::load64(tagAddress);
+  if (lastTag == -1L) { return KabiOverflow; }
+  sq.tag = lastTag + 1L;
+  sq.op = op;
+  sq.object = 0L;
+  sq.input = input;
+  sq.inputs = inputs;
+  sq.output = output;
+  sq.outputs = outputs;
+  sq.deadline = deadline;
+  KabiCq cq;
+  /* Tag zero cannot match a published reply. */
+  cq.tag = 0L;
+  sq.reply = (long)&cq;
+  memory::store64(sq.tag, tagAddress);
+  memory::fence();
+  long result = obr::zcp3::svc((long)&sq);
+  memory::fence();
+  if (cq.tag != sq.tag || cq.endpoint != sq.endpoint || cq.generation != sq.generation
+      || cq.queue != sq.queue || result != cq.status || result < 0L || result > KabiLastStatus) {
+    return KabiLost;
+  }
+  if (result == 0L) {
+    if (cq.detail != 0L || (ulong)cq.used > capacity) { return KabiLost; }
+    *used = cq.used;
+  } else {
+    if (cq.used != 0L) { return KabiLost; }
+    if (result == KabiSmall) {
+      if ((ulong)cq.detail <= capacity) { return KabiLost; }
+    } else if (cq.detail != 0L) {
+      return KabiLost;
+    }
+    *detail = cq.detail;
+  }
+  return result;
+}
+
+deRfun obr::abi::requestStatus(long status): long {
+  switch (status) {
+    case 0L: return 0L;
+    case 1L: return (long)obr::status::Status::Invalid;
+    case 2L: return (long)obr::status::Status::NotImplemented;
+    case 3L: return (long)obr::status::Status::Denied;
+    case 4L: return (long)obr::status::Status::BadAddress;
+    case 5L: return (long)obr::status::Status::Overflow;
+    case 6L: return (long)obr::status::Status::NoMemory;
+    case 7L: return (long)obr::status::Status::Again;
+    case 8L: return (long)obr::status::Status::Busy;
+    case 9L: return (long)obr::status::Status::Stale;
+    case 10L: return (long)obr::status::Status::Missing;
+    case 11L: return (long)obr::status::Status::Range;
+    case 12L: return (long)obr::status::Status::Cancelled;
+    case 13L: return (long)obr::status::Status::Timeout;
+    case 14L: return (long)obr::status::Status::Io;
+    case 16L: return (long)obr::status::Status::BrokenPipe;
+    case 17L: return (long)obr::status::Status::Exists;
+    case 18L: return (long)obr::status::Status::NotDirectory;
+    case 19L: return (long)obr::status::Status::IsDirectory;
+    case 20L: return (long)obr::status::Status::NotEmpty;
+    case 21L: return (long)obr::status::Status::NotTerminal;
+    case 22L: return (long)obr::status::Status::TooLong;
+    case 23L: return (long)obr::status::Status::NoSpace;
+    case 24L: return (long)obr::status::Status::BadHandle;
+    case 25L: return (long)obr::status::Status::TooBig;
+    case 26L: return (long)obr::status::Status::NoData;
+    case 27L: return (long)obr::status::Status::SeekPipe;
+    case 28L: return (long)obr::status::Status::TooManyFiles;
+    case 29L: return (long)obr::status::Status::Interrupted;
+    case 30L: return (long)obr::status::Status::NoTerminal;
+    case 31L: return (long)obr::status::Status::Guarded;
+    case 32L: return (long)obr::status::Status::ExecFormat;
+    case 33L: return (long)obr::status::Status::CrossDevice;
+    default: return (long)obr::status::Status::Lost;
   }
 }
 
-deRfun abiRestoreArgBlock(long base, array[long] saved): void {
-  long index = 0L;
-  while (index < AbiArgWords) {
-    memory::store64(saved[(int)index], base + index * 64L);
-    index = index + 1L;
+private deRfun kabiFixed(long op, long input, long inBytes, long output, long outBytes): long {
+  long used = 0L;
+  long status = kabiBuffer(op, input, inBytes, output, outBytes, &used);
+  if (status == 0L && used != outBytes) { return obr::abi::requestStatus(KabiLost); }
+  return status;
+}
+
+private deRfun kabiBuffer(long op, long input, long inBytes, long output, long outBytes, long* used): long {
+  return kabiTimedBuffer(op, input, inBytes, output, outBytes, 0L, used);
+}
+
+private deRfun kabiTimedBuffer(long op, long input, long inBytes, long output, long outBytes,
+                               long deadline, long* used): long {
+  KabiVectors iv;
+  KabiVectors ov;
+  iv.head = input;
+  iv.headBytes = inBytes;
+  ov.head = output;
+  ov.headBytes = outBytes;
+  long detail = 0L;
+  long status = obr::abi::request(op, inBytes > 0L ? (long)&iv : 0L, inBytes > 0L ? 1L : 0L,
+                                outBytes > 0L ? (long)&ov : 0L, outBytes > 0L ? 1L : 0L,
+                                deadline, used, &detail);
+  return obr::abi::requestStatus(status);
+}
+
+private deRfun kabiText(long address, long room, string text): long {
+  if (room < 8L) { return (long)obr::status::Status::TooLong; }
+  long bytes = kabiEncode(address + 8L, room - 8L, text);
+  if (bytes < 0L) { return bytes; }
+  memory::store64(bytes, address);
+  return bytes + 8L;
+}
+
+private deRfun kabiPathCall(long op, string path, long prefix, long prefixBytes,
+                            long output, long capacity, long* used, long* detail): long {
+  long pathBytes = abiTextOctets(path);
+  if (pathBytes < 0L) { return (long)obr::status::Status::Invalid; }
+  if (pathBytes > AbiPathMax) { return (long)obr::status::Status::TooLong; }
+  array[long, 1025] text;
+  long address = (long)&text[0];
+  long bytes = kabiText(address, (AbiPathMax + 8L), path);
+  if (bytes < 0L) { return bytes; }
+  KabiVectors iv;
+  iv.head = address;
+  iv.headBytes = bytes;
+  if (prefixBytes != 0L) {
+    iv.head = prefix;
+    iv.headBytes = prefixBytes;
+    iv.body = address;
+    iv.bodyBytes = bytes;
   }
+  KabiVectors ov;
+  ov.head = output;
+  ov.headBytes = capacity;
+  long status = obr::abi::request(op, (long)&iv, prefixBytes == 0L ? 1L : 2L,
+                                capacity == 0L ? 0L : (long)&ov, capacity == 0L ? 0L : 1L,
+                                0L, used, detail);
+  return obr::abi::requestStatus(status);
+}
+
+private deRfun kabiPathCall(long op, string path, long prefix, long prefixBytes,
+                            long output, long capacity, long* used): long {
+  long detail = 0L;
+  return kabiPathCall(op, path, prefix, prefixBytes, output, capacity, used, &detail);
+}
+
+private deRfun kabiPathVoid(long op, string path, long prefix, long prefixBytes): long {
+  long used = 0L;
+  return kabiPathCall(op, path, prefix, prefixBytes, 0L, 0L, &used);
+}
+
+private deRfun kabiDecoded(long addr, long bytes, string* text): long {
+  if (bytes < 0L || bytes > 2147483647L) { return (long)obr::status::Status::TooLong; }
+  long ok = 0L;
+  string decoded = obr::text::decode(addr, bytes, &ok);
+  if (ok != 1L) { return (long)obr::status::Status::Invalid; }
+  *text = decoded;
+  return 0L;
+}
+
+deRfun obr::abi::entryText(boolean environment, long index, string* text): long {
+  long address = 0L;
+  long bytes = 0L;
+  long status = obr::abi::entryItem(environment, index, &address, &bytes);
+  if (status != 0L) { return status; }
+  return kabiDecoded(address, bytes, text);
+}
+
+deRfun obr::abi::identity(long* pid, long* parent, long* thread, long* uid, long* gid): long {
+  array[long, 5] out;
+  long status = kabiFixed(1L, 0L, 0L, (long)&out[0], 40L);
+  if (status != 0L) { return status; }
+  *pid = out[0];
+  *parent = out[1];
+  *thread = out[2];
+  *uid = out[3];
+  *gid = out[4];
+  return 0L;
+}
+
+/* 私有窗口布局。公开库只拿字段值，不接触这些偏移。 */
+const long AbiPathMax = 8192L;
+
+deRfun obr::abi::open(string path, long mode): long {
+  if (abiTextOctets(path) < 0L) { return (long)obr::status::Status::Invalid; }
+  array[long, 1024] pathBuffer;
+  long address = (long)&pathBuffer[0];
+  long count = kabiEncode(address, AbiPathMax, path);
+  if (count < 0L) { return count; }
+  return obr::abi::openBytes(address, count, mode);
+}
+
+/* Open path is already UTF-8; wire validation belongs to the operation. */
+deRfun obr::abi::openBytes(long address, long count, long mode): long {
+  if (count <= 0L) { return (long)obr::status::Status::Invalid; }
+  if (count > AbiPathMax) { return (long)obr::status::Status::TooLong; }
+  array[long, 2] header;
+  header[0] = mode;
+  header[1] = count;
+  return kabiWriteResult(5L, (long)&header[0], 16L, address, count, 0L);
+}
+
+private deRfun kabiWriteResult(long op, long head, long headBytes, long address, long count, long deadline): long {
+  KabiVectors iv;
+  iv.head = head;
+  iv.headBytes = headBytes;
+  iv.body = address;
+  iv.bodyBytes = count;
+  long value = 0L;
+  KabiVectors ov;
+  ov.head = (long)&value;
+  ov.headBytes = 8L;
+  long used = 0L;
+  long detail = 0L;
+  long status = obr::abi::request(op, (long)&iv, count == 0L ? 1L : 2L, (long)&ov, 1L,
+                                deadline, &used, &detail);
+  if (status != 0L) { return obr::abi::requestStatus(status); }
+  if (used != 8L || value < 0L) { return obr::abi::requestStatus(KabiLost); }
+  return value;
+}
+
+private deRfun kabiIo(boolean write, boolean positioned, long fd, long offset, long address, long count, long deadline): long {
+  if (count < 0L || offset < 0L || offset > KabiMax - count) {
+    return (long)obr::status::Status::Invalid;
+  }
+  array[long, 3] header;
+  header[0] = fd;
+  header[1] = count;
+  long headBytes = 16L;
+  if (positioned) {
+    header[1] = offset;
+    header[2] = count;
+    headBytes = 24L;
+  }
+  long head = (long)&header[0];
+  if (write) {
+    long wrote = kabiWriteResult(positioned ? 10L : 8L, head, headBytes, address, count, deadline);
+    if (wrote > count || (wrote == 0L && count > 0L)) { return obr::abi::requestStatus(KabiLost); }
+    return wrote;
+  }
+  long actual = 0L;
+  KabiVectors iv;
+  iv.head = head;
+  iv.headBytes = headBytes;
+  KabiVectors ov;
+  ov.head = (long)&actual;
+  ov.headBytes = 8L;
+  ov.body = address;
+  ov.bodyBytes = count;
+  long used = 0L;
+  long detail = 0L;
+  long status = obr::abi::request(positioned ? 9L : 7L, (long)&iv, 1L,
+                                (long)&ov, count == 0L ? 1L : 2L, deadline, &used, &detail);
+  if (status != 0L) { return obr::abi::requestStatus(status); }
+  if (actual < 0L || actual > count || used < 8L || used - 8L != actual) {
+    return obr::abi::requestStatus(KabiLost);
+  }
+  return actual;
+}
+
+deRfun obr::abi::read(long fd, long address, long count): long {
+  return obr::abi::readUntil(fd, address, count, 0L);
+}
+
+deRfun obr::abi::write(long fd, long address, long count): long {
+  return obr::abi::writeUntil(fd, address, count, 0L);
+}
+
+deRfun obr::abi::readUntil(long fd, long address, long count, long deadline): long {
+  return kabiIo(false, false, fd, 0L, address, count, deadline);
+}
+
+deRfun obr::abi::writeUntil(long fd, long address, long count, long deadline): long {
+  return kabiIo(true, false, fd, 0L, address, count, deadline);
+}
+
+deRfun obr::abi::readInto(long fd, long offset, long address, long count): long {
+  return kabiIo(false, true, fd, offset, address, count, 0L);
+}
+
+deRfun obr::abi::writeFrom(long fd, long offset, long address, long count): long {
+  return kabiIo(true, true, fd, offset, address, count, 0L);
+}
+
+deRfun obr::abi::close(long fd): long {
+  return kabiFixed(6L, (long)&fd, 8L, 0L, 0L);
+}
+
+deRfun obr::abi::flush(long fd): long {
+  return kabiFixed(12L, (long)&fd, 8L, 0L, 0L);
+}
+
+deRfun obr::abi::seek(long fd, long offset, long whence): long {
+  if (whence != 0L) { return (long)obr::status::Status::NotImplemented; }
+  if (offset < 0L) { return (long)obr::status::Status::Invalid; }
+  array[long, 2] input;
+  input[0] = fd;
+  input[1] = offset;
+  long value = 0L;
+  long status = kabiFixed(11L, (long)&input[0], 16L, (long)&value, 8L);
+  if (status != 0L) { return status; }
+  if (value < 0L) { return obr::abi::requestStatus(KabiLost); }
+  return value;
+}
+
+deRfun obr::abi::alloc(long size): long {
+  if (size <= 0L) { return 0L; }
+  long address = obr::abi::mapMemory(0L, 0L, size, 3L, true);
+  return kabiSpan(address, size) ? address : 0L;
+}
+
+deRfun obr::abi::mapMemory(long fd, long offset, long size, long rights, boolean privateMap): long {
+  if (size <= 0L || offset < 0L || rights <= 0L || rights > 31L || (rights & 6L) == 6) {
+    return (long)obr::status::Status::Invalid;
+  }
+  array[long, 5] input;
+  input[0] = fd;
+  input[1] = offset;
+  input[2] = size;
+  input[3] = rights;
+  input[4] = privateMap ? 1L : 0L;
+  long address = 0L;
+  long status = kabiFixed(18L, (long)&input[0], 40L, (long)&address, 8L);
+  if (status != 0L) { return status; }
+  return kabiSpan(address, size) ? address : obr::abi::requestStatus(KabiLost);
+}
+
+deRfun obr::abi::free(long block, long size): long {
+  if (size <= 0L || !kabiSpan(block, size)) { return (long)obr::status::Status::Invalid; }
+  array[long, 2] input;
+  input[0] = block;
+  input[1] = size;
+  return kabiFixed(19L, (long)&input[0], 16L, 0L, 0L);
+}
+
+deRfun obr::abi::exit(long code): long {
+  if (code < 0L || code > 255L) { return (long)obr::status::Status::Invalid; }
+  long status = kabiFixed(4L, (long)&code, 8L, 0L, 0L);
+  if (status == 0L) { obr::zcp3::halt(); }
+  return status;
+}
+
+private deRfun kabiEncode(long address, long room, string text): long {
+  long cursor = 0L;
+  long bytes = obr::text::encodeChunk(address, room, text, &cursor);
+  if (bytes < 0L) { return (long)obr::status::Status::Invalid; }
+  if (cursor != (long)length(text)) { return (long)obr::status::Status::TooLong; }
+  return bytes;
+}
+
+deRfun obr::abi::writeAll(long fd, long address, long count): long {
+  if (count < 0L || (count > 0L && !kabiSpan(address, count))) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long done = 0L;
+  while (done < count) {
+    long chunk = count - done;
+    if (chunk > 262144L) { chunk = 262144L; }
+    long wrote = obr::abi::write(fd, address + done, chunk);
+    if (wrote < 0L) { return wrote; }
+    done = done + wrote;
+  }
+  return done;
+}
+
+deRfun obr::abi::writeText(long fd, string text): long {
+  array[long, 256] buffer;
+  long address = (long)&buffer[0];
+  long total = 0L;
+  long count = (long)length(text);
+  long at = 0L;
+  while (at < count) {
+    long got = obr::text::encodeChunk(address, 2048L, text, &at);
+    if (got <= 0L) { return (long)obr::status::Status::Invalid; }
+    long wrote = obr::abi::writeAll(fd, address, got);
+    if (wrote < 0L) { return wrote; }
+    total = total + wrote;
+  }
+  return total;
 }
 
 /* 文本里不能有 NUL；UTF-8 合法性由 span 检查，返回八位组数或 -1。 */
@@ -258,212 +505,191 @@ deRfun abiTextOctets(string text): long {
   return obr::text::span(text);
 }
 
-/* 把 argv/env 写进调用方参数块；不覆盖块里的其它字节。 */
-deRfun abiFillArgBlock(long base, array[string] argv, array[string] env): long {
-  long argc = (long)length(argv);
-  long envc = (long)length(env);
-  if (argc < 1L || argc > AbiArgSlots) {
+/* ---------- 文件系统元数据 ---------- */
+
+private deRfun kabiMetaValid(long kind, long size, long mode): boolean {
+  return (kind == 1L || (kind == 2L && size == 0L)) && mode >= 0L && mode <= 4095L;
+}
+
+const long KabiMetadataLimit = 65536L;
+
+private deRfun kabiMetadataTarget(long handle, string path): boolean {
+  return handle == -1L ? length(path) > 0 : (handle >= 0L && length(path) == 0);
+}
+
+deRfun obr::abi::statExtended(long handle, string path, obr::abi::ExtendedMeta* out): long {
+  if (!kabiMetadataTarget(handle, path) || abiTextOctets(path) < 0L) {
     return (long)obr::status::Status::Invalid;
   }
-  if (envc < 0L || envc > AbiEnvSlots) {
-    return (long)obr::status::Status::TooBig;
+  array[long, 128] buffer;
+  long address = (long)&buffer[0];
+  long capacity = 1024L;
+  long used = 0L;
+  long detail = 0L;
+  long block = 0L;
+  long status = kabiPathCall(90L, path, (long)&handle, 8L, address, capacity, &used, &detail);
+  if (status == (long)obr::status::Status::Range && detail > capacity && detail <= KabiMetadataLimit) {
+    capacity = detail;
+    block = obr::abi::alloc(capacity);
+    if (block == 0L) { return (long)obr::status::Status::NoMemory; }
+    address = block;
+    status = kabiPathCall(90L, path, (long)&handle, 8L, address, capacity, &used);
   }
-  long argBytes = 0L;
-  long envBytes = 0L;
-  int i = 0;
-  while (i < (int)argc) {
-    long span = abiTextOctets(argv[i]);
-    if (span < 0L) {
-      return (long)obr::status::Status::Invalid;
-    }
-    if (span > AbiArgOctets || argBytes > AbiArgOctets - span) {
-      return (long)obr::status::Status::TooBig;
-    }
-    argBytes = argBytes + span;
-    i = i + 1;
+  obr::abi::ExtendedMeta result;
+  if (status == 0L) { status = kabiDecodeExtended(address, used, &result); }
+  status = kabiMetadataRelease(block, capacity, status);
+  if (status == 0L) { *out = result; }
+  return status;
+}
+
+private deRfun kabiMetadataRelease(long block, long bytes, long status): long {
+  if (block == 0L) { return status; }
+  long released = obr::abi::free(block, bytes);
+  return status != 0L ? status : released;
+}
+
+private deRfun kabiDecodeExtended(long address, long used, obr::abi::ExtendedMeta* out): long {
+  long* reply = (long*)address;
+  if (used < 104L || reply[12] != used - 104L || !kabiMetaValid(reply[1], reply[2], reply[4])) {
+    return obr::abi::requestStatus(KabiLost);
   }
-  i = 0;
-  while (i < (int)envc) {
-    string item = env[i];
-    long span = abiTextOctets(item);
-    if (span < 1L) {
-      return (long)obr::status::Status::Invalid;
-    }
-    int eq = 0;
-    while (eq < length(item) && item[eq] != '=') {
-      eq = eq + 1;
-    }
-    if (eq < 1 || eq >= length(item)) {
-      return (long)obr::status::Status::Invalid;
-    }
-    int prior = 0;
-    while (prior < i) {
-      string earlier = env[prior];
-      int priorEq = 0;
-      while (priorEq < length(earlier) && earlier[priorEq] != '=') {
-        priorEq = priorEq + 1;
-      }
-      if (priorEq == eq) {
-        int same = 1;
-        int at = 0;
-        while (at < eq) {
-          if (item[at] != earlier[at]) {
-            same = 0;
-          }
-          at = at + 1;
-        }
-        if (same == 1) {
-          return (long)obr::status::Status::Invalid;
-        }
-      }
-      prior = prior + 1;
-    }
-    if (span > AbiEnvOctets || envBytes > AbiEnvOctets - span) {
-      return (long)obr::status::Status::TooBig;
-    }
-    envBytes = envBytes + span;
-    i = i + 1;
+  string context = "";
+  if (kabiDecoded(address + 104L, reply[12], &context) != 0L || abiTextOctets(context) < 0L) {
+    return obr::abi::requestStatus(KabiLost);
   }
-  memory::store64(argc, base + AbiArgCountAt);
-  memory::store64(envc, base + AbiEnvCountAt);
-  memory::store64(argBytes, base + AbiArgBytesAt);
-  memory::store64(envBytes, base + AbiEnvBytesAt);
-  long filled = 0L;
-  i = 0;
-  while (i < (int)argc) {
-    string item = argv[i];
-    long span = obr::text::span(item);
-    memory::store64(span, base + AbiArgLenAt + (long)i * 64L);
-    if (obr::text::encode(base + AbiArgTextAt + filled * 8L, span, item) != span) {
-      return (long)obr::status::Status::Invalid;
-    }
-    filled = filled + span;
-    i = i + 1;
-  }
-  filled = 0L;
-  i = 0;
-  while (i < (int)envc) {
-    string item = env[i];
-    long span = obr::text::span(item);
-    memory::store64(span, base + AbiEnvLenAt + (long)i * 64L);
-    if (obr::text::encode(base + AbiEnvTextAt + filled * 8L, span, item) != span) {
-      return (long)obr::status::Status::Invalid;
-    }
-    filled = filled + span;
-    i = i + 1;
-  }
+  obr::abi::Meta basic;
+  basic.object = reply[0]; basic.kind = reply[1]; basic.size = reply[2];
+  basic.modified = reply[3]; basic.mode = reply[4]; basic.uid = reply[5]; basic.gid = reply[6];
+  obr::abi::ExtendedMeta extended;
+  extended.basic = basic;
+  extended.accessed = reply[7]; extended.changed = reply[8]; extended.dev = reply[9];
+  extended.nlink = reply[10]; extended.generation = reply[11]; extended.context = context;
+  *out = extended;
   return 0L;
 }
 
-/* ---------- 文件系统元数据 ---------- */
+deRfun obr::abi::statPath(string path, obr::abi::Meta* out): long {
+  obr::abi::Meta meta;
+  long used = 0L;
+  long status = kabiPathCall(15L, path, 0L, 0L, (long)&meta, 56L, &used);
+  if (status != 0L) { return status; }
+  if (used != 56L || !kabiMetaValid(meta.kind, meta.size, meta.mode)) { return obr::abi::requestStatus(KabiLost); }
+  *out = meta;
+  return 0L;
+}
+
+deRfun obr::abi::statHandle(long fd, obr::abi::Meta* out): long {
+  obr::abi::Meta meta;
+  long status = kabiFixed(55L, (long)&fd, 8L, (long)&meta, 56L);
+  if (status != 0L) { return status; }
+  if (!kabiMetaValid(meta.kind, meta.size, meta.mode)) { return obr::abi::requestStatus(KabiLost); }
+  *out = meta;
+  return 0L;
+}
 
 deRfun obr::abi::statInfo(string path, long* kind, long* size, long* mode, long* uid, long* gid,
                           long* dev, long* ino, long* nlink, long* access, long* modify, long* change,
                           string* context): long {
-  *context = "";
-  long home = obr::abi::home();
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
-  }
-  memory::store64(1L, home + 128L);
-  long status = obr::os::svc(102L);
-  if (status != 0L) {
-    return obr::status::fromKernel(status);
-  }
-  long len = memory::load64(home + AbiMetaCtxLenSlot);
-  if (len < 0L || len > 4095L) {
-    return (long)obr::status::Status::Io;
-  }
-  long ok = 0L;
-  string label = obr::text::decode(home + AbiMetaDataBits, len, &ok);
-  if (ok != 1L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long rawKind = memory::load64(home + AbiMetaKindSlot);
-  if (rawKind == 4L || rawKind == 6L) {
-    rawKind = 2L;
-  } else if (rawKind == 5L) {
-    rawKind = 1L;
-  }
-  if (rawKind < 1L || rawKind > 3L) {
-    return (long)obr::status::Status::Io;
-  }
-  *kind = rawKind;
-  *size = memory::load64(home + AbiMetaSizeSlot);
-  *mode = memory::load64(home + AbiMetaModeSlot) & 4095L;
-  *uid = memory::load64(home + AbiMetaUidSlot);
-  *gid = memory::load64(home + AbiMetaGidSlot);
-  *dev = memory::load64(home + AbiMetaDevSlot);
-  *ino = memory::load64(home + AbiMetaInoSlot);
-  *nlink = memory::load64(home + AbiMetaNlinkSlot);
-  *access = memory::load64(home + AbiMetaAccessSlot);
-  *modify = memory::load64(home + AbiMetaModifySlot);
-  *change = memory::load64(home + AbiMetaChangeSlot);
-  *context = label;
+  obr::abi::ExtendedMeta extended;
+  long status = obr::abi::statExtended(-1L, path, &extended);
+  if (status != 0L) { return status; }
+  obr::abi::Meta meta = extended.basic;
+  *kind = meta.kind; *size = meta.size; *mode = meta.mode; *uid = meta.uid; *gid = meta.gid;
+  *ino = meta.object; *modify = meta.modified;
+  *dev = extended.dev; *nlink = extended.nlink; *access = extended.accessed; *change = extended.changed;
+  *context = extended.context;
   return 0L;
 }
 
-deRfun obr::abi::listPage(string path, long index, list[long] fields, list[string] names): long {
-  if (index < 0L) {
+deRfun obr::abi::listAt(string path, long snapshot, long cursor, long address, long capacity, long* used): long {
+  if (cursor < 0L || (snapshot == 0L && cursor != 0L) || capacity < 0L) {
     return (long)obr::status::Status::Invalid;
   }
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
-  }
-  long home = obr::abi::home();
-  long status = obr::proc::list(home, index);
-  if (status == 2L) {
-    return 0L;
-  }
-  if (status != 0L) {
-    return obr::status::fromLegacy(status);
-  }
-  long count = memory::load64(home + 256L);
-  if (count < 1L) {
-    return 0L;
-  }
-  long at = obr::abi::bytes();
-  long used = 0L;
-  long item = 0L;
-  while (item < count) {
-    long nameLen = memory::load64(at);
-    if (nameLen < 1L || nameLen > AbiNameOctets) {
-      return (long)obr::status::Status::Io;
+  array[long, 2] header;
+  header[0] = snapshot; header[1] = cursor;
+  return kabiPathCall(16L, path, (long)&header[0], 16L, address, capacity, used);
+}
+
+deRfun obr::abi::releaseSnapshot(long snapshot): long {
+  return kabiFixed(17L, (long)&snapshot, 8L, 0L, 0L);
+}
+
+private deRfun kabiListEntries(long address, long used, long count, long skip,
+                              list[long] fields, list[string] names): long {
+  long lost = obr::abi::requestStatus(KabiLost);
+  long end = address + used;
+  long at = address + 24L;
+  list[string] decoded = new list[string]();
+  for (long item = 0L; item < count; item = item + 1L) {
+    if (end - at < 64L) { return lost; }
+    long bytes = memory::load64(at + 56L);
+    if (bytes <= 0L || bytes > end - at - 64L) { return lost; }
+    if (!kabiMetaValid(memory::load64(at + 8L), memory::load64(at + 16L), memory::load64(at + 32L))) {
+      return lost;
     }
-    long recordOctets = 72L + nameLen;
-    if (used + recordOctets > AbiListBatchOctets) {
-      return (long)obr::status::Status::Io;
+    if (item >= skip) {
+      string name = "";
+      if (kabiDecoded(at + 64L, bytes, &name) != 0L || abiTextOctets(name) < 0L) { return lost; }
+      for (int i = 0; i < length(name); i = i + 1) {
+        if (name[i] == '/') { return lost; }
+      }
+      if (name == "." || name == "..") { return lost; }
+      decoded.push(name);
     }
-    long ok = 0L;
-    string name = obr::text::decode(at + AbiDirRecordHeadBits, nameLen, &ok);
-    if (ok != 1L) {
-      return (long)obr::status::Status::Invalid;
-    }
-    long kind = memory::load64(at + 64L);
-    if (kind == 4L || kind == 6L) {
-      kind = 2L;
-    } else if (kind == 5L) {
-      kind = 1L;
-    }
-    if (kind < 1L || kind > 3L) {
-      kind = 0L;
-    }
-    fields.push(kind);
-    fields.push(memory::load64(at + 128L));
-    fields.push(memory::load64(at + 192L) & 4095L);
-    fields.push(memory::load64(at + 256L));
-    fields.push(memory::load64(at + 320L));
-    fields.push(memory::load64(at + 384L));
-    fields.push(memory::load64(at + 448L));
-    fields.push(memory::load64(at + 512L));
-    names.push(name);
-    at = at + recordOctets * 8L;
-    used = used + recordOctets;
-    item = item + 1L;
+    at = at + 64L + bytes;
   }
-  return count;
+  if (at != end) { return lost; }
+  at = address + 24L;
+  for (long item = 0L; item < count; item = item + 1L) {
+    if (item >= skip) {
+      fields.push(memory::load64(at + 8L)); /* kind */
+      fields.push(memory::load64(at + 16L)); /* size */
+      fields.push(memory::load64(at + 32L)); /* permission */
+      fields.push(memory::load64(at + 40L)); /* uid */
+      fields.push(memory::load64(at + 48L)); /* gid */
+      fields.push(-1L); /* access unavailable */
+      fields.push(memory::load64(at + 24L)); /* modified */
+      fields.push(-1L); /* change unavailable */
+      names.push(decoded[(int)(item - skip)]);
+    }
+    at = at + 64L + memory::load64(at + 56L);
+  }
+  return count > skip ? count - skip : 0L;
+}
+
+/* The old index API has no snapshot token. Each call traverses one fresh snapshot. */
+deRfun obr::abi::listPage(string path, long index, list[long] fields, list[string] names): long {
+  if (index < 0L || fields == null || names == null) { return (long)obr::status::Status::Invalid; }
+  array[long, 2048] storage;
+  long address = (long)&storage[0];
+  long snapshot = 0L;
+  long cursor = 0L;
+  long result = 0L;
+  while (true) {
+    long used = 0L;
+    result = obr::abi::listAt(path, snapshot, cursor, address, 16384L, &used);
+    if (result != 0L) { break; }
+    if (used < 24L) { result = obr::abi::requestStatus(KabiLost); break; }
+    long reply = memory::load64(address);
+    long next = memory::load64(address + 8L);
+    long end = memory::load64(address + 16L);
+    if (reply == 0L || (snapshot != 0L && reply != snapshot)) {
+      result = obr::abi::requestStatus(KabiLost); break;
+    }
+    snapshot = reply;
+    if (next < cursor || end < 0L || end > 1L || (end == 0L && next == cursor)) {
+      result = obr::abi::requestStatus(KabiLost); break;
+    }
+    long skip = index > cursor ? index - cursor : 0L;
+    result = kabiListEntries(address, used, next - cursor, skip, fields, names);
+    if (result != 0L || end == 1L) { break; }
+    cursor = next;
+  }
+  if (snapshot != 0L) {
+    long released = obr::abi::releaseSnapshot(snapshot);
+    if (result == 0L && released != 0L) { return released; }
+  }
+  return result;
 }
 
 deRfun obr::abi::makeDirectory(string path, long mode, long hasMode): long {
@@ -471,1534 +697,1411 @@ deRfun obr::abi::makeDirectory(string path, long mode, long hasMode): long {
 }
 
 deRfun obr::abi::makeDirectoryContext(string path, long mode, long hasMode, string context, long contextKind): long {
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
+  if (length(path) == 0 || abiTextOctets(path) < 0L || contextKind < 0L || contextKind > 2L
+      || (contextKind == 2L ? length(context) == 0 : length(context) != 0)
+      || hasMode < 0L || hasMode > 1L || (hasMode == 1L && (mode < 0L || mode > 4095L))) {
+    return (long)obr::status::Status::Invalid;
   }
-  long home = obr::abi::home();
-  long status = 0L;
-  if (hasMode == 0L && contextKind == 0L) {
-    status = obr::proc::mkdir(home);
-  } else {
-    status = obr::proc::mkdirContext(home, hasMode, mode, context, contextKind);
-  }
-  return obr::status::fromLegacy(status);
+  long permission = hasMode == 0L ? 511L : mode;
+  if (contextKind == 0L) { return kabiPathVoid(32L, path, (long)&permission, 8L); }
+  /* Op 97 carries a concrete context, not a context-selection flag. */
+  if (contextKind == 1L) { return (long)obr::status::Status::NotImplemented; }
+  long used = 0L;
+  long detail = 0L;
+  return kabiMetadataPair(97L, (long)&permission, 8L, path, context, false, 0L, 0L, 0L, 0L, 0L, 0L, &used, &detail);
 }
 
 deRfun obr::abi::remove(string path): long {
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
-  }
-  return obr::status::fromLegacy(obr::proc::unlink(obr::abi::home()));
+  return kabiPathVoid(33L, path, 0L, 0L);
 }
 
 deRfun obr::abi::rename(string from, string to): long {
-  long scratch = obr::abi::bytes();
-  long left = abiCString(from, scratch, AbiCStringMax);
-  if (left < 0L) {
-    return left;
-  }
-  long second = scratch + AbiCStringMax * 8L;
-  long right = abiCString(to, second, AbiCStringMax);
-  if (right < 0L) {
-    return right;
-  }
-  long status = abiSyscall(78L, scratch / 8L, second / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
+  if (abiTextOctets(from) < 0L) { return (long)obr::status::Status::Invalid; }
+  array[long, 1025] source;
+  long address = (long)&source[0];
+  long bytes = kabiText(address, AbiPathMax + 8L, from);
+  if (bytes < 0L) { return bytes; }
+  return kabiPathVoid(34L, to, address, bytes);
+}
+
+deRfun obr::abi::renameChecked(string from, string to, long flags, long expectedObject, long expectedModified): long {
+  boolean matchTarget = (long)(flags & 2L) != 0L;
+  if (flags < 0L || flags > 7L || (long)(flags & 3L) == 3L
+      || (!matchTarget && (expectedObject != 0L || expectedModified != 0L))
+      || length(from) == 0 || length(to) == 0) { return (long)obr::status::Status::Invalid; }
+  array[long, 3] prefix;
+  prefix[0] = flags; prefix[1] = expectedObject; prefix[2] = expectedModified;
+  if (abiTextOctets(to) > AbiPathMax) { return (long)obr::status::Status::TooLong; }
+  long used = 0L;
+  long detail = 0L;
+  return kabiMetadataPair(98L, (long)&prefix[0], 24L, from, to, false, 0L, 0L, 0L, 0L, 0L, 0L, &used, &detail);
+}
+
+deRfun obr::abi::resize(long fd, long bytes): long {
+  if (bytes < 0L) { return (long)obr::status::Status::Invalid; }
+  array[long, 2] input;
+  input[0] = fd; input[1] = bytes;
+  return kabiFixed(35L, (long)&input[0], 16L, 0L, 0L);
+}
+
+deRfun obr::abi::setMetadata(string path, long mode, long uid, long gid, long modified): long {
+  array[long, 4] input;
+  input[0] = mode; input[1] = uid; input[2] = gid; input[3] = modified;
+  return kabiPathVoid(36L, path, (long)&input[0], 32L);
+}
+
+deRfun obr::abi::syncDirectory(string path): long {
+  return kabiPathVoid(37L, path, 0L, 0L);
+}
+
+deRfun obr::abi::updateMetadata(long handle, long mask, long mode, long uid, long gid,
+                               long accessed, long modified, string path): long {
+  if (!kabiMetadataTarget(handle, path) || abiTextOctets(path) < 0L || mask <= 0L || mask > 31L
+      || mode < 0L || mode > 4095L || uid < 0L || gid < 0L
+      || ((long)(mask & 1L) == 0L && mode != 0L) || ((long)(mask & 2L) == 0L && uid != 0L)
+      || ((long)(mask & 4L) == 0L && gid != 0L) || ((long)(mask & 8L) == 0L && accessed != 0L)
+      || ((long)(mask & 16L) == 0L && modified != 0L)) { return (long)obr::status::Status::Invalid; }
+  array[long, 7] header;
+  header[0] = handle; header[1] = mask; header[2] = mode; header[3] = uid; header[4] = gid;
+  header[5] = accessed; header[6] = modified;
+  return kabiPathVoid(91L, path, (long)&header[0], 56L);
+}
+
+deRfun obr::abi::descriptorFlags(long handle, long flags): long {
+  if (handle < 0L) { return (long)obr::status::Status::BadHandle; }
+  if (flags < 0L || flags > 1L) { return (long)obr::status::Status::Invalid; }
+  array[long, 2] input;
+  input[0] = handle; input[1] = flags;
+  long previous = 0L;
+  long status = kabiFixed(92L, (long)&input[0], 16L, (long)&previous, 8L);
+  if (status != 0L) { return status; }
+  return previous >= 0L && previous <= 1L ? previous : obr::abi::requestStatus(KabiLost);
 }
 
 deRfun obr::abi::chmod(string path, long mode): long {
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
-  }
-  return obr::status::fromLegacy(obr::proc::chmod(obr::abi::home(), mode));
+  return obr::abi::updateMetadata(-1L, 1L, mode, 0L, 0L, 0L, 0L, path);
+}
+
+deRfun obr::abi::removeChecked(string path, long flags, long expectedObject, long expectedModified): long {
+  long kind = flags & 3L;
+  boolean compareObject = (long)(flags & 4L) != 0L;
+  boolean compareTime = (long)(flags & 8L) != 0L;
+  if (length(path) == 0 || flags < 0L || flags > 15L || (kind != 1L && kind != 2L)
+      || (compareTime && !compareObject) || (!compareObject && expectedObject != 0L)
+      || (!compareTime && expectedModified != 0L)) { return (long)obr::status::Status::Invalid; }
+  array[long, 3] input;
+  input[0] = flags; input[1] = expectedObject; input[2] = expectedModified;
+  return kabiPathVoid(110L, path, (long)&input[0], 24L);
 }
 
 deRfun obr::abi::chown(string path, long uid, long gid): long {
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
-  }
-  return obr::status::fromLegacy(obr::proc::chown(obr::abi::home(), uid, gid));
+  return obr::abi::updateMetadata(-1L, 6L, 0L, uid, gid, 0L, 0L, path);
 }
 
 deRfun obr::abi::setTimes(string path, long access, long modify): long {
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
+  if (access < -9223372036854L || access > 9223372036854L
+      || modify < -9223372036854L || modify > 9223372036854L) {
+    return (long)obr::status::Status::Range;
   }
-  return obr::status::fromLegacy(obr::proc::utime(obr::abi::home(), 1L, 1L, access, modify));
+  return obr::abi::updateMetadata(-1L, 24L, 0L, 0L, 0L, access * 1000000L, modify * 1000000L, path);
 }
 
 deRfun obr::abi::access(string path, long how): long {
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
-  }
-  return obr::status::fromLegacy(obr::proc::access(obr::abi::home(), how));
+  if (how < 0L || how > 7L) { return (long)obr::status::Status::Invalid; }
+  return kabiPathVoid(71L, path, (long)&how, 8L);
 }
 
 deRfun obr::abi::chdir(string path): long {
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
-  }
-  long status = obr::proc::chdir(obr::abi::home());
-  if (status == 6L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  return obr::status::fromLegacy(status);
+  return kabiPathVoid(31L, path, 0L, 0L);
 }
 
 deRfun obr::abi::cwd(string* out): long {
   *out = "";
-  long home = obr::abi::home();
-  long status = obr::os::svc(29L);
-  if (status != 0L) {
-    return obr::status::fromKernel(status);
-  }
-  long len = memory::load64(home + 256L);
-  if (len < 0L || len > AbiPathMax) {
-    return (long)obr::status::Status::TooLong;
-  }
-  long ok = 0L;
-  string text = obr::text::decode(obr::abi::bytes(), len, &ok);
-  if (ok != 1L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  *out = text;
-  return 0L;
+  array[long, 1025] buffer;
+  long address = (long)&buffer[0];
+  long used = 0L;
+  long status = kabiBuffer(30L, 0L, 0L, address, AbiPathMax + 8L, &used);
+  if (status != 0L) { return status; }
+  if (used < 9L || memory::load64(address) != used - 8L) { return obr::abi::requestStatus(KabiLost); }
+  return kabiDecoded(address + 8L, used - 8L, out);
 }
 
 /* ---------- 元数据扩展 ---------- */
 
-deRfun obr::abi::getContext(string path, string* out): long {
-  *out = "";
-  string text = "";
-  long status = obr::proc::getContext(obr::abi::home(), path, &text);
-  if (status != 0L) {
-    return obr::status::fromLegacy(status);
+private deRfun kabiMetadataPair(long op, long prefix, long prefixBytes, string path, string text,
+                                boolean hasValue, long value, long writeBytes, long result,
+                                long capacity, long readBody, long readBytes, long* used, long* detail): long {
+  long pathBytes = abiTextOctets(path);
+  long textBytes = abiTextOctets(text);
+  if (pathBytes <= 0L || textBytes < 0L) { return (long)obr::status::Status::Invalid; }
+  if (pathBytes > AbiPathMax) { return (long)obr::status::Status::TooLong; }
+  long counts = hasValue ? 24L : 16L;
+  if (textBytes > KabiMetadataLimit - prefixBytes - pathBytes - counts - writeBytes) {
+    return (long)obr::status::Status::TooBig;
   }
-  *out = text;
+  long size = pathBytes + textBytes + counts;
+  array[long, 128] scratch;
+  long address = (long)&scratch[0];
+  long block = 0L;
+  if (size > 1024L) {
+    block = obr::abi::alloc(size);
+    if (block == 0L) { return (long)obr::status::Status::NoMemory; }
+    address = block;
+  }
+  long first = kabiText(address, pathBytes + 8L, path);
+  long status = first;
+  if (first >= 0L) {
+    status = kabiText(address + first, textBytes + 8L, text);
+    if (status >= 0L) {
+      if (hasValue) { memory::store64(writeBytes, address + size - 8L); }
+      array[long, 6] input;
+      input[0] = prefix; input[1] = prefixBytes; input[2] = address; input[3] = size;
+      input[4] = value; input[5] = writeBytes;
+      KabiVectors output;
+      output.head = result; output.headBytes = capacity; output.body = readBody; output.bodyBytes = readBytes;
+      status = obr::abi::request(op, (long)&input[0], writeBytes == 0L ? 2L : 3L,
+        capacity == 0L ? 0L : (long)&output, capacity == 0L ? 0L : (readBytes == 0L ? 1L : 2L),
+        0L, used, detail);
+      status = obr::abi::requestStatus(status);
+    }
+  }
+  return kabiMetadataRelease(block, size, status);
+}
+
+private deRfun kabiContextRead(long address, long used, string* out): long {
+  string decoded = "";
+  if (used < 8L || memory::load64(address) != used - 8L
+      || kabiDecoded(address + 8L, used - 8L, &decoded) != 0L || abiTextOctets(decoded) < 0L) {
+    return obr::abi::requestStatus(KabiLost);
+  }
+  *out = decoded;
   return 0L;
+}
+
+deRfun obr::abi::getContext(string path, string* out): long {
+  long action = 1L;
+  array[long, 128] scratch;
+  long capacity = 1024L;
+  long address = (long)&scratch[0];
+  long used = 0L;
+  long detail = 0L;
+  long block = 0L;
+  long status = kabiMetadataPair(95L, (long)&action, 8L, path, "", false, 0L, 0L, address, capacity, 0L, 0L, &used, &detail);
+  if (status == (long)obr::status::Status::Range && detail > capacity && detail <= KabiMetadataLimit) {
+    capacity = detail;
+    block = obr::abi::alloc(capacity);
+    if (block == 0L) { return (long)obr::status::Status::NoMemory; }
+    address = block;
+    status = kabiMetadataPair(95L, (long)&action, 8L, path, "", false, 0L, 0L, address, capacity, 0L, 0L, &used, &detail);
+  }
+  string result = "";
+  if (status == 0L) { status = kabiContextRead(address, used, &result); }
+  status = kabiMetadataRelease(block, capacity, status);
+  if (status == 0L) { *out = result; }
+  return status;
 }
 
 deRfun obr::abi::setContext(string path, string context): long {
-  return obr::status::fromLegacy(obr::proc::setContext(obr::abi::home(), path, context));
+  long action = 2L;
+  long empty = -1L;
+  long used = 0L;
+  long detail = 0L;
+  long status = kabiMetadataPair(95L, (long)&action, 8L, path, context, false, 0L, 0L, (long)&empty, 8L, 0L, 0L, &used, &detail);
+  if (status == 0L && (used != 8L || empty != 0L)) { return obr::abi::requestStatus(KabiLost); }
+  return status;
 }
 
-deRfun obr::abi::getXattr(string path, string name, long outBits, long capacity, long* got): long {
-  long count = 0L;
-  long status = obr::proc::getXattr(obr::abi::home(), path, name, outBits, capacity, &count);
-  if (status != 0L) {
-    *got = 0L;
-    /* proc 的 7 仅在这条 xattr ABI 上表示调用方缓冲不足。 */
-    if (status == 7L) { return (long)obr::status::Status::Range; }
-    return obr::status::fromLegacy(status);
-  }
-  if (count < 0L) {
-    *got = 0L;
-    return (long)obr::status::Status::Io;
-  }
-  if (count > capacity) {
-    *got = 0L;
-    return (long)obr::status::Status::Range;
-  }
-  *got = count;
+private deRfun kabiAttribute(long action, long flags, string path, string name,
+                              long address, long size, long* got): long {
+  *got = 0L;
+  if ((action == 3L ? length(name) != 0 : length(name) == 0)
+      || flags < 0L || flags > 2L || size < 0L || size > KabiMetadataLimit - 8L
+      || (size > 0L && !kabiSpan(address, size))) { return (long)obr::status::Status::Invalid; }
+  array[long, 2] input;
+  input[0] = action; input[1] = flags;
+  long writeBytes = action == 2L ? size : 0L;
+  long readBytes = (action == 1L || action == 3L) ? size : 0L;
+  long lengthWord = -1L;
+  long used = 0L;
+  long detail = 0L;
+  long status = kabiMetadataPair(94L, (long)&input[0], 16L, path, name, true, address, writeBytes,
+    (long)&lengthWord, 8L, address, readBytes, &used, &detail);
+  if (status != 0L) { return status; }
+  if (used < 8L || lengthWord != used - 8L || lengthWord > readBytes) { return obr::abi::requestStatus(KabiLost); }
+  *got = lengthWord;
   return 0L;
 }
 
-deRfun obr::abi::setXattr(string path, string name, long valueBits, long valueLen, long flags): long {
-  long status = obr::proc::setXattr(obr::abi::home(), path, name, valueBits, valueLen, flags);
-  /* fsmeta 的 Replace 对不存在的属性返回 -2；仅在这条 ABI 上按 xattr 语义改成 NoData。
-     旧 ABI 无法区分“属性缺失”和“路径缺失”，因此 Replace 的路径缺失也呈 NoData。 */
-  if (flags == 2L && status == -2L) { return (long)obr::status::Status::NoData; }
-  return obr::status::fromLegacy(status);
+deRfun obr::abi::getXattr(string path, string name, long address, long capacity, long* got): long {
+  return kabiAttribute(1L, 0L, path, name, address, capacity, got);
 }
 
-deRfun obr::abi::listXattr(string path, long outBits, long capacity, long* got): long {
-  long count = 0L;
-  long status = obr::proc::listXattr(obr::abi::home(), path, outBits, capacity, &count);
-  if (status != 0L) {
-    *got = 0L;
-    /* proc 的 7 仅在这条 xattr ABI 上表示调用方缓冲不足。 */
-    if (status == 7L) { return (long)obr::status::Status::Range; }
-    return obr::status::fromLegacy(status);
-  }
-  if (count < 0L) {
-    *got = 0L;
-    return (long)obr::status::Status::Io;
-  }
-  if (count > capacity) {
-    *got = 0L;
-    return (long)obr::status::Status::Range;
-  }
-  *got = count;
-  return 0L;
+deRfun obr::abi::setXattr(string path, string name, long address, long valueLen, long flags): long {
+  long got = 0L;
+  return kabiAttribute(2L, flags, path, name, address, valueLen, &got);
+}
+
+deRfun obr::abi::listXattr(string path, long address, long capacity, long* got): long {
+  return kabiAttribute(3L, 0L, path, "", address, capacity, got);
 }
 
 deRfun obr::abi::removeXattr(string path, string name): long {
-  return obr::status::fromLegacy(obr::proc::removeXattr(obr::abi::home(), path, name));
+  long got = 0L;
+  return kabiAttribute(4L, 0L, path, name, 0L, 0L, &got);
 }
 
-deRfun obr::abi::watchSeq(): long {
-  long home = obr::abi::home();
-  memory::store64(10L, home + 128L);
-  long status = obr::os::svc(102L);
-  if (status != 0L) {
-    return obr::status::fromKernel(status);
+private deRfun kabiPathEvent(long action, long sequence, string path): long {
+  if (sequence < 0L || abiTextOctets(path) < 0L || (action == 2L && length(path) == 0)) {
+    return (long)obr::status::Status::Invalid;
   }
-  return memory::load64(home + 704L);
+  array[long, 2] input;
+  input[0] = action; input[1] = sequence;
+  long next = -1L;
+  long used = 0L;
+  long status = kabiPathCall(96L, path, (long)&input[0], 16L, (long)&next, 8L, &used);
+  if (status != 0L) { return status; }
+  if (used != 8L || next < 0L || (action != 1L && next != 0L && next <= sequence)) {
+    return obr::abi::requestStatus(KabiLost);
+  }
+  return next;
 }
 
-deRfun obr::abi::watchPoll(long seq, string path): long {
-  long home = obr::abi::home();
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
-  }
-  memory::store64(11L, home + 128L);
-  memory::store64(seq, home + 192L);
-  long status = obr::os::svc(102L);
-  if (status != 0L) {
-    return obr::status::fromKernel(status);
-  }
-  return memory::load64(home + 704L);
-}
-
-deRfun obr::abi::watchPollAny(long seq): long {
-  long home = obr::abi::home();
-  memory::store64(12L, home + 128L);
-  memory::store64(seq, home + 192L);
-  long status = obr::os::svc(102L);
-  if (status != 0L) {
-    return obr::status::fromKernel(status);
-  }
-  return memory::load64(home + 704L);
-}
+deRfun obr::abi::watchSeq(): long { return kabiPathEvent(1L, 0L, ""); }
+deRfun obr::abi::watchPoll(long seq, string path): long { return kabiPathEvent(2L, seq, path); }
+deRfun obr::abi::watchPollAny(long seq): long { return kabiPathEvent(3L, seq, ""); }
 
 /* ---------- 时间 ---------- */
 
+deRfun obr::abi::clock(long* monotonic, long* wall): long {
+  array[long, 2] out;
+  long status = kabiFixed(41L, 0L, 0L, (long)&out[0], 16L);
+  if (status != 0L) { return status; }
+  *monotonic = out[0]; *wall = out[1];
+  return 0L;
+}
+
 deRfun obr::abi::realtime(long* seconds, long* nanos): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(91L, 0L, bits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  *seconds = memory::load64(bits);
-  *nanos = memory::load64(bits + 64L);
+  long mono = 0L; long wall = 0L;
+  long status = obr::abi::clock(&mono, &wall);
+  if (status != 0L) { return status; }
+  long sec = wall / 1000000000L;
+  long rem = wall % 1000000000L;
+  if (rem < 0L) { sec = sec - 1L; rem = rem + 1000000000L; }
+  *seconds = sec; *nanos = rem;
   return 0L;
 }
 
 deRfun obr::abi::monotonicMs(): long {
-  long status = abiSyscall(94L, 0L, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  return status;
+  long mono = 0L; long wall = 0L;
+  long status = obr::abi::clock(&mono, &wall);
+  return status == 0L ? (long)((ulong)mono / (ulong)1000000L) : status;
 }
 
 deRfun obr::abi::sleepNanos(long seconds, long nanoseconds): long {
-  long bits = obr::abi::bytes();
-  memory::store64(seconds, bits);
-  memory::store64(nanoseconds, bits + 64L);
-  long status = abiSyscall(92L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
+  if (seconds < 0L || nanoseconds < 0L || nanoseconds >= 1000000000L) {
+    return (long)obr::status::Status::Invalid;
   }
-  return 0L;
+  ulong nanos = (ulong)nanoseconds;
+  if ((ulong)seconds > (KabiWordMax - nanos) / (ulong)1000000000L) { return obr::abi::requestStatus(KabiOverflow); }
+  ulong delay = (ulong)seconds * (ulong)1000000000L + nanos;
+  long mono = 0L; long wall = 0L;
+  long status = obr::abi::clock(&mono, &wall);
+  if (status != 0L) { return status; }
+  if (delay > KabiWordMax - (ulong)mono) { return obr::abi::requestStatus(KabiOverflow); }
+  long until = (long)((ulong)mono + delay);
+  long now = 0L;
+  return kabiFixed(24L, (long)&until, 8L, (long)&now, 8L);
 }
 
 /* ---------- 进程 ---------- */
 
-deRfun obr::abi::pid(): long { return abiSyscall(3L, 0L, 0L, 0L, 0L, 0L, 0L); }
-deRfun obr::abi::ppid(): long { return abiSyscall(4L, 0L, 0L, 0L, 0L, 0L, 0L); }
-deRfun obr::abi::tid(): long { return abiSyscall(5L, 0L, 0L, 0L, 0L, 0L, 0L); }
-deRfun obr::abi::uid(): long { return abiSyscall(53L, 0L, 0L, 0L, 0L, 0L, 0L); }
-deRfun obr::abi::euid(): long { return abiSyscall(54L, 0L, 0L, 0L, 0L, 0L, 0L); }
-deRfun obr::abi::gid(): long { return abiSyscall(55L, 0L, 0L, 0L, 0L, 0L, 0L); }
-deRfun obr::abi::egid(): long { return abiSyscall(56L, 0L, 0L, 0L, 0L, 0L, 0L); }
+private deRfun kabiIdentityField(int field): long {
+  array[long, 5] out;
+  long status = kabiFixed(1L, 0L, 0L, (long)&out[0], 40L);
+  if (status != 0L) { return status; }
+  return out[field];
+}
+
+deRfun obr::abi::pid(): long { return kabiIdentityField(0); }
+deRfun obr::abi::ppid(): long { return kabiIdentityField(1); }
+deRfun obr::abi::tid(): long { return kabiIdentityField(2); }
+deRfun obr::abi::uid(): long { return kabiCredentialField(0); }
+deRfun obr::abi::gid(): long { return kabiCredentialField(1); }
+deRfun obr::abi::euid(): long { return kabiCredentialField(2); }
+deRfun obr::abi::egid(): long { return kabiCredentialField(3); }
+
+private deRfun kabiCredentialField(int field): long {
+  array[long, 4] out;
+  long status = kabiFixed(70L, 0L, 0L, (long)&out[0], 32L);
+  return status == 0L ? out[field] : status;
+}
+
+deRfun obr::abi::protectMemory(long address, long size, long rights): long {
+  if (size <= 0L || !kabiSpan(address, size) || rights <= 0L || rights > 31L || (rights & 6L) == 6) {
+    return (long)obr::status::Status::Invalid;
+  }
+  array[long, 3] input;
+  input[0] = address; input[1] = size; input[2] = rights;
+  return kabiFixed(20L, (long)&input[0], 24L, 0L, 0L);
+}
+
+deRfun obr::abi::credentials(long* ruid, long* rgid, long* euid, long* egid): long {
+  array[long, 4] out;
+  long status = kabiFixed(70L, 0L, 0L, (long)&out[0], 32L);
+  if (status != 0L) { return status; }
+  *ruid = out[0]; *rgid = out[1]; *euid = out[2]; *egid = out[3];
+  return 0L;
+}
 
 deRfun obr::abi::forkProcess(): long {
-  long status = abiSyscall(33L, 0L, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
+  long child = 0L;
+  long status = kabiFixed(38L, 0L, 0L, (long)&child, 8L);
+  return status == 0L ? child : status;
+}
+
+private deRfun kabiPackSize(array[string] items, boolean environment): long {
+  long size = 0L;
+  for (int i = 0; i < length(items); i = i + 1) {
+    string text = items[i];
+    long span = abiTextOctets(text);
+    if (span < 0L) { return (long)obr::status::Status::Invalid; }
+    if (span > KabiMax - 8L - size) { return (long)obr::status::Status::TooBig; }
+    if (environment) {
+      int end = kabiEnvEqualsIndex(text);
+      if (end <= 0) { return (long)obr::status::Status::Invalid; }
+      for (int prior = 0; prior < i; prior = prior + 1) {
+        if (kabiEnvSameKey(text, end, items[prior])) { return (long)obr::status::Status::Invalid; }
+      }
+    }
+    size = size + 8L + span;
+  }
+  return size;
+}
+
+private deRfun kabiPack(long addr, long bytes, array[string] items): long {
+  memory::store64(bytes, addr);
+  long off = 0L;
+  for (int i = 0; i < length(items); i = i + 1) {
+    long n = kabiText(addr + 8L + off, bytes - off, items[i]);
+    if (n < 0L) { return n; }
+    off = off + n;
+  }
+  return 0L;
+}
+
+struct KabiProcessLayout {
+  array[string] env;
+  long pathBytes; long argBytes; long envBytes;
+}
+
+private deRfun kabiProcessSize(boolean inherit, string path, array[string] argv, array[string] env,
+                               long inherited, KabiProcessLayout* layout): long {
+  if (argv == null || length(argv) == 0) { return (long)obr::status::Status::Invalid; }
+  if (env == null) {
+    long status = 0L;
+    env = kabiEnvironment(0, "", "", &status);
+    if (status != 0L) { return status; }
+  }
+  long pathBytes = abiTextOctets(path);
+  if (pathBytes <= 0L) { return (long)obr::status::Status::Invalid; }
+  if (pathBytes > AbiPathMax) { return (long)obr::status::Status::TooLong; }
+  long argBytes = kabiPackSize(argv, false);
+  if (argBytes < 0L) { return argBytes; }
+  long envBytes = kabiPackSize(env, true);
+  if (envBytes < 0L) { return envBytes; }
+  long extra = inherit ? 32L : 24L;
+  if (pathBytes > KabiMax - extra || argBytes > KabiMax - extra - pathBytes
+      || envBytes > KabiMax - extra - pathBytes - argBytes
+      || inherited > KabiMax - extra - pathBytes - argBytes - envBytes) {
+    return (long)obr::status::Status::TooBig;
+  }
+  layout.env = env;
+  layout.pathBytes = pathBytes; layout.argBytes = argBytes; layout.envBytes = envBytes;
+  return extra + pathBytes + argBytes + envBytes + inherited;
+}
+
+private deRfun kabiProcess(long op, string path, array[string] argv, array[string] env,
+                          long pairs, long inherited): long {
+  KabiProcessLayout layout;
+  long size = kabiProcessSize(op == 2L, path, argv, env, inherited, &layout);
+  if (size < 0L) { return size; }
+  array[long, 512] scratch;
+  long addr = (long)&scratch[0];
+  long allocated = 0L;
+  if (size > 4096L) {
+    allocated = obr::abi::alloc(size);
+    if (allocated == 0L) { return (long)obr::status::Status::NoMemory; }
+    addr = allocated;
+  }
+  long status = kabiProcessSend(op, addr, size, path, argv, &layout, pairs, inherited);
+  if (allocated != 0L) {
+    /* A successful spawn already created a child. Preserve its ID if cleanup fails. */
+    obr::abi::free(allocated, size);
   }
   return status;
 }
 
-deRfun obr::abi::spawn(string path, array[string] argv, array[string] env, long stdIn, long stdOut, long core): long {
-  long home = obr::abi::home();
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
+private deRfun kabiProcessEncode(boolean inherit, long addr, string path, array[string] argv,
+                                KabiProcessLayout* layout, long pairs, long inherited): long {
+  long wrote = kabiText(addr, layout.pathBytes + 8L, path);
+  if (wrote < 0L) { return wrote; }
+  long cursor = addr + wrote;
+  long status = kabiPack(cursor, layout.argBytes, argv);
+  if (status != 0L) { return status; }
+  cursor = cursor + 8L + layout.argBytes;
+  status = kabiPack(cursor, layout.envBytes, layout.env);
+  if (status != 0L || !inherit) { return status; }
+  cursor = cursor + 8L + layout.envBytes;
+  memory::store64(inherited, cursor);
+  for (long i = 0L; i < inherited; i = i + 8L) {
+    memory::store64(memory::load64(pairs + i), cursor + 8L + i);
   }
-  long base = home + AbiArgBlockBits;
-  array[long] saved = new array[long]((int)AbiArgWords);
-  abiSaveArgBlock(base, saved);
-  long filled = abiFillArgBlock(base, argv, env);
-  if (filled != 0L) {
-    abiRestoreArgBlock(base, saved);
-    return filled;
+  return 0L;
+}
+
+private deRfun kabiProcessSend(long op, long addr, long size, string path, array[string] argv,
+                              KabiProcessLayout* layout, long pairs, long inherited): long {
+  long status = kabiProcessEncode(op == 2L, addr, path, argv, layout, pairs, inherited);
+  if (status != 0L) { return status; }
+  if (op == 39L) {
+    status = kabiFixed(op, addr, size, 0L, 0L);
+    if (status == 0L) { obr::zcp3::halt(); }
+    return status;
   }
-  /* 系统调用 110 的 a0 是窗口内的计数字符串位地址；内核 userSpawn 复制参数块到子任务。
-     core 0 与旧服务 17 一致表示由内核选核；syscall 110 本身收的是 -1。 */
-  long wanted = core == 0L ? -1L : core;
-  long child = abiSyscall(110L, obr::proc::path(home), 0L, stdIn, stdOut, wanted, 0L);
-  abiRestoreArgBlock(base, saved);
-  if (child < 1L) {
-    if (child == 0L) {
-      return (long)obr::status::Status::Io;
+  long child = 0L;
+  status = kabiFixed(op, addr, size, (long)&child, 8L);
+  if (status != 0L) { return status; }
+  return child > 0L ? child : obr::abi::requestStatus(KabiLost);
+}
+
+private deRfun kabiPairsValid(array[long] pairs, int count): boolean {
+  if (count % 2 != 0) { return false; }
+  for (int i = 1; i < count; i = i + 2) {
+    for (int prior = 1; prior < i; prior = prior + 2) {
+      if (pairs[i] == pairs[prior]) { return false; }
     }
-    return obr::status::fromKernel(child);
   }
-  return child;
+  return true;
+}
+
+deRfun obr::abi::spawnWithHandles(string path, array[string] argv, array[string] env, array[long] pairs): long {
+  int count = pairs == null ? 0 : length(pairs);
+  if (!kabiPairsValid(pairs, count)) { return (long)obr::status::Status::Invalid; }
+  long address = count == 0 ? 0L : (long)&pairs[0];
+  return kabiProcess(2L, path, argv, env, address, (long)count * 8L);
+}
+
+deRfun obr::abi::launchJob(long placement, long tty, long mode, array[obr::abi::JobStage] stages,
+                           long count, long* members, long* generation): long {
+  long invalid = (long)obr::status::Status::Invalid;
+  if (generation != null) { *generation = 0L; }
+  if (count < 1L || count > 16L) { return invalid; }
+  if (members != null) {
+    for (long i = 0L; i < 2L * count; i = i + 1L) { members[i] = 0L; }
+  }
+  if (members == null || generation == null || stages == null || count > (long)length(stages)
+      || placement < 0L || placement > 2L || tty < 0L || mode < 0L || mode > 7L
+      || (placement != 2L && (tty != 0L || mode != 0L))) { return invalid; }
+  long memberAt = (long)members;
+  long generationAt = (long)generation;
+  if (generationAt < memberAt + 16L * count && memberAt < generationAt + 8L) { return invalid; }
+
+  array[KabiProcessLayout, 16] layouts;
+  array[long, 16] sizes;
+  long size = 32L;
+  for (long i = 0L; i < count; i = i + 1L) {
+    obr::abi::JobStage stage = stages[i];
+    int pairs = stage.pairs == null ? 0 : length(stage.pairs);
+    /* Match the process entry budget before walking caller-supplied vectors. */
+    if (pairs > 512 || (stage.argv != null && length(stage.argv) > 128)
+        || (stage.env != null && length(stage.env) > 128)) { return (long)obr::status::Status::TooBig; }
+    if (!kabiPairsValid(stage.pairs, pairs)) { return invalid; }
+    long bytes = kabiProcessSize(true, stage.path, stage.argv, stage.env, (long)pairs * 8L, &layouts[i]);
+    if (bytes < 0L) { return bytes; }
+    if (length(layouts[i].env) > 128 || layouts[i].argBytes > 8192L || layouts[i].envBytes > 16384L
+        || bytes > 1048576L - size - 8L) {
+      return (long)obr::status::Status::TooBig;
+    }
+    sizes[i] = bytes;
+    size = size + 8L + bytes;
+  }
+
+  array[long, 512] scratch;
+  long address = (long)&scratch[0];
+  if (size > 4096L) {
+    address = obr::abi::alloc(size);
+    if (address == 0L) { return (long)obr::status::Status::NoMemory; }
+  }
+  array[long, 34] reply;
+  memory::repeat((long)&reply[0], 0L, 16L + 16L * count);
+  long status = kabiJobSend(address, size, placement, tty, mode, stages, count, &layouts[0], &sizes[0], &reply[0]);
+  if (size > 4096L) {
+    /* As for spawn, cleanup cannot undo a committed launch. */
+    obr::abi::free(address, size);
+  }
+  if (status != 0L) { return status; }
+  if (reply[0] <= 0L || reply[1] == 0L || (placement != 0L && reply[0] != reply[2])) {
+    return obr::abi::requestStatus(KabiLost);
+  }
+  for (long i = 0L; i < 2L * count; i = i + 2L) {
+    if (reply[2L + i] <= 0L || reply[3L + i] == 0L) { return obr::abi::requestStatus(KabiLost); }
+  }
+  for (long i = 0L; i < 2L * count; i = i + 1L) { members[i] = reply[2L + i]; }
+  *generation = reply[1];
+  return reply[0];
+}
+
+private deRfun kabiJobSend(long address, long size, long placement, long tty, long mode,
+                           array[obr::abi::JobStage] stages, long count, KabiProcessLayout* layouts,
+                           long* sizes, long* reply): long {
+  memory::store64(placement, address);
+  memory::store64(tty, address + 8L);
+  memory::store64(mode, address + 16L);
+  memory::store64(count, address + 24L);
+  long cursor = address + 32L;
+  for (long i = 0L; i < count; i = i + 1L) {
+    obr::abi::JobStage stage = stages[i];
+    int countPairs = stage.pairs == null ? 0 : length(stage.pairs);
+    long pairs = countPairs == 0 ? 0L : (long)&stage.pairs[0];
+    memory::store64(sizes[i], cursor);
+    long status = kabiProcessEncode(true, cursor + 8L, stage.path, stage.argv, &layouts[i], pairs, (long)countPairs * 8L);
+    if (status != 0L) { return status; }
+    cursor = cursor + 8L + sizes[i];
+  }
+  return kabiFixed(100L, address, size, (long)reply, 16L + 16L * count);
+}
+
+private deRfun kabiManagedPath(string path): long {
+  long bytes = abiTextOctets(path);
+  if (bytes > AbiPathMax) { return (long)obr::status::Status::TooLong; }
+  if (bytes < 2L || path[0] != '/') { return (long)obr::status::Status::Invalid; }
+  int end = length(path);
+  for (int start = 1; start <= end;) {
+    int at = start;
+    while (at < end && path[at] != '/') {
+      if ((long)path[at] == 92L) { return (long)obr::status::Status::Invalid; }
+      at++;
+    }
+    int size = at - start;
+    if (size == 0 || (path[start] == '.' && (size == 1 || (size == 2 && path[start + 1] == '.')))) {
+      return (long)obr::status::Status::Invalid;
+    }
+    start = at + 1;
+  }
+  return bytes;
+}
+
+private deRfun kabiManagedSend(long address, long size, long cwdHandle, array[string] paths,
+                              long* lengths, obr::abi::JobStage stage, KabiProcessLayout* layout,
+                              long stageBytes, long* reply): long {
+  memory::store64(0L, address);
+  memory::store64(cwdHandle, address + 8L);
+  memory::store64((long)length(paths), address + 16L);
+  long cursor = address + 24L;
+  for (int i = 0; i < length(paths); i++) {
+    long wrote = kabiText(cursor, lengths[i] + 8L, paths[i]);
+    if (wrote < 0L) { return wrote; }
+    cursor += wrote;
+  }
+  memory::store64(stageBytes, cursor);
+  long status = kabiProcessEncode(true, cursor + 8L, stage.path, stage.argv, layout, (long)&stage.pairs[0], 48L);
+  if (status != 0L) { return status; }
+  return kabiFixed(101L, address, size, (long)reply, 24L);
+}
+
+deRfun obr::abi::managedLaunch(long cwdHandle, array[string] paths, obr::abi::JobStage stage,
+                               long* pid, long* generation): long {
+  if (pid != null) { *pid = 0L; }
+  if (generation != null) { *generation = 0L; }
+  long invalid = (long)obr::status::Status::Invalid;
+  if (pid == null || generation == null || pid == generation || cwdHandle < -1L
+      || paths == null || length(paths) < 1 || length(paths) > 16
+      || stage.pairs == null || length(stage.pairs) != 6 || !kabiPairsValid(stage.pairs, 6)) { return invalid; }
+  for (int i = 0; i < 6; i += 2) {
+    if (stage.pairs[i] < 0L || stage.pairs[i] != stage.pairs[0]
+        || stage.pairs[i + 1] < 0L || stage.pairs[i + 1] > 2L) { return invalid; }
+  }
+  array[long, 16] lengths;
+  long size = 32L;
+  for (int i = 0; i < length(paths); i++) {
+    long bytes = kabiManagedPath(paths[i]);
+    if (bytes < 0L) { return bytes; }
+    lengths[i] = bytes;
+    size += bytes + 8L;
+  }
+  long tooBig = (long)obr::status::Status::TooBig;
+  if ((stage.argv != null && length(stage.argv) > 128)
+      || (stage.env != null && length(stage.env) > 128)) { return tooBig; }
+  KabiProcessLayout layout;
+  long stageBytes = kabiProcessSize(true, stage.path, stage.argv, stage.env, 48L, &layout);
+  if (stageBytes < 0L) { return stageBytes; }
+  if (length(layout.env) > 128 || layout.argBytes > 8192L || layout.envBytes > 16384L
+      || stageBytes > 1048576L - size) { return tooBig; }
+  size += stageBytes;
+  array[long, 512] scratch;
+  long address = (long)&scratch[0];
+  if (size > 4096L) {
+    address = obr::abi::mapMemory(0L, 0L, size, 3L, true);
+    if (address < 0L) { return address; }
+  }
+  array[long, 3] reply;
+  reply[0] = 0L; reply[1] = 0L; reply[2] = 0L;
+  long status = kabiManagedSend(address, size, cwdHandle, paths, &lengths[0], stage, &layout, stageBytes, &reply[0]);
+  memory::repeat(address, 0L, size);
+  /* A committed launch still owns its object if scratch unmapping fails. */
+  if (size > 4096L) { obr::abi::free(address, size); }
+  if (status != 0L) { return status; }
+  if (reply[0] <= 0L || reply[1] <= 0L || reply[2] == 0L) { return obr::abi::requestStatus(KabiLost); }
+  *pid = reply[1];
+  *generation = reply[2];
+  return reply[0];
+}
+
+deRfun obr::abi::managedControl(long action, long object, long deadline, long* state, long* code): long {
+  if (state != null) { *state = 0L; }
+  if (code != null) { *code = 0L; }
+  if (state == null || code == null || state == code || deadline < 0L || action < 0L || action > 3L
+      || (action == 0L ? object != 0L : object <= 0L)) { return (long)obr::status::Status::Invalid; }
+  array[long, 2] input;
+  input[0] = action; input[1] = object;
+  array[long, 2] reply;
+  reply[0] = -1L; reply[1] = -1L;
+  long used = 0L;
+  long status = kabiTimedBuffer(102L, (long)&input[0], 16L, (long)&reply[0], 16L, deadline, &used);
+  if (status != 0L) { return status; }
+  long result = reply[0];
+  long value = reply[1];
+  boolean valid = action == 0L ? result == 0L && value == 0L
+    : (result == 1L && action != 3L && value == 0L) || (result == 2L && value >= 0L && value <= 255L);
+  if (used != 16L || !valid) { return obr::abi::requestStatus(KabiLost); }
+  *state = result;
+  *code = value;
+  return 0L;
+}
+
+deRfun obr::abi::privateRecord(long action, long scope, long scopeBytes, long input, long bytes,
+                               long output, long room): long {
+  long invalid = (long)obr::status::Status::Invalid;
+  long readRoom = action == 1L ? (room > 4096L ? 4096L : room) : 0L;
+  if (readRoom < 0L || (readRoom > 0L && !kabiSpan(output, readRoom))) { return invalid; }
+  if (action < 0L || action > 3L || (action == 0L ? scopeBytes != 0L
+      : scopeBytes < 1L || scopeBytes > 4096L || !kabiSpan(scope, scopeBytes))
+      || (action == 2L ? bytes < 1L || bytes > 4096L || !kabiSpan(input, bytes) : bytes != 0L)) {
+    if (readRoom > 0L) { memory::repeat(output, 0L, readRoom); }
+    return invalid;
+  }
+  array[long, 1027] request;
+  long address = (long)&request[0];
+  request[0] = action; request[1] = scopeBytes;
+  if (scopeBytes > 0L) { memory::move(address + 16L, scope, scopeBytes); }
+  memory::store64(bytes, address + 16L + scopeBytes);
+  if (bytes > 0L) { memory::move(address + 24L + scopeBytes, input, bytes); }
+  if (readRoom > 0L) { memory::repeat(output, 0L, readRoom); }
+
+  array[long, 513] reply;
+  long result = (long)&reply[0];
+  memory::repeat(result, 0L, 8L + readRoom);
+  reply[0] = -1L;
+  long size = 24L + scopeBytes + bytes;
+  long used = 0L;
+  long status = kabiBuffer(103L, address, size, result, 8L + readRoom, &used);
+  memory::repeat(address, 0L, size);
+  long count = reply[0];
+  if (status == 0L) {
+    if (used < 8L || count != used - 8L || (action == 1L ? count < 1L || count > readRoom : count != 0L)) {
+      status = obr::abi::requestStatus(KabiLost);
+    } else if (count > 0L) {
+      memory::move(output, result + 8L, count);
+    }
+  }
+  memory::repeat(result, 0L, 8L + readRoom);
+  return status == 0L ? count : status;
+}
+
+deRfun obr::abi::spawn(string path, array[string] argv, array[string] env, long stdIn, long stdOut, long core): long {
+  if (core != 0L && core != -1L) { return (long)obr::status::Status::NotImplemented; }
+  if (stdIn < -1L || stdOut < -1L) { return (long)obr::status::Status::Invalid; }
+  array[long, 6] pairs;
+  pairs[0] = stdIn == -1L ? 0L : stdIn; pairs[1] = 0L;
+  pairs[2] = stdOut == -1L ? 1L : stdOut; pairs[3] = 1L;
+  pairs[4] = 2L; pairs[5] = 2L;
+  return kabiProcess(2L, path, argv, env, (long)&pairs[0], 48L);
 }
 
 deRfun obr::abi::exec(string path, array[string] argv, array[string] env): long {
-  long home = obr::abi::home();
-  long scratch = obr::abi::bytes();
-  long len = abiCString(path, scratch, AbiCStringMax);
-  if (len < 0L) {
-    return len;
-  }
-  long base = home + AbiArgBlockBits;
-  array[long] saved = new array[long]((int)AbiArgWords);
-  abiSaveArgBlock(base, saved);
-  long filled = abiFillArgBlock(base, argv, env);
-  if (filled != 0L) {
-    abiRestoreArgBlock(base, saved);
-    return filled;
-  }
-  long status = abiSyscall(35L, scratch / 8L, 1L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    abiRestoreArgBlock(base, saved);
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    abiRestoreArgBlock(base, saved);
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
+  return kabiProcess(39L, path, argv, env, 0L, 0L);
 }
 
 deRfun obr::abi::wait(long pid, long* code): long {
   *code = 0L;
-  long home = obr::abi::home();
-  memory::store64(pid, home + 128L);
-  long status = obr::os::svc(21L);
-  if (status < 1L) {
-    if (status == 0L) {
-      return (long)obr::status::Status::Io;
-    }
-    return obr::status::fromKernel(status);
+  if (pid == 0L) {
+    long state = 0L;
+    return obr::abi::waitChild(0L, 0L, &state, code);
   }
-  *code = memory::load64(home + 192L);
-  return status;
+  if (pid < 0L) { return (long)obr::status::Status::Invalid; }
+  long value = 0L;
+  long status = kabiFixed(3L, (long)&pid, 8L, (long)&value, 8L);
+  if (status != 0L) { return status; }
+  if (value < 0L || value > 255L) { return obr::abi::requestStatus(KabiLost); }
+  *code = value;
+  return pid;
+}
+
+deRfun obr::abi::waitChild(long pid, long flags, long* state, long* code): long {
+  *state = 0L; *code = 0L;
+  if (pid < 0L || flags < 0L || flags > 3L) { return (long)obr::status::Status::Invalid; }
+  array[long, 2] input;
+  input[0] = pid; input[1] = flags;
+  array[long, 3] result;
+  long status = kabiFixed(83L, (long)&input[0], 16L, (long)&result[0], 24L);
+  if (status != 0L) { return status; }
+  long child = result[0]; long event = result[1]; long value = result[2];
+  if (child == 0L && event == 0L && value == 0L && (long)(flags & 1L) != 0L) { return 0L; }
+  if (child <= 0L || (pid != 0L && pid != child)
+      || !((event == 1L && value >= 0L && value <= 255L)
+        || (event == 2L && (long)(flags & 2L) != 0L && value >= 1L && value <= 31L))) {
+    return obr::abi::requestStatus(KabiLost);
+  }
+  *state = event; *code = value;
+  return child;
+}
+
+deRfun obr::abi::signal(long pid, long number): long {
+  if (pid == 0L || number < 1L || number > 4L) { return (long)obr::status::Status::Invalid; }
+  array[long, 2] input;
+  input[0] = pid; input[1] = number;
+  return kabiFixed(29L, (long)&input[0], 16L, 0L, 0L);
 }
 
 deRfun obr::abi::kill(long pid, long sig): long {
-  long status = abiSyscall(62L, pid, sig, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
+  /* Preserve the public POSIX signal meanings for individual processes. */
+  if (pid <= 0L) { return (long)obr::status::Status::NotImplemented; }
+  if (sig == 2L) { return obr::abi::signal(pid, 1L); }
+  if (sig == 19L) { return obr::abi::signal(pid, 2L); }
+  if (sig == 18L) { return obr::abi::signal(pid, 3L); }
+  if (sig == 15L) { return obr::abi::signal(pid, 4L); }
+  return (long)obr::status::Status::NotImplemented;
+}
+
+private deRfun kabiSignalState(long action, long sig, long value): long {
+  array[long, 3] input;
+  input[0] = action; input[1] = sig; input[2] = value;
+  long result = 0L;
+  long status = kabiFixed(84L, (long)&input[0], 24L, (long)&result, 8L);
+  if (status != 0L) { return status; }
+  long limit = action == 1L ? 2L : (action == 3L ? 1L : 4294967294L);
+  if (result < 0L || result > limit || ((action == 2L || action == 4L) && (long)(result & 1L) != 0L)) {
+    return obr::abi::requestStatus(KabiLost);
   }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
+  return result;
 }
 
 deRfun obr::abi::signalAction(long sig, long action): long {
-  long status = abiSyscall(137L, sig, action, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
+  if (sig < 1L || sig > 31L || sig == 9L || sig == 19L || action < 0L || action > 2L) {
+    return (long)obr::status::Status::Invalid;
   }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
+  return kabiSignalState(1L, sig, action);
 }
 
 deRfun obr::abi::signalPending(): long {
-  return abiSyscall(138L, 0L, 0L, 0L, 0L, 0L, 0L);
+  return kabiSignalState(2L, 0L, 0L);
 }
 
 deRfun obr::abi::signalClear(long sig): long {
-  long status = abiSyscall(139L, sig, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
+  if (sig < 1L || sig > 31L || sig == 9L || sig == 19L) { return (long)obr::status::Status::Invalid; }
+  return kabiSignalState(3L, sig, 0L);
 }
 
 deRfun obr::abi::signalMask(long bits): long {
-  long status = abiSyscall(114L, 0L, bits, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
+  if (bits < 0L || bits > 4294967294L || (long)(bits & 524801L) != 0L) {
+    return (long)obr::status::Status::Invalid;
   }
-  return status;
+  return kabiSignalState(4L, 0L, bits);
+}
+
+/* Scan one cursor sequence; pid zero counts all records. */
+private deRfun kabiProcessField(long pid, long fieldOffset): long {
+  array[long, 1024] page;
+  long address = (long)&page[0];
+  long cursor = 0L;
+  ulong previousPid = (ulong)0L;
+  long count = 0L;
+  long lost = obr::abi::requestStatus(KabiLost);
+  while (true) {
+    long used = 0L;
+    long status = kabiBuffer(52L, (long)&cursor, 8L, address, 8192L, &used);
+    if (status != 0L) { return status; }
+    if (used < 16L || page[1] < 0L || page[1] > 1L || (page[1] == 0L && page[0] == cursor)) {
+      return lost;
+    }
+    long value = 0L;
+    boolean found = false;
+    long at = 16L;
+    while (at < used) {
+      if (used - at < 56L) { return lost; }
+      long item = address + at;
+      long bytes = memory::load64(item + 48L);
+      if (bytes < 0L || bytes > used - at - 56L) { return lost; }
+      long member = memory::load64(item);
+      if (member <= 0L || (ulong)member <= previousPid) { return lost; }
+      previousPid = (ulong)member;
+      if (member == pid) {
+        value = memory::load64(item + fieldOffset);
+        found = true;
+      }
+      if (count == KabiMax) { return obr::abi::requestStatus(KabiOverflow); }
+      count++;
+      at = at + 56L + bytes;
+    }
+    if (found) { return value == 0L ? (long)obr::status::Status::Missing : value; }
+    if (page[1] == 1L) { return pid == 0L ? count : (long)obr::status::Status::Missing; }
+    if (pid > 0L && previousPid >= (ulong)pid) { return (long)obr::status::Status::Missing; }
+    if (used == 16L) { return lost; }
+    cursor = page[0];
+  }
+  return lost;
+}
+
+private deRfun kabiGroupOrSession(long pid, long fieldOffset): long {
+  if (pid < 0L) { return (long)obr::status::Status::Invalid; }
+  if (pid == 0L) { pid = obr::abi::pid(); }
+  if (pid <= 0L) { return pid; }
+  return kabiProcessField(pid, fieldOffset);
 }
 
 deRfun obr::abi::getpgid(long pid): long {
-  long status = abiSyscall(141L, pid, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  return status;
+  return kabiGroupOrSession(pid, 24L);
 }
 
 deRfun obr::abi::setpgid(long pid, long pgid): long {
-  long status = abiSyscall(140L, pid, pgid, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
+  if (pid < 0L || pgid < 0L) { return (long)obr::status::Status::Invalid; }
+  if (pid == 0L) { pid = obr::abi::pid(); }
+  if (pid < 0L) { return pid; }
+  array[long, 2] input;
+  input[0] = pid; input[1] = pgid;
+  return kabiFixed(49L, (long)&input[0], 16L, 0L, 0L);
 }
 
 deRfun obr::abi::getsid(long pid): long {
-  long status = abiSyscall(143L, pid, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  return status;
+  return kabiGroupOrSession(pid, 32L);
 }
 
 deRfun obr::abi::setsid(): long {
-  long status = abiSyscall(142L, 0L, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  return status;
+  long session = 0L; long group = 0L;
+  long status = obr::abi::sessionCreate(&session, &group);
+  return status == 0L ? session : status;
+}
+
+deRfun obr::abi::sessionCreate(long* session, long* group): long {
+  array[long, 2] out;
+  long status = kabiFixed(48L, 0L, 0L, (long)&out[0], 16L);
+  if (status != 0L) { return status; }
+  if (out[0] == 0L || out[0] != out[1]) { return obr::abi::requestStatus(KabiLost); }
+  *session = out[0]; *group = out[1];
+  return 0L;
 }
 
 /* ---------- 终端 ---------- */
 
-deRfun obr::abi::termMode(long fd, long* mode): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(111L, fd, AbiIoctlGetTermios, bits / 8L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
+deRfun obr::abi::watch(long fd, long mask, long deadline): long {
+  array[long, 2] input;
+  input[0] = fd; input[1] = mask;
+  long events = 0L;
+  long status = obr::abi::watchMany((long)&input[0], 1L, (long)&events, deadline);
+  return status == 0L ? events : status;
+}
+
+deRfun obr::abi::watchMany(long pairs, long count, long events, long deadline): long {
+  if (count <= 0L || count > KabiMax / 16L || !kabiSpan(pairs, count * 16L)
+      || !kabiSpan(events, count * 8L)) { return (long)obr::status::Status::Invalid; }
+  long pairBytes = count * 16L;
+  long eventBytes = count * 8L;
+  if (pairs < events + eventBytes && events < pairs + pairBytes) {
+    return (long)obr::status::Status::Invalid;
   }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
+  for (long i = 0L; i < count; i = i + 1L) {
+    long mask = memory::load64(pairs + i * 16L + 8L);
+    if (mask <= 0L || mask > 7L) { return (long)obr::status::Status::Invalid; }
   }
-  *mode = memory::load64(bits);
+  long used = 0L;
+  long status = kabiTimedBuffer(28L, pairs, pairBytes, events, eventBytes, deadline, &used);
+  if (status != 0L) { return status; }
+  if (used != eventBytes) { return obr::abi::requestStatus(KabiLost); }
+  boolean ready = false;
+  for (long i = 0L; i < count; i = i + 1L) {
+    long item = memory::load64(events + i * 8L);
+    long mask = memory::load64(pairs + i * 16L + 8L);
+    if (item < 0L || item > 7L || (item & mask) != (int)item) { return obr::abi::requestStatus(KabiLost); }
+    if (item != 0L) { ready = true; }
+  }
+  return ready ? 0L : obr::abi::requestStatus(KabiLost);
+}
+
+deRfun obr::abi::pty(long columns, long rows, long* master, long* slave): long {
+  if (columns <= 0L || rows <= 0L) { return (long)obr::status::Status::Invalid; }
+  array[long, 2] input;
+  array[long, 2] out;
+  input[0] = columns; input[1] = rows;
+  long status = kabiFixed(45L, (long)&input[0], 16L, (long)&out[0], 16L);
+  if (status != 0L) { return status; }
+  if (out[0] == out[1]) { return obr::abi::requestStatus(KabiLost); }
+  *master = out[0]; *slave = out[1];
   return 0L;
+}
+
+deRfun obr::abi::terminal(long fd, long* columns, long* rows, long* flags, long* foreground): long {
+  array[long, 4] out;
+  long status = kabiFixed(46L, (long)&fd, 8L, (long)&out[0], 32L);
+  if (status != 0L) { return status; }
+  if (out[0] <= 0L || out[1] <= 0L || out[2] < 0L || out[2] > 7L) {
+    return obr::abi::requestStatus(KabiLost);
+  }
+  *columns = out[0]; *rows = out[1]; *flags = out[2]; *foreground = out[3];
+  return 0L;
+}
+
+deRfun obr::abi::setTerminal(long fd, long columns, long rows, long flags, long foreground): long {
+  if (columns <= 0L || rows <= 0L || flags < 0L || flags > 7L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  array[long, 5] input;
+  input[0] = fd; input[1] = columns; input[2] = rows; input[3] = flags; input[4] = foreground;
+  return kabiFixed(47L, (long)&input[0], 40L, 0L, 0L);
+}
+
+deRfun obr::abi::termMode(long fd, long* mode): long {
+  long cols = 0L; long rows = 0L; long group = 0L;
+  return obr::abi::terminal(fd, &cols, &rows, mode, &group);
 }
 
 deRfun obr::abi::setTermMode(long fd, long mode, long* old): long {
   *old = 0L;
-  long bits = obr::abi::bytes();
-  memory::store64(mode, bits);
-  long status = abiSyscall(111L, fd, AbiIoctlSetTermios, bits / 8L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  *old = status;
-  return 0L;
+  if (mode < 0L || mode > 7L) { return (long)obr::status::Status::Invalid; }
+  long cols = 0L; long rows = 0L; long flags = 0L; long group = 0L;
+  long status = obr::abi::terminal(fd, &cols, &rows, &flags, &group);
+  if (status != 0L) { return status; }
+  status = obr::abi::setTerminal(fd, cols, rows, mode, group);
+  if (status == 0L) { *old = flags; }
+  return status;
 }
 
 deRfun obr::abi::termSize(long fd, long* rows, long* cols): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(111L, fd, AbiIoctlTermSize, bits / 8L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *rows = memory::load64(bits);
-  *cols = memory::load64(bits + 64L);
-  return 0L;
-}
-
-deRfun abiTermPath(long fd, long byFd, string* out): long {
-  *out = "";
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(159L, bits / 8L, fd, byFd, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  long used = 0L;
-  while (used < AbiTermPathOctets) {
-    long unit = memory::loadOctet(bits + used * 8L);
-    unit = unit & 255L;
-    if (unit == 0L) {
-      break;
-    }
-    used = used + 1L;
-  }
-  if (used >= AbiTermPathOctets) {
-    return (long)obr::status::Status::Io;
-  }
-  long ok = 0L;
-  string text = obr::text::decode(bits, used, &ok);
-  if (ok != 1L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  *out = text;
-  return 0L;
+  long flags = 0L; long group = 0L;
+  return obr::abi::terminal(fd, cols, rows, &flags, &group);
 }
 
 deRfun obr::abi::termPath(string* out): long {
-  return abiTermPath(0L, 0L, out);
+  return kabiTtyName(-1L, out);
 }
 
 deRfun obr::abi::termPathAt(long fd, string* out): long {
-  return abiTermPath(fd, 1L, out);
+  if (fd == -1L) { return (long)obr::status::Status::Invalid; }
+  return kabiTtyName(fd, out);
+}
+
+private deRfun kabiTtyName(long fd, string* out): long {
+  *out = "";
+  array[long, 1025] buffer;
+  long address = (long)&buffer[0];
+  long used = 0L;
+  long status = kabiBuffer(72L, (long)&fd, 8L, address, AbiPathMax + 8L, &used);
+  if (status != 0L) { return status; }
+  if (used < 9L || memory::load64(address) != used - 8L) { return obr::abi::requestStatus(KabiLost); }
+  return kabiDecoded(address + 8L, used - 8L, out);
 }
 
 deRfun obr::abi::termForeground(long fd, long* pgid): long {
   *pgid = 0L;
-  long status = abiSyscall(145L, fd, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  *pgid = status;
-  return 0L;
+  long cols = 0L; long rows = 0L; long flags = 0L;
+  return obr::abi::terminal(fd, &cols, &rows, &flags, pgid);
 }
 
 deRfun obr::abi::setTermForeground(long fd, long pgid): long {
-  long status = abiSyscall(144L, fd, pgid, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
+  long cols = 0L; long rows = 0L; long flags = 0L; long previous = 0L;
+  long status = obr::abi::terminal(fd, &cols, &rows, &flags, &previous);
+  if (status != 0L) { return status; }
+  return obr::abi::setTerminal(fd, cols, rows, flags, pgid);
 }
 
-deRfun obr::abi::claimTerminal(long fd): long {
-  long status = abiSyscall(111L, fd, AbiIoctlClaimCtty, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
-}
-
-deRfun obr::abi::releaseTerminal(long fd): long {
-  long status = abiSyscall(111L, fd, AbiIoctlReleaseCtty, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
-}
-
-/* ---------- 旧公共库适配原语 ---------- */
-
-deRfun obr::abi::statField(string path, long useLstat, long byteOffset, long width, long* value): long {
-  long bits = obr::abi::bytes();
-  long len = abiCString(path, bits, AbiPathMax);
-  if (len < 0L) {
-    return len;
-  }
-  long statBits = bits + AbiPathMax * 8L;
-  long call = useLstat == 1L ? 68L : 67L;
-  long status = abiSyscall(call, bits / 8L, statBits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  if (byteOffset < 0L || byteOffset > 124L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  if (width == 4L) {
-    long word = memory::load32(statBits + byteOffset * 8L);
-    *value = word & 4294967295L;
-    return 0L;
-  }
-  if (width == 8L) {
-    if (byteOffset > 120L) {
-      return (long)obr::status::Status::Invalid;
-    }
-    *value = memory::load64(statBits + byteOffset * 8L);
-    return 0L;
-  }
-  return (long)obr::status::Status::Invalid;
-}
-
-deRfun obr::abi::times(long* first, long* second, long* third, long* fourth): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(94L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  *first = status;
-  *second = memory::load64(bits + 64L);
-  *third = memory::load64(bits + 128L);
-  *fourth = memory::load64(bits + 192L);
-  return 0L;
-}
+/* ---------- 系统配置、相对路径与管道 ---------- */
 
 deRfun obr::abi::sysconf(long name): long {
-  return abiSyscall(95L, name, 0L, 0L, 0L, 0L, 0L);
+  long value = 0L;
+  long status = kabiFixed(74L, (long)&name, 8L, (long)&value, 8L);
+  return status == 0L ? value : status;
 }
 
-deRfun obr::abi::usage(long who, long field, long* value): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(88L, who, bits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  if (field >= 0L) {
-    if (field > 17L) {
-      return (long)obr::status::Status::Invalid;
-    }
-    *value = memory::load64(bits + field * 64L);
-  }
-  return 0L;
+deRfun obr::abi::hardwareInfo(long seat, long field, long index, long* value): long {
+  if (value == null) { return (long)obr::status::Status::Invalid; }
+  array[long, 3] input;
+  input[0] = seat; input[1] = field; input[2] = index;
+  long sample = 0L;
+  long status = kabiFixed(111L, (long)&input[0], 24L, (long)&sample, 8L);
+  if (status == 0L) { *value = sample; }
+  return status;
 }
 
-deRfun obr::abi::openAt(long dirfd, string path, long flags): long {
-  long bits = obr::abi::bytes();
-  long len = abiCString(path, bits, AbiPathMax);
-  if (len < 0L) {
-    return len;
-  }
-  long opened = abiSyscall(7L, dirfd, bits / 8L, flags, 0L, 0L, 0L);
-  if (opened >= 0L) {
-    return opened;
-  }
-  return obr::status::fromKernel(opened);
+deRfun obr::abi::displayMode(long mode, long width, long height): long {
+  array[long, 3] input;
+  input[0] = mode; input[1] = width; input[2] = height;
+  return kabiFixed(112L, (long)&input[0], 24L, 0L, 0L);
 }
 
-deRfun obr::abi::unlinkPath(string path): long {
-  long bits = obr::abi::bytes();
-  long len = abiCString(path, bits, AbiPathMax);
-  if (len < 0L) {
-    return len;
-  }
-  long status = abiSyscall(77L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
+deRfun obr::abi::openAt(long dirfd, string path, long mode): long {
+  if (length(path) == 0 || abiTextOctets(path) < 0L) { return (long)obr::status::Status::Invalid; }
+  array[long, 1024] scratch;
+  long address = (long)&scratch[0];
+  long count = kabiEncode(address, AbiPathMax, path);
+  if (count < 0L) { return count; }
+  return obr::abi::openAtBytes(dirfd, address, count, mode);
 }
 
-deRfun obr::abi::mkdirRaw(string path): long {
-  long bits = obr::abi::bytes();
-  long len = abiCString(path, bits, AbiPathMax);
-  if (len < 0L) {
-    return len;
+deRfun obr::abi::openAtBytes(long dirfd, long address, long count, long mode): long {
+  if (count <= 0L || !kabiSpan(address, count) || mode < 1L || mode > 63L
+      || (long)(mode & 3L) == 0L || ((long)(mode & 8L) != 0L && (long)(mode & 4L) == 0L)
+      || ((long)(mode & 48L) != 0L && (long)(mode & 2L) == 0L)) {
+    return (long)obr::status::Status::Invalid;
   }
-  long status = abiSyscall(74L, bits / 8L, 493L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
-}
-
-deRfun obr::abi::rmdirRaw(string path): long {
-  long bits = obr::abi::bytes();
-  long len = abiCString(path, bits, AbiPathMax);
-  if (len < 0L) {
-    return len;
-  }
-  long status = abiSyscall(76L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
-}
-
-deRfun obr::abi::yieldOnce(): long {
-  return abiSyscall(97L, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (count > AbiPathMax) { return (long)obr::status::Status::TooLong; }
+  long directory = (dirfd == -100L || memory::loadOctet(address) == 47L) ? -1L : dirfd;
+  if (directory < -1L) { return (long)obr::status::Status::BadHandle; }
+  array[long, 3] header;
+  header[0] = directory; header[1] = mode; header[2] = count;
+  return kabiWriteResult(93L, (long)&header[0], 24L, address, count, 0L);
 }
 
 deRfun obr::abi::umask(long mode): long {
-  long old = abiSyscall(85L, mode, 0L, 0L, 0L, 0L, 0L);
-  if (old < 0L) {
-    return obr::status::fromKernel(old);
-  }
-  return old;
+  if (mode < 0L) { return (long)obr::status::Status::Invalid; }
+  long mask = mode % 512L;
+  long previous = 0L;
+  long status = kabiFixed(56L, (long)&mask, 8L, (long)&previous, 8L);
+  if (status != 0L) { return status; }
+  return previous >= 0L && previous < 512L ? previous : obr::abi::requestStatus(KabiLost);
 }
 
 deRfun obr::abi::pipePair(long* reading, long* writing): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(18L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *reading = memory::load64(bits);
-  *writing = memory::load64(bits + 64L);
+  array[long, 2] out;
+  long status = kabiFixed(13L, 0L, 0L, (long)&out[0], 16L);
+  if (status != 0L) { return status; }
+  if (out[0] < 0L || out[1] < 0L || out[0] == out[1]) { return obr::abi::requestStatus(KabiLost); }
+  *reading = out[0];
+  *writing = out[1];
   return 0L;
 }
 
 deRfun obr::abi::clockSleep(long seconds, long nanoseconds, long* leftSeconds, long* leftNanos): long {
-  long bits = obr::abi::bytes();
-  long rem = bits + 16L * 8L;
-  memory::store64(seconds, bits);
-  memory::store64(nanoseconds, bits + 64L);
-  long status = abiSyscall(93L, 0L, 0L, bits / 8L, rem / 8L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *leftSeconds = memory::load64(rem);
-  *leftNanos = memory::load64(rem + 64L);
-  return 0L;
-}
-
-deRfun obr::abi::consoleLine(string* out): long {
-  *out = "";
-  long status = obr::os::svc(91L);
-  if (status != 0L) {
-    return status;
-  }
-  long home = obr::abi::home();
-  long count = memory::load64(home + 320L);
-  if (count < 0L || count > 262144L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  if (count == 0L) {
-    return 0L;
-  }
-  long ok = 0L;
-  string text = obr::text::decode(obr::abi::bytes(), count, &ok);
-  if (ok != 1L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  *out = text;
-  return 0L;
-}
-
-deRfun obr::abi::getLimit(long resource, long* current, long* maximum): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(89L, resource, bits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *current = memory::load64(bits);
-  *maximum = memory::load64(bits + 64L);
-  return 0L;
-}
-
-deRfun obr::abi::setLimit(long resource, long current, long maximum): long {
-  long bits = obr::abi::bytes();
-  memory::store64(current, bits);
-  memory::store64(maximum, bits + 64L);
-  long status = abiSyscall(90L, resource, bits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
-}
-
-deRfun obr::abi::getAffinity(long selector, long* mask): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(162L, selector, bits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *mask = memory::load64(bits);
-  return 0L;
-}
-
-deRfun obr::abi::setAffinity(long selector, long mask): long {
-  long status = abiSyscall(161L, selector, mask, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
+  long status = obr::abi::sleepNanos(seconds, nanoseconds);
+  if (status != 0L) { return status; }
+  *leftSeconds = 0L; *leftNanos = 0L;
   return 0L;
 }
 
 deRfun obr::abi::procCount(): long {
-  return abiSyscall(154L, 0L, 0L, 0L, 0L, 0L, 0L);
+  return kabiProcessField(0L, 0L);
 }
 
 deRfun obr::abi::procRead(long index, long* pid, long* ppid, long* user, long* state, long* core, long* code): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(155L, index, bits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
+  if (pid == null || ppid == null || user == null || state == null || core == null || code == null) {
+    return (long)obr::status::Status::Invalid;
   }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *pid = memory::load64(bits);
-  *ppid = memory::load64(bits + 64L);
-  *user = memory::load64(bits + 128L);
-  *state = memory::load64(bits + 192L);
-  *core = memory::load64(bits + 256L);
-  *code = memory::load64(bits + 320L);
+  if (index < 0L) { return (long)obr::status::Status::Missing; }
+  array[long, 6] out;
+  long status = kabiFixed(106L, (long)&index, 8L, (long)&out[0], 48L);
+  if (status != 0L) { return status; }
+  if (out[0] <= 0L || out[1] < 0L || out[2] < 0L || out[2] > 4294967295L
+      || out[3] < 1L || out[3] > 3L || out[4] < -1L || out[5] < 0L || out[5] > 255L
+      || (out[3] != 2L && out[5] != 0L)) { return obr::abi::requestStatus(KabiLost); }
+  *pid = out[0]; *ppid = out[1]; *user = out[2];
+  *state = out[3] == 2L ? 5L : out[3]; *core = out[4]; *code = out[5];
   return 0L;
 }
 
-deRfun obr::abi::sessionCount(): long {
-  return abiSyscall(150L, 0L, 0L, 0L, 0L, 0L, 0L);
+deRfun obr::abi::volumeUsage(long* usedBytes, long* availableBytes, long* nodeCapacity, long* usedNodes): long {
+  if (usedBytes == null || availableBytes == null || nodeCapacity == null || usedNodes == null) {
+    return (long)obr::status::Status::Invalid;
+  }
+  array[long, 4] out;
+  long status = kabiFixed(104L, 0L, 0L, (long)&out[0], 32L);
+  if (status != 0L) { return status; }
+  if (out[0] < 0L || out[1] < 0L || out[2] < 0L || out[3] < 0L || out[3] > out[2]) {
+    return obr::abi::requestStatus(KabiLost);
+  }
+  *usedBytes = out[0]; *availableBytes = out[1]; *nodeCapacity = out[2]; *usedNodes = out[3];
+  return 0L;
 }
 
-deRfun obr::abi::sessionRead(long index, long* pid, long* user, long* tty, long* sid, long* state, long* start, long* end): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(151L, index, bits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *pid = memory::load64(bits);
-  *user = memory::load64(bits + 64L);
-  *tty = memory::load64(bits + 128L);
-  *sid = memory::load64(bits + 192L);
-  *state = memory::load64(bits + 256L);
-  *start = memory::load64(bits + 320L);
-  *end = memory::load64(bits + 384L);
-  return 0L;
+deRfun obr::abi::allocatedBlocks(string path): long {
+  if (length(path) == 0) { return (long)obr::status::Status::Invalid; }
+  long blocks = 0L;
+  long used = 0L;
+  long status = kabiPathCall(105L, path, 0L, 0L, (long)&blocks, 8L, &used);
+  if (status != 0L) { return status; }
+  if (used != 8L) { return obr::abi::requestStatus(KabiLost); }
+  return blocks >= 0L ? blocks : obr::abi::requestStatus(KabiOverflow);
 }
 
 deRfun obr::abi::vfsInfo(long* limit, long* used): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(157L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
+  if (limit == null || used == null || limit == used) { return (long)obr::status::Status::Invalid; }
+  long usedBytes = 0L; long availableBytes = 0L; long nodeCapacity = 0L; long usedNodes = 0L;
+  long status = obr::abi::volumeUsage(&usedBytes, &availableBytes, &nodeCapacity, &usedNodes);
+  if (status != 0L) { return status; }
+  if (usedBytes > KabiMax - availableBytes) { return obr::abi::requestStatus(KabiOverflow); }
+  *limit = usedBytes + availableBytes;
+  *used = usedBytes;
+  return 0L;
+}
+
+deRfun obr::abi::accountingRecord(long table, long index, long* count, long* fields): long {
+  if (table < 1L || table > 3L || index < -1L || count == null || fields == null) {
+    return (long)obr::status::Status::Invalid;
   }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
+  array[long, 2] input;
+  input[0] = table; input[1] = index;
+  array[long, 8] out;
+  long status = kabiFixed(107L, (long)&input[0], 16L, (long)&out[0], 64L);
+  if (status != 0L) { return status; }
+  long lost = obr::abi::requestStatus(KabiLost);
+  if (out[0] < 0L || (index >= 0L && index >= out[0])
+      || (table != 2L && out[7] != 0L)) { return lost; }
+  if (index == -1L) {
+    for (int i = 1; i < 8; i++) { if (out[i] != 0L) { return lost; } }
   }
-  *limit = memory::load64(bits);
-  *used = memory::load64(bits + 64L);
+  for (int i = 0; i < 7; i++) { fields[i] = out[i + 1]; }
+  *count = out[0];
+  return 0L;
+}
+
+deRfun obr::abi::resourceLimit(long resource, long action, long* current, long* maximum): long {
+  long invalid = (long)obr::status::Status::Invalid;
+  if (resource < 0L || (action != 0L && action != 1L) || current == null || maximum == null || current == maximum) {
+    return invalid;
+  }
+  array[long, 4] input;
+  input[0] = resource; input[1] = action;
+  input[2] = action == 0L ? 0L : *current;
+  input[3] = action == 0L ? 0L : *maximum;
+  if (input[2] < 0L || input[3] < input[2]) { return invalid; }
+  array[long, 2] out;
+  long status = kabiFixed(108L, (long)&input[0], 32L, (long)&out[0], 16L);
+  if (status != 0L) { return status; }
+  if (out[0] < 0L || out[1] < out[0] || (action == 1L && (out[0] != input[2] || out[1] != input[3]))) {
+    return obr::abi::requestStatus(KabiLost);
+  }
+  *current = out[0]; *maximum = out[1];
+  return 0L;
+}
+
+deRfun obr::abi::threadAffinity(long tid, long action, long* mask): long {
+  long invalid = (long)obr::status::Status::Invalid;
+  if (tid < 0L || (action != 0L && action != 1L) || mask == null) { return invalid; }
+  array[long, 3] input;
+  input[0] = tid; input[1] = action; input[2] = action == 0L ? 0L : *mask;
+  if (action == 1L && input[2] <= 0L) { return invalid; }
+  long result = 0L;
+  long status = kabiFixed(109L, (long)&input[0], 24L, (long)&result, 8L);
+  if (status != 0L) { return status; }
+  if (result <= 0L || (action == 1L && result != input[2])) { return obr::abi::requestStatus(KabiLost); }
+  *mask = result;
   return 0L;
 }
 
 deRfun obr::abi::memInfo(long* total, long* free): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(156L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *total = memory::load64(bits);
-  *free = memory::load64(bits + 64L);
+  array[long, 2] out;
+  long status = kabiFixed(75L, 0L, 0L, (long)&out[0], 16L);
+  if (status != 0L) { return status; }
+  if ((ulong)out[1] > (ulong)out[0]) { return obr::abi::requestStatus(KabiLost); }
+  *total = out[0]; *free = out[1];
   return 0L;
 }
 
-deRfun obr::abi::spawnRaw(string path, long stdIn, long stdOut, long core): long {
-  long home = obr::abi::home();
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
+/* ---------- Read-only startup environment and copy-on-write local view ---------- */
+
+private deRfun kabiEnvEqualsIndex(string text): int {
+  for (int i = 0; i < length(text); i = i + 1) {
+    if (text[i] == '=') { return i; }
   }
-  long child = abiSyscall(110L, obr::proc::path(home), 0L, stdIn, stdOut, core, 0L);
-  if (child >= 1L) {
-    return child;
-  }
-  if (child == 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return obr::status::fromKernel(child);
+  return -1;
 }
 
-deRfun obr::abi::execRaw(string path): long {
-  long bits = obr::abi::bytes();
-  long len = abiCString(path, bits, AbiPathMax);
-  if (len < 0L) {
-    return len;
+private deRfun kabiEnvSameKey(string left, int count, string right): boolean {
+  if (kabiEnvEqualsIndex(right) != count) { return false; }
+  for (int i = 0; i < count; i = i + 1) {
+    if (left[i] != right[i]) { return false; }
   }
-  long status = abiSyscall(35L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
+  return true;
 }
 
-deRfun obr::abi::reapLegacy(long* status): long {
+private deRfun kabiEnvFind(array[string] items, string name): int {
+  int count = length(name);
+  for (int i = 0; i < length(items); i = i + 1) {
+    if (kabiEnvSameKey(name, count, items[i])) { return i; }
+  }
+  return -1;
+}
+
+private deRfun kabiStartupEnv(long* status): array[string] {
+  long count = obr::abi::entryCount(true);
+  if (count < 0L || count > 2147483647L) {
+    *status = (long)obr::status::Status::TooBig;
+    return null;
+  }
+  array[string] items = new array[string]((int)count);
+  for (int i = 0; i < (int)count; i = i + 1) {
+    string entry = "";
+    *status = obr::abi::entryText(true, (long)i, &entry);
+    if (*status != 0L) { return null; }
+    if (kabiEnvEqualsIndex(entry) < 1 || abiTextOctets(entry) < 0L) {
+      *status = (long)obr::status::Status::Invalid;
+      return null;
+    }
+    items[i] = entry;
+  }
+  return items;
+}
+
+/* The source-linked instance owns the effective environment. Published arrays are immutable. */
+private deRfun kabiEnvironment(int action, string name, string value, long* status): array[string] {
+  static array[string] items = null;
+  static long gate = 0L;
+  while (obr::atomic::cas((volatile long*)&gate, 0L, 1L, obr::atomic::MemoryOrder::Acquire) != 0L) {
+    obr::zcp3::yield();
+  }
+  defer obr::atomic::store((volatile long*)&gate, 0L, obr::atomic::MemoryOrder::Release);
   *status = 0L;
-  long code = 0L;
-  long pid = obr::abi::wait(0L, &code);
-  if (pid < 1L) {
-    if (pid == 0L) {
-      return (long)obr::status::Status::Io;
-    }
-    return pid;
+  if (items == null) {
+    items = kabiStartupEnv(status);
+    if (*status != 0L) { return null; }
   }
-  *status = code * 256L;
-  return pid;
+  if (action == 0) { return items; }
+  int index = kabiEnvFind(items, name);
+  int count = length(items);
+  boolean clearing = action == 2;
+  if (clearing && index < 0) {
+    *status = (long)obr::status::Status::Missing;
+    return items;
+  }
+  if (index < 0) { index = count; }
+  int size = clearing ? count - 1 : (index == count ? count + 1 : count);
+  array[string] next = new array[string](size);
+  for (int i = 0; i < size; i = i + 1) {
+    if (!clearing && i == index) { next[i] = name + "=" + value; }
+    else { next[i] = items[clearing && i >= index ? i + 1 : i]; }
+  }
+  items = next;
+  return items;
 }
 
-deRfun obr::abi::runLegacy(string path, array[string] argv, long* exitCode): long {
-  *exitCode = 0L;
-  long argc = (long)length(argv);
-  if (argc < 1L || argc > AbiArgSlots) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long total = 0L;
-  int i = 0;
-  while (i < (int)argc) {
-    long span = abiTextOctets(argv[i]);
-    if (span < 0L) {
-      return (long)obr::status::Status::Invalid;
-    }
-    if (span > AbiArgOctets || total > AbiArgOctets - span) {
-      return (long)obr::status::Status::TooBig;
-    }
-    total = total + span;
-    i = i + 1;
-  }
-  long home = obr::abi::home();
-  long put = abiPathPut(path);
-  if (put != 0L) {
-    return put;
-  }
-  long base = home + AbiArgBlockBits;
-  array[long] saved = new array[long]((int)AbiArgWords);
-  abiSaveArgBlock(base, saved);
-  memory::store64(argc, base + AbiArgCountAt);
-  memory::store64(total, base + AbiArgBytesAt);
-  long filled = 0L;
-  i = 0;
-  while (i < (int)argc) {
-    string item = argv[i];
-    long span = obr::text::span(item);
-    memory::store64(span, base + AbiArgLenAt + (long)i * 64L);
-    if (obr::text::encode(base + AbiArgTextAt + filled * 8L, span, item) != span) {
-      abiRestoreArgBlock(base, saved);
-      return (long)obr::status::Status::Invalid;
-    }
-    filled = filled + span;
-    i = i + 1;
-  }
-  long child = abiSyscall(110L, obr::proc::path(home), 0L, -1L, -1L, AbiRunCore, 0L);
-  abiRestoreArgBlock(base, saved);
-  if (child < 1L) {
-    if (child == 0L) {
-      return (long)obr::status::Status::Io;
-    }
-    return obr::status::fromKernel(child);
-  }
-  long code = 0L;
-  long waited = obr::abi::wait(0L, &code);
-  if (waited < 1L) {
-    return (long)obr::status::Status::Io;
-  }
-  *exitCode = code;
-  return 0L;
-}
-
-deRfun obr::abi::ptyNumber(long fd, long* number): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(111L, fd, AbiIoctlPtyNumber, bits / 8L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *number = memory::load64(bits);
-  return 0L;
-}
-
-deRfun obr::abi::ptyLatch(long fd, long held): long {
-  long bits = obr::abi::bytes();
-  memory::store64(held, bits);
-  long status = abiSyscall(111L, fd, AbiIoctlPtyLatch, bits / 8L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
-}
-
-deRfun obr::abi::termSwap(long fd, long mode, long* old): long {
-  long bits = obr::abi::bytes();
-  memory::store64(mode, bits);
-  long status = abiSyscall(111L, fd, AbiIoctlDrain, bits / 8L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  *old = status;
-  return 0L;
-}
-
-deRfun obr::abi::termFlush(long fd, long mode, long* old): long {
-  long bits = obr::abi::bytes();
-  memory::store64(mode, bits);
-  long status = abiSyscall(111L, fd, AbiIoctlFlush, bits / 8L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  *old = status;
-  return 0L;
-}
-
-deRfun obr::abi::ptyForeground(long fd, long* group): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(111L, fd, AbiIoctlPtyFg, bits / 8L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *group = memory::load64(bits);
-  return 0L;
-}
-
-deRfun obr::abi::ptySetForeground(long fd, long group): long {
-  long bits = obr::abi::bytes();
-  memory::store64(group, bits);
-  long status = abiSyscall(111L, fd, AbiIoctlPtySetFg, bits / 8L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
-}
-
-deRfun obr::abi::winSizeFields(long fd, long* rows, long* cols, long* third, long* fourth): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(111L, fd, AbiIoctlTermSize, bits / 8L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *rows = memory::load64(bits);
-  *cols = memory::load64(bits + 64L);
-  *third = memory::load64(bits + 128L);
-  *fourth = memory::load64(bits + 192L);
-  return 0L;
-}
-
-deRfun obr::abi::winPlace(long fd, long rows, long cols): long {
-  long bits = obr::abi::bytes();
-  memory::store64(rows, bits);
-  memory::store64(cols, bits + 64L);
-  long status = abiSyscall(111L, fd, AbiIoctlWinPlace, bits / 8L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
-}
-
-/* ---------- 环境块 ----------
-   AbiEnvBytesAt 仅保存正文总长度，AbiEnvTextAt 才是 NAME=value 字节区。
-   改动条目时同步长度，确保后续 exec/spawn 仍能校验、复制此块。 */
-
-deRfun abiEnvBase(): long {
-  return obr::abi::home() + AbiArgBlockBits;
-}
-
-deRfun abiEnvByte(long addr): long {
-  long value = memory::loadOctet(addr);
-  if (value < 0L) {
-    value = value + 256L;
-  }
-  return value;
-}
-
-deRfun abiEnvScalarOk(long cp): long {
-  if (cp < 0L || cp > 1114111L) {
-    return 0L;
-  }
-  if (cp >= 55296L && cp <= 57343L) {
-    return 0L;
-  }
-  return 1L;
-}
-
-deRfun abiEnvTake(long at, long len, long cursor, long expect): long {
-  if (cursor < 0L || cursor >= len) {
-    return -1L;
-  }
-  if (abiEnvByte(at + cursor * 8L) != expect) {
-    return -1L;
-  }
-  return cursor + 1L;
-}
-
-deRfun abiEnvFit(long at, long len, long cursor, long scalar): long {
-  if (scalar < 128L) {
-    return abiEnvTake(at, len, cursor, scalar);
-  }
-  if (scalar < 2048L) {
-    long step = abiEnvTake(at, len, cursor, scalar / 64L + 192L);
-    if (step < 0L) {
-      return -1L;
-    }
-    return abiEnvTake(at, len, step, scalar % 64L + 128L);
-  }
-  if (scalar < 65536L) {
-    long step = abiEnvTake(at, len, cursor, scalar / 4096L + 224L);
-    if (step < 0L) {
-      return -1L;
-    }
-    step = abiEnvTake(at, len, step, (scalar / 64L) % 64L + 128L);
-    if (step < 0L) {
-      return -1L;
-    }
-    return abiEnvTake(at, len, step, scalar % 64L + 128L);
-  }
-  long step = abiEnvTake(at, len, cursor, scalar / 262144L + 240L);
-  if (step < 0L) {
-    return -1L;
-  }
-  step = abiEnvTake(at, len, step, (scalar / 4096L) % 64L + 128L);
-  if (step < 0L) {
-    return -1L;
-  }
-  step = abiEnvTake(at, len, step, (scalar / 64L) % 64L + 128L);
-  if (step < 0L) {
-    return -1L;
-  }
-  return abiEnvTake(at, len, step, scalar % 64L + 128L);
-}
-
-deRfun abiEnvMark(long at, long len, string name): long {
-  long count = (long)length(name);
-  long cursor = 0L;
-  long index = 0L;
-  while (index < count) {
-    long next = abiEnvFit(at, len, cursor, (long)name[(int)index]);
-    if (next < 0L) {
-      return -1L;
-    }
-    cursor = next;
-    index = index + 1L;
-  }
-  return abiEnvTake(at, len, cursor, 61L);
-}
-
-deRfun abiEnvPut(long at, long room, string name, string value): long {
-  long nameSpan = obr::text::span(name);
-  long valueSpan = obr::text::span(value);
-  if (nameSpan < 1L || valueSpan < 0L) {
-    return -1L;
-  }
-  if (nameSpan > AbiEnvOctets || valueSpan > AbiEnvOctets) {
-    return -1L;
-  }
-  long need = nameSpan + 1L + valueSpan;
-  if (need > room || need > AbiEnvOctets) {
-    return -1L;
-  }
-  long wrote = obr::text::encode(at, nameSpan, name);
-  if (wrote != nameSpan) {
-    return -1L;
-  }
-  memory::storeOctet(61L, at + nameSpan * 8L);
-  if (valueSpan == 0L) {
-    return need;
-  }
-  wrote = obr::text::encode(at + (nameSpan + 1L) * 8L, valueSpan, value);
-  if (wrote != valueSpan) {
-    return -1L;
-  }
-  return need;
-}
-
-deRfun abiEnvEquals(long at, long len): long {
-  long index = 0L;
-  while (index < len) {
-    if (abiEnvByte(at + index * 8L) == 61L) {
-      return index;
-    }
-    index = index + 1L;
-  }
-  return -1L;
+deRfun obr::abi::envSnapshot(long* status): array[string] {
+  array[string] current = kabiEnvironment(0, "", "", status);
+  if (*status != 0L) { return null; }
+  int count = length(current);
+  array[string] snapshot = new array[string](count);
+  for (int i = 0; i < count; i = i + 1) { snapshot[i] = current[i]; }
+  return snapshot;
 }
 
 deRfun obr::abi::envCount(long* entries): long {
-  long base = abiEnvBase();
-  long count = memory::load64(base + AbiEnvCountAt);
-  if (count < 0L || count > AbiEnvSlots) {
-    return (long)obr::status::Status::Invalid;
-  }
-  *entries = count;
-  return 0L;
+  long status = 0L;
+  array[string] items = kabiEnvironment(0, "", "", &status);
+  if (status == 0L) { *entries = (long)length(items); }
+  return status;
 }
 
 deRfun obr::abi::envNameAt(long index, string* out): long {
   *out = "";
-  if (index < 0L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long base = abiEnvBase();
-  long entries = memory::load64(base + AbiEnvCountAt);
-  if (entries < 0L || entries > AbiEnvSlots || index >= entries) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long filled = 0L;
-  long cursor = 0L;
-  while (cursor <= index) {
-    long len = memory::load64(base + AbiEnvLenAt + cursor * 64L);
-    if (len < 0L || len > AbiEnvOctets || filled > AbiEnvOctets - len) {
-      return (long)obr::status::Status::Invalid;
-    }
-    long at = base + AbiEnvTextAt + filled * 8L;
-    if (cursor == index) {
-      long mark = abiEnvEquals(at, len);
-      if (mark < 0L) {
-        return (long)obr::status::Status::Invalid;
-      }
-      long ok = 0L;
-      string name = obr::text::decode(at, mark, &ok);
-      if (ok != 1L) {
-        return (long)obr::status::Status::Invalid;
-      }
-      *out = name;
-      return 0L;
-    }
-    filled = filled + len;
-    cursor = cursor + 1L;
-  }
-  return (long)obr::status::Status::Invalid;
+  long status = 0L;
+  array[string] items = kabiEnvironment(0, "", "", &status);
+  if (status != 0L) { return status; }
+  if (index < 0L || index >= (long)length(items)) { return (long)obr::status::Status::Invalid; }
+  string entry = items[(int)index];
+  *out = entry.sub(0, kabiEnvEqualsIndex(entry));
+  return 0L;
+}
+
+private deRfun kabiEnvValidName(string name): boolean {
+  return abiTextOctets(name) > 0L && kabiEnvEqualsIndex(name) < 0;
 }
 
 deRfun obr::abi::envGet(string name, string* out): long {
   *out = "";
-  long count = (long)length(name);
-  long index = 0L;
-  while (index < count) {
-    if (abiEnvScalarOk((long)name[(int)index]) == 0L) {
-      return (long)obr::status::Status::Invalid;
-    }
-    index = index + 1L;
-  }
-  long base = abiEnvBase();
-  long entries = memory::load64(base + AbiEnvCountAt);
-  if (entries < 0L || entries > AbiEnvSlots) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long cursor = 0L;
-  long filled = 0L;
-  while (cursor < entries) {
-    long len = memory::load64(base + AbiEnvLenAt + cursor * 64L);
-    if (len < 0L || len > AbiEnvOctets || filled > AbiEnvOctets - len) {
-      return (long)obr::status::Status::Invalid;
-    }
-    long at = base + AbiEnvTextAt + filled * 8L;
-    long mark = abiEnvMark(at, len, name);
-    if (mark >= 0L) {
-      long ok = 0L;
-      string value = obr::text::decode(at + mark * 8L, len - mark, &ok);
-      if (ok != 1L) {
-        return (long)obr::status::Status::Invalid;
-      }
-      *out = value;
-      return 0L;
-    }
-    filled = filled + len;
-    cursor = cursor + 1L;
-  }
-  return (long)obr::status::Status::Missing;
+  if (!kabiEnvValidName(name)) { return (long)obr::status::Status::Invalid; }
+  long status = 0L;
+  array[string] items = kabiEnvironment(0, "", "", &status);
+  if (status != 0L) { return status; }
+  int index = kabiEnvFind(items, name);
+  if (index < 0) { return (long)obr::status::Status::Missing; }
+  string entry = items[index];
+  int start = length(name) + 1;
+  *out = entry.sub(start, length(entry) - start);
+  return 0L;
 }
 
 deRfun obr::abi::envSet(string name, string value): long {
-  long count = (long)length(name);
-  if (count == 0L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long nameSpan = obr::text::span(name);
-  long valueSpan = obr::text::span(value);
-  if (nameSpan < 1L || valueSpan < 0L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  if (nameSpan > AbiEnvOctets || valueSpan > AbiEnvOctets) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long need = nameSpan + 1L + valueSpan;
-  if (need > AbiEnvOctets) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long base = abiEnvBase();
-  long entries = memory::load64(base + AbiEnvCountAt);
-  if (entries < 0L || entries > AbiEnvSlots) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long cursor = 0L;
-  long filled = 0L;
-  long found = -1L;
-  long foundAt = 0L;
-  long foundLen = 0L;
-  while (cursor < entries) {
-    long len = memory::load64(base + AbiEnvLenAt + cursor * 64L);
-    if (len < 0L || len > AbiEnvOctets || filled > AbiEnvOctets - len) {
-      return (long)obr::status::Status::Invalid;
-    }
-    if (found < 0L) {
-      long at = base + AbiEnvTextAt + filled * 8L;
-      long mark = abiEnvMark(at, len, name);
-      if (mark >= 0L) {
-        found = cursor;
-        foundAt = filled;
-        foundLen = len;
-      }
-    }
-    filled = filled + len;
-    cursor = cursor + 1L;
-  }
-  long region = base + AbiEnvTextAt;
-  if (found >= 0L) {
-    long delta = need - foundLen;
-    if (delta > 0L && filled > AbiEnvOctets - delta) {
-      return (long)obr::status::Status::Invalid;
-    }
-    if (delta != 0L) {
-      long tailFrom = foundAt + foundLen;
-      long tailCount = filled - tailFrom;
-      if (tailCount > 0L) {
-        long moved = memory::move(region + (tailFrom + delta) * 8L, region + tailFrom * 8L, tailCount);
-        if (moved != tailCount) {
-          return (long)obr::status::Status::Invalid;
-        }
-      }
-    }
-    long wrote = abiEnvPut(region + foundAt * 8L, need, name, value);
-    if (wrote != need) {
-      return (long)obr::status::Status::Invalid;
-    }
-    memory::store64(need, base + AbiEnvLenAt + found * 64L);
-    memory::store64(filled + delta, base + AbiEnvBytesAt);
-    return 0L;
-  }
-  if (entries >= AbiEnvSlots || filled > AbiEnvOctets - need) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long wrote = abiEnvPut(region + filled * 8L, need, name, value);
-  if (wrote != need) {
-    return (long)obr::status::Status::Invalid;
-  }
-  memory::store64(need, base + AbiEnvLenAt + entries * 64L);
-  memory::store64(filled + need, base + AbiEnvBytesAt);
-  memory::store64(entries + 1L, base + AbiEnvCountAt);
-  return 0L;
+  if (!kabiEnvValidName(name) || abiTextOctets(value) < 0L) { return (long)obr::status::Status::Invalid; }
+  long status = 0L;
+  kabiEnvironment(1, name, value, &status);
+  return status;
 }
 
 deRfun obr::abi::envClear(string name): long {
-  long count = (long)length(name);
-  if (count == 0L) {
-    return (long)obr::status::Status::Invalid;
+  if (!kabiEnvValidName(name)) { return (long)obr::status::Status::Invalid; }
+  long status = 0L;
+  kabiEnvironment(2, name, "", &status);
+  return status;
+}
+
+/* ---------- 熵源 ---------- */
+
+deRfun obr::abi::randomInto(long address, long count): long {
+  if (count < 0L) { return (long)obr::status::Status::Invalid; }
+  long got = 0L; long used = 0L; long detail = 0L;
+  KabiVectors iv;
+  KabiVectors ov;
+  iv.head = (long)&count; iv.headBytes = 8L;
+  ov.head = (long)&got; ov.headBytes = 8L;
+  ov.body = address; ov.bodyBytes = count;
+  long status = obr::abi::request(40L, (long)&iv, 1L, (long)&ov, count == 0L ? 1L : 2L,
+                                0L, &used, &detail);
+  if (status != 0L) { return obr::abi::requestStatus(status); }
+  if (got != count || used < 8L || used - 8L != got) { return obr::abi::requestStatus(KabiLost); }
+  return got;
+}
+
+private deRfun kabiEntropy(long count, long flags, string* text, long wordIndex, long* word): long {
+  if (flags != 0L) { return (long)obr::status::Status::NotImplemented; }
+  if (count < 0L) { return (long)obr::status::Status::Invalid; }
+  array[long, 128] scratch;
+  long address = (long)&scratch[0];
+  if (count > 1024L) {
+    address = obr::abi::alloc(count);
+    if (address == 0L) { return (long)obr::status::Status::NoMemory; }
   }
-  long nameSpan = obr::text::span(name);
-  if (nameSpan < 1L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long base = abiEnvBase();
-  long entries = memory::load64(base + AbiEnvCountAt);
-  if (entries < 0L || entries > AbiEnvSlots) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long cursor = 0L;
-  long filled = 0L;
-  long found = -1L;
-  long foundAt = 0L;
-  long foundLen = 0L;
-  while (cursor < entries) {
-    long len = memory::load64(base + AbiEnvLenAt + cursor * 64L);
-    if (len < 0L || len > AbiEnvOctets || filled > AbiEnvOctets - len) {
-      return (long)obr::status::Status::Invalid;
+  long result = obr::abi::randomInto(address, count);
+  if (result >= 0L) {
+    if (text != null) {
+      long status = kabiDecoded(address, count, text);
+      if (status != 0L) { result = status; }
     }
-    if (found < 0L) {
-      long at = base + AbiEnvTextAt + filled * 8L;
-      long mark = abiEnvMark(at, len, name);
-      if (mark >= 0L) {
-        found = cursor;
-        foundAt = filled;
-        foundLen = len;
-      }
-    }
-    filled = filled + len;
-    cursor = cursor + 1L;
+    if (word != null) { *word = memory::load64(address + wordIndex * 8L); }
   }
-  if (found < 0L) {
-    return (long)obr::status::Status::Missing;
-  }
-  long region = base + AbiEnvTextAt;
-  long tailFrom = foundAt + foundLen;
-  long tailCount = filled - tailFrom;
-  if (tailCount > 0L) {
-    long moved = memory::move(region + foundAt * 8L, region + tailFrom * 8L, tailCount);
-    if (moved != tailCount) {
-      return (long)obr::status::Status::Invalid;
-    }
-  }
-  long index = found;
-  while (index + 1L < entries) {
-    long next = memory::load64(base + AbiEnvLenAt + (index + 1L) * 64L);
-    memory::store64(next, base + AbiEnvLenAt + index * 64L);
-    index = index + 1L;
-  }
-  memory::store64(entries - 1L, base + AbiEnvCountAt);
-  memory::store64(filled - foundLen, base + AbiEnvBytesAt);
-  memory::store64(0L, base + AbiEnvLenAt + (entries - 1L) * 64L);
-  return 0L;
-}
-
-/* ---------- 审计、票据、登录记录与熵源 ---------- */
-
-deRfun obr::abi::auditCount(): long {
-  return abiSyscall(121L, 0L, 0L, 0L, 0L, 0L, 0L);
-}
-
-deRfun obr::abi::auditRead(long index, long* seq, long* pid, long* kind, long* arg0, long* arg1, long* result): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(120L, index, bits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *seq = memory::load64(bits);
-  *pid = memory::load64(bits + 64L);
-  *kind = memory::load64(bits + 128L);
-  *arg0 = memory::load64(bits + 192L);
-  *arg1 = memory::load64(bits + 256L);
-  *result = memory::load64(bits + 320L);
-  return 0L;
-}
-
-deRfun obr::abi::authMint(long uid, long gid, long ttyFd, long purpose): long {
-  long status = abiSyscall(98L, uid, gid, ttyFd, purpose, 0L, 0L);
-  if (status >= 0L) {
-    return status;
-  }
-  return obr::status::fromKernel(status);
-}
-
-deRfun obr::abi::authCommit(long token, long flags, long sessionFd): long {
-  long bits = obr::abi::bytes();
-  memory::store64(16L, bits);
-  memory::store64(flags, bits + 64L);
-  memory::store64(sessionFd, bits + 128L);
-  memory::store64(0L, bits + 192L);
-  long status = abiSyscall(99L, token, bits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
-}
-
-deRfun obr::abi::wtmpCount(): long {
-  return abiSyscall(152L, 0L, 0L, 0L, 0L, 0L, 0L);
-}
-
-deRfun obr::abi::wtmpRead(long index, long* pid, long* user, long* tty, long* state, long* at, long* seq): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(153L, index, bits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *pid = memory::load64(bits);
-  *user = memory::load64(bits + 64L);
-  *tty = memory::load64(bits + 128L);
-  *state = memory::load64(bits + 192L);
-  *at = memory::load64(bits + 256L);
-  *seq = memory::load64(bits + 320L);
-  return 0L;
+  if (count > 1024L) { obr::abi::free(address, count); }
+  return result;
 }
 
 deRfun obr::abi::entropyRaw(long count, long flags): long {
-  long bits = obr::abi::bytes();
-  return abiSyscall(112L, bits / 8L, count, flags, 0L, 0L, 0L);
+  return kabiEntropy(count, flags, null, 0L, null);
 }
 
 deRfun obr::abi::entropyTake(long count, long flags, string* out): long {
   *out = "";
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(112L, bits / 8L, count, flags, 0L, 0L, 0L);
-  if (status != count) {
-    return status;
-  }
-  if (count == 0L) {
-    return 0L;
-  }
-  long ok = 0L;
-  string text = obr::text::decode(bits, count, &ok);
-  if (ok != 1L) {
-    return -1L;
-  }
-  *out = text;
-  return count;
+  return kabiEntropy(count, flags, out, 0L, null);
 }
 
 deRfun obr::abi::entropyWord(long count, long flags, long wordIndex, long* word): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(112L, bits / 8L, count, flags, 0L, 0L, 0L);
-  if (status != count) {
-    return status;
+  if (count < 8L || wordIndex < 0L || wordIndex > (count - 8L) / 8L) {
+    return (long)obr::status::Status::Invalid;
   }
-  *word = memory::load64(bits + wordIndex * 64L);
-  return count;
-}
-
-deRfun obr::abi::syscallRaw(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
-  return abiSyscall(nr, a0, a1, a2, a3, a4, a5);
+  return kabiEntropy(count, flags, null, wordIndex, word);
 }
 
 /* 以一对阻塞管道描述符实现互斥锁：空管道等待，持锁者写回一个字节释放。 */
@@ -2009,20 +2112,11 @@ deRfun obr::abi::lockCreate(long* reader, long* writer): long {
   if (status != 0L) {
     return status;
   }
-  long home = obr::abi::home();
-  long bits = obr::abi::bytes();
-  memory::storeOctet(1L, bits);
-  long wrote = obr::proc::writeFrom(home, writing, 0L, bits, 1L);
-  if (wrote != 0L) {
-    obr::proc::close(home, reading);
-    obr::proc::close(home, writing);
-    return obr::status::fromKernel(wrote);
-  }
-  long count = obr::proc::slot(home, 320L);
-  if (count != 1L) {
-    obr::proc::close(home, reading);
-    obr::proc::close(home, writing);
-    return (long)obr::status::Status::Io;
+  status = obr::abi::lockRelease(writing);
+  if (status != 0L) {
+    obr::abi::close(reading);
+    obr::abi::close(writing);
+    return status;
   }
   *reader = reading;
   *writer = writing;
@@ -2030,21 +2124,15 @@ deRfun obr::abi::lockCreate(long* reader, long* writer): long {
 }
 
 deRfun obr::abi::lockAcquire(long reader): long {
-  long home = obr::abi::home();
-  long bits = obr::abi::bytes();
-  long status = obr::proc::readInto(home, reader, 0L, bits, 1L);
-  if (status != 0L) {
-    return obr::status::fromKernel(status);
-  }
-  long count = obr::proc::slot(home, 320L);
+  long unit = 0L;
+  long count = obr::abi::read(reader, (long)&unit, 1L);
+  if (count < 0L) { return count; }
   if (count == 0L) {
     return (long)obr::status::Status::BrokenPipe;
   }
   if (count != 1L) {
     return (long)obr::status::Status::Io;
   }
-  long unit = memory::loadOctet(bits);
-  unit = unit & 255L;
   if (unit != 1L) {
     return (long)obr::status::Status::Invalid;
   }
@@ -2052,14 +2140,9 @@ deRfun obr::abi::lockAcquire(long reader): long {
 }
 
 deRfun obr::abi::lockRelease(long writer): long {
-  long home = obr::abi::home();
-  long bits = obr::abi::bytes();
-  memory::storeOctet(1L, bits);
-  long status = obr::proc::writeFrom(home, writer, 0L, bits, 1L);
-  if (status != 0L) {
-    return obr::status::fromKernel(status);
-  }
-  long count = obr::proc::slot(home, 320L);
+  long unit = 1L;
+  long count = obr::abi::write(writer, (long)&unit, 1L);
+  if (count < 0L) { return count; }
   if (count == 0L) {
     return (long)obr::status::Status::BrokenPipe;
   }
@@ -2069,111 +2152,54 @@ deRfun obr::abi::lockRelease(long writer): long {
   return 0L;
 }
 
-deRfun obr::abi::writeTextDirect(long fd, string text): long {
-  long count = obr::text::span(text);
-  if (count < 0L) {
-    return (long)obr::status::Status::Invalid;
-  }
-  if (count == 0L) {
-    return 0L;
-  }
-  long home = obr::abi::home();
-  long bits = count * 8L;
-  long scratch = obr::proc::alloc(home, bits);
-  if (scratch == 0L || scratch < home) {
-    return (long)obr::status::Status::NoMemory;
-  }
-  defer obr::proc::free(home, scratch, bits);
-  if (obr::text::encode(scratch, count, text) != count) {
-    return (long)obr::status::Status::Invalid;
-  }
-  long sent = 0L;
-  while (sent < count) {
-    long chunk = count - sent;
-    if (chunk > AbiDirectWriteOctets) {
-      chunk = AbiDirectWriteOctets;
-    }
-    long status = obr::proc::writeFrom(home, fd, sent, scratch + sent * 8L, chunk);
-    if (status != 0L) {
-      return obr::status::fromKernel(status);
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L || wrote > chunk) {
-      return (long)obr::status::Status::Io;
-    }
-    sent = sent + wrote;
-  }
-  return sent;
-}
-
 /* ---------- 公共文件描述符/句柄层原语 ---------- */
 
 deRfun obr::abi::dup(long fd): long {
-  long result = abiSyscall(14L, fd, 0L, 0L, 0L, 0L, 0L);
-  if (result >= 0L) {
-    return result;
-  }
-  return obr::status::fromKernel(result);
+  long alias = 0L;
+  long status = kabiFixed(14L, (long)&fd, 8L, (long)&alias, 8L);
+  if (status != 0L) { return status; }
+  if (alias < 0L || alias == fd) { return obr::abi::requestStatus(KabiLost); }
+  return alias;
 }
 
 deRfun obr::abi::dup2(long fd, long target): long {
-  long result = abiSyscall(15L, fd, target, 0L, 0L, 0L, 0L);
-  if (result >= 0L) {
-    return result;
-  }
-  return obr::status::fromKernel(result);
+  return obr::abi::redirect(fd, target, 0L);
 }
 
 deRfun obr::abi::dup3(long fd, long target, long flags): long {
-  long result = abiSyscall(16L, fd, target, flags, 0L, 0L, 0L);
-  if (result >= 0L) {
-    return result;
-  }
-  return obr::status::fromKernel(result);
+  long alias = obr::abi::redirect(fd, target, flags);
+  return alias >= 0L && alias == fd ? (long)obr::status::Status::Invalid : alias;
+}
+
+deRfun obr::abi::redirect(long source, long target, long flags): long {
+  array[long, 3] input;
+  input[0] = source; input[1] = target; input[2] = flags;
+  long handle = 0L;
+  long status = kabiFixed(73L, (long)&input[0], 24L, (long)&handle, 8L);
+  return status == 0L ? handle : status;
 }
 
 deRfun obr::abi::fstat(long fd, long* dev, long* ino, long* mode, long* nlink,
                        long* uid, long* gid, long* rdev, long* size,
                        long* blockSize, long* blocks): long {
-  long bits = obr::abi::bytes();
-  long status = abiSyscall(23L, fd, bits / 8L, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  *dev = memory::load64(bits);
-  *ino = memory::load64(bits + 64L);
-  *mode = memory::load32(bits + 128L) & 4294967295L;
-  *nlink = memory::load32(bits + 160L) & 4294967295L;
-  *uid = memory::load32(bits + 192L) & 4294967295L;
-  *gid = memory::load32(bits + 224L) & 4294967295L;
-  *rdev = memory::load64(bits + 256L);
-  *size = memory::load64(bits + 320L);
-  *blockSize = memory::load32(bits + 384L) & 4294967295L;
-  *blocks = memory::load64(bits + 448L);
+  if (fd < 0L) { return (long)obr::status::Status::BadHandle; }
+  obr::abi::ExtendedMeta extended;
+  long status = obr::abi::statExtended(fd, "", &extended);
+  if (status != 0L) { return status; }
+  obr::abi::Meta meta = extended.basic;
+  *ino = meta.object;
+  *mode = (meta.kind == 1L ? 32768L : 16384L) + meta.mode;
+  *uid = meta.uid; *gid = meta.gid; *size = meta.size;
+  *dev = extended.dev; *nlink = extended.nlink; *rdev = -1L; *blockSize = -1L; *blocks = -1L;
   return 0L;
 }
 
 deRfun obr::abi::fchmod(long fd, long mode): long {
-  long status = abiSyscall(71L, fd, mode, 0L, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
+  if (fd < 0L) { return (long)obr::status::Status::BadHandle; }
+  return obr::abi::updateMetadata(fd, 1L, mode, 0L, 0L, 0L, 0L, "");
 }
 
 deRfun obr::abi::fchown(long fd, long uid, long gid): long {
-  long status = abiSyscall(73L, fd, uid, gid, 0L, 0L, 0L);
-  if (status < 0L) {
-    return obr::status::fromKernel(status);
-  }
-  if (status != 0L) {
-    return (long)obr::status::Status::Io;
-  }
-  return 0L;
+  if (fd < 0L) { return (long)obr::status::Status::BadHandle; }
+  return obr::abi::updateMetadata(fd, 6L, 0L, uid, gid, 0L, 0L, "");
 }

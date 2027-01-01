@@ -1,0 +1,166 @@
+#VERSION 2
+import obr.input.layout;
+
+const long LAYOUT_SIDES = 0L;
+const long LAYOUT_LOCKS = 1L;
+const long LAYOUT_HELD_LOCKS = 2L;
+
+export deRfun obr::input::layout::stateBytes(): long { return 24L; }
+
+export deRfun obr::input::layout::reset(long* state, long locks): long {
+  if (locks < 0L || locks > 448L || locks % 64L != 0L) return -22L;
+  state[LAYOUT_SIDES] = 0L;
+  state[LAYOUT_LOCKS] = locks;
+  state[LAYOUT_HELD_LOCKS] = 0L;
+  return 0L;
+}
+
+// USB Keyboard/Keypad page. Stable logical numbering comes from Kitty,
+// including keypad keys and left/right modifiers. This US layout maps HID GUI
+// to Meta because the ZKP modifier word specifically names Meta.
+private deRfun layoutSpecial(long hid): long {
+  if (hid == 40L) return 13L;
+  if (hid == 41L) return 27L;
+  if (hid == 42L) return 127L;
+  if (hid == 43L) return 9L;
+  if (hid == 44L) return 32L;
+  if (hid == 57L) return 57358L;
+  if (hid >= 58L && hid <= 69L) return 57364L + hid - 58L;
+  if (hid == 70L) return 57361L;
+  if (hid == 71L) return 57359L;
+  if (hid == 72L) return 57362L;
+  if (hid == 73L) return 57348L;
+  if (hid == 74L) return 57356L;
+  if (hid == 75L) return 57354L;
+  if (hid == 76L) return 57349L;
+  if (hid == 77L) return 57357L;
+  if (hid == 78L) return 57355L;
+  if (hid == 79L) return 57351L;
+  if (hid == 80L) return 57350L;
+  if (hid == 81L) return 57353L;
+  if (hid == 82L) return 57352L;
+  if (hid == 83L) return 57360L;
+  if (hid >= 84L && hid <= 88L) return 57410L + hid - 84L;
+  if (hid >= 89L && hid <= 97L) return 57400L + hid - 89L;
+  if (hid == 98L) return 57399L;
+  if (hid == 99L) return 57409L;
+  if (hid == 101L || hid == 118L) return 57363L;
+  if (hid == 103L || hid == 134L) return 57415L;
+  if (hid >= 104L && hid <= 115L) return 57376L + hid - 104L;
+  if (hid == 127L) return 57440L;
+  if (hid == 128L) return 57439L;
+  if (hid == 129L) return 57438L;
+  if (hid == 133L) return 57416L;
+  if (hid == 224L) return 57442L;
+  if (hid == 225L) return 57441L;
+  if (hid == 226L) return 57443L;
+  if (hid == 227L) return 57446L;
+  if (hid == 228L) return 57448L;
+  if (hid == 229L) return 57447L;
+  if (hid == 230L) return 57449L;
+  if (hid == 231L) return 57452L;
+  return 0L;
+}
+
+private deRfun layoutUs(long hid, long* unshifted, long* shift): void {
+  long key = 0L;
+  long shifted = 0L;
+  if (hid >= 4L && hid <= 29L) {
+    key = 97L + hid - 4L;
+    shifted = key - 32L;
+  } else if (hid >= 30L && hid <= 39L) {
+    string numbers = "1234567890";
+    string symbols = "!@#$%^&*()";
+    key = (long)numbers[hid - 30L];
+    shifted = (long)symbols[hid - 30L];
+  } else if (hid >= 45L && hid <= 56L) {
+    string punctuation = "-=[]\\#;'`,./";
+    string shiftedPunctuation = "_+{}|~:\"~<>?";
+    key = (long)punctuation[hid - 45L];
+    shifted = (long)shiftedPunctuation[hid - 45L];
+  } else if (hid == 100L) {
+    key = 92L;
+    shifted = 124L;
+  } else key = layoutSpecial(hid);
+  *unshifted = key;
+  *shift = shifted;
+}
+
+export deRfun obr::input::layout::us(long hid, long* entry): long {
+  layoutUs(hid, entry, entry + 1L);
+  return entry[0] == 0L ? 0L : 1L;
+}
+
+private deRfun layoutCode(long key): boolean {
+  return key >= 0L && key <= 1114111L && (key < 55296L || key > 57343L);
+}
+
+private deRfun layoutLock(long hid): long {
+  if (hid == 57L) return 64L;
+  if (hid == 83L) return 128L;
+  if (hid == 71L) return 256L;
+  return 0L;
+}
+
+private deRfun layoutTrack(long* state, long hid, long action): void {
+  if (hid >= 224L && hid <= 231L && action != 3L) {
+    long flag = (long)(1 << (int)(hid - 224L));
+    boolean down = state[LAYOUT_SIDES] / flag % 2L != 0L;
+    if (action == 1L && !down) state[LAYOUT_SIDES] += flag;
+    if (action == 2L && down) state[LAYOUT_SIDES] -= flag;
+  }
+  long lock = layoutLock(hid);
+  if (lock == 0L || action == 3L) return;
+  boolean held = state[LAYOUT_HELD_LOCKS] / lock % 2L != 0L;
+  if (action == 2L && held) state[LAYOUT_HELD_LOCKS] -= lock;
+  if (action == 1L && !held) {
+    state[LAYOUT_HELD_LOCKS] += lock;
+    state[LAYOUT_LOCKS] = (long)((int)state[LAYOUT_LOCKS] ^ (int)lock);
+  }
+}
+
+export deRfun obr::input::layout::convert(long* state, long hid, long action, long zkpMods, long* entry, long* out): long {
+  if (hid < 0L || hid > 65535L || action < 1L || action > 6L || zkpMods < 0L || zkpMods > 15L) return -22L;
+  for (long i = 0L; i < 6L; i += 1L) out[i] = 0L;
+  if (action > 3L || hid == 0L) return 0L;
+  long key = 0L;
+  long shifted = 0L;
+  layoutUs(hid, &key, &shifted);
+  long base = key;
+  if ((long)entry != 0L) {
+    key = entry[0];
+    shifted = entry[1];
+    if (!layoutCode(key) || !layoutCode(shifted) || (key == 0L && shifted != 0L)) return -22L;
+  }
+  layoutTrack(state, hid, action);
+  // HID still names the physical keypad position. Translate its unlocked
+  // logical meaning to the distinct Kitty keypad navigation keys.
+  if ((long)entry == 0L && state[LAYOUT_LOCKS] / 128L % 2L == 0L) {
+    switch (hid) {
+      case 89L: key = 57424L;
+      case 90L: key = 57420L;
+      case 91L: key = 57422L;
+      case 92L: key = 57417L;
+      case 93L: key = 57427L;
+      case 94L: key = 57418L;
+      case 95L: key = 57423L;
+      case 96L: key = 57419L;
+      case 97L: key = 57421L;
+      case 98L: key = 57425L;
+      case 99L: key = 57426L;
+    }
+  }
+  // ZKP Shift/Ctrl/Alt/Meta -> Kitty Shift/Alt/Ctrl/Meta. Use the source's
+  // aggregate snapshot; sides are independent observation, not a replacement.
+  long mods = zkpMods % 2L + zkpMods / 4L % 2L * 2L + zkpMods / 2L % 2L * 4L + zkpMods / 8L * 32L;
+  mods += state[LAYOUT_LOCKS] % 256L;
+  long phase = action == 1L ? 1L : (action == 2L ? 3L : 2L);
+  long packed = mods * 2097152L + phase * 536870912L;
+  if (key != 0L) out[0] = key + packed;
+  out[1] = 1114112L + hid + packed;
+  out[2] = zkpMods % 2L == 0L ? 0L : shifted;
+  if (base >= 32L && base < 127L) out[3] = base;
+  out[4] = state[LAYOUT_SIDES];
+  out[5] = state[LAYOUT_LOCKS];
+  return 1L;
+}

@@ -1,3 +1,4 @@
+#include "../support/Path.hpp"
 #include "Zcp3Backend.hpp"
 
 #include "../Diagnostic.hpp"
@@ -15,10 +16,10 @@
 namespace obr {
 namespace zcp3 {
 
-Generator::Generator(Unit& unit, ZbinKind kind, uint64_t stackBytes, bool guestPanic, uint64_t heapBytes,
-                     bool bitMemory, bool optimize)
-    : unit_(unit), kind_(kind), stackBytes_(stackBytes), heapBytes_(heapBytes), bitMemory_(bitMemory),
-      guestPanic_(guestPanic), optimize_(optimize) {}
+Generator::Generator(Unit& unit, ZbinKind kind, uint64_t stackBytes, bool freestanding, uint64_t heapBytes,
+                     bool optimize)
+    : unit_(unit), kind_(kind), stackBytes_(stackBytes), heapBytes_(heapBytes),
+      freestanding_(freestanding), optimize_(optimize) {}
 
 bool Generator::functionLive(int index) const {
   if (index < 0 || static_cast<std::size_t>(index) >= liveFunctions_.size()) return true;
@@ -35,7 +36,7 @@ Zcp3UnitResult Generator::run() {
   int mainIndex = -1;
   for (std::size_t index = 0; index < unit_.functions.size(); index += 1) {
     const Function& fn = unit_.functions[index];
-    if (fn.imported || !fn.opcode.empty()) continue;
+    if (fn.imported || fn.intrinsic) continue;
     if (fn.name == "main") mainIndex = static_cast<int>(index);
   }
   if (kind_ == ZbinKind::Shared) {
@@ -75,7 +76,7 @@ Zcp3UnitResult Generator::run() {
   }
   for (std::size_t index = 0; index < unit_.functions.size(); index += 1) {
     Function& fn = unit_.functions[index];
-    if (fn.imported || !fn.opcode.empty() || isPlatformSkippedFunction(fn)) continue;
+    if (fn.imported || fn.intrinsic || isPlatformSkippedFunction(fn)) continue;
     if (!functionLive(static_cast<int>(index))) continue;
     emitFunction(fn, functionSymbol(static_cast<int>(index)));
   }
@@ -147,20 +148,20 @@ Zcp3UnitResult Generator::run() {
 
 }  // namespace zcp3
 
-Zcp3UnitResult compileZcp3Unit(Unit& unit, ZbinKind kind, uint64_t stackBytes, bool guestPanic,
-                               uint64_t heapBytes, bool bitMemory, bool optimize) {
+Zcp3UnitResult compileZcp3Unit(Unit& unit, ZbinKind kind, uint64_t stackBytes, bool freestanding,
+                               uint64_t heapBytes, bool optimize) {
   if (heapBytes < zcp3::Generator::kDefaultHeapBytes || heapBytes > zcp3::Generator::kMaxHeapBytes
       || heapBytes % 4096u != 0u) {
     fail("heap-bytes must be a 4096-byte multiple in 1048576..536870912");
   }
-  zcp3::Generator generator(unit, kind, stackBytes, guestPanic, heapBytes, bitMemory, optimize);
+  zcp3::Generator generator(unit, kind, stackBytes, freestanding, heapBytes, optimize);
   return generator.run();
 }
 
 namespace {
 
 std::string readSidecarFile(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   if (!input) fail("cannot open " + path);
   std::ostringstream buffer;
   buffer << input.rdbuf();
@@ -377,7 +378,7 @@ std::string formatZcp3ArchiveDebugSidecar(const std::vector<Zcp3ArchiveDebugMemb
 
 void writeZcp3ArchiveDebugSidecar(const std::string& path, const std::vector<Zcp3ArchiveDebugMember>& members) {
   const std::string text = formatZcp3ArchiveDebugSidecar(members);
-  std::ofstream output(path, std::ios::binary);
+  std::ofstream output(obr::host::nativePath(path), std::ios::binary);
   if (!output) fail("写不出 " + path);
   output.write(text.data(), static_cast<std::streamsize>(text.size()));
   if (!output) fail("写不出 " + path);

@@ -1,7 +1,7 @@
-/* 兼容入口：标准输出直接写统一走私有 ABI 的大块流式写入。 */
+/* 立即可见的标准输出：排空同一共享缓冲，保持追加顺序。 */
 #VERSION 2
 import obr.term.out;
-import obr.abi.core;
+import obr.sys.stdout;
 import obr.sys.status;
 import obr.text.num;
 import obr.text.hex;
@@ -20,18 +20,16 @@ deRfun outStatus(long status): obr::out::Status {
 }
 
 @Fails deRfun obr::out::write(string text): void {
-  long status = obr::abi::writeTextDirect(1L, text);
+  if (length(text) == 0) { return; }
+  long status = obr::stdout::text(text);
+  if (status == 0L) { status = obr::stdout::flush(); }
   if (status < 0L) {
     throw fail.of(outStatus(status));
   }
 }
 
 @Fails deRfun obr::out::println(string text): void {
-  string line = text + "\n";
-  long status = obr::abi::writeTextDirect(1L, line);
-  if (status < 0L) {
-    throw fail.of(outStatus(status));
-  }
+  obr::out::write(text + "\n")?;
 }
 
 @Fails deRfun obr::out::decimal(long value): void {

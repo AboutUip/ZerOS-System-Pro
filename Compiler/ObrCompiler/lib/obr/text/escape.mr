@@ -1,5 +1,5 @@
 /* Shared backslash escape parser for echo/printf and other text tools.
-   Units are bytes stored eight bits apart at addr. parse() returns one
+   Input and output buffers contain contiguous bytes. parse() returns one
    decoded item per call without interpreting policy (unknown/invalid/stop
    are reported to the caller). */
 const long EscKindChar = 0L;

@@ -3,17 +3,8 @@ import memory;
 import obr.fs.path;
 
 
-deRfun copyBytes(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    putByte(to, index, u8(from + index * 8L));
-    index = index + 1L;
-  }
-}
-
-
 deRfun putByte(long addr, long index, long value): void {
-  memory::storeOctet(value, addr + index * 8L);
+  memory::storeOctet(value, addr + index);
 }
 
 
@@ -41,7 +32,7 @@ deRfun pathNorm(long cwd, long cwdLen, long rel, long relLen, long dest, long sc
     if (relLen > NormPathMax) {
       return 7L;
     }
-    copyBytes(rel, scratch, relLen);
+    memory::move(scratch, rel, relLen);
     filled = relLen;
   } else {
     if (cwdLen < 1L) {
@@ -51,11 +42,11 @@ deRfun pathNorm(long cwd, long cwdLen, long rel, long relLen, long dest, long sc
       if (cwdLen > NormPathMax) {
         return 7L;
       }
-      copyBytes(cwd, scratch, cwdLen);
+      memory::move(scratch, cwd, cwdLen);
       filled = cwdLen;
     }
     if (relLen > 0L) {
-      if (filled < 1L || u8(scratch + (filled - 1L) * 8L) != 47L) {
+      if (filled < 1L || u8(scratch + (filled - 1L)) != 47L) {
         if (filled >= NormPathMax) {
           return 7L;
         }
@@ -65,29 +56,29 @@ deRfun pathNorm(long cwd, long cwdLen, long rel, long relLen, long dest, long sc
       if (relLen > NormPathMax - filled) {
         return 7L;
       }
-      copyBytes(rel, scratch + filled * 8L, relLen);
+      memory::move(scratch + filled, rel, relLen);
       filled = filled + relLen;
     }
   }
   long out = 0L;
   long index = 0L;
   while (index < filled) {
-    while (index < filled && u8(scratch + index * 8L) == 47L) {
+    while (index < filled && u8(scratch + index) == 47L) {
       index = index + 1L;
     }
     if (index >= filled) {
       break;
     }
     long start = index;
-    while (index < filled && u8(scratch + index * 8L) != 47L) {
+    while (index < filled && u8(scratch + index) != 47L) {
       index = index + 1L;
     }
     long size = index - start;
-    if (size == 1L && u8(scratch + start * 8L) == 46L) {
+    if (size == 1L && u8(scratch + start) == 46L) {
       continue;
     }
-    if (size == 2L && u8(scratch + start * 8L) == 46L && u8(scratch + (start + 1L) * 8L) == 46L) {
-      while (out > 1L && u8(dest + (out - 1L) * 8L) != 47L) {
+    if (size == 2L && u8(scratch + start) == 46L && u8(scratch + (start + 1L)) == 46L) {
+      while (out > 1L && u8(dest + (out - 1L)) != 47L) {
         out = out - 1L;
       }
       if (out > 1L) {
@@ -103,12 +94,8 @@ deRfun pathNorm(long cwd, long cwdLen, long rel, long relLen, long dest, long sc
     }
     putByte(dest, out, 47L);
     out = out + 1L;
-    long step = 0L;
-    while (step < size) {
-      putByte(dest, out, u8(scratch + (start + step) * 8L));
-      out = out + 1L;
-      step = step + 1L;
-    }
+    memory::move(dest + out, scratch + start, size);
+    out = out + size;
   }
   if (out == 0L) {
     putByte(dest, 0L, 47L);

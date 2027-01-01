@@ -1,32 +1,42 @@
+#include "../support/Path.hpp"
 #include "Resolve.hpp"
 
 #include "../Diagnostic.hpp"
 #include "../Parser.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
 #endif
 
 namespace obr {
 namespace {
 
 std::string readText(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   if (!input) fail("打不开 " + path);
   std::ostringstream buffer;
   buffer << input.rdbuf();
@@ -34,15 +44,83 @@ std::string readText(const std::string& path) {
 }
 
 bool fileExists(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   return static_cast<bool>(input);
 }
 
 bool sameFile(const std::string& left, const std::string& right) {
   if (left == right) return true;
   std::error_code error;
-  return std::filesystem::equivalent(left, right, error);
+  return std::filesystem::equivalent(host::nativePath(left), host::nativePath(right), error);
 }
+
+// Deduplicate by the file reached through a path. String normalization alone
+// cannot distinguish case-sensitive directories or recognize hard links.
+using FileId = std::array<std::uint64_t, 3>;
+
+std::optional<FileId> fileIdentity(const std::string& path) {
+#ifdef _WIN32
+  const auto name = host::nativePath(path);
+  const HANDLE handle = CreateFileW(name.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return std::nullopt;
+#if _WIN32_WINNT >= 0x0602
+  FILE_ID_INFO info{};
+  const bool ok = GetFileInformationByHandleEx(handle, FileIdInfo, &info, sizeof(info));
+  CloseHandle(handle);
+  if (!ok) return std::nullopt;
+  FileId id{info.VolumeSerialNumber, 0, 0};
+  std::memcpy(&id[1], info.FileId.Identifier, sizeof(info.FileId.Identifier));
+#else
+  BY_HANDLE_FILE_INFORMATION info{};
+  const bool ok = GetFileInformationByHandle(handle, &info);
+  CloseHandle(handle);
+  if (!ok) return std::nullopt;
+  FileId id{info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow};
+#endif
+  if (id[1] == 0 && id[2] == 0) return std::nullopt;
+  return id;
+#else
+  struct stat info{};
+  if (::stat(path.c_str(), &info) != 0) return std::nullopt;
+  return FileId{static_cast<std::uint64_t>(info.st_dev), static_cast<std::uint64_t>(info.st_ino), 0};
+#endif
+}
+
+// Keep this cache on the stack of one resolution, never across invocations.
+struct FileCache {
+  std::unordered_map<std::string, bool> readable;
+  std::unordered_map<std::string, std::optional<FileId>> ids;
+
+  bool exists(const std::string& path) {
+    auto [pos, fresh] = readable.try_emplace(path);
+    if (fresh) pos->second = fileExists(path);
+    return pos->second;
+  }
+
+  const std::optional<FileId>& identity(const std::string& path) {
+    auto [pos, fresh] = ids.try_emplace(path);
+    if (fresh) pos->second = fileIdentity(path);
+    return pos->second;
+  }
+};
+
+struct SeenFiles {
+  FileCache& files;
+  std::map<FileId, std::string> known;
+  std::vector<std::string> unknown;
+
+  bool insert(const std::string& path) {
+    const auto& id = files.identity(path);
+    for (const auto& earlier : unknown) if (sameFile(earlier, path)) return false;
+    if (id) return known.emplace(*id, path).second;
+    // Some filesystems do not support stable file IDs. Preserve the normal
+    // equivalent() comparison there, including against identified entries.
+    for (const auto& item : known) if (sameFile(item.second, path)) return false;
+    unknown.push_back(path);
+    return true;
+  }
+};
 
 std::string parentDirectory(const std::string& path) {
   const std::size_t slash = path.find_last_of("/\\");
@@ -175,17 +253,6 @@ void rejectImplPath(const std::string& path, const std::string& manifestDirector
   }
 }
 
-bool linkSiblingObr(const std::string& module) {
-  return module == "obr.sys.math" || module == "obr.sys.os" || module == "obr.sys.smp" || module == "obr.draw.font" || module == "obr.draw.ui" || module == "obr.gpu";
-}
-
-std::string siblingObrPath(const std::string& headerPath) {
-  if (headerPath.size() < 3 || headerPath.compare(headerPath.size() - 3, 3, ".mr") != 0) return {};
-  const std::string path = headerPath.substr(0, headerPath.size() - 3) + ".obr";
-  if (!fileExists(path)) return {};
-  return path;
-}
-
 std::string manifestPathFor(const std::string& headerPath) {
   if (headerPath.size() >= 3 && headerPath.compare(headerPath.size() - 3, 3, ".mr") == 0) {
     return headerPath.substr(0, headerPath.size() - 3) + ".manifest";
@@ -272,11 +339,11 @@ std::vector<std::string> builtinLibraries(const char* argv0) {
   std::vector<std::string> directories;
   if (argv0 == nullptr) return directories;
   std::error_code error;
-  const std::filesystem::path executable = std::filesystem::absolute(argv0, error);
+  const std::filesystem::path executable = std::filesystem::absolute(obr::host::nativePath(argv0), error);
   if (error) return directories;
   const std::filesystem::path parent = executable.parent_path();
-  directories.push_back((parent / "lib").string());
-  directories.push_back((parent.parent_path() / "lib").string());
+  directories.push_back(obr::host::utf8Path(parent / "lib"));
+  directories.push_back(obr::host::utf8Path(parent.parent_path() / "lib"));
   return directories;
 }
 
@@ -289,25 +356,12 @@ bool starImport(const std::string& name) {
   return true;
 }
 
-std::filesystem::path nativeDirectory(const std::string& directory) {
-  if (directory.empty() || directory == ".") return std::filesystem::path(".");
-#ifdef _WIN32
-  const int count = MultiByteToWideChar(CP_ACP, 0, directory.data(), static_cast<int>(directory.size()), nullptr, 0);
-  if (count <= 0) return {};
-  std::wstring wide(static_cast<std::size_t>(count), L'\0');
-  MultiByteToWideChar(CP_ACP, 0, directory.data(), static_cast<int>(directory.size()), wide.data(), count);
-  return std::filesystem::path(std::move(wide));
-#else
-  return std::filesystem::path(directory);
-#endif
-}
-
 std::filesystem::path childDirectory(const std::string& directory, const std::string& prefix) {
-  std::filesystem::path folder = nativeDirectory(directory);
+  std::filesystem::path folder = host::nativePath(directory.empty() ? "." : directory);
   if (folder.empty()) return {};
   std::string segment;
   const auto push = [&]() {
-    if (!segment.empty()) folder /= segment;
+    if (!segment.empty()) folder /= host::nativePath(segment);
     segment.clear();
   };
   for (char unit : prefix) {
@@ -339,13 +393,13 @@ std::vector<std::string> directChildModules(const std::string& prefix, const std
         cursor.increment(error);
         std::error_code kind;
         if (!item.is_regular_file(kind) || kind) continue;
-        const std::string filename = item.path().filename().string();
+        const std::string filename = host::utf8Path(item.path().filename());
         if (filename.size() < 4 || filename.compare(filename.size() - 3, 3, ".mr") != 0) continue;
         const std::string stem = filename.substr(0, filename.size() - 3);
         if (stem.empty()) continue;
         const std::string module = prefix + "." + stem;
         validateModuleName(module);
-        const std::string path = item.path().string();
+        const std::string path = host::utf8Path(item.path());
         const auto earlier = found.find(module);
         if (earlier != found.end()) {
           if (!sameFile(earlier->second, path)) fail("模块名对应了两个头文件 " + module);
@@ -408,33 +462,34 @@ std::vector<std::string> moduleSearchDirectories(const std::vector<std::string>&
                                                  const std::vector<std::string>& includes,
                                                  const char* argv0) {
   std::vector<std::string> directories;
-  for (const std::string& input : inputs) directories.push_back(parentDirectory(input));
-  for (const std::string& include : includes) directories.push_back(include);
-  for (const std::string& builtin : builtinLibraries(argv0)) directories.push_back(builtin);
+  std::unordered_set<std::string> seen;
+  const auto add = [&](const std::string& path) {
+    if (seen.insert(path).second) directories.push_back(path);
+  };
+  for (const std::string& input : inputs) add(parentDirectory(input));
+  for (const std::string& include : includes) add(include);
+  for (const std::string& builtin : builtinLibraries(argv0)) add(builtin);
   return directories;
 }
 
 namespace {
 
 std::vector<std::string> collectCandidateHeaders(const std::string& module,
-                                                 const std::vector<std::string>& directories) {
+                                                 const std::vector<std::string>& directories, FileCache& files) {
   validateModuleName(module);
   const std::vector<std::string> relatives = headerRelatives(module);
   std::vector<std::string> found;
+  SeenFiles seen{files};
   for (const std::string& directory : directories) {
     std::vector<std::string> hits;
     for (const std::string& relative : relatives) {
       const std::string candidate = joinPath(directory, relative);
-      if (!fileExists(candidate)) continue;
+      if (!files.exists(candidate)) continue;
       hits.push_back(candidate);
     }
     if (hits.size() > 1) fail("模块名对应了两个头文件 " + module);
     if (hits.empty()) continue;
-    bool seen = false;
-    for (const std::string& earlier : found) {
-      if (sameFile(earlier, hits[0])) seen = true;
-    }
-    if (!seen) found.push_back(hits[0]);
+    if (seen.insert(hits[0])) found.push_back(hits[0]);
   }
   if (found.empty()) fail("找不到 " + module + ".mr");
   return found;
@@ -443,13 +498,14 @@ std::vector<std::string> collectCandidateHeaders(const std::string& module,
 }  // namespace
 
 std::string resolveModuleHeader(const std::string& module, const std::vector<std::string>& directories) {
-  const std::vector<std::string> candidates = collectCandidateHeaders(module, directories);
+  FileCache files;
+  const std::vector<std::string> candidates = collectCandidateHeaders(module, directories, files);
   if (candidates.size() > 1) fail("模块名对应了两个头文件 " + module);
   return candidates[0];
 }
 
 bool readModuleSidecar(const std::string& path, ModuleSidecarMeta& out, std::string& error) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   if (!input) {
     error = "打不开 " + path;
     return false;
@@ -519,7 +575,7 @@ void writeModuleMetadataSidecar(const std::string& binaryPath, const std::string
   validateModuleName(module);
   if (abi < 0) fail("模块 ABI 必须是非负整数");
   const std::string path = binaryPath + ".obrmeta";
-  std::ofstream output(path, std::ios::binary);
+  std::ofstream output(obr::host::nativePath(path), std::ios::binary);
   if (!output) fail("写不出 " + path);
   output << "obr-module-meta 1\n";
   output << "module " << module << "\n";
@@ -531,8 +587,8 @@ void writeModuleMetadataSidecar(const std::string& binaryPath, const std::string
 ModuleManifest readModuleManifest(const std::string& module, const std::string& headerPath) {
   const std::string path = manifestPathFor(headerPath);
   std::error_code error;
-  if (!std::filesystem::exists(path, error) || error) return {};
-  std::ifstream input(path, std::ios::binary);
+  if (!std::filesystem::exists(host::nativePath(path), error) || error) return {};
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   if (!input) fail("清单打不开 " + path);
   std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
   bool sawModule = false;
@@ -540,6 +596,8 @@ ModuleManifest readModuleManifest(const std::string& module, const std::string& 
   bool sawVersion = false;
   bool sawAbi = false;
   ModuleManifest manifest;
+  FileCache files;
+  SeenFiles implementations{files};
   std::size_t cursor = 0;
   while (cursor <= text.size()) {
     const std::size_t end = text.find('\n', cursor);
@@ -561,9 +619,7 @@ ModuleManifest readModuleManifest(const std::string& module, const std::string& 
       rejectImplPath(rest, parentDirectory(path));
       const std::string full = joinPath(parentDirectory(path), rest);
       if (!fileExists(full)) fail("清单里的实现不存在 " + rest);
-      for (const std::string& earlier : manifest.impls) {
-        if (sameFile(earlier, full)) fail("清单里的实现重复 " + rest);
-      }
+      if (!implementations.insert(full)) fail("清单里的实现重复 " + rest);
       manifest.impls.push_back(full);
       continue;
     }
@@ -720,9 +776,8 @@ struct SelectedModule {
   std::vector<int> contributionIds;
 };
 
-struct HeaderResolver {
-  const std::vector<std::string>& directories;
-  bool fullCompile = false;
+struct ResolutionCache {
+  FileCache files;
   std::map<std::string, ModuleManifest> manifestCache;
   std::map<std::string, HeaderFile> headerCache;
 
@@ -734,15 +789,21 @@ struct HeaderResolver {
     return manifestCache.emplace(key, std::move(manifest)).first->second;
   }
 
-  HeaderFile loadHeader(const std::string& module, const std::string& path) {
-    const std::string key = module + "\n" + path;
-    const auto found = headerCache.find(key);
-    if (found != headerCache.end()) return found->second;
-    HeaderFile header = headerFrom(module, path);
-    expandStarImports(header.imports, header.importConstraints, directories);
-    headerCache.emplace(key, header);
-    return header;
+  const HeaderFile& parsedHeader(const std::string& module, const std::string& path) {
+    const auto key = module + "\n" + path;
+    auto [pos, fresh] = headerCache.try_emplace(key);
+    if (fresh) pos->second = headerFrom(module, path);
+    return pos->second;
   }
+};
+
+struct HeaderResolver {
+  const std::vector<std::string>& directories;
+  bool fullCompile;
+  ResolutionCache& cache;
+  // Candidate order and wildcard expansion depend on the current search
+  // directories, which can grow as manifests introduce more source files.
+  std::unordered_map<std::string, std::vector<std::string>> candidatesByName;
 
   static std::string constraintSummary(const std::vector<ConstraintEntry>& entries) {
     std::string text;
@@ -755,7 +816,9 @@ struct HeaderResolver {
   }
 
   SelectedModule selectModule(const std::string& module, const std::vector<ConstraintEntry>& constraints) {
-    const std::vector<std::string> candidates = collectCandidateHeaders(module, directories);
+    auto [pos, fresh] = candidatesByName.try_emplace(module);
+    if (fresh) pos->second = collectCandidateHeaders(module, directories, cache.files);
+    const auto& candidates = pos->second;
     bool allAny = true;
     for (const ConstraintEntry& entry : constraints) {
       if (!entry.constraint.any) allAny = false;
@@ -777,7 +840,7 @@ struct HeaderResolver {
     for (const std::string& path : candidates) {
       Info info;
       info.path = path;
-      info.manifest = manifestFor(module, path);
+      info.manifest = cache.manifestFor(module, path);
       if (info.manifest.versionSet || info.manifest.abiSet || !info.manifest.depends.empty()) anyVersioned = true;
       infos.push_back(std::move(info));
     }
@@ -835,12 +898,12 @@ struct HeaderResolver {
 
 std::vector<HeaderFile> resolveHeaders(const std::vector<std::string>& directories,
                                        std::vector<SourceFile>& sources,
-                                       bool fullCompile) {
+                                       bool fullCompile, ResolutionCache& cache) {
   for (SourceFile& source : sources) {
     syncConstraintSlots(source.imports, source.importConstraints);
     expandStarImports(source.imports, source.importConstraints, directories);
   }
-  HeaderResolver resolver{directories, fullCompile};
+  HeaderResolver resolver{directories, fullCompile, cache};
   std::map<std::string, std::vector<ConstraintEntry>> constraints;
   std::map<std::string, SelectedModule> selected;
   std::set<std::string> baseModules;
@@ -924,7 +987,8 @@ std::vector<HeaderFile> resolveHeaders(const std::vector<std::string>& directori
         continue;
       }
       if (existing != selected.end()) removeContributions(existing->second);
-      next.header = resolver.loadHeader(module, next.path);
+      next.header = cache.parsedHeader(module, next.path);
+      expandStarImports(next.header.imports, next.header.importConstraints, directories);
       next.header.name = module;
       selected[module] = std::move(next);
       SelectedModule& stored = selected[module];
@@ -941,7 +1005,9 @@ std::vector<HeaderFile> resolveHeaders(const std::vector<std::string>& directori
                         dep.hasAbi ? dep.requiredAbi : -1, &stored.contributionIds);
         }
       }
-      for (const auto& item : selected) enqueue(item.first);
+      // Initial selection can only add constraints, and addConstraint has
+      // already scheduled their targets. Replacement also removes old edges.
+      if (existing != selected.end()) for (const auto& item : selected) enqueue(item.first);
     }
     const std::set<std::string> reachable = reachableModules();
     bool pruned = false;
@@ -997,19 +1063,12 @@ std::vector<HeaderFile> resolveHeaders(const std::vector<std::string>& directori
   std::vector<std::string> order;
   collectModuleOrder(sources, importsOf, order);
   std::vector<HeaderFile> headers;
-  std::vector<std::string> seenPaths;
+  SeenFiles seenPaths{cache.files};
   for (const std::string& name : order) {
     const auto found = selected.find(name);
     if (found == selected.end()) continue;
-    bool seen = false;
-    for (const std::string& earlier : seenPaths) {
-      if (sameFile(earlier, found->second.header.path)) seen = true;
-    }
-    if (seen) continue;
-    seenPaths.push_back(found->second.header.path);
-    HeaderFile copy = found->second.header;
-    copy.name = name;
-    headers.push_back(std::move(copy));
+    if (!seenPaths.insert(found->second.header.path)) continue;
+    headers.push_back(std::move(found->second.header));
   }
   return headers;
 }
@@ -1018,7 +1077,8 @@ std::vector<HeaderFile> resolveHeaders(const std::vector<std::string>& directori
 
 std::vector<HeaderFile> loadHeaderFiles(const std::vector<std::string>& directories,
                                         std::vector<SourceFile>& sources) {
-  return resolveHeaders(directories, sources, false);
+  ResolutionCache cache;
+  return resolveHeaders(directories, sources, false, cache);
 }
 
 void expandManifestSources(std::vector<SourceFile>& sources, std::vector<HeaderFile>& headers,
@@ -1027,35 +1087,25 @@ void expandManifestSources(std::vector<SourceFile>& sources, std::vector<HeaderF
   retainedZdllPaths.clear();
   std::map<std::string, std::string> foundZdll;
   std::vector<std::string> paths;
-  for (const SourceFile& source : sources) paths.push_back(source.path);
+  ResolutionCache cache;
+  SeenFiles seenSources{cache.files};
+  for (const SourceFile& source : sources) {
+    paths.push_back(source.path);
+    seenSources.insert(source.path);
+  }
   for (;;) {
     const std::vector<std::string> directories = moduleSearchDirectories(paths, includes, argv0);
-    headers = resolveHeaders(directories, sources, true);
+    headers = resolveHeaders(directories, sources, true, cache);
     bool grew = false;
     for (const HeaderFile& header : headers) {
-      const ModuleManifest manifest = readModuleManifest(header.name, header.path);
+      const auto& manifest = cache.manifestFor(header.name, header.path);
       if (!manifest.zdll.empty()) foundZdll[header.name] = manifest.zdll;
       for (const std::string& impl : manifest.impls) {
-        bool seen = false;
-        for (const SourceFile& source : sources) {
-          if (sameFile(source.path, impl)) seen = true;
-        }
-        if (seen) continue;
+        if (!seenSources.insert(impl)) continue;
         sources.push_back(parseFile(impl));
         paths.push_back(sources.back().path);
         grew = true;
       }
-      if (!linkSiblingObr(header.name)) continue;
-      const std::string sibling = siblingObrPath(header.path);
-      if (sibling.empty()) continue;
-      bool seen = false;
-      for (const SourceFile& source : sources) {
-        if (sameFile(source.path, sibling)) seen = true;
-      }
-      if (seen) continue;
-      sources.push_back(parseFile(sibling));
-      paths.push_back(sources.back().path);
-      grew = true;
     }
     if (!grew) {
       publishRetainedZdll(headers, foundZdll);
@@ -1065,14 +1115,16 @@ void expandManifestSources(std::vector<SourceFile>& sources, std::vector<HeaderF
 }
 
 void assignModuleNames(std::vector<SourceFile>& sources, const std::vector<HeaderFile>& headers) {
+  std::unordered_map<std::string, std::vector<const HeaderFile*>> byStem;
+  for (const auto& header : headers) byStem[stemOf(header.path, ".mr")].push_back(&header);
   for (SourceFile& source : sources) {
     const std::string directory = parentDirectory(source.path);
     const std::string stem = stemOf(source.path, ".obr");
     std::string matched;
     std::string matchedPath;
-    for (const HeaderFile& header : headers) {
+    for (const auto* item : byStem[stem]) {
+      const auto& header = *item;
       if (!sameFile(parentDirectory(header.path), directory)) continue;
-      if (stemOf(header.path, ".mr") != stem) continue;
       if (!matched.empty() && matched != header.name) {
         if (!sameFile(matchedPath, header.path)) fail("模块名对应了两个头文件 " + stem);
         if (header.name.find('.') != std::string::npos && matched.find('.') == std::string::npos) {

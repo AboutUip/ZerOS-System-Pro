@@ -1,80 +1,20 @@
-/* 驱动侧设备总线（服务 170）与输入枢纽（服务 171）封装。
-   所有窗口偏移都以调用者窗口起点 home 的位偏移计；字节区起点在 home + 131072 位，
-   相邻八位组相距 8 位。返回值保持内核状态：0 成功、正数结果（句柄/字节数/端点数）
-   或负错误码（-22 参数、-2 不存在、-13 无权限/代次失效、-11 暂无数据）。 */
 namespace obr {
 namespace drv {
-/* 服务号。 */
-const long ServiceDeviceBus = 170L;
-const long ServiceInputHub = 171L;
-
-/* 调用窗口字段（位偏移）。 */
-const long WindowOp = 64L;
-const long WindowArg0 = 128L;
-const long WindowArg1 = 192L;
-const long WindowArg2 = 256L;
-const long WindowArg3 = 320L;
-const long WindowData = 131072L;
-/* current 与 slotGet 描述块字段。 */
-const long SlotIdOffset = 131072L;
-const long GenerationOffset = 131136L;
-const long SlotStateOffset = 131200L;
-const long ResourceMaskOffset = 131264L;
-const long ClassOffset = 131328L;
-const long VendorOffset = 131840L;
-const long DeviceOffset = 132352L;
-const long ProtocolOffset = 132864L;
-const long StringBytes = 64L;
-
-/* 设备总线操作号与资源种类。 */
-const long OpSlotCount = 0L;
-const long OpSlotGet = 1L;
-const long OpClaim = 2L;
-const long OpRelease = 3L;
-const long OpCurrent = 4L;
-const long OpRecv = 5L;
-const long OpSend = 6L;
-const long ResourceMailbox = 1L;
-
-/* 输入枢纽种类与操作号。 */
-const long InputKeyboard = 1L;
-const long InputPointer = 2L;
-const long HubAttach = 0L;
-const long HubSubmit = 1L;
-const long HubClose = 2L;
-const long HubActiveCount = 3L;
-
-/* 单个邮箱单次传输上限（字节）。 */
+const long Physical = 1L;
+const long Keyboard = 2L;
+const long Pointer = 3L;
+const long RawInput = 4L;
+const long Exchange = 5L;
+const long Network = 6L;
+const long Display = 7L;
+const long Read = 1L;
+const long Write = 2L;
+const long Duplex = 3L;
 const long MaxIoBytes = 4096L;
-
-/* 当前任务窗口起点与窗口字节区起点（位地址）。 */
-deRfun window(): long;
-deRfun bytes(): long;
-/* 设备总线：当前槽数与当前绑定的 slot/gen（无绑定返回 -2）。 */
-deRfun slotCount(): long;
-deRfun slotGet(long slotIndex): long;
-deRfun slotStringEquals(long offset, string text): long;
-deRfun findSlot(string className, string protocol, out long slotId, out long generation): long;
-deRfun currentBinding(out long slotId, out long generation): long;
-deRfun currentSlot(): long;
-deRfun currentGeneration(): long;
-/* 认领/释放 mailbox（resourceKind=1）。成功返回正 handle / 0。 */
-deRfun claim(long slotId, long generation, long resourceKind): long;
-deRfun release(long handle): long;
-/* 从 H2G 环读取原始设备字节到窗口 +131072；返回字节数或 -11。 */
-deRfun recv(long handle, long maxBytes): long;
-/* 把窗口 +131072 的 length 个字节写入 G2H 环；成功 0。 */
-deRfun send(long handle, long length): long;
-/* 输入枢纽：接入/提交/关闭端点；kind 1=键盘 2=指针。 */
-deRfun inputAttach(long kind, long slotId, long generation): long;
-deRfun inputSubmit(long endpoint, long length): long;
-deRfun inputClose(long endpoint): long;
-deRfun inputActiveCount(long kind): long;
-
-/* 窗口字节区便利读写。 */
-deRfun loadOctet(long index): long;
-deRfun storeOctet(long index, long value): void;
-deRfun load64(long index): long;
-deRfun store64(long index, long value): void;
+const long MaxInputRecord = 65624L;
+deRfun bind(long endpoint, long rights): long;
+deRfun receive(long fd, long address, long count): long;
+deRfun send(long fd, long address, long count): long;
+deRfun close(long fd): long;
 }
 }

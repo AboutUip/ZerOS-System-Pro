@@ -1,6 +1,5 @@
-/* obr.sys.os 的函数体。每条只发出编译器现在内建的那一条 ZAP，不新增中央处理器指令。
-   参数寄存器与调用处相同：opcodeArg0 为 0 时从 r0 起；为 1 时 r0 是结果，参数从 r1 起。
-   take 先把指针从 r0 抄到 r2，取出后再写回。客程序的系统调用仍在 obr.proc.proc。 */
+/* The compiler lowers these declarations to supervisor platform calls.
+   svc, yield and trapReturn use their dedicated ZCP3 instructions. */
 import obr.sys.os;
 
 deRfun obr::os::schedule(long core): void {
@@ -21,18 +20,6 @@ deRfun obr::os::pass(long core, long value): void {
   }
 }
 
-deRfun obr::os::setTag(long core, long index): void {
-  __zap__ {
-    tag r0, r1
-  }
-}
-
-deRfun obr::os::passTask(long core, long tag, long value): void {
-  __zap__ {
-    pass.task r0, r1, r2
-  }
-}
-
 deRfun obr::os::take(long* value): long {
   __zap__ {
     or r2, r0, r0
@@ -41,7 +28,7 @@ deRfun obr::os::take(long* value): long {
   }
 }
 
-deRfun obr::os::svc(long service): long {
+deRfun obr::os::svc(long requestAddress): long {
   __zap__ {
     svc r0, r1
   }
@@ -77,30 +64,6 @@ deRfun obr::os::trapReturn(long frame): void {
   }
 }
 
-deRfun obr::os::trapArm(long stackTopBits): long {
-  __zap__ {
-    trap.arm r0, r1
-  }
-}
-
-deRfun obr::os::trapDisarm(): void {
-  __zap__ {
-    trap.disarm
-  }
-}
-
-deRfun obr::os::apBoot(long recordBits): long {
-  __zap__ {
-    ap.boot r0, r1
-  }
-}
-
-deRfun obr::os::apBootCore(long core, long recordBits): long {
-  __zap__ {
-    ap.boot.core r0, r1, r2
-  }
-}
-
 deRfun obr::os::apBootDirect(long core): long {
   __zap__ {
     ap.boot.direct r0, r1
@@ -113,7 +76,7 @@ deRfun obr::os::tvbrRead(): long {
   }
 }
 
-deRfun obr::os::tvbrWrite(long baseBits): long {
+deRfun obr::os::tvbrWrite(long baseBytes): long {
   __zap__ {
     tvbr.set r0, r1
   }
@@ -179,39 +142,9 @@ deRfun obr::os::irqWaitTake(long cpu, long line): long {
   }
 }
 
-deRfun obr::os::zapTrapLoad(long core, long vector, long address, long length): long {
-  __zap__ {
-    zap.trap.load r0, r1, r2, r3, r4
-  }
-}
-
-deRfun obr::os::zapTrapArm(long core, long intervalMs): long {
-  __zap__ {
-    zap.trap.arm r0, r1, r2
-  }
-}
-
-deRfun obr::os::zapTrapDisarm(long core): long {
-  __zap__ {
-    zap.trap.disarm r0, r1
-  }
-}
-
-deRfun obr::os::ipiSend(long core, long vector, long payload): long {
-  __zap__ {
-    ipi.send r0, r1, r2, r3
-  }
-}
-
 deRfun obr::os::onlineMask(): long {
   __zap__ {
     online.mask r0
-  }
-}
-
-deRfun obr::os::zapTrapStats(long core): long {
-  __zap__ {
-    zap.trap.stats r0, r1
   }
 }
 
@@ -239,17 +172,7 @@ deRfun obr::os::core(): long {
   }
 }
 
-deRfun obr::os::install(long core, long address, long length): void {
-  __zap__ {
-    install r0, r1, r2
-  }
-}
-
-deRfun obr::os::admit(long core, long address, long length): void {
-  __zap__ {
-    admit r0, r1, r2
-  }
-}
+/* OS 37 and 42 are ZCP3 platform intrinsics declared in os.mr, like OS 47. */
 
 deRfun obr::os::hertz(long core, long hz): void {
   __zap__ {
@@ -266,11 +189,5 @@ deRfun obr::os::capture(long core, long slot): void {
 deRfun obr::os::restore(long core, long slot): void {
   __zap__ {
     restore r0, r1
-  }
-}
-
-deRfun obr::os::attach(long core, long address, long length): long {
-  __zap__ {
-    attach r0, r1, r2, r3
   }
 }

@@ -8,6 +8,14 @@ const path = require("node:path");
 const dir = path.resolve(__dirname, "../syntaxes");
 const grammar = JSON.parse(fs.readFileSync(path.join(dir, "obr.tmLanguage.json"), "utf8"));
 const mrGrammar = JSON.parse(fs.readFileSync(path.join(dir, "mr.tmLanguage.json"), "utf8"));
+const zapGrammar = JSON.parse(fs.readFileSync(path.join(dir, "zap.tmLanguage.json"), "utf8"));
+
+test("platform uses the existing ZAP instruction scope, including in embedded ZAP", () => {
+  const instruction = zapGrammar.patterns.find(p => p.name === "keyword.control.instruction.zap");
+  assert.equal(new RegExp(instruction.match).exec("  platform r1, r2, r3, 0, 0, 0x00010001")[0].trim(), "platform");
+  assert.ok(grammar.patterns.some(p => p.include === "#zapBlock"));
+  assert.deepEqual(grammar.repository.zapBlock.patterns, [{ include: zapGrammar.scopeName }]);
+});
 
 function collect(object, out = []) {
   if (!object || typeof object !== "object") return out;

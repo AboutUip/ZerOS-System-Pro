@@ -1,24 +1,6 @@
-/* 关掉一个文件描述符。
-   沙盒替身从描述符 0、1、2 都开着开始，只接受系统调用 8，并且后五个参数都是 0。
-   shut(0) 交回 0，记下描述符 0 已关。例子必须不抛。
-   再 shut(0) 交回 -9。必须是 Denied，号码 -1。描述符 0 保持关掉。
-   shut(1) 交回 0，记下描述符 1 已关。例子必须不抛。
-   shut(-1) 交回 -9。必须是 Denied，号码 -1。
-   shut(2) 交回 -1。必须是 Denied，号码 -1。描述符 2 保持开着。
-   这里的 -1 是替身选的另一个负数，不是内核里描述符 2 不能关。
-   描述符原样送进调用，包括 0 和负数。调用前不拒绝。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/fd-shut.obr examples/fd-shut-host.obr lib/obr/fs/fd.obr
-        -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys 一起编，只检查能编过，不启动机器：
-   obrc examples/fd-shut.obr lib/obr/fs/fd.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 关掉一个文件描述符。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.fs.fd;
 
 deRfun main(): int {

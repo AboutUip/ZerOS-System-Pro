@@ -1,3 +1,4 @@
+#include "../support/Path.hpp"
 #include "../Diagnostic.hpp"
 #include "../Utf8.hpp"
 #include "../image/Zcp3.hpp"
@@ -18,7 +19,7 @@ namespace {
 using namespace obr;
 
 std::string readTextFile(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   if (!input) fail("cannot open " + path);
   std::ostringstream buffer;
   buffer << input.rdbuf();
@@ -26,7 +27,7 @@ std::string readTextFile(const std::string& path) {
 }
 
 std::vector<std::uint8_t> readBinaryFile(const std::string& path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(obr::host::nativePath(path), std::ios::binary);
   if (!input) fail("cannot open " + path);
   std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),
                                   std::istreambuf_iterator<char>());
@@ -34,7 +35,7 @@ std::vector<std::uint8_t> readBinaryFile(const std::string& path) {
 }
 
 void writeBinaryFile(const std::string& path, const std::vector<std::uint8_t>& bytes) {
-  std::ofstream output(path, std::ios::binary);
+  std::ofstream output(obr::host::nativePath(path), std::ios::binary);
   if (!output) fail("cannot write " + path);
   output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
   if (!output) fail("cannot write " + path);
@@ -532,7 +533,7 @@ int commandRegistry(const std::vector<std::string>& args) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int toolMain(int argc, char** argv) {
   try {
     if (argc < 2) {
       printUsage();

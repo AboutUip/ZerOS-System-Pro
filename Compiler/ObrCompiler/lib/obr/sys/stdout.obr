@@ -1,23 +1,24 @@
-/* 公开的无 home 标准输出；窗口和旧 print 缓冲留在私有输出桥里。 */
+/* 公开的缓冲标准输出。 */
+#DYN
 import obr.sys.stdout;
-import obr.abi.out;
+import obr.sys.print;
 
 deRfun obr::stdout::out(long from, long count): long {
-  return obr::abiout::printOut(from, count);
+  return obr::print::out(from, count);
 }
 
 deRfun obr::stdout::byte(long octet): long {
-  return obr::abiout::printByte(octet);
+  return obr::print::byte(octet);
 }
 
 deRfun obr::stdout::text(string text): long {
-  return obr::abiout::printText(text);
+  return obr::print::text(text);
 }
 
 deRfun obr::stdout::fill(long octet, long count): long {
-  return obr::abiout::printFill(octet, count);
+  return obr::print::fill(octet, count);
 }
 
 deRfun obr::stdout::flush(): long {
-  return obr::abiout::printFlush();
+  return obr::print::flush();
 }

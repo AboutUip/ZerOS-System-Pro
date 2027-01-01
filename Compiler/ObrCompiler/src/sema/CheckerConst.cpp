@@ -501,18 +501,6 @@ namespace sema {
   }
 
   Expr Checker::foldLayoutBuiltin(const Expr& expr) {
-    if (!zcp3_ && (expr.type == TypeKind::Float32 || expr.type == TypeKind::LongDouble)) {
-      fail(std::string(nameOf(expr.type)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
-    }
-    if (!zcp3_ && expr.type == TypeKind::FixedArray) {
-      fail("定长数组 array[T, N] 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
-    }
-    if (!zcp3_ && expr.type == TypeKind::Fixed) {
-      fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-    }
-    if (!zcp3_ && expr.type == TypeKind::Vector) {
-      fail("向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-    }
     TypeKind kind = expr.type;
     TypeKind pointee = expr.pointee;
     int ptrDepth = expr.ptrDepth;
@@ -548,7 +536,7 @@ namespace sema {
     if (kind == TypeKind::FixedArray) return static_cast<long long>(fixedArrayWords(typeName)) * 64;
     if (kind == TypeKind::Fixed) return 64;
     if (kind == TypeKind::Vector) return static_cast<long long>(vectorWords(typeName)) * 64;
-    /* M-B：span 是两字值（元素位地址 + 元素个数），槽跨度 2×64。
+    /* M-B：span 是两字值（元素字节地址 + 元素个数），槽跨度 2×64。
        方向 A：closure 是两字值（代码入口 + 环境指针），同 128。 */
     if (kind == TypeKind::Span || kind == TypeKind::Closure) return 128;
     if (kind == TypeKind::Float32) return 32;
@@ -818,10 +806,6 @@ namespace sema {
         count = static_cast<long long>(operand.kids.size());
       }
       if (count >= 0) return makeIntConstant(count, TypeKind::Int);
-    }
-    if (expr.kind == Expr::Kind::LitFloat
-      && (expr.type == TypeKind::Float32 || expr.type == TypeKind::LongDouble) && !zcp3_) {
-      fail(std::string(nameOf(expr.type)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
     }
     if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitFloat
       || expr.kind == Expr::Kind::LitBool || expr.kind == Expr::Kind::LitChar

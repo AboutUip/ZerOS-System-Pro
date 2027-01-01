@@ -18,6 +18,7 @@ constexpr uint64_t kMemMinSplitTotal = kMemOverhead + kMemMinPayload;
 constexpr uint64_t kMemAllocMagic = 0x4F42524D414C4C31ULL;
 constexpr uint64_t kMemFreeMagic = 0x4F42524D46524545ULL;
 constexpr uint64_t kMemFooterMagic = 0x4F42524D454E4431ULL;
+constexpr uint64_t kScopeBytes = 32;  // previous frame, free head, serial, owning thread
 
 }  // namespace
 
@@ -44,6 +45,88 @@ void Generator::compileMemoryFree(const Expr& expr) {
   compileExpr(expr.kids[0]);
   emitMov(1, 0);
   helperCallSymbol("__zcp3_mem_free");
+}
+
+// Checkpoints are local to the generated heap. Store bookkeeping in the
+// reservation itself and return a monotonically increasing opaque token.
+// The inner scope cannot reuse or mutate an older explicit free list.
+void Generator::emitHelperHeapMark() {
+  const int failLabel = newLabel(), enter = newLabel();
+  emitSymbolAddress(9, heapPtrSymbol_);
+  emitLoad(10, 9, 8, 0);
+  emitSymbolAddress(11, heapBaseSymbol_, static_cast<int64_t>(heapBytes_ - kScopeBytes));
+  emitRegOp(op::kUlt, 12, 11, 10);
+  emitBranchIfNonZero(12, failLabel);
+  emitSymbolAddress(13, heapScopesSymbol_);
+  emitLoad(14, 13, 8, 0);
+  emitBranchIfZero(14, enter);
+  emitLoad(15, 14, 8, 24);
+  emitRegOp(op::kEq, 15, 15, 61);
+  emitBranchIfZero(15, failLabel);
+  bindLabel(enter);
+  emitLoad(0, 13, 8, 8);
+  emitConst(11, 1);
+  emitRegOp(op::kAdd, 0, 0, 11);
+  emitConst(12, 0);
+  emitRegOp(op::kLt, 11, 12, 0);
+  emitBranchIfZero(11, failLabel);
+  emitSymbolAddress(15, memFreeHeadSymbol_);
+  emitLoad(16, 15, 8, 0);
+  emitStore(10, 14, 8, 0);
+  emitStore(10, 16, 8, 8);
+  emitStore(10, 0, 8, 16);
+  emitStore(10, 61, 8, 24);
+  emitStore(15, 12, 8, 0);
+  emitStore(13, 10, 8, 0);
+  emitStore(13, 0, 8, 8);
+  emitConst(11, kScopeBytes);
+  emitRegOp(op::kAdd, 11, 10, 11);
+  emitStore(9, 11, 8, 0);
+  emitRetReg(62);
+  bindLabel(failLabel);
+  emitConst(0, 0);
+  emitRetReg(62);
+}
+
+void Generator::emitHelperHeapRewind() {
+  const int failLabel = newLabel(), clear = newLabel(), tail = newLabel();
+  emitSymbolAddress(9, heapScopesSymbol_);
+  emitLoad(10, 9, 8, 0);
+  emitBranchIfZero(10, failLabel);
+  emitLoad(11, 10, 8, 16);
+  emitRegOp(op::kEq, 11, 11, 1);
+  emitBranchIfZero(11, failLabel);
+  emitLoad(11, 10, 8, 24);
+  emitRegOp(op::kEq, 11, 11, 61);
+  emitBranchIfZero(11, failLabel);
+  emitLoad(12, 10, 8, 0);
+  emitLoad(13, 10, 8, 8);
+  emitSymbolAddress(14, heapPtrSymbol_);
+  emitLoad(15, 14, 8, 0);
+  emitRegOp(op::kSub, 15, 15, 10);
+  emitMov(16, 10);
+  emitConst(17, 0);
+  // repeat accepts at most 256 MiB per instruction; a configured heap can
+  // be larger. Clear before publishing reuse so new objects start zeroed.
+  emitConst(18, 1u << 28);
+  bindLabel(clear);
+  emitRegOp(op::kUlt, 19, 18, 15);
+  emitBranchIfZero(19, tail);
+  emitBlockOp(op::kRepeat, 0, 16, 17, 18);
+  emitRegOp(op::kAdd, 16, 16, 18);
+  emitRegOp(op::kSub, 15, 15, 18);
+  emitJump(clear);
+  bindLabel(tail);
+  emitBlockOp(op::kRepeat, 0, 16, 17, 15);
+  emitStore(14, 10, 8, 0);
+  emitStore(9, 12, 8, 0);
+  emitSymbolAddress(11, memFreeHeadSymbol_);
+  emitStore(11, 13, 8, 0);
+  emitConst(0, 0);
+  emitRetReg(62);
+  bindLabel(failLabel);
+  emitConst(0, static_cast<uint64_t>(-22));
+  emitRetReg(62);
 }
 
 void Generator::emitHelperMemAlloc() {
@@ -202,6 +285,13 @@ void Generator::emitHelperMemFree() {
   emitSymbolAddress(22, heapBaseSymbol_);
   emitRegOp(op::kUlt, 10, 21, 22);
   emitBranchIfNonZero(10, failLabel);
+  if (heapScopesPrepared_) {
+    // Rewinding must restore all outer allocations and their original list.
+    emitSymbolAddress(9, heapScopesSymbol_);
+    emitLoad(10, 9, 8, 0);
+    emitRegOp(op::kUlt, 10, 21, 10);
+    emitBranchIfNonZero(10, failLabel);
+  }
   emitSymbolAddress(23, heapBaseSymbol_, static_cast<int64_t>(heapBytes_));
   emitRegOp(op::kUlt, 10, 23, 20);
   emitBranchIfNonZero(10, failLabel);

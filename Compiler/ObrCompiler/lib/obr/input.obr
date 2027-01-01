@@ -1,0 +1,217 @@
+#VERSION 2
+import obr.input;
+import obr.abi.core;
+
+const long IN_FD = 0L;
+const long IN_ADDR = 1L;
+const long IN_LEFT = 2L;
+const long IN_EPOCH = 3L;
+const long IN_FOCUSED = 4L;
+const long IN_HEADER = 32L;
+const long IN_KEY_HEADER = 56L;
+const long IN_POINTER_BYTES = 96L;
+const long IN_MAX_TEXT = 65536L;
+const long IN_BAD_RECORD = -67L;
+
+struct InputOpen { long endpoint; long rights; }
+struct InputVector { long address; long bytes; }
+
+export deRfun obr::input::stateBytes(): long { return 40L; }
+export deRfun obr::input::maxRecordBytes(): long { return IN_HEADER + IN_KEY_HEADER + IN_MAX_TEXT; }
+
+export deRfun obr::input::invalidate(long* state): void {
+  state[IN_ADDR] = 0L;
+  state[IN_LEFT] = 0L;
+  state[IN_FOCUSED] = 0L;
+}
+
+export deRfun obr::input::init(long* state): void {
+  state[IN_FD] = -1L;
+  state[IN_EPOCH] = 0L;
+  obr::input::invalidate(state);
+}
+
+export deRfun obr::input::listen(long* state): long {
+  if (state[IN_FD] >= 0L) return -16L;
+  InputOpen request;
+  InputVector input;
+  InputVector output;
+  long fd = -1L;
+  long used = 0L;
+  long detail = 0L;
+  request.endpoint = 4L;
+  request.rights = 1L;
+  input.address = (long)&request;
+  input.bytes = 16L;
+  output.address = (long)&fd;
+  output.bytes = 8L;
+  long status = obr::abi::request(22L, (long)&input, 1L, (long)&output, 1L, 0L, &used, &detail);
+  if (status != 0L) return obr::abi::requestStatus(status);
+  if (used != 8L || fd <= 0L) return IN_BAD_RECORD;
+  state[IN_FD] = fd;
+  state[IN_EPOCH] = 0L;
+  obr::input::invalidate(state);
+  return 0L;
+}
+
+export deRfun obr::input::handle(long* state): long { return state[IN_FD]; }
+
+export deRfun obr::input::close(long* state): long {
+  obr::input::invalidate(state);
+  long fd = state[IN_FD];
+  if (fd < 0L) return 0L;
+  long status = obr::abi::close(fd);
+  // A lost CQ gives no guarantee whether the kernel already closed it.
+  if (status == 0L || status == -9L || status == -116L || status == -67L) obr::input::init(state);
+  return status;
+}
+
+export deRfun obr::input::focus(long* state, long* epoch): long {
+  *epoch = state[IN_EPOCH];
+  return state[IN_FOCUSED];
+}
+
+export deRfun obr::input::readBatch(long* state, byte* buf, long capacity): long {
+  if (state[IN_FD] < 0L) return -9L;
+  if (state[IN_LEFT] != 0L) return -16L;
+  long limit = obr::input::maxRecordBytes();
+  long room = capacity > limit ? limit : capacity;
+  if (room < IN_HEADER || (long)buf <= 0L || (long)buf > 9223372036854775807L - room) return -22L;
+  long size = obr::abi::read(state[IN_FD], (long)buf, room);
+  // The stream waits on empty input; a zero-byte success is not an EOF.
+  if (size == 0L) return -11L;
+  if (size < 0L) {
+    // A valid small buffer may still be too short for the next record.
+    if (size != -11L && size != -22L && size != -34L && size != -110L) obr::input::invalidate(state);
+    return size;
+  }
+  state[IN_ADDR] = (long)buf;
+  state[IN_LEFT] = size;
+  return size;
+}
+
+// A variable-length text record can leave the next record unaligned.
+private deRfun inputWord(byte* bytes, long offset): long {
+  byte* at = bytes + offset;
+  if ((long)at % 8L == 0L) return *(long*)at;
+  ulong value = (ulong)0L;
+  for (long i = 7L; i >= 0L; i -= 1L) value = value * (ulong)256L + (ulong)at[i];
+  return (long)value;
+}
+
+private deRfun inputUtf8(byte* bytes, long count): boolean {
+  long i = 0L;
+  while (i < count) {
+    long lead = (long)bytes[i];
+    i += 1L;
+    if (lead < 128L) continue;
+    if (lead < 194L || lead > 244L) return false;
+    long need = lead < 224L ? 1L : (lead < 240L ? 2L : 3L);
+    if (count - i < need) return false;
+    long first = (long)bytes[i];
+    if ((lead == 224L && first < 160L) || (lead == 237L && first > 159L) ||
+        (lead == 240L && first < 144L) || (lead == 244L && first > 143L)) return false;
+    for (long j = 0L; j < need; j += 1L) {
+      long tail = (long)bytes[i];
+      if (tail < 128L || tail > 191L) return false;
+      i += 1L;
+    }
+  }
+  return true;
+}
+
+private deRfun inputKeyKind(byte* payload, long size): long {
+  long hid = inputWord(payload, 24L);
+  long action = inputWord(payload, 32L);
+  long mods = inputWord(payload, 40L);
+  long text = inputWord(payload, 48L);
+  if (inputWord(payload, 0L) == 0L || inputWord(payload, 16L) == 0L || hid < 0L || hid > 65535L ||
+      action < 1L || action > 6L || mods < 0L || mods > 15L || text != size - IN_KEY_HEADER) return IN_BAD_RECORD;
+  if (action == 4L || action == 5L) {
+    if ((action == 5L && text == 0L) || !inputUtf8(payload + IN_KEY_HEADER, text)) return IN_BAD_RECORD;
+  } else if (text != 0L) return IN_BAD_RECORD;
+  return action <= 3L ? 1L : 6L;
+}
+
+private deRfun inputEvent(long* event, long kind, long epoch, long source, long address, long size): void {
+  event[0] = kind;
+  event[1] = epoch;
+  event[2] = source;
+  event[3] = address;
+  event[4] = size;
+}
+
+export deRfun obr::input::decode(byte* bytes, long length, long* event): long {
+  if (length < 0L) return -22L;
+  if (length < IN_HEADER) return 0L;
+  long kind = inputWord(bytes, 0L);
+  long epoch = inputWord(bytes, 8L);
+  long source = inputWord(bytes, 16L);
+  long size = inputWord(bytes, 24L);
+  if (kind < 1L || kind > 5L || (kind <= 2L && source == 0L)) return IN_BAD_RECORD;
+  if (kind == 1L) {
+    if (size < IN_KEY_HEADER || size > IN_KEY_HEADER + IN_MAX_TEXT) return IN_BAD_RECORD;
+  } else if (kind == 2L) {
+    if (size != IN_POINTER_BYTES) return IN_BAD_RECORD;
+  } else if (size != 0L) return IN_BAD_RECORD;
+  if (length - IN_HEADER < size) return 0L;
+  byte* payload = bytes + IN_HEADER;
+  if (kind == 1L) {
+    kind = inputKeyKind(payload, size);
+    if (kind < 0L) return kind;
+  } else if (kind == 2L) {
+    if (inputWord(payload, 0L) == 0L || inputWord(payload, 16L) == 0L ||
+        inputWord(payload, 24L) == 0L || inputWord(payload, 32L) == 0L) return IN_BAD_RECORD;
+  }
+  inputEvent(event, kind, epoch, source, size == 0L ? 0L : (long)payload, size);
+  return IN_HEADER + size;
+}
+
+export deRfun obr::input::next(long* state, long* event): long {
+  inputEvent(event, 0L, 0L, 0L, 0L, 0L);
+  while (state[IN_LEFT] != 0L) {
+    long size = obr::input::decode((byte*)state[IN_ADDR], state[IN_LEFT], event);
+    if (size <= 0L) {
+      obr::input::invalidate(state);
+      inputEvent(event, 0L, 0L, 0L, 0L, 0L);
+      return IN_BAD_RECORD;
+    }
+    state[IN_ADDR] += size;
+    state[IN_LEFT] -= size;
+    long kind = event[0];
+    ulong epoch = (ulong)event[1];
+    ulong known = (ulong)state[IN_EPOCH];
+    if (epoch < known) continue;
+    if (kind >= 3L && kind <= 5L) {
+      if (epoch > known || kind != 5L) state[IN_FOCUSED] = kind == 3L ? 1L : 0L;
+      state[IN_EPOCH] = (long)epoch;
+      return kind;
+    }
+    if (epoch > known) {
+      // A newer data record without its focus notification is not deliverable.
+      state[IN_EPOCH] = (long)epoch;
+      state[IN_FOCUSED] = 0L;
+      inputEvent(event, 5L, (long)epoch, 0L, 0L, 0L);
+      return 5L;
+    }
+    if (state[IN_FOCUSED] == 1L) return kind;
+  }
+  inputEvent(event, 0L, 0L, 0L, 0L, 0L);
+  return 0L;
+}
+
+export deRfun obr::input::keyboard(long* event, long* out): long {
+  if (event[0] != 1L && event[0] != 6L) return -22L;
+  byte* bytes = (byte*)event[3];
+  for (long i = 0L; i < 6L; i += 1L) out[i] = inputWord(bytes, i * 8L);
+  out[7] = event[4] - IN_KEY_HEADER;
+  out[6] = out[7] == 0L ? 0L : (long)(bytes + IN_KEY_HEADER);
+  return 0L;
+}
+
+export deRfun obr::input::pointer(long* event, long* out): long {
+  if (event[0] != 2L) return -22L;
+  byte* bytes = (byte*)event[3];
+  for (long i = 0L; i < 12L; i += 1L) out[i] = inputWord(bytes, i * 8L);
+  return 0L;
+}

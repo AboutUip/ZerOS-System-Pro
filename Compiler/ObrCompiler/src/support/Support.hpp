@@ -3,8 +3,7 @@
 /*
  * Obr compiler product-support layer.
  *
- * This module is deliberately independent from the legacy code generator and
- * from the ZCP3 backend internals.  It provides one stable boundary for:
+ * Independent of code generation. It provides one stable boundary for:
  *   - buffered output routing (stdout / stderr / log file);
  *   - structured diagnostics (human-compatible + machine-readable JSON);
  *   - progress, log-level and timing events on stderr (or a log file);
@@ -50,7 +49,7 @@ enum class LogLevel { Error = 0, Warn = 1, Info = 2, Debug = 3, Trace = 4 };
 /*
  * One diagnostic record.  The JSON form always carries schema/version plus
  * every field below; absent optional fields serialize as JSON null.
- * `legacyHuman` and `suppressHuman` are presentation hints only and are never
+ * `rawHuman` and `suppressHuman` are presentation hints only and are never
  * serialized.
  */
 struct DiagnosticRecord {
@@ -66,7 +65,7 @@ struct DiagnosticRecord {
   std::vector<std::string> notes;
   std::optional<std::string> help;
   std::optional<std::string> doc;
-  bool legacyHuman = false;
+  bool rawHuman = false;
   bool suppressHuman = false;
 };
 
@@ -182,7 +181,7 @@ class Session {
   const SessionConfig& config() const { return config_; }
   OutputRouter& router() { return router_; }
 
-  void legacyStderrLine(std::string_view line);
+  void writeStderrLine(std::string_view line);
   void add(DiagnosticRecord record);
   void addError(std::string code, Stage stage, std::string message,
                 std::optional<std::string> file = std::nullopt,
@@ -291,7 +290,6 @@ inline constexpr std::string_view kIoRead = "IO001";
 inline constexpr std::string_view kIoWrite = "IO002";
 inline constexpr std::string_view kIoInputKind = "IO003";
 inline constexpr std::string_view kBackendZcp3 = "BACKEND001";
-inline constexpr std::string_view kBackendLegacy = "BACKEND002";
 inline constexpr std::string_view kLintInternal = "LINT000";
 inline constexpr std::string_view kLintUnusedVar = "LINT001";
 inline constexpr std::string_view kLintUnreachable = "LINT002";

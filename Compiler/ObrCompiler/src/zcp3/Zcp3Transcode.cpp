@@ -15,11 +15,7 @@ namespace obr {
 namespace zcp3 {
 namespace {
 
-constexpr uint64_t kTranscodeMmioLimit = 64ull * 1024ull * 1024ull * 1024ull;
-
 struct TBase {
-  bool literal = false;
-  uint64_t address = 0;
   bool local = false;
   int slot = -1;
   int offset = 0;
@@ -36,11 +32,8 @@ struct AddrRef {
 };
 
 bool sameBase(const TBase& left, const TBase& right) {
-  if (left.local != right.local || left.literal != right.literal) return false;
-  if (left.local) {
-    return left.slot == right.slot && left.offset == right.offset && left.capacity == right.capacity;
-  }
-  return left.address == right.address;
+  return left.local && right.local && left.slot == right.slot &&
+         left.offset == right.offset && left.capacity == right.capacity;
 }
 
 bool baseOverlap(const TBase& left, const TBase& right) {
@@ -195,15 +188,8 @@ bool Generator::tryCompileTranscodeLoop(const Stmt& stmt) {
     if (expr.kind == Expr::Kind::Cast && expr.type == TypeKind::Long && expr.kids.size() == 1) {
       return parseBase(expr.kids[0], out);
     }
-    if (expr.kind == Expr::Kind::LitInt) {
-      if (expr.integer < 0) return false;
-      const uint64_t address = static_cast<uint64_t>(expr.integer);
-      if (address >= kTranscodeMmioLimit) return false;
-      out = TBase{};
-      out.literal = true;
-      out.address = address;
-      return true;
-    }
+    // Only frame objects have proven capacity here. Absolute addresses,
+    // including RAM ranges that might cross into MMIO, stay scalar.
     if (expr.kind == Expr::Kind::Unary && expr.op == Tok::BitAnd && expr.kids.size() == 1) {
       const Expr& name = expr.kids[0];
       if (name.kind != Expr::Kind::Name) return false;

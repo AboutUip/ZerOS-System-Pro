@@ -1,6 +1,7 @@
-/* 统一进程/任务接口；参数块、窗口槽与旧状态转换都留在私有 ABI。 */
+/* ZKABI2 进程和任务接口。 */
 import obr.proc.process;
 import obr.abi.core;
+import obr.proc.exit;
 import obr.sys.status;
 
 deRfun obr::process::identify(): obr::process::Identity {
@@ -105,7 +106,8 @@ deRfun obr::process::identify(): obr::process::Identity {
 
 @Fails deRfun obr::process::wait(long pid): obr::process::WaitResult {
   long code = 0L;
-  long got = obr::abi::wait(pid, &code);
+  long state = 0L;
+  long got = pid == obr::process::AnyChild ? obr::abi::waitChild(pid, 0L, &state, &code) : obr::abi::wait(pid, &code);
   if (got < 0L) {
     throw fail.of((obr::status::Status)got);
   }
@@ -116,7 +118,7 @@ deRfun obr::process::identify(): obr::process::Identity {
 }
 
 deRfun obr::process::exit(long code): long {
-  return obr::abi::exit(code);
+  return obr::exit::once(code);
 }
 
 @Fails deRfun obr::process::send(long pid, long sig): void {
@@ -146,7 +148,7 @@ deRfun obr::process::exit(long code): long {
 
 @Fails deRfun obr::process::clear(long sig): void {
   long status = obr::abi::signalClear(sig);
-  if (status != 0L) {
+  if (status < 0L) {
     throw fail.of((obr::status::Status)status);
   }
 }

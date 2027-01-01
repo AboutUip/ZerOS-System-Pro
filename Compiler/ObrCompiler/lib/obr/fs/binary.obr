@@ -30,12 +30,22 @@ import obr.sys.status;
 }
 
 private @Fails deRfun binaryWriteMode(string path, array[long] value, long flags): void {
+  /* Reject invalid input before a creating or truncating open. */
+  if (value == null || (long)length(value) > obr::stream::MaxBytes) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  int at = 0;
+  while (at < length(value)) {
+    if (value[at] < 0L || value[at] > 255L) { throw fail.of(obr::status::Status::Invalid); }
+    at = at + 1;
+  }
   long fd = obr::stream::open(path, flags);
   if (fd < 0L) {
     throw fail.of((obr::status::Status)fd);
   }
   try {
-    obr::stream::writeBytes(fd, 0L, value)?;
+    if (flags == obr::stream::OpenAppend) { obr::stream::writeBytes(fd, value)?; }
+    else { obr::stream::writeBytes(fd, 0L, value)?; }
   } catch (fail bad) {
     long ignored = obr::stream::close(fd);
     throw bad;

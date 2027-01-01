@@ -1,22 +1,6 @@
-/* 开发者读出自己主线程的 CPU 亲和掩码。
-   沙盒替身在系统调用 162、选择子 0 上按次数交回：
-   第一次在字节偏移 0 写下 2 并交回 0，own() 必须是 2。得到 0 不接受。
-   第二次在字节偏移 0 写下 0 并交回 0，own() 必须是 0，而且不抛。得到 2 不接受。
-   第三次交回 -3 且不写，own() 必须是 Missing，号码 56。
-   第四次交回 -14，own() 必须是 Denied，号码 -1。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   不设置掩码。这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/bind-own.obr examples/bind-own-host.obr lib/obr/proc/bind.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-   和真实 obr.sys、obr.proc.proc 一起编，只检查能编过，不启动机器：
-   obrc examples/bind-own.obr lib/obr/proc/bind.obr lib/obr/proc/proc.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者读出自己主线程的 CPU 亲和掩码。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.proc.bind;
 
 deRfun main(): int {

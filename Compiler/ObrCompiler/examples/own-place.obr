@@ -1,30 +1,6 @@
-/* 改一条路径的属主和属组。
-   沙盒替身按这个顺序看五次调用，结果必须是：
-   place("/tmp/note", 7, 8) 成功，记下的用户是 7，组是 8。
-   place("/tmp/note", 0, 0) 成功，记下的用户是 0，组是 0。0 是真的。
-   place("/tmp/note", -1, 8) 是 Denied，号码 -1。替身交回 -9。记下的用户和组仍是 0 和 0。
-   place("/missing", 1, 1) 是 Missing，号码 103。替身交回 -2。"/tmp/note" 仍是 0 和 0。
-   这之后调用者的用户号是 7，能力位 0 是清的。
-   place("/tmp/note", 4, 5) 是 Denied，号码 -1。替身交回 -1。记下的用户和组仍是 0 和 0。
-   替身只在记下的属主和这次预想的一致时，才交回上面的号码。属主被改错时，成功的那次会抛，失败的那次不抛。
-   原来的 -9、-2、-1 不能交出去。-13 收成 Guarded，号码 104。这一例不走那一条。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   只 import obr.fs.own。五次都对上，包括记下的属主，main 才返回 0。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/own-place.obr examples/own-place-host.obr lib/obr/fs/own.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o own-place
-   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
-   obrc examples/own-place.obr lib/obr/fs/own.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o own-place-link */
+/* 改一条路径的属主和属组。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.fs.own;
 
 deRfun main(): int {

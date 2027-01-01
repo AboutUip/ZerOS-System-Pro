@@ -117,7 +117,7 @@ class Reachability {
   }
 
   std::vector<char> run() {
-    /* `-c` objects match the legacy backend's keepAll_ policy: every eligible
+    /* `-c` objects preserve separate compilation: every eligible
        function stays in the object so archive/link consumers observe the full
        local + export symbol surface.  Instruction optimization still runs. */
     if (kind_ == ZbinKind::Object) {
@@ -147,7 +147,7 @@ class Reachability {
   bool eligible(int index) const {
     if (index < 0 || static_cast<std::size_t>(index) >= unit_.functions.size()) return false;
     const Function& fn = unit_.functions[static_cast<std::size_t>(index)];
-    if (fn.imported || !fn.opcode.empty()) return false;
+    if (fn.imported || fn.intrinsic) return false;
     if (isPlatformSkippedFunction(fn)) return false;
     return true;
   }
@@ -161,7 +161,6 @@ class Reachability {
     for (std::size_t index = 0; index < unit_.functions.size(); index += 1) {
       if (!eligible(static_cast<int>(index))) continue;
       const Function& fn = unit_.functions[index];
-      addKey(fn.label, static_cast<int>(index));
       addKey(fn.name, static_cast<int>(index));
       std::string linked;
       for (std::size_t at = 0; at < fn.name.size(); at += 1) {
@@ -422,7 +421,7 @@ void accessOf(const Zcp3Instruction& inst, uint64_t& reads, uint64_t& writes) {
     writes = regBit(inst.D);
     return;
   }
-  if (op == op::kMovev) {
+  if (op == op::kMovev || op == op::kPlatform) {
     reads = regBit(inst.A) | regBit(inst.B);
     writes = regBit(inst.D);
     return;
@@ -1235,6 +1234,14 @@ class Peephole {
   }
 
   void processStore(std::size_t index, const Zcp3Instruction& inst) {
+    // In particular, service descriptors have many zero fields. Forward the
+    // canonical zero register so deadCodePass can drop literal producers.
+    if (zeroRegSafe_ && inst.B != kZeroReg && isConst(regs_[inst.B]) &&
+        regs_[inst.B].constant == 0 && !hasReloc_[index]) {
+      code_[index].B = kZeroReg;
+      changed_ = true;
+      dirty_ = true;
+    }
     if (inNoMemoryRange(index) || hasReloc_[index]) {
       memory_.clear();
       return;
@@ -1246,10 +1253,8 @@ class Peephole {
     }
     const int64_t offset = *address;
     if (inst.A != 63) {
-      Zcp3Instruction replaced = inst;
-      replaced.A = 63;
-      replaced.I = std::bit_cast<uint64_t>(offset);
-      code_[index] = replaced;
+      code_[index].A = 63;
+      code_[index].I = std::bit_cast<uint64_t>(offset);
       changed_ = true; dirty_ = true;
     }
     const int64_t width = inst.W == 0 ? 1 : static_cast<int64_t>(inst.W);
@@ -1346,7 +1351,7 @@ class Peephole {
         processLoad(index, inst);
       } else if (op == op::kStore) {
         processStore(index, inst);
-      } else if (op == op::kCas || op == op::kFetchadd || op == op::kSvc) {
+      } else if (op == op::kCas || op == op::kFetchadd || op == op::kSvc || op == op::kPlatform) {
         memory_.clear();
         if (inst.D == 63) writeStackPointer();
         else regs_[inst.D] = freshUnknown();

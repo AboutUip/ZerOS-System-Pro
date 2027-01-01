@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
   add_compile_options(/utf-8)
 endif()
-enable_testing()
+include(CTest)
 
 set(OBR_CORE_SOURCES
   src/Lexer.cpp
@@ -21,6 +21,7 @@ set(OBR_CORE_SOURCES
   src/support/Support.cpp
   src/support/ErrorCatalog.cpp
   src/support/Cli.cpp
+  src/support/Lowering.cpp
   src/lint/Linter.cpp
   src/Sema.cpp
   src/sema/CheckerCore.cpp
@@ -40,43 +41,6 @@ set(OBR_CORE_SOURCES
   src/type/Alias.cpp
   src/type/SoftFloat.cpp
   src/intrinsic/Intrinsic.cpp
-  src/codegen/Generate.cpp
-  src/codegen/Emit.cpp
-  src/codegen/Fold.cpp
-  src/codegen/Peephole.cpp
-  src/codegen/Runtime.cpp
-  src/codegen/Collect.cpp
-  src/codegen/Inline.cpp
-  src/codegen/LowerUtil.cpp
-  src/codegen/LowerDtor.cpp
-  src/codegen/LowerFail.cpp
-  src/codegen/LowerFlow.cpp
-  src/codegen/LowerStruct.cpp
-  src/codegen/LowerBlock.cpp
-  src/codegen/LowerSpan.cpp
-  src/codegen/LowerString.cpp
-  src/codegen/LowerCall.cpp
-  src/codegen/LowerExpr.cpp
-  src/codegen/LowerStmt.cpp
-  src/codegen/LowerAtomic.cpp
-  src/codegen/LowerFn.cpp
-  src/codegen/Args.cpp
-  src/codegen/Math.cpp
-  src/codegen/Ui.cpp
-  src/codegen/UiUtil.cpp
-  src/codegen/UiLayout.cpp
-  src/codegen/UiValue.cpp
-  src/codegen/UiDraw.cpp
-  src/codegen/UiState.cpp
-  src/codegen/UiRoutineDraw.cpp
-  src/codegen/UiRoutineState.cpp
-  src/codegen/Font.cpp
-  src/image/Write.cpp
-  src/image/Native.cpp
-  src/image/NativeImage.cpp
-  src/image/Object.cpp
-  src/image/ObjectLink.cpp
-  src/image/Archive.cpp
   src/image/Zbin.cpp
   src/image/Zcp3.cpp
   src/image/ZbinEmitter.cpp
@@ -96,47 +60,34 @@ set(OBR_CORE_SOURCES
   src/zcp3/Zcp3Optimizer.cpp
 )
 
-add_executable(obrc src/obrc.cpp ${OBR_CORE_SOURCES})
-add_executable(obrld src/obrld.cpp ${OBR_CORE_SOURCES})
-add_executable(obrar src/obrar.cpp ${OBR_CORE_SOURCES})
-add_executable(native-encode-check
-  src/image/Native.cpp
-  src/image/NativeCheck.cpp
-)
-add_executable(protocol-constants-check
-  tests/protocol-constants-check.cpp
-)
-add_executable(zbin-container-check
-  tests/zbin-container-check.cpp
-  src/image/Zbin.cpp
-)
-add_executable(zcp3-codec-check
-  src/image/Zcp3.cpp
-  tests/zcp3-codec-check.cpp
-)
-add_executable(zcp3-tool
-  src/tools/zcp3_tool.cpp
-  src/image/Zcp3.cpp
-)
-add_executable(zbin-tool
-  src/tools/zbin_tool.cpp
-  src/image/ZbinEmitter.cpp
-  src/image/Zbin.cpp
-  src/image/Zcp3.cpp
-)
-add_executable(zbin-emitter-check
-  tests/zbin-emitter-check.cpp
-  src/image/ZbinEmitter.cpp
-  src/image/Zbin.cpp
-  src/image/Zcp3.cpp
-)
-target_compile_definitions(zcp3-codec-check PRIVATE
-  ZCP3_INSTRUCTION_REGISTRY_MD="${CMAKE_CURRENT_SOURCE_DIR}/../../Documents/Protocol/PhysicalHardware/Cpu/InstructionRegistry.md"
-)
+add_library(obr-core STATIC ${OBR_CORE_SOURCES})
+foreach(tool obrc obrld obrar)
+  add_executable(${tool} src/${tool}.cpp)
+  target_link_libraries(${tool} PRIVATE obr-core)
+endforeach()
+add_executable(zcp3-tool src/tools/zcp3_tool.cpp)
+add_executable(zbin-tool src/tools/zbin_tool.cpp)
+foreach(tool zcp3-tool zbin-tool)
+  target_link_libraries(${tool} PRIVATE obr-core)
+endforeach()
+if(BUILD_TESTING)
+  add_executable(protocol-constants-check tests/protocol-constants-check.cpp)
+  foreach(check zbin-container zcp3-codec zbin-emitter)
+    add_executable(${check}-check tests/${check}-check.cpp)
+    target_link_libraries(${check}-check PRIVATE obr-core)
+  endforeach()
+  target_compile_definitions(zcp3-codec-check PRIVATE
+    ZCP3_INSTRUCTION_REGISTRY_MD="${CMAKE_CURRENT_SOURCE_DIR}/../../Documents/Protocol/PhysicalHardware/Cpu/InstructionRegistry.md"
+  )
+endif()
 # Vite 在本目录找 obrc / obrc.exe，不看 build/。多配置生成器默认再套一层 Debug/Release，所以每一档都指回这里。
 # -DOBRC_OUTPUT_DIR 只在单独验收时把新二进制写到别处，缺省仍是本目录。
-set(OBRC_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH "Directory for obrc, obrld, and obrar")
+set(OBRC_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH "Directory for the five Obr host tools")
 foreach(target obrc obrld obrar zcp3-tool zbin-tool)
+  target_sources(${target} PRIVATE src/support/Main.cpp)
+  if(MINGW)
+    target_link_options(${target} PRIVATE -municode)
+  endif()
   set_target_properties(${target} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${OBRC_OUTPUT_DIR}"
     RUNTIME_OUTPUT_DIRECTORY_DEBUG "${OBRC_OUTPUT_DIR}"
@@ -146,7 +97,10 @@ foreach(target obrc obrld obrar zcp3-tool zbin-tool)
   )
 endforeach()
 
-add_test(NAME native-encode-check COMMAND native-encode-check)
+if(NOT BUILD_TESTING)
+  return()
+endif()
+find_program(NODE_EXECUTABLE NAMES node nodejs REQUIRED)
 add_test(NAME protocol-constants-check COMMAND protocol-constants-check)
 add_test(NAME zbin-container-check COMMAND zbin-container-check)
 add_test(NAME zcp3-codec-check COMMAND zcp3-codec-check)
@@ -177,58 +131,26 @@ add_test(
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/zcp3-obr-check.cmake"
 )
 add_test(
-  NAME protocol-constants-obr
-  COMMAND obrc
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/protocol-constants.obr"
-    -I "${CMAKE_CURRENT_SOURCE_DIR}/lib"
-    -o "${CMAKE_CURRENT_BINARY_DIR}/protocol-constants-obr"
-)
-add_test(
-  NAME obrc-smoke
-  COMMAND obrc
-    "${CMAKE_CURRENT_SOURCE_DIR}/examples/arith.obr"
-    -o "${CMAKE_CURRENT_BINARY_DIR}/obrc-smoke"
-)
-add_test(
-  NAME zlo-smoke
-  COMMAND "${CMAKE_COMMAND}"
-    -DOBRC=$<TARGET_FILE:obrc>
-    -DOBRLD=$<TARGET_FILE:obrld>
-    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/zlo-smoke
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/zlo-smoke.cmake"
-)
-add_test(
-  NAME zla-smoke
-  COMMAND "${CMAKE_COMMAND}"
-    -DOBRC=$<TARGET_FILE:obrc>
-    -DOBRLD=$<TARGET_FILE:obrld>
-    -DOBRAR=$<TARGET_FILE:obrar>
-    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/zla-smoke
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/zla-smoke.cmake"
-)
-add_test(
-  NAME zlo-object-smoke
-  COMMAND "${CMAKE_COMMAND}"
-    -DOBRC=$<TARGET_FILE:obrc>
-    -DOBRLD=$<TARGET_FILE:obrld>
-    -DOBRAR=$<TARGET_FILE:obrar>
-    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/zlo-object-smoke
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/zlo-object-smoke.cmake"
-)
-add_test(
   NAME p15c-module-smoke
   COMMAND "${CMAKE_COMMAND}"
     -DOBRC=$<TARGET_FILE:obrc>
     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}
-    -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/../..
     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/p15c-module-smoke
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/p15c-module.cmake"
 )
-add_test(
-  NAME loop-counter-smoke
-  COMMAND "${CMAKE_COMMAND}"
-    -DOBRC=$<TARGET_FILE:obrc>
-    -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/loop-counter.obr
-    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/loop-counter-smoke
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/loop-counter-smoke.cmake"
-)
+# Run generated images with the same loader and processor used by the system.
+add_test(NAME module-resolution COMMAND "${NODE_EXECUTABLE}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/tests/module-resolution.mjs" $<TARGET_FILE:obrc>)
+add_test(NAME single-backend COMMAND "${NODE_EXECUTABLE}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/tests/single-backend.mjs" $<TARGET_FILE:obrc>
+  $<TARGET_FILE:obrld> $<TARGET_FILE:obrar> $<TARGET_FILE:zbin-tool> $<TARGET_FILE:zcp3-tool>)
+foreach(suite protocol-constants-obr obrc-smoke zlo-smoke zla-smoke zlo-object-smoke
+              loop-counter-smoke exception-smoke diagnostics-smoke unicode-paths supervisor-map-range)
+  add_test(NAME ${suite} COMMAND "${NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime.mjs"
+    ${suite} $<TARGET_FILE:obrc> $<TARGET_FILE:obrld> $<TARGET_FILE:obrar>
+    $<TARGET_FILE:protocol-constants-check> $<TARGET_FILE:zbin-tool> $<TARGET_FILE:zcp3-tool>)
+endforeach()
+add_test(NAME zcp3-entry COMMAND "${CMAKE_COMMAND}" -E env "OBRC=$<TARGET_FILE:obrc>"
+  "${NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../Toolchain/zcp3-entry.test.mjs")
+add_test(NAME panic-exit COMMAND "${CMAKE_COMMAND}" -E env "OBRC=$<TARGET_FILE:obrc>"
+  "${NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/panic-exit-probe.mjs")

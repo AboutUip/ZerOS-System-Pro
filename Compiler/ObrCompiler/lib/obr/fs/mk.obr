@@ -1,18 +1,19 @@
-/* 兼容入口：创建或截断普通文件统一走私有 ABI。 */
+/* 打开文件供写入，创建不存在的文件并截断已有文件。 */
 #VERSION 2
 import obr.fs.mk;
 import obr.abi.core;
 import obr.sys.status;
+import obr.fs.stream;
 
 @Fails deRfun obr::mk::file(long dirfd, string path): long {
-  long fd = obr::abi::openAt(dirfd, path, 1L);
+  long fd = obr::abi::openAt(dirfd, path, obr::stream::OpenWrite);
   if (fd >= 0L) {
     return fd;
   }
   if (fd == (long)obr::status::Status::Missing) {
     throw fail.of(obr::mk::Status::Missing);
   }
-  if (fd == (long)obr::status::Status::Full) {
+  if (fd == (long)obr::status::Status::Full || fd == -24L) {
     throw fail.of(obr::mk::Status::Full);
   }
   if (fd == (long)obr::status::Status::Invalid) {
@@ -23,6 +24,9 @@ import obr.sys.status;
   }
   if (fd == (long)obr::status::Status::Guarded) {
     throw fail.of(obr::mk::Status::Guarded);
+  }
+  if (fd == (long)obr::status::Status::NotImplemented) {
+    throw fail.of(obr::mk::Status::NotImplemented);
   }
   throw fail.of(obr::mk::Status::Denied);
 }

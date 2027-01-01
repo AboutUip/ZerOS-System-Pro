@@ -5,7 +5,8 @@ struct Pair {
 }
 
 deRfun main(): long {
-  Pair* view = (Pair*)4096;
+  Pair p;
+  Pair* view = (Pair*)(long)&p;
   view.a = 10L;
   view.b = 7L;
   return view.a + view.b;

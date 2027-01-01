@@ -1,6 +1,4 @@
-/* 公共状态/错误码库。新公共 API 和 @Fails 库统一引用这里的负 errno 值；
-   成功是 0，字节数、偏移和描述符等非负值不是错误。
-   旧模块的遗留 Status 枚举保留兼容，不再新增重复状态号。 */
+/* 公共负 errno。字节数、偏移和描述符等非负成功值可以原样传递。 */
 namespace obr {
 namespace status {
 enum Status : long {
@@ -12,6 +10,7 @@ enum Status : long {
   Io = -5,
   NoTerminal = -6,
   TooBig = -7,
+  ExecFormat = -8,
   BadHandle = -9,
   NoChild = -10,
   Again = -11,
@@ -26,6 +25,7 @@ enum Status : long {
   IsDirectory = -21,
   Invalid = -22,
   Full = -23,
+  TooManyFiles = -24,
   NotTerminal = -25,
   NoSpace = -28,
   SeekPipe = -29,
@@ -34,14 +34,16 @@ enum Status : long {
   TooLong = -36,
   NotImplemented = -38,
   NotEmpty = -39,
-  NoData = -61
+  NoData = -61,
+  Lost = -67,
+  Overflow = -75,
+  Timeout = -110,
+  Stale = -116,
+  Cancelled = -125
 }
-/* 把内核/继承来的状态码收成规范负值；未知负数收成 Io，非负值原样返回。 */
+/* 保留规范负 errno 与非负成功值；未知负数返回 Io。 */
 deRfun fromKernel(long value): long;
-/* 把旧客机服务/旧库的正数状态码统一收成规范负值；负数交给 fromKernel。
-   新公共 API 只应通过这个入口读取旧服务的状态，不再复制一套正数编号。 */
-deRfun fromLegacy(long value): long;
-/* 面向用户的英文原因文本，兼容常见正数旧状态与负 errno。 */
+/* 规范负 errno 的英文原因文本。 */
 deRfun reason(long value): string;
 }
 }

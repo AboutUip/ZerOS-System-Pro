@@ -53,5 +53,10 @@ exports.run = async () => {
   await vscode.workspace.applyEdit(repair);
   assert.ok(!vscode.languages.getDiagnostics(file).some(d => d.source === "Obr"), "stale diagnostic cleared");
   await doc.save();
-  fs.writeFileSync(path.join(root, "passed"), "completion hover definition signature outline unsaved-header diagnostics");
+  const preview = await vscode.commands.executeCommand("objectiveR.openZapBinary", vscode.Uri.file(path.join(root, "preview")));
+  assert.equal(preview.document.languageId, "zap-binary");
+  assert.match(preview.document.getText(), /ZBIN format=1 kind=1\(executable\)/);
+  assert.match(preview.document.getText(), /ZCP3 disassembly/);
+  assert.match(preview.document.getText(), /debug #\d+ pc=.*preview\.obr/);
+  fs.writeFileSync(path.join(root, "passed"), "completion hover definition signature outline unsaved-header diagnostics ZBIN preview");
 };

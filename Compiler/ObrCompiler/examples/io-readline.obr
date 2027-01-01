@@ -1,29 +1,26 @@
-/* M-I：obr.sys.io 的行读缓冲——readLine 在 lineOpen 的状态块上工作。
-   本示例不调用设备：手工搭一份状态块（缓存已填满、到末尾标志已置），
-   让 readLine 只走缓存分支，宿主原生映像上也能跑。
-   连读三行（CRLF、LF、空行）、末尾返回 1、超长和零容量走失败值。结果 0。
-   编译：obrc io-readline.obr lib/obr/sys/io.obr lib/obr/sys/print.obr lib/obr/proc/proc.obr
-              lib/obr/sys/oct.obr lib/obr/text/text.obr -I ZerOS-PRO/Hardware/Memory
-              -I ZerOS-PRO/Hardware/Motherboard */
+/* 预置已到 EOF 的读缓存，验证 CRLF、空行、残行和容量错误。 */
 #VERSION 2
+#DYN
 import memory;
 import obr.sys.io;
 
 deRfun plant(long state, long at, long unit): void {
-  memory::storeOctet(unit, state + 512L + at * 8L);
+  memory::storeOctet(unit, state + 40L + at);
 }
 
 deRfun resetState(long state): void {
   memory::store64(0L, state);
-  memory::store64(0L, state + 64L);
-  memory::store64(0L, state + 128L);
-  memory::store64(8L, state + 192L);
-  memory::store64(1L, state + 256L);
+  memory::store64(8L, state + 24L);
+  memory::store64(0L, state + 8L);
+  memory::store64(8L, state + 16L);
+  memory::store64(1L, state + 32L);
 }
 
 deRfun main(): long {
-  long state = 1048576L;
-  long lineAt = 12582912L;
+  array[long, 6] cache;
+  long state = (long)&cache[0];
+  long storage = 0L;
+  long lineAt = (long)&storage;
   plant(state, 0L, 97L);
   plant(state, 1L, 98L);
   plant(state, 2L, 13L);
@@ -36,7 +33,7 @@ deRfun main(): long {
   try {
     resetState(state);
     long used = 0L;
-    if (obr::io::readLine(0L, state, line, used) != 0L) {
+    if (obr::io::readLine(state, line, used) != 0L) {
       return 1;
     }
     if (used != 2L) {
@@ -45,7 +42,7 @@ deRfun main(): long {
     if ((long)line[0] != 97L || (long)line[1] != 98L) {
       return 3;
     }
-    if (obr::io::readLine(0L, state, line, used) != 0L) {
+    if (obr::io::readLine(state, line, used) != 0L) {
       return 4;
     }
     if (used != 2L) {
@@ -55,14 +52,14 @@ deRfun main(): long {
       return 6;
     }
     /* 空行：只消费 \n，used 是 0。 */
-    if (obr::io::readLine(0L, state, line, used) != 0L) {
+    if (obr::io::readLine(state, line, used) != 0L) {
       return 7;
     }
     if (used != 0L) {
       return 8;
     }
     /* 缓存读完且到末尾：返回 1，used 是残行长度（0）。 */
-    if (obr::io::readLine(0L, state, line, used) != 1L) {
+    if (obr::io::readLine(state, line, used) != 1L) {
       return 9;
     }
     if (used != 0L) {
@@ -71,9 +68,9 @@ deRfun main(): long {
     /* 末尾没有换行的残行：返回 1，used 是残行长度。 */
     plant(state, 0L, 120L);
     plant(state, 1L, 121L);
-    memory::store64(0L, state + 128L);
-    memory::store64(2L, state + 192L);
-    if (obr::io::readLine(0L, state, line, used) != 1L) {
+    memory::store64(0L, state + 8L);
+    memory::store64(2L, state + 16L);
+    if (obr::io::readLine(state, line, used) != 1L) {
       return 25;
     }
     if (used != 2L) {
@@ -86,7 +83,7 @@ deRfun main(): long {
     resetState(state);
     var[span[byte]] tiny = span[byte](lineAt, 1L);
     try {
-      if (obr::io::readLine(0L, state, tiny, used) != 0L) {
+      if (obr::io::readLine(state, tiny, used) != 0L) {
         return 11;
       }
       return 12;
@@ -98,7 +95,7 @@ deRfun main(): long {
     /* 零容量：失败值 9。 */
     var[span[byte]] empty = span[byte](lineAt, 0L);
     try {
-      if (obr::io::readLine(0L, state, empty, used) != 0L) {
+      if (obr::io::readLine(state, empty, used) != 0L) {
         return 14;
       }
       return 15;

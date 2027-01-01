@@ -1,10 +1,10 @@
 import obr.protocol.generated;
 
-deRfun main(): int {
-  if (ProtocolRegistryVersion != 3L) return 1;
-  if (ProtocolCount != 20L) return 2;
-  if (ProtocolTombstoneCount != 21L) return 3;
-  if (ProtocolFormatCount != 5L) return 4;
+deRfun checkRegistry(long version, long count, long tombstones, long formats): int {
+  if (ProtocolRegistryVersion != version) return 1;
+  if (ProtocolCount != count) return 2;
+  if (ProtocolTombstoneCount != tombstones) return 3;
+  if (ProtocolFormatCount != formats) return 4;
   if (ProtocolWireWordBytes != 8L) return 5;
   if (ProtocolWireSqWords != 12L || ProtocolWireSqBytes != 96L || ProtocolWireSqAlignBytes != 8L) return 6;
   if (ProtocolWireCqWords != 8L || ProtocolWireCqBytes != 64L) return 7;

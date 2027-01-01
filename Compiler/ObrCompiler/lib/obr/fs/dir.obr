@@ -1,4 +1,4 @@
-/* 兼容入口：目录读取/切换与建删统一走私有 ABI；旧 Status/Create 枚举值保持不变。 */
+/* ZKABI2 目录读取、切换、创建与删除。 */
 #VERSION 2
 import obr.fs.dir;
 import obr.abi.core;
@@ -49,24 +49,12 @@ deRfun createMap(long status): obr::dir::Create {
 }
 
 @Fails deRfun obr::dir::names(string path): list[string] {
-  long kind = 0L;
-  long size = 0L;
-  long mode = 0L;
-  long uid = 0L;
-  long gid = 0L;
-  long dev = 0L;
-  long ino = 0L;
-  long nlink = 0L;
-  long access = 0L;
-  long modify = 0L;
-  long change = 0L;
-  string context = "";
-  long status = obr::abi::statInfo(path, &kind, &size, &mode, &uid, &gid,
-    &dev, &ino, &nlink, &access, &modify, &change, &context);
+  obr::abi::ExtendedMeta meta;
+  long status = obr::abi::statExtended(-1L, path, &meta);
   if (status != 0L) {
     throw fail.of(dirMap(status));
   }
-  if (kind != 2L) {
+  if (meta.basic.kind != 2L) {
     throw fail.of(obr::dir::Status::NotDirectory);
   }
   list[string] out = new list[string]();
@@ -111,7 +99,7 @@ deRfun createMap(long status): obr::dir::Create {
 }
 
 @Fails deRfun obr::dir::make(string path): void {
-  long status = obr::abi::mkdirRaw(path);
+  long status = obr::abi::makeDirectory(path, 493L, 1L);
   if (status == 0L) {
     return;
   }
@@ -119,18 +107,12 @@ deRfun createMap(long status): obr::dir::Create {
 }
 
 @Fails deRfun obr::dir::remove(string path): void {
-  long status = obr::abi::rmdirRaw(path);
-  if (status == 0L) {
-    return;
+  long status = obr::abi::removeChecked(path, 2L, 0L, 0L);
+  if (status == 0L) { return; }
+  if (status == (long)obr::status::Status::NotEmpty) { throw fail.of(obr::dir::Create::NotEmpty); }
+  if (status == (long)obr::status::Status::Missing || status == (long)obr::status::Status::Invalid
+      || status == (long)obr::status::Status::TooLong || status == (long)obr::status::Status::Guarded) {
+    throw fail.of(createMap(status));
   }
-  if (status == (long)obr::status::Status::Missing) {
-    throw fail.of(obr::dir::Create::Missing);
-  }
-  if (status == (long)obr::status::Status::Guarded) {
-    throw fail.of(obr::dir::Create::Guarded);
-  }
-  if (status == (long)obr::status::Status::NotEmpty) {
-    throw fail.of(obr::dir::Create::NotEmpty);
-  }
-  throw fail.of(obr::dir::Create::Denied);
+  throw fail.of(status);
 }

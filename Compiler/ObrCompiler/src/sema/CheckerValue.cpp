@@ -107,7 +107,7 @@ void Checker::ensureSyntheticType(const std::string& desc) {
   if (base == "Option" && args.size() != 1) fail("Option 需要且只接受一个类型参数");
   if (base == "Result" && args.size() != 2) fail("Result 需要且只接受两个类型参数（T, E）");
   if (base == "complex") {
-    if (!zcp3_) fail("complex 复数值类型只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
     validateComplexDesc(desc);
   }
   if (findStruct(desc) != nullptr) return;
@@ -303,8 +303,6 @@ void Checker::collectSyntheticTypes(Unit& unit) {
     for (const Function& method : decl.methods) collectFunction(method);
   }
   for (const std::string& text : texts) {
-    if (!zcp3_ && (text.find("float32") != std::string::npos
-      || text.find("long double") != std::string::npos)) continue;
     try {
       ensureSyntheticInText(text);
     } catch (const Error&) {

@@ -1,27 +1,6 @@
-/* 开发者读出当前目录。
-   沙盒替身在系统调用 82 上，按这个顺序交回四次：
-   第一次写下 "/" 和结尾 0，并交回缓冲区地址。read() 必须得到 "/"。
-   第二次只写下结尾 0，并交回缓冲区地址。read() 必须得到空字符串。
-   第三次交回 -34，不写缓冲区。read() 必须是 TooSmall，号码 78。
-   第四次交回 -14，不写缓冲区。read() 必须是 Denied，号码 -1。
-   空路径和 -14 是替身的选择。真实上电时的当前目录是 "/"。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   只 import obr.env.cwd。四次调用按这个顺序。都对上时 main 才返回 0。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/cwd-read.obr examples/cwd-read-host.obr lib/obr/env/cwd.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o cwd-read
-   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
-   obrc examples/cwd-read.obr lib/obr/env/cwd.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o cwd-read-link */
+/* 开发者读出当前目录。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.env.cwd;
 
 deRfun main(): int {

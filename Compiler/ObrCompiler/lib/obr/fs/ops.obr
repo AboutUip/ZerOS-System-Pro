@@ -1,4 +1,4 @@
-/* 统一路径操作；所有路径编码、窗口和错误转换都在私有 ABI。 */
+/* 路径和工作目录操作；需要规范负状态的调用方可使用本模块。 */
 import obr.fs.ops;
 import obr.abi.core;
 import obr.fs.info;

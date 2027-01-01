@@ -1,0 +1,29 @@
+#VERSION 2
+
+namespace obr {
+namespace input {
+enum Kind : long { Key = 1, Pointer = 2, FocusIn = 3, FocusOut = 4, Lost = 5, Text = 6 }
+enum Action : long { Press = 1, Release = 2, Repeat = 3, Preview = 4, Commit = 5, Clear = 6 }
+
+deRfun stateBytes(): long;
+deRfun maxRecordBytes(): long;
+deRfun init(long* state): void;
+deRfun listen(long* state): long;
+// Borrow the opaque descriptor for watch. The listener owns close().
+deRfun handle(long* state): long;
+deRfun close(long* state): long;
+deRfun invalidate(long* state): void;
+// 1 if focused, 0 otherwise. epoch carries the last observed unsigned generation.
+deRfun focus(long* state, long* epoch): long;
+// Read one complete batch into caller memory; drain via next before reusing buf.
+deRfun readBatch(long* state, byte* buf, long capacity): long;
+// Event = [kind, focus epoch, source, raw address, raw bytes] (five longs).
+deRfun next(long* state, long* event): long;
+// Stateless replay: bytes consumed, 0 for incomplete input, or negative error.
+deRfun decode(byte* bytes, long length, long* event): long;
+// Key/Text fields: [sequence, time, seat, HID, ZKP action, ZKP mods, text address, text bytes].
+deRfun keyboard(long* event, long* out): long;
+// Pointer fields: all twelve ZPP2 words in protocol order.
+deRfun pointer(long* event, long* out): long;
+}
+}

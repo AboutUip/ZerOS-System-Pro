@@ -7,6 +7,7 @@
  * 每个场景独立启动一次 ztrace，收集 capture.json，再验证退出码、文件副作用和页面求值。
  * 只负责清单、进程超时和汇总；抓取仍由 ztrace.mjs 完成。
  */
+import { commandCompleted, currentCapture } from "./ztrace-completion.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -138,6 +139,7 @@ function checkScenario(scenario, capture) {
     return ["capture.json 缺失"];
   }
   const records = Array.isArray(capture.commands) ? capture.commands : [];
+  if (!currentCapture(capture)) failures.push("Expected current ZBIN/ZCP3/ZKABI2 debug capture");
   if (records.length !== scenario.commands.length) {
     failures.push(`命令数 ${String(records.length)} != ${String(scenario.commands.length)}`);
   }
@@ -146,11 +148,9 @@ function checkScenario(scenario, capture) {
       failures.push(`命令 ${String(index + 1)} 失败：${String(record.error)}`);
     }
     const expected = scenario.exit?.[index];
-    /* ztrace 对建内命令和管道有时拿不到退出码，但命令已经回到提示符
-       （commandMs 有值且没有 timeout/error）。覆盖测试按“回到提示符”算通过。 */
-    const promptReturned = record?.exitCode === null && record?.error === undefined
-      && typeof record?.windows?.commandMs === "number";
-    if (typeof expected === "number" && record?.exitCode !== expected && !promptReturned) {
+    if (record?.command !== scenario.commands[index]) failures.push(`command ${index + 1}: identity mismatch`);
+    if (!commandCompleted(record)) failures.push(`command ${index + 1}: missing terminal completion witness`);
+    if (typeof expected === "number" && record?.exitCode !== expected) {
       failures.push(`命令 ${String(index + 1)} 退出码 ${String(record?.exitCode)} != ${String(expected)}`);
     }
   }
@@ -220,6 +220,7 @@ function main() {
       continue;
     }
     const failures = checkScenario(scenario, capture);
+    if (run.status !== 0) failures.push(`capture process exit=${run.status}`);
     const passed = failures.length === 0;
     const optional = scenario.optional === true;
     if (!passed && !optional) failed += 1;

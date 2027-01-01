@@ -89,7 +89,7 @@ if [[ $run_tests -eq 1 ]]; then
   ctest --preset "$preset" --output-on-failure
 fi
 
-for artifact in obrc obrld obrar; do
+for artifact in obrc obrld obrar zcp3-tool zbin-tool; do
   if [[ ! -f "$here/$artifact" ]]; then
     echo "$artifact was not produced at $here/$artifact" >&2
     exit 1

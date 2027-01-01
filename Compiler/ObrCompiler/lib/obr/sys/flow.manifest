@@ -1,7 +1,2 @@
-# 路径相对本文件。不带 home 参数的流适配器，函数体并进程序。
 module obr.sys.flow
 impl flow.obr
-impl ../abi/core.obr
-impl ../proc/proc.obr
-impl ../text/text.obr
-impl status.obr

@@ -1,3 +1,4 @@
+#include "../support/Path.hpp"
 #include "ZbinEmitter.hpp"
 
 #include "../Diagnostic.hpp"
@@ -185,7 +186,7 @@ void validateAlignment(uint64_t alignment, uint64_t minimum, const std::string& 
 }
 
 void writeBytesFile(const std::string& path, const std::vector<uint8_t>& bytes) {
-  std::ofstream output(path, std::ios::binary);
+  std::ofstream output(obr::host::nativePath(path), std::ios::binary);
   if (!output) emitFail(ZbinEmitErrorCode::IoError, "写不出 " + path);
   output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
   if (!output) emitFail(ZbinEmitErrorCode::IoError, "写不出 " + path);
@@ -1552,7 +1553,7 @@ std::string formatZbinDebugSidecar(const ZbinImage& image, const ZbinDebugMap& m
 
 void writeZbinDebugSidecar(const std::string& path, const ZbinImage& image, const ZbinDebugMap& map) {
   const std::string text = formatZbinDebugSidecar(image, map);
-  std::ofstream output(path, std::ios::binary);
+  std::ofstream output(obr::host::nativePath(path), std::ios::binary);
   if (!output) fail("cannot write " + path);
   output.write(text.data(), static_cast<std::streamsize>(text.size()));
   if (!output) fail("cannot write " + path);

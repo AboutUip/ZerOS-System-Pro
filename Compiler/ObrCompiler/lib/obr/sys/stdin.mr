@@ -1,8 +1,10 @@
-/* 标准输入的无 home 入口。直接经阻塞字节流读入调用方缓冲；
+/* 从标准输入经阻塞字节流读入调用方缓冲；
    返回实际字节数、0（EOF）或 obr.sys.status::Status 负状态。 */
 namespace obr {
 namespace stdin {
-/* 从标准输入当前偏移读最多 count 个八位组到调用方缓冲区 address（位地址）。 */
+/* 从标准输入当前游标读取；address 和 count 均按字节。 */
+deRfun readInto(long address, long count): long;
+/* 兼容入口只接受 offset=0，表示顺序读取。 */
 deRfun readInto(long offset, long address, long count): long;
 }
 }

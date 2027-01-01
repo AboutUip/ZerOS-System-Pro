@@ -1,17 +1,6 @@
-/* 开发者从参数里把旗标后面那一项收成 long。
-   "-n" 后面的 "12" 是 12。"-n" 后面的 "-3" 是 -3。
-   下标 0 是程序名，不当成旗标。数字不粘在旗标上，"-n12" 不是 12。
-   没有旗标是 args 的 Missing。旗标在末尾是 args 的 NoValue。
-   空输入、不是数字、放不进 long，是 num 的 Empty、NotDigit、Overflow。
-   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   沙盒里要和 args-number-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
-   这一片不是整库升级。
-   编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/args-number.obr examples/args-number-host.obr lib/obr/env/args.obr lib/obr/text/num.obr
-   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/args-number.obr lib/obr/env/args.obr lib/obr/text/num.obr lib/obr/proc/proc.obr
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者从参数里把旗标后面那一项收成 long。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.env.args;
 import obr.text.num;
 

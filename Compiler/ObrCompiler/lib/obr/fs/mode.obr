@@ -1,4 +1,4 @@
-/* 兼容入口：路径权限位修改统一走私有 ABI。 */
+/* 按路径修改权限模式。 */
 #VERSION 2
 import obr.fs.mode;
 import obr.abi.core;

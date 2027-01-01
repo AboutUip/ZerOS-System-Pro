@@ -1,12 +1,9 @@
-/* 兼容入口：路径项查看/建删/改名/权限/属主/访问统一走私有 ABI；
-   旧 Status 枚举值和 Item 结构保持不变。 */
+/* 按路径读取元数据以及创建目录、删除、改名、修改权限和属主、检查访问；
+   各操作返回本模块声明的 Status。 */
 #VERSION 2
-import memory;
 import obr.fs.item;
 import obr.abi.core;
 import obr.sys.status;
-
-const long ItemMoveOctets = 268435456L;
 
 deRfun itemMap(long status): obr::item::Status {
   if (status == (long)obr::status::Status::Denied) {
@@ -53,32 +50,20 @@ deRfun itemKind(long raw): obr::item::Kind {
 }
 
 @Fails deRfun obr::item::look(string path): obr::item::Item {
-  long kind = 0L;
-  long size = 0L;
-  long mode = 0L;
-  long uid = 0L;
-  long gid = 0L;
-  long dev = 0L;
-  long ino = 0L;
-  long nlink = 0L;
-  long access = 0L;
-  long modify = 0L;
-  long change = 0L;
-  string context = "";
-  long status = obr::abi::statInfo(path, &kind, &size, &mode, &uid, &gid,
-    &dev, &ino, &nlink, &access, &modify, &change, &context);
+  obr::abi::ExtendedMeta meta;
+  long status = obr::abi::statExtended(-1L, path, &meta);
   if (status != 0L) {
     throw fail.of(itemMap(status));
   }
-  if (kind < 1L || kind > 3L || size < 0L) {
+  if (meta.basic.kind < 1L || meta.basic.kind > 3L || meta.basic.size < 0L) {
     throw fail.of(obr::item::Status::Io);
   }
   obr::item::Item found;
-  found.kind = itemKind(kind);
-  found.size = size;
-  found.access = access;
-  found.modify = modify;
-  found.change = change;
+  found.kind = itemKind(meta.basic.kind);
+  found.size = meta.basic.size;
+  found.access = meta.accessed == -1L ? -1L : meta.accessed / 1000000L;
+  found.modify = meta.basic.modified == -1L ? -1L : meta.basic.modified / 1000000L;
+  found.change = meta.changed == -1L ? -1L : meta.changed / 1000000L;
   return found;
 }
 
@@ -97,100 +82,8 @@ deRfun itemKind(long raw): obr::item::Kind {
 }
 
 @Fails deRfun obr::item::rename(string from, string to): void {
-  long kind = 0L;
-  long size = 0L;
-  long mode = 0L;
-  long uid = 0L;
-  long gid = 0L;
-  long dev = 0L;
-  long ino = 0L;
-  long nlink = 0L;
-  long access = 0L;
-  long modify = 0L;
-  long change = 0L;
-  string context = "";
-  long status = obr::abi::statInfo(from, &kind, &size, &mode, &uid, &gid,
-    &dev, &ino, &nlink, &access, &modify, &change, &context);
-  if (status != 0L) {
-    throw fail.of(itemMap(status));
-  }
-  if (kind == 2L) {
-    throw fail.of(obr::item::Status::IsDirectory);
-  }
-  if (kind != 1L) {
-    throw fail.of(obr::item::Status::Io);
-  }
-  if (size > ItemMoveOctets) {
-    throw fail.of(obr::item::Status::Full);
-  }
-  long targetKind = 0L;
-  long targetSize = 0L;
-  status = obr::abi::statInfo(to, &targetKind, &targetSize, &mode, &uid, &gid,
-    &dev, &ino, &nlink, &access, &modify, &change, &context);
-  if (status == 0L) {
-    throw fail.of(obr::item::Status::Exists);
-  }
-  if (status != (long)obr::status::Status::Missing) {
-    throw fail.of(itemMap(status));
-  }
-  long scratch = 0L;
-  long bits = 0L;
-  if (size > 0L) {
-    bits = size * 8L;
-    scratch = obr::abi::alloc(bits);
-    if (scratch < 1L) {
-      throw fail.of(obr::item::Status::Full);
-    }
-    defer obr::abi::free(scratch, bits);
-    long fd = obr::abi::open(from, 0L);
-    if (fd < 0L) {
-      throw fail.of(itemMap(fd));
-    }
-    long filled = 0L;
-    while (filled < size) {
-      long chunk = size - filled;
-      long got = obr::abi::readInto(fd, filled, scratch + filled * 8L, chunk);
-      if (got < 0L) {
-        obr::abi::close(fd);
-        throw fail.of(itemMap(got));
-      }
-      if (got < 1L || got > chunk) {
-        obr::abi::close(fd);
-        throw fail.of(obr::item::Status::Io);
-      }
-      filled = filled + got;
-    }
-    long shut = obr::abi::close(fd);
-    if (shut != 0L) {
-      throw fail.of(itemMap(shut));
-    }
-  }
-  long outFd = obr::abi::open(to, 1L);
-  if (outFd < 0L) {
-    throw fail.of(itemMap(outFd));
-  }
-  long sent = 0L;
-  while (sent < size) {
-    long chunk = size - sent;
-    long wrote = obr::abi::writeFrom(outFd, sent, scratch + sent * 8L, chunk);
-    if (wrote < 0L) {
-      obr::abi::close(outFd);
-      throw fail.of(itemMap(wrote));
-    }
-    if (wrote < 1L || wrote > chunk) {
-      obr::abi::close(outFd);
-      throw fail.of(obr::item::Status::Io);
-    }
-    sent = sent + wrote;
-  }
-  long shut = obr::abi::close(outFd);
-  if (shut != 0L) {
-    throw fail.of(itemMap(shut));
-  }
-  status = obr::abi::unlinkPath(from);
-  if (status != 0L) {
-    throw fail.of(itemMap(status));
-  }
+  long status = obr::abi::renameChecked(from, to, 5L, 0L, 0L);
+  if (status != 0L) { throw fail.of(itemMap(status)); }
 }
 
 @Fails deRfun obr::item::permit(string path, long mode): void {
@@ -224,22 +117,10 @@ deRfun itemKind(long raw): obr::item::Kind {
 }
 
 @Fails deRfun obr::item::mode(string path): long {
-  long kind = 0L;
-  long size = 0L;
-  long mode = 0L;
-  long uid = 0L;
-  long gid = 0L;
-  long dev = 0L;
-  long ino = 0L;
-  long nlink = 0L;
-  long access = 0L;
-  long modify = 0L;
-  long change = 0L;
-  string context = "";
-  long status = obr::abi::statInfo(path, &kind, &size, &mode, &uid, &gid,
-    &dev, &ino, &nlink, &access, &modify, &change, &context);
+  obr::abi::ExtendedMeta meta;
+  long status = obr::abi::statExtended(-1L, path, &meta);
   if (status != 0L) {
     throw fail.of(itemMap(status));
   }
-  return mode & 4095L;
+  return meta.basic.mode & 4095L;
 }

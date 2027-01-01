@@ -1,4 +1,4 @@
-/* 兼容入口：改名与删除统一走私有 ABI 的对应系统调用。 */
+/* 按路径改名或删除条目。 */
 #VERSION 2
 import obr.fs.name;
 import obr.abi.core;
@@ -28,7 +28,7 @@ import obr.sys.status;
 }
 
 @Fails deRfun obr::name::drop(string path): void {
-  long status = obr::abi::unlinkPath(path);
+  long status = obr::abi::remove(path);
   if (status == 0L) {
     return;
   }

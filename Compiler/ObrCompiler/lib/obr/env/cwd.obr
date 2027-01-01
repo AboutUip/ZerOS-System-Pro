@@ -1,4 +1,4 @@
-/* 兼容入口：当前目录读取统一走私有 ABI。 */
+/* 读取当前进程的工作目录。 */
 #VERSION 2
 import obr.env.cwd;
 import obr.abi.core;

@@ -1,7 +1,7 @@
 {
   "schema": "zeros.protocol.registry/2",
-  "registryVersion": 3,
-  "updated": "2026-12-13",
+  "registryVersion": 4,
+  "updated": "2027-01-01",
   "description": "ZerOS 硬件协议登记表。标识、全名、短名和正文路径的唯一机器可读数据源；软件格式另见 Software/formats.json。",
   "naming": {
     "idPattern": "^Z[A-Z]{1,6}[1-9][0-9]*$",
@@ -74,7 +74,7 @@
       "schema": {
         "path": "Documents/Protocol/PhysicalHardware/Cpu/ZCP3.schema.json",
         "version": 3,
-        "sha256": "471a40bc7601b617786a83cca3cea7bb97d18184aeb8e9fc023c41a0cf7c3a17"
+        "sha256": "717744225ebafbf8606b29fec1a7c0b20c89d2b23e6ec5b762ab98d9c7be9dab"
       },
       "consumers": [
         {
@@ -83,7 +83,7 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "6ef817d2021bb5903b2b12c45a0ae20db82d7ef3c85d729e6f3b804f908dc96f"
+      "documentSha256": "caa1753d8f93cf73d1f26b0e5c1544596a5d0fb606bf9e43e5f640eebb0fa8c4"
     },
     {
       "id": "ZGP2",
@@ -232,7 +232,7 @@
       "schema": {
         "path": "Documents/Protocol/PhysicalHardware/Expansion/ZXD2.schema.json",
         "version": 2,
-        "sha256": "df4a860fa7abc2ba991e375194a16fd9ced1689408ce7e5de3cd39641d5a3d51"
+        "sha256": "aac4e7875ef34458aea0ae118588fa8e2e32537df2c9bccd39bcd280068f8153"
       },
       "consumers": [
         {
@@ -241,7 +241,7 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "188c3e06cb4b7fbbdd61fd207c28947b19c50b05df2fae630ccbe7888c29b5c1"
+      "documentSha256": "5653142eabb1045009ee43086ad87a8d970f1576da5480f62ac7d144d87dde71"
     },
     {
       "id": "ZSP2",
@@ -282,7 +282,7 @@
       "schema": {
         "path": "Documents/Protocol/PhysicalHardware/Nas/ZNP2.schema.json",
         "version": 2,
-        "sha256": "d46a95552aaa73a33720e3c6586d50610e2b9ca3f2af135414d5429c83f917c1"
+        "sha256": "25c0a7729b519e929fd0279e08527192d43df53d60c4113df737355f134ee59f"
       },
       "consumers": [
         {
@@ -291,7 +291,7 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "7c54d9c0785cada24c375384e5541bd174f27c10d78f3db70f544d95616a41ba"
+      "documentSha256": "8dbd2ef6ac22167c0e0943e8403605808c6df1865198bcca3d528d2ff03442bc"
     },
     {
       "id": "ZNC2",
@@ -307,7 +307,7 @@
       "schema": {
         "path": "Documents/Protocol/PhysicalHardware/Nic/ZNC2.schema.json",
         "version": 2,
-        "sha256": "eadd02030092810e0f5fb577431d7accf0299d7bf23606ab3c06e106c4bb83c0"
+        "sha256": "7e1dea422e082dfa11c2fafa0c238f28633c0f7282b623e5bf9362a3018f8ed2"
       },
       "consumers": [
         {
@@ -316,7 +316,7 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "c0aa8e7ff584cf212aeb59e4bda915a40aa955c1c6b0aa741799ad639ea804d5"
+      "documentSha256": "0b59b05dcbde688b8b23b32b434d33ebd09bf67acb4004eef37c381c6ebd07b2"
     },
     {
       "id": "ZBAR2",
@@ -353,20 +353,20 @@
       "consumerPhase": "P1",
       "consumers": [
         {
-          "path": "ZerOS-PRO/Kernel/Sys/syscall.mr",
-          "symbol": "irqWaitOn"
+          "path": "ZerOS-PRO/Kernel/Drv/irqdispatch.obr",
+          "symbol": "zirqTrapEntry"
         }
       ],
       "scope": "向量路由、合并与无丢失唤醒",
       "document": "PhysicalHardware/Bus/ZIRQ2.md",
       "index": "PhysicalHardware/Bus/README.md",
-      "reference": "ZerOS-PRO/Kernel/Sys/",
+      "reference": "ZerOS-PRO/Kernel/Drv/",
       "schema": {
         "path": "Documents/Protocol/PhysicalHardware/Bus/ZIRQ2.schema.json",
         "version": 2,
-        "sha256": "51638045c4630a10e71a76ecb84683aab4a906b3a1778acd50d2a698216c3aac"
+        "sha256": "5066250aba79e0c111ca3c5154483eb1972c61d8a0218becb94de35dc9a034d4"
       },
-      "documentSha256": "88b0fbf854622a1d49ffb250e0a188d5af816d20e1b8da49ff370df9ea92f886"
+      "documentSha256": "f6b5585caf9dc0abf64388a0a7e1b0a1d11dc8f4869aa9d81a1c3dd6e75b975f"
     },
     {
       "id": "ZDMA2",
@@ -453,12 +453,12 @@
       "consumerPhase": "P1",
       "consumers": [
         {
-          "path": "ZerOS-PRO/Kernel/Sys/syscall.mr",
-          "symbol": "syscallDispatch"
+          "path": "ZerOS-PRO/Kernel/Sys/kabi.mr",
+          "symbol": "kabiDispatch"
         },
         {
-          "path": "ZerOS-PRO/Resource/User/obr.sys.mr",
-          "symbol": "invoke"
+          "path": "Compiler/ObrCompiler/lib/obr/abi/core.mr",
+          "symbol": "request"
         }
       ],
       "scope": "内核服务、进程、文件与异步事件",
@@ -468,9 +468,9 @@
       "schema": {
         "path": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.schema.json",
         "version": 2,
-        "sha256": "c56b0f41ac91f03162a161e52b907f9b5d613b46501f2e51351802d584d5c11e"
+        "sha256": "27dee3c8a7f4ca4d614110d0b72acf54e3fd5b1a79c8f587f878a41263052dc3"
       },
-      "documentSha256": "d08593e5f62df8f193bb15697a62de9debc0808f3097555185c69cb5444c70ad"
+      "documentSha256": "7b2998f38a28cec10887d51df8c965f2d088c785e63cf35df4ce151b06d33a52"
     },
     {
       "id": "ZPMM2",

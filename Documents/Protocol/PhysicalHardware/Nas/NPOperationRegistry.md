@@ -28,3 +28,14 @@
 |<a id="n19"></a>19|`setxattr`|path:text name:text value:bytes -> - ; 写入 user.*/trusted.*/security.* 扩展属性|
 |<a id="n20"></a>20|`listxattr`|path:text -> names:bytes ; NUL 分隔的属性名，无属性为空|
 |<a id="n21"></a>21|`removexattr`|path:text name:text -> - ; 删除扩展属性，不存在 NOTFOUND|
+|<a id="n22"></a>22|`statfd`|handle -> meta ; 查询已打开对象的一致快照，改名或解除链接后仍跟随原对象|
+|<a id="n23"></a>23|`statExtended`|handle path:text -> meta accessed changed dev nlink generation context:text ; 扩展属性及稳定对象身份|
+|<a id="n24"></a>24|`updateMetadata`|handle mask mode uid gid accessed modified path:text -> - ; 只修改掩码选定的元数据|
+|<a id="n25"></a>25|`renameChecked`|flags expectedObject expectedModified source:text target:text -> - ; 满足目标条件时原子改名|
+|<a id="n26"></a>26|`setAttribute`|flags path:text name:text value:bytes -> - ; 条件创建或替换指定二进制属性|
+|<a id="n27"></a>27|`makeDirectoryLabeled`|permission uid gid path:text context:text -> - ; 原子创建具有客机属主和安全上下文的目录|
+|<a id="n28"></a>28|`createOwned`|mode permission uid gid path:text -> handle ; 排他创建带客机身份和模式的普通文件并返回打开句柄|
+|<a id="n29"></a>29|`privateRecord`|action uid scope:bytes value:bytes -> value:bytes ; 按主体和精确作用域原子访问私有记录|
+|<a id="n30"></a>30|`volumeUsage`|-> usedBytes availableBytes ; 查询卷内普通文件字节合计和底层卷可用字节数|
+|<a id="n31"></a>31|`allocatedBlocks`|handle -> blocks ; 返回已打开对象的实际分配量，单位为 512 字节|
+|<a id="n32"></a>32|`removeChecked`|flags expectedObject expectedModified path:text -> - ; 在同一命名空间事务内核对类型及对象条件再删除|

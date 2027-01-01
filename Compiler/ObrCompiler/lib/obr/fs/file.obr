@@ -1,559 +1,243 @@
-/* 兼容入口：按路径读写/追加/复制文本与读行统一走私有 ABI；
-   正文仍直接读入/写出调用方堆暂存，旧 Status 枚举值保持不变。 */
-#VERSION 2
 import memory;
-import obr.fs.file;
 import obr.abi.core;
+import obr.fs.file;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.sys.status;
 import obr.text.text;
 
-/* 打开标志。0 只读，1 只写并截断/创建，3 追加/创建。 */
-const long ReadOnly = 0L;
-const long WriteNew = 1L;
-const long AppendOpen = 3L;
-/* move 一条指令能搬的上限。再长的正文这一片拒绝，不另造更小的窗。 */
-const long FsFileMoveOctets = 268435456L;
-const long FsFileLineGrowStart = 65536L;
+const long FileMax = 268435456L;
+const long LineInitial = 65536L;
 
-deRfun fileMap(long status): obr::file::Status {
-  if (status == (long)obr::status::Status::Denied) {
+private deRfun fileMap(long status): obr::file::Status {
+  if (status == (long)obr::status::Status::Denied || status == (long)obr::status::Status::Guarded) {
     return obr::file::Status::Denied;
   }
-  if (status == (long)obr::status::Status::Missing) {
-    return obr::file::Status::Missing;
-  }
-  if (status == (long)obr::status::Status::NotDirectory) {
-    return obr::file::Status::NotDirectory;
-  }
-  if (status == (long)obr::status::Status::IsDirectory) {
-    return obr::file::Status::NotFile;
-  }
-  if (status == (long)obr::status::Status::TooLong) {
-    return obr::file::Status::Name;
-  }
-  if (status == (long)obr::status::Status::Full) {
+  if (status == (long)obr::status::Status::Missing) { return obr::file::Status::Missing; }
+  if (status == (long)obr::status::Status::NotDirectory) { return obr::file::Status::NotDirectory; }
+  if (status == (long)obr::status::Status::IsDirectory) { return obr::file::Status::NotFile; }
+  if (status == (long)obr::status::Status::TooLong) { return obr::file::Status::Name; }
+  if (status == (long)obr::status::Status::Full || status == (long)obr::status::Status::NoSpace) {
     return obr::file::Status::Full;
   }
-  if (status == (long)obr::status::Status::Invalid) {
-    return obr::file::Status::Argument;
-  }
-  if (status == (long)obr::status::Status::Again) {
-    return obr::file::Status::Again;
-  }
+  if (status == (long)obr::status::Status::Invalid) { return obr::file::Status::Argument; }
+  if (status == (long)obr::status::Status::Again) { return obr::file::Status::Again; }
   return obr::file::Status::Io;
 }
 
-deRfun fileIsFile(long kind): long {
-  if (kind == 1L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun fileIsDir(long kind): long {
-  if (kind == 2L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun fileParent(string path): string {
-  long count = (long)length(path);
-  long index = count;
+private deRfun fileParent(string path): string {
+  long index = length(path);
   while (index > 0L) {
     index = index - 1L;
     if ((long)path[index] == 47L) {
-      if (index == 0L) {
-        return "/";
-      }
+      if (index == 0L) { return "/"; }
       return path.sub(0L, index);
     }
   }
   return ".";
 }
 
-deRfun fileShut(long fd): void {
-  if (fd >= 0L) {
-    obr::abi::close(fd);
+private deRfun fileMeta(string path, long* kind, long* size): long {
+  /* KABI stat: length-prefixed path, then NAS meta (seven words). */
+  array[long, 1025] input;
+  long bytes = obr::text::encode((long)&input[1], 8192L, path);
+  if (bytes < 0L) {
+    bytes = obr::text::span(path);
+    return bytes < 0L ? (long)obr::status::Status::Invalid : (long)obr::status::Status::TooLong;
   }
+  input[0] = bytes;
+  array[long, 7] meta;
+  array[long, 2] inVec;
+  array[long, 2] outVec;
+  inVec[0] = (long)&input[0];
+  inVec[1] = 8L + bytes;
+  outVec[0] = (long)&meta[0];
+  outVec[1] = 56L;
+  long used = 0L;
+  long detail = 0L;
+  long status = obr::abi::request(15L, (long)&inVec[0], 1L, (long)&outVec[0], 1L, 0L, &used, &detail);
+  if (status != 0L) { return obr::abi::requestStatus(status); }
+  if (used != 56L || meta[2] < 0L) { return (long)obr::status::Status::Io; }
+  *kind = meta[1];
+  *size = meta[2];
+  return 0L;
 }
 
-deRfun fileDrop(long block, long bits): void {
-  if (block > 0L && bits > 0L) {
-    obr::abi::free(block, bits);
-  }
-}
-
-/* 读取路径元数据里的种类和大小。错误已映射为 file Status 时抛出。 */
-@Fails deRfun fileMeta(string path, long* kind, long* size): void {
-  long mode = 0L;
-  long uid = 0L;
-  long gid = 0L;
-  long dev = 0L;
-  long ino = 0L;
-  long nlink = 0L;
-  long access = 0L;
-  long modify = 0L;
-  long change = 0L;
-  string context = "";
-  long status = obr::abi::statInfo(path, kind, size, &mode, &uid, &gid,
-    &dev, &ino, &nlink, &access, &modify, &change, &context);
-  if (status != 0L) {
-    throw fail.of(fileMap(status));
-  }
-  if (*size < 0L) {
-    throw fail.of(obr::file::Status::Io);
-  }
-}
-
-@Fails deRfun obr::file::read(string path): string {
+private @Fails deRfun regularSize(string path): long {
   long kind = 0L;
   long size = 0L;
-  fileMeta(path, &kind, &size)?;
-  if (fileIsFile(kind) == 0L) {
-    throw fail.of(obr::file::Status::NotFile);
+  long status = fileMeta(path, &kind, &size);
+  if (status != 0L) { throw fail.of(fileMap(status)); }
+  if (kind != 1L) { throw fail.of(obr::file::Status::NotFile); }
+  return size;
+}
+
+private @Fails deRfun outputSize(string path, boolean checkParent): long {
+  long kind = 0L;
+  long size = 0L;
+  long status = fileMeta(path, &kind, &size);
+  if (status == 0L) {
+    if (kind != 1L) { throw fail.of(obr::file::Status::NotFile); }
+    return size;
   }
-  if (size == 0L) {
-    return "";
+  if (status != (long)obr::status::Status::Missing) { throw fail.of(fileMap(status)); }
+  if (!checkParent) { return 0L; }
+  status = fileMeta(fileParent(path), &kind, &size);
+  if (status == (long)obr::status::Status::Missing || (status == 0L && kind != 2L)) {
+    throw fail.of(obr::file::Status::NotDirectory);
   }
-  if (size > FsFileMoveOctets) {
-    throw fail.of(obr::file::Status::Full);
-  }
-  long bits = size * 8L;
-  long scratch = obr::abi::alloc(bits);
-  if (scratch < 1L) {
-    throw fail.of(obr::file::Status::Full);
-  }
-  defer fileDrop(scratch, bits);
-  long fd = obr::abi::open(path, ReadOnly);
-  if (fd < 0L) {
-    throw fail.of(fileMap(fd));
-  }
-  defer fileShut(fd);
+  if (status != 0L) { throw fail.of(fileMap(status)); }
+  return 0L;
+}
+
+private deRfun dropFileMemory(long address, long count): void {
+  if (address != 0L) { obr::mem::free(address, count); }
+}
+
+private deRfun closeFileHandle(long* fd): long {
+  if (*fd < 0L) { return 0L; }
+  long id = *fd;
+  *fd = -1L;
+  return obr::stream::close(id);
+}
+
+private @Fails deRfun readFileBytes(string path, long address, long size): void {
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) { throw fail.of(fileMap(fd)); }
+  defer closeFileHandle(&fd);
   long filled = 0L;
   while (filled < size) {
     long chunk = size - filled;
-    long got = obr::abi::readInto(fd, filled, scratch + filled * 8L, chunk);
-    if (got < 0L) {
-      throw fail.of(fileMap(got));
-    }
-    if (got < 1L || got > chunk) {
-      throw fail.of(obr::file::Status::Io);
-    }
+    if (chunk > obr::stream::MaxBytes) { chunk = obr::stream::MaxBytes; }
+    long got = obr::stream::read(fd, address + filled, chunk);
+    if (got < 0L) { throw fail.of(fileMap(got)); }
+    if (got == 0L || got > chunk) { throw fail.of(obr::file::Status::Io); }
     filled = filled + got;
   }
-  long shut = obr::abi::close(fd);
-  fd = -1L;
-  if (shut != 0L) {
-    throw fail.of(fileMap(shut));
+  long status = closeFileHandle(&fd);
+  if (status != 0L) { throw fail.of(fileMap(status)); }
+}
+
+private @Fails deRfun writeFileBytes(string path, long mode, long address, long count): void {
+  long fd = obr::stream::open(path, mode);
+  if (fd < 0L) { throw fail.of(fileMap(fd)); }
+  defer closeFileHandle(&fd);
+  long sent = 0L;
+  while (sent < count) {
+    long chunk = count - sent;
+    if (chunk > obr::stream::MaxBytes) { chunk = obr::stream::MaxBytes; }
+    long wrote = obr::stream::write(fd, address + sent, chunk);
+    if (wrote < 0L) { throw fail.of(fileMap(wrote)); }
+    if (wrote == 0L || wrote > chunk) { throw fail.of(obr::file::Status::Io); }
+    sent = sent + wrote;
   }
+  long status = closeFileHandle(&fd);
+  if (status != 0L) { throw fail.of(fileMap(status)); }
+}
+
+private @Fails deRfun fileBuffer(long size): long {
+  if (size > FileMax) { throw fail.of(obr::file::Status::Full); }
+  if (size == 0L) { return 0L; }
+  long address = obr::mem::alloc(size);
+  if (address == 0L) { throw fail.of(obr::file::Status::Full); }
+  return address;
+}
+
+private @Fails deRfun fileString(long address, long count): string {
   long ok = 0L;
-  string text = obr::text::decode(scratch, size, &ok);
-  if (ok != 1L) {
-    throw fail.of(obr::file::Status::Argument);
-  }
+  string text = obr::text::decode(address, count, &ok);
+  if (ok == 0L) { throw fail.of(obr::file::Status::Argument); }
   return text;
+}
+
+@Fails deRfun obr::file::read(string path): string {
+  long size = regularSize(path)?;
+  long address = fileBuffer(size)?;
+  defer dropFileMemory(address, size);
+  readFileBytes(path, address, size)?;
+  return fileString(address, size);
+}
+
+private @Fails deRfun putFileText(string path, string text, long mode): void {
+  long count = obr::text::span(text);
+  if (count < 0L) { throw fail.of(obr::file::Status::Argument); }
+  long existing = outputSize(path, mode == obr::stream::OpenAppend)?;
+  if (mode == obr::stream::OpenAppend && existing > FileMax - count) {
+    throw fail.of(obr::file::Status::Full);
+  }
+  long address = fileBuffer(count)?;
+  defer dropFileMemory(address, count);
+  if (obr::text::encode(address, count, text) != count) { throw fail.of(obr::file::Status::Argument); }
+  writeFileBytes(path, mode, address, count);
 }
 
 @Fails deRfun obr::file::write(string path, string text): void {
-  long count = obr::text::span(text);
-  if (count < 0L) {
-    throw fail.of(obr::file::Status::Argument);
-  }
-  if (count > FsFileMoveOctets) {
-    throw fail.of(obr::file::Status::Full);
-  }
-  long scratch = 0L;
-  long bits = 0L;
-  if (count > 0L) {
-    bits = count * 8L;
-    scratch = obr::abi::alloc(bits);
-    if (scratch < 1L) {
-      throw fail.of(obr::file::Status::Full);
-    }
-    defer fileDrop(scratch, bits);
-    if (obr::text::encode(scratch, count, text) != count) {
-      throw fail.of(obr::file::Status::Argument);
-    }
-  }
-  long kind = 0L;
-  long size = 0L;
-  long meta = 0L;
-  long mode = 0L;
-  long uid = 0L;
-  long gid = 0L;
-  long dev = 0L;
-  long ino = 0L;
-  long nlink = 0L;
-  long access = 0L;
-  long modify = 0L;
-  long change = 0L;
-  string context = "";
-  meta = obr::abi::statInfo(path, &kind, &size, &mode, &uid, &gid,
-    &dev, &ino, &nlink, &access, &modify, &change, &context);
-  if (meta == 0L) {
-    if (fileIsFile(kind) == 0L) {
-      throw fail.of(obr::file::Status::NotFile);
-    }
-  } else if (meta != (long)obr::status::Status::Missing) {
-    throw fail.of(fileMap(meta));
-  }
-  long fd = obr::abi::open(path, WriteNew);
-  if (fd < 0L) {
-    throw fail.of(fileMap(fd));
-  }
-  defer fileShut(fd);
-  long sent = 0L;
-  while (sent < count) {
-    long chunk = count - sent;
-    long wrote = obr::abi::writeFrom(fd, sent, scratch + sent * 8L, chunk);
-    if (wrote < 0L) {
-      throw fail.of(fileMap(wrote));
-    }
-    if (wrote < 1L || wrote > chunk) {
-      throw fail.of(obr::file::Status::Io);
-    }
-    sent = sent + wrote;
-  }
-  long shut = obr::abi::close(fd);
-  fd = -1L;
-  if (shut != 0L) {
-    throw fail.of(fileMap(shut));
-  }
+  putFileText(path, text, obr::stream::OpenWrite);
 }
 
 @Fails deRfun obr::file::append(string path, string text): void {
-  long count = obr::text::span(text);
-  if (count < 0L) {
-    throw fail.of(obr::file::Status::Argument);
-  }
-  if (count > FsFileMoveOctets) {
-    throw fail.of(obr::file::Status::Full);
-  }
-  long scratch = 0L;
-  long bits = 0L;
-  if (count > 0L) {
-    bits = count * 8L;
-    scratch = obr::abi::alloc(bits);
-    if (scratch < 1L) {
-      throw fail.of(obr::file::Status::Full);
-    }
-    defer fileDrop(scratch, bits);
-    if (obr::text::encode(scratch, count, text) != count) {
-      throw fail.of(obr::file::Status::Argument);
-    }
-  }
-  long kind = 0L;
-  long size = 0L;
-  long mode = 0L;
-  long uid = 0L;
-  long gid = 0L;
-  long dev = 0L;
-  long ino = 0L;
-  long nlink = 0L;
-  long access = 0L;
-  long modify = 0L;
-  long change = 0L;
-  string context = "";
-  long status = obr::abi::statInfo(path, &kind, &size, &mode, &uid, &gid,
-    &dev, &ino, &nlink, &access, &modify, &change, &context);
-  long at = 0L;
-  if (status == 0L) {
-    at = size;
-    if (fileIsFile(kind) == 0L) {
-      throw fail.of(obr::file::Status::NotFile);
-    }
-    if (at < 0L) {
-      throw fail.of(obr::file::Status::Io);
-    }
-  } else if (status == (long)obr::status::Status::Missing) {
-    string parent = fileParent(path);
-    long pkind = 0L;
-    long psize = 0L;
-    long pmeta = obr::abi::statInfo(parent, &pkind, &psize, &mode, &uid, &gid,
-      &dev, &ino, &nlink, &access, &modify, &change, &context);
-    if (pmeta != 0L) {
-      if (pmeta == (long)obr::status::Status::Missing) {
-        throw fail.of(obr::file::Status::NotDirectory);
-      }
-      throw fail.of(fileMap(pmeta));
-    }
-    if (fileIsDir(pkind) == 0L) {
-      throw fail.of(obr::file::Status::NotDirectory);
-    }
-  } else {
-    throw fail.of(fileMap(status));
-  }
-  if (at > FsFileMoveOctets || count > FsFileMoveOctets - at) {
-    throw fail.of(obr::file::Status::Full);
-  }
-  long fd = obr::abi::open(path, AppendOpen);
-  if (fd < 0L) {
-    throw fail.of(fileMap(fd));
-  }
-  defer fileShut(fd);
-  long sent = 0L;
-  while (sent < count) {
-    long chunk = count - sent;
-    long wrote = obr::abi::writeFrom(fd, at + sent, scratch + sent * 8L, chunk);
-    if (wrote < 0L) {
-      throw fail.of(fileMap(wrote));
-    }
-    if (wrote < 1L || wrote > chunk) {
-      throw fail.of(obr::file::Status::Io);
-    }
-    sent = sent + wrote;
-  }
-  long shut = obr::abi::close(fd);
-  fd = -1L;
-  if (shut != 0L) {
-    throw fail.of(fileMap(shut));
-  }
+  putFileText(path, text, obr::stream::OpenAppend);
 }
 
 @Fails deRfun obr::file::copy(string from, string to): void {
-  long kind = 0L;
-  long size = 0L;
-  long mode = 0L;
-  long uid = 0L;
-  long gid = 0L;
-  long dev = 0L;
-  long ino = 0L;
-  long nlink = 0L;
-  long access = 0L;
-  long modify = 0L;
-  long change = 0L;
-  string context = "";
-  long status = obr::abi::statInfo(from, &kind, &size, &mode, &uid, &gid,
-    &dev, &ino, &nlink, &access, &modify, &change, &context);
-  if (status != 0L) {
-    throw fail.of(fileMap(status));
-  }
-  if (fileIsFile(kind) == 0L) {
-    throw fail.of(obr::file::Status::NotFile);
-  }
-  if (size < 0L) {
-    throw fail.of(obr::file::Status::Io);
-  }
-  if (size > FsFileMoveOctets) {
-    throw fail.of(obr::file::Status::Full);
-  }
-  long tkind = 0L;
-  long tsize = 0L;
-  status = obr::abi::statInfo(to, &tkind, &tsize, &mode, &uid, &gid,
-    &dev, &ino, &nlink, &access, &modify, &change, &context);
-  if (status == 0L) {
-    if (fileIsFile(tkind) == 0L) {
-      throw fail.of(obr::file::Status::NotFile);
-    }
-  } else if (status == (long)obr::status::Status::Missing) {
-    string parent = fileParent(to);
-    long pkind = 0L;
-    long psize = 0L;
-    long pmeta = obr::abi::statInfo(parent, &pkind, &psize, &mode, &uid, &gid,
-      &dev, &ino, &nlink, &access, &modify, &change, &context);
-    if (pmeta != 0L) {
-      if (pmeta == (long)obr::status::Status::Missing) {
-        throw fail.of(obr::file::Status::NotDirectory);
-      }
-      throw fail.of(fileMap(pmeta));
-    }
-    if (fileIsDir(pkind) == 0L) {
-      throw fail.of(obr::file::Status::NotDirectory);
-    }
-  } else {
-    throw fail.of(fileMap(status));
-  }
-  long fd = -1L;
-  long scratch = 0L;
-  long bits = 0L;
-  defer fileShut(fd);
-  defer fileDrop(scratch, bits);
-  if (size > 0L) {
-    bits = size * 8L;
-    long block = obr::abi::alloc(bits);
-    if (block < 1L) {
-      throw fail.of(obr::file::Status::Full);
-    }
-    scratch = block;
-    status = obr::abi::open(from, ReadOnly);
-    if (status < 0L) {
-      throw fail.of(fileMap(status));
-    }
-    fd = status;
-    long filled = 0L;
-    while (filled < size) {
-      long chunk = size - filled;
-      long got = obr::abi::readInto(fd, filled, scratch + filled * 8L, chunk);
-      if (got < 0L) {
-        throw fail.of(fileMap(got));
-      }
-      if (got < 1L || got > chunk) {
-        throw fail.of(obr::file::Status::Io);
-      }
-      filled = filled + got;
-    }
-    long shut = obr::abi::close(fd);
-    fd = -1L;
-    if (shut != 0L) {
-      throw fail.of(fileMap(shut));
-    }
-  }
-  status = obr::abi::open(to, WriteNew);
-  if (status < 0L) {
-    throw fail.of(fileMap(status));
-  }
-  fd = status;
-  long sent = 0L;
-  while (sent < size) {
-    long chunk = size - sent;
-    long wrote = obr::abi::writeFrom(fd, sent, scratch + sent * 8L, chunk);
-    if (wrote < 0L) {
-      throw fail.of(fileMap(wrote));
-    }
-    if (wrote < 1L || wrote > chunk) {
-      throw fail.of(obr::file::Status::Io);
-    }
-    sent = sent + wrote;
-  }
-  long shut = obr::abi::close(fd);
-  fd = -1L;
-  if (shut != 0L) {
-    throw fail.of(fileMap(shut));
-  }
+  long size = regularSize(from)?;
+  outputSize(to, true)?;
+  long address = fileBuffer(size)?;
+  defer dropFileMemory(address, size);
+  /* Complete the source snapshot before truncating the target (which may alias it). */
+  readFileBytes(from, address, size)?;
+  writeFileBytes(to, obr::stream::OpenWrite, address, size);
 }
 
-deRfun lineUnit(long addr, long index): long {
-  long value = memory::loadOctet(addr + index * 8L);
-  if (value < 0L) {
-    value = value + 256L;
-  }
-  return value;
-}
-
-deRfun lineCut(long addr, long count): long {
-  long index = 0L;
-  while (index < count) {
-    if (lineUnit(addr, index) == (long)'\n') {
-      return index;
-    }
-    index = index + 1L;
-  }
-  return -1L;
-}
-
-@Fails deRfun lineString(long addr, long count): string {
-  if (count == 0L) {
-    return "";
-  }
-  long ok = 0L;
-  string text = obr::text::decode(addr, count, &ok);
-  if (ok != 1L) {
-    throw fail.of(obr::file::Status::Argument);
-  }
-  return text;
+private deRfun dropLineMemory(long* address, long* capacity): void {
+  dropFileMemory(*address, *capacity);
 }
 
 @Fails deRfun obr::file::line(string path, ref long at): string {
-  if (at < 0L) {
-    throw fail.of(obr::file::Status::Argument);
-  }
-  long kind = 0L;
-  long size = 0L;
-  fileMeta(path, &kind, &size)?;
-  if (fileIsFile(kind) == 0L) {
-    throw fail.of(obr::file::Status::NotFile);
-  }
-  if (at >= size) {
-    throw fail.of(obr::file::Status::End);
-  }
-  long status = obr::abi::open(path, ReadOnly);
-  if (status < 0L) {
-    throw fail.of(fileMap(status));
-  }
-  long fd = status;
-  long block = 0L;
-  long bits = 0L;
-  long capacity = 0L;
-  defer fileShut(fd);
-  defer fileDrop(block, bits);
-  long pos = at;
+  if (at < 0L) { throw fail.of(obr::file::Status::Argument); }
+  long size = regularSize(path)?;
+  if (at >= size) { throw fail.of(obr::file::Status::End); }
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) { throw fail.of(fileMap(fd)); }
+  defer closeFileHandle(&fd);
+
+  long remain = size - at;
+  long capacity = remain < LineInitial ? remain : LineInitial;
+  long block = fileBuffer(capacity)?;
+  defer dropLineMemory(&block, &capacity);
   long held = 0L;
-  while (pos < size) {
-    if (block == 0L) {
-      long initial = size - at;
-      if (initial > FsFileLineGrowStart) {
-        initial = FsFileLineGrowStart;
-      }
-      bits = initial * 8L;
-      long made = obr::abi::alloc(bits);
-      if (made < 1L) {
-        throw fail.of(obr::file::Status::Full);
-      }
-      block = made;
-      capacity = initial;
-    } else if (held == capacity) {
-      long next = capacity + capacity;
-      long remain = size - at;
-      if (next > remain) {
-        next = remain;
-      }
-      if (next > FsFileMoveOctets || next <= capacity) {
-        throw fail.of(obr::file::Status::Full);
-      }
-      long oldBits = bits;
-      long newBits = next * 8L;
-      long made = obr::abi::alloc(newBits);
-      if (made < 1L) {
-        throw fail.of(obr::file::Status::Full);
-      }
-      long moved = memory::move(made, block, held);
-      if (moved != held) {
-        obr::abi::free(made, newBits);
+  while (held < remain) {
+    if (held == capacity) {
+      long grown = capacity + capacity;
+      if (grown > remain) { grown = remain; }
+      long next = fileBuffer(grown)?;
+      if (memory::move(next, block, held) != held) {
+        dropFileMemory(next, grown);
         throw fail.of(obr::file::Status::Io);
       }
-      obr::abi::free(block, oldBits);
-      block = made;
-      bits = newBits;
-      capacity = next;
+      dropFileMemory(block, capacity);
+      block = next;
+      capacity = grown;
     }
     long chunk = capacity - held;
-    if (chunk > size - pos) {
-      chunk = size - pos;
-    }
-    long got = obr::abi::readInto(fd, pos, block + held * 8L, chunk);
-    if (got < 0L) {
-      throw fail.of(fileMap(got));
-    }
-    if (got < 1L || got > chunk) {
-      throw fail.of(obr::file::Status::Io);
-    }
-    long cut = lineCut(block + held * 8L, got);
-    long total = held + got;
-    if (total > FsFileMoveOctets) {
-      throw fail.of(obr::file::Status::Full);
-    }
-    if (cut >= 0L || pos + got >= size) {
-      long take = total;
-      long step = got;
-      if (cut >= 0L) {
-        take = held + cut;
-        step = cut + 1L;
-        if (take > 0L && lineUnit(block, take - 1L) == (long)'\r') {
-          take = take - 1L;
-        }
-      }
-      string text = lineString(block, take)?;
-      long shut = obr::abi::close(fd);
-      fd = -1L;
-      if (shut != 0L) {
-        throw fail.of(fileMap(shut));
-      }
-      at = pos + step;
+    if (chunk > obr::stream::MaxBytes) { chunk = obr::stream::MaxBytes; }
+    long got = obr::stream::readInto(fd, at + held, block + held, chunk);
+    if (got < 0L) { throw fail.of(fileMap(got)); }
+    if (got == 0L || got > chunk) { throw fail.of(obr::file::Status::Io); }
+    long end = held + got;
+    long cut = held;
+    while (cut < end && memory::loadOctet(block + cut) != 10L) { cut = cut + 1L; }
+    if (cut < end || end == remain) {
+      long consumed = cut < end ? cut + 1L : cut;
+      long bytes = cut;
+      if (cut < end && cut > 0L && memory::loadOctet(block + cut - 1L) == 13L) { bytes = bytes - 1L; }
+      string text = fileString(block, bytes)?;
+      long status = closeFileHandle(&fd);
+      if (status != 0L) { throw fail.of(fileMap(status)); }
+      at = at + consumed;
       return text;
     }
-    held = total;
-    pos = pos + got;
+    held = end;
   }
   throw fail.of(obr::file::Status::End);
 }

@@ -1,7 +1,4 @@
 /* 开发者把一行命令拆成 array[string]，也可以把若干段接成一个字符串。
-   不替换 obr.term.in、obr.env.args、obr.proc.id：它们已有的入口签名保持原样。
-   也不改 obr.sys、obr.proc.proc、obr.sys.os、obr.sys.io、obr.fs.path。
-   入参是一行字符串，或已经拆好的各段，不是窗口里的八位组，调用方不传 home。
    下标 0 是第一个词，后面是后续参数。
    split 不做引号、管道和后台符号。
    quote 只认成对的双引号。竖线、&、单引号和反斜杠仍留在词里。
@@ -10,8 +7,7 @@
    没配上的仍是 Unclosed。竖线和 & 仍留在词里。
    join 把间隔放在段与段之间，两头不加。空段不丢掉。这里不解析引号、竖线和 &。
    接字符串不因长度失败，这一片不设 TooLong。
-   split、quote、squote、quotes 的签名和行为不变。
-   这一片不是整库升级，也不重写 shell。 */
+   split、quote、squote、quotes 的签名和行为不变。 */
 namespace obr {
 namespace words {
 /* quote、squote 和 quotes 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。

@@ -1,15 +1,11 @@
 /* 开发者从 main 收到的参数里认旗标，并取出它后面的那一个值。
    也可以按下标取出某一项，或从某个起点交出后面的每一项。
-   不替换 obr.sys、obr.proc.proc、obr.sys.io、obr.fs.path：它们的签名保持原样。
-   也不改 obr.term.out、obr.fs.dir、obr.fs.file、obr.fs.item。
-   参数是 array[string]，不是窗口里的八位组。旗标是字符串。
    value 取出的值是字符串。number 把下一项收成 long。
    at 按下标取出那一项。下标 0 是程序名。
    rest 从起点交出后面的每一项，顺序不变。起点 0 含程序名。
    起点等于长度是长度为 0 的数组，这是成功。
    失败是 @Fails，状态用 Status 的枚举名。数字解析失败用 obr.text.num 的枚举名。
-   不拆短旗标，不认等号后面的值。
-   这一片不是整库升级。 */
+   不拆短旗标，不认等号后面的值。 */
 namespace obr {
 namespace args {
 /* 取值失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。

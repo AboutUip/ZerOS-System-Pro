@@ -389,12 +389,15 @@ void Generator::compileVectorCompoundAssign(const Expr& expr) {
   const int stride = vectorStrideOf(desc);
   const int bytes = vectorWordsOf(desc) * 8;
   const std::size_t base = nextTemp_;
-  const std::size_t lhsAddr = reserveTemp();
+  const auto location = captureCompoundLocation(lhs);
+  const std::size_t oldBlock = reserveTempBlock(static_cast<std::size_t>(bytes / 8));
+  emitMov(11, 0);
+  emitConst(10, tempOffset(oldBlock));
+  emitRegOp(op::kAdd, 10, 63, 10);
+  emitCopyBytes(10, 11, static_cast<uint64_t>(bytes));
   const std::size_t rhsAddr = reserveTemp();
   const std::size_t block = reserveTempBlock(static_cast<std::size_t>((bytes + 7) / 8));
   const std::size_t dstTemp = reserveTemp();
-  compileAddress(lhs);
-  storeTemp(lhsAddr, 0);
   compileAggregateSource(rhs, bytes);
   storeTemp(rhsAddr, 0);
   emitMov(0, 63);
@@ -412,8 +415,7 @@ void Generator::compileVectorCompoundAssign(const Expr& expr) {
     emitLoad(0, 10, typeWidth(elem), off);
     normalizeType(elem);
     emitMov(11, 0);
-    loadTemp(10, lhsAddr);
-    emitLoad(0, 10, typeWidth(elem), off);
+    emitLoad(0, 63, typeWidth(elem), static_cast<int64_t>(tempOffset(oldBlock)) + off);
     normalizeType(elem);
     emitMov(9, 0);
     emitMov(0, 11);
@@ -421,10 +423,11 @@ void Generator::compileVectorCompoundAssign(const Expr& expr) {
     loadTemp(10, dstTemp);
     emitStore(10, 0, typeWidth(elem), off);
   }
-  loadTemp(10, lhsAddr);
+  loadCompoundAddress(location);
+  emitMov(10, 0);
   loadTemp(11, dstTemp);
   emitCopyBytes(10, 11, static_cast<uint64_t>(bytes));
-  loadTemp(0, lhsAddr);
+  emitMov(0, 10);
   nextTemp_ = base;
 }
 

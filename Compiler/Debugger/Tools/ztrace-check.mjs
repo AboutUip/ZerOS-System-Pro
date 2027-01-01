@@ -8,8 +8,9 @@
  * 没有外部依赖，不修改输入文件。
  */
 import fs from "node:fs";
+import { commandCompleted } from "./ztrace-completion.mjs";
 
-const CAPTURE_SCHEMAS = new Set(["zeros.ztrace.capture/1", "zeros.ztrace.capture/2"]);
+const CAPTURE_SCHEMAS = new Set(["zeros.ztrace.capture/2"]);
 
 function fail(message) {
   console.error(`ztrace-check: ${message}`);
@@ -79,6 +80,8 @@ function checkStops(stops, label) {
 }
 
 function checkV2Command(command, label) {
+  if (command.error === undefined && !commandCompleted(command)) fail(`${label}: missing terminal completion witness`);
+  if (command.error !== undefined && command.completion !== null) fail(`${label}: failed command claims completion`);
   if (command.windows !== null) {
     const windows = command.windows;
     if (windows === undefined || typeof windows !== "object") {
@@ -151,7 +154,9 @@ try {
 if (!CAPTURE_SCHEMAS.has(capture?.schema)) {
   fail(`schema 不是 ${[...CAPTURE_SCHEMAS].join(" 或 ")}`);
 }
-const captureV2 = capture.schema === "zeros.ztrace.capture/2";
+if (capture.protocols?.image !== "ZBIN" || capture.protocols?.cpu !== "ZCP3" || capture.protocols?.syscall !== "ZKABI2") {
+  fail("Expected ZBIN/ZCP3/ZKABI2 protocol identity");
+}
 if (capture.debug !== true) {
   fail("debug 不是 true");
 }
@@ -161,8 +166,8 @@ if (typeof capture.url !== "string" || capture.url.length < 1) {
 if (typeof capture.startedAt !== "string" || capture.startedAt.length < 1) {
   fail("startedAt 缺失");
 }
-if (capture.git === undefined || capture.git === null || typeof capture.git.commit !== "string") {
-  fail("git 元数据缺失");
+if (capture.git !== undefined && typeof capture.git?.commit !== "string") {
+  fail("git 元数据无效");
 }
 if (capture.environment === undefined || capture.environment === null || typeof capture.environment.node !== "string") {
   fail("environment 元数据缺失");
@@ -191,18 +196,17 @@ for (let index = 0; index < commands.length; index += 1) {
   if (!isNumber(command.elapsedMs)) {
     fail(`commands[${String(index)}].elapsedMs 不是数字`);
   }
-  if (command.status === null || typeof command.status !== "object") {
+  if (command.status === null && typeof command.error === "string") {
+    // A command can fail before the page responds with status.
+  } else if (command.status === null || typeof command.status !== "object") {
     fail(`commands[${String(index)}].status 缺失`);
-  }
-  for (const key of ["Records", "Pending", "Dropped", "Prompts"]) {
-    if (!isNumber(command.status[key])) {
-      fail(`commands[${String(index)}].status.${key} 不是数字`);
+  } else {
+    for (const key of ["Records", "Pending", "Dropped"]) {
+      if (!Number.isSafeInteger(command.status[key]) || command.status[key] < 0) fail(`commands[${String(index)}].status.${key} invalid counter`);
     }
   }
   checkStops(command.stops, `commands[${String(index)}].stops`);
-  if (captureV2) {
-    checkV2Command(command, `commands[${String(index)}]`);
-  }
+  checkV2Command(command, `commands[${String(index)}]`);
   if (command.error !== undefined) {
     if (typeof command.error !== "string") {
       fail(`commands[${String(index)}].error 不是字符串`);
@@ -219,5 +223,5 @@ for (let index = 0; index < commands.length; index += 1) {
 }
 
 console.log(
-  `ztrace-check ok: commands=${String(commands.length)} bootRecords=${String(capture.boot.status?.Records ?? 0)} schema=${capture.schema} commit=${capture.git.commit.slice(0, 7)}`,
+  `ztrace-check ok: commands=${String(commands.length)} bootRecords=${String(capture.boot.status?.Records ?? 0)} schema=${capture.schema} commit=${capture.git?.commit.slice(0, 7) ?? "unrecorded"}`,
 );

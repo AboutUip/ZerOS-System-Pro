@@ -14,3 +14,4 @@
 |<a id="n5"></a>5|`txQueue`|queue,batch:bytes -> sent ; 队列号 1..txQueues，批语义同 tx|
 |<a id="n6"></a>6|`rxQueue`|queue,limit [waitMs] -> batch:bytes ; 队列号 1..rxQueues，语义同 rx|
 |<a id="n7"></a>7|`statsQueue`|queue -> txFrames rxFrames dropped backlog ; 队列计数与该 RX 队列的 dropped/backlog|
+|<a id="n256"></a>256|`attach`|rxQueues txQueues name:ascii -> kind rxQueues txQueues mtu mac flags ; 仅本地授权通道选择链路，名称占用请求余下字节|

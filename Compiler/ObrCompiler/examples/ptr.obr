@@ -1,11 +1,12 @@
-/* 取址、解引用，以及把整数当成位地址。 */
+/* 取址、解引用，以及把整数当成字节地址。 */
 deRfun main(): int {
   int n = 7;
   int* p = &n;
   if (*p != 7) return 1;
   *p = 4;
   if (n != 4) return 2;
-  long* cell = (long*)4096;
+  long word = 0L;
+  long* cell = (long*)(long)&word;
   *cell = 0x2A;
   if (*cell != 42L) return 3;
   long mark = 0x657061637345;

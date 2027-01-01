@@ -4,8 +4,8 @@
   "version": 2,
   "fullName": "ZerOS NAS Protocol",
   "document": "PhysicalHardware/Nas/ZNP2.md",
-  "documentSha256": "7c54d9c0785cada24c375384e5541bd174f27c10d78f3db70f544d95616a41ba",
-  "fieldTableSha256": "34898c4685ee3b2b624f096b13bdb0fcff683262e1dcc7f86202c3288d70a313",
+  "documentSha256": "8dbd2ef6ac22167c0e0943e8403605808c6df1865198bcca3d528d2ff03442bc",
+  "fieldTableSha256": "5fb7e8fec6395ae9ccbf40fdca097e434ef6fc12e9484b8d226b81b78c9958a5",
   "tables": [
     {
       "name": "Config",
@@ -154,6 +154,61 @@
           "code": 21,
           "name": "removexattr",
           "contract": "path:text name:text -> - ; 删除扩展属性，不存在 NOTFOUND"
+        },
+        {
+          "code": 22,
+          "name": "statfd",
+          "contract": "handle -> meta ; 查询已打开对象的一致快照，改名或解除链接后仍跟随原对象"
+        },
+        {
+          "code": 23,
+          "name": "statExtended",
+          "contract": "handle path:text -> meta accessed changed dev nlink generation context:text ; 扩展属性及稳定对象身份"
+        },
+        {
+          "code": 24,
+          "name": "updateMetadata",
+          "contract": "handle mask mode uid gid accessed modified path:text -> - ; 只修改掩码选定的元数据"
+        },
+        {
+          "code": 25,
+          "name": "renameChecked",
+          "contract": "flags expectedObject expectedModified source:text target:text -> - ; 满足目标条件时原子改名"
+        },
+        {
+          "code": 26,
+          "name": "setAttribute",
+          "contract": "flags path:text name:text value:bytes -> - ; 条件创建或替换指定二进制属性"
+        },
+        {
+          "code": 27,
+          "name": "makeDirectoryLabeled",
+          "contract": "permission uid gid path:text context:text -> - ; 原子创建具有客机属主和安全上下文的目录"
+        },
+        {
+          "code": 28,
+          "name": "createOwned",
+          "contract": "mode permission uid gid path:text -> handle ; 排他创建带客机身份和模式的普通文件并返回打开句柄"
+        },
+        {
+          "code": 29,
+          "name": "privateRecord",
+          "contract": "action uid scope:bytes value:bytes -> value:bytes ; 按主体和精确作用域原子访问私有记录"
+        },
+        {
+          "code": 30,
+          "name": "volumeUsage",
+          "contract": "-> usedBytes availableBytes ; 查询卷内普通文件字节合计和底层卷可用字节数"
+        },
+        {
+          "code": 31,
+          "name": "allocatedBlocks",
+          "contract": "handle -> blocks ; 返回已打开对象的实际分配量，单位为 512 字节"
+        },
+        {
+          "code": 32,
+          "name": "removeChecked",
+          "contract": "flags expectedObject expectedModified path:text -> - ; 在同一命名空间事务内核对类型及对象条件再删除"
         }
       ]
     }

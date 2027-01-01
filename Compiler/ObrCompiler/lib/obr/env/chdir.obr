@@ -1,4 +1,4 @@
-/* 兼容入口：切换目录统一走私有 ABI。 */
+/* 切换当前进程的工作目录。 */
 #VERSION 2
 import obr.env.chdir;
 import obr.abi.core;

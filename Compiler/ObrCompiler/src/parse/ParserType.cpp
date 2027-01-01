@@ -57,7 +57,7 @@ namespace parse {
     return parsed;
   }
 
-  /* M-B：span[元素] 是两字切片值类型（元素位地址 + 元素个数）。类型位置识别 span[T]；
+  /* M-B：span[元素] 是两字切片值类型（元素字节地址 + 元素个数）。类型位置识别 span[T]；
      裸 span(...) 调用保持现状（obr::ui::span / obr::text::span 不受影响）。
      进来时 span 字已吃掉，当前位置是 [。 */
   /* 批次 3B：fixed[F] 定点标量类型；F 是非负整数常量（范围由 Sema 带定位校验）。 */

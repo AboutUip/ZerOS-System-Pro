@@ -1,11 +1,14 @@
-/* 开发者按退出码交回一次。调用方写 once(code)，不写 home。
-   服务 28 和 obr.proc.proc 的 exit 是同一扇门：监督核通知正在等的父任务，再卸下这颗核心。
-   系统调用 1 的 invoke 会把数交回调用方，进程还在，壳就停在 wait 上，Ctrl-C 也叫不醒。
-   这里不返回到调用方。 */
+/* 正常退出先排空唯一的 stdout 缓冲。 */
 #VERSION 2
+#DYN
 import obr.proc.exit;
 import obr.abi.core;
+import obr.sys.print;
+import obr.sys.status;
 
 export deRfun obr::exit::once(long code): long {
+  if (code < 0L || code > 255L) { return (long)obr::status::Status::Invalid; }
+  long status = obr::print::flush();
+  if (status != 0L) { return status; }
   return obr::abi::exit(code);
 }

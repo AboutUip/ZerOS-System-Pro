@@ -1,81 +1,33 @@
-/* 兼容入口：审计/登录记录读取统一走私有 ABI；旧 Status 枚举值保持不变。 */
 #VERSION 2
 import obr.audit.audit;
 import obr.abi.core;
 import obr.sys.status;
 
 deRfun obr::audit::count(): long {
-  return obr::abi::auditCount();
+  long count = 0L;
+  array[long, 7] fields;
+  long status = obr::abi::accountingRecord(1L, -1L, &count, &fields[0]);
+  return status == 0L ? count : status;
 }
 
-@Fails deRfun obr::audit::seq(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::auditRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a0;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::audit::Status::Missing);
-  }
-  throw fail.of(obr::audit::Status::Denied);
+private @Fails deRfun auditField(long index, int field): long {
+  if (index < 0L) { throw fail.of(obr::audit::Status::Missing); }
+  long count = 0L;
+  array[long, 7] fields;
+  long status = obr::abi::accountingRecord(1L, index, &count, &fields[0]);
+  if (status == (long)obr::status::Status::Missing) { throw fail.of(obr::audit::Status::Missing); }
+  if (status != 0L) { throw fail.of(status); }
+  return fields[field];
 }
 
-@Fails deRfun obr::audit::pid(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::auditRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a1;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::audit::Status::Missing);
-  }
-  throw fail.of(obr::audit::Status::Denied);
-}
+@Fails deRfun obr::audit::seq(long index): long { return auditField(index, 0)?; }
 
-@Fails deRfun obr::audit::kind(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::auditRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a2;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::audit::Status::Missing);
-  }
-  throw fail.of(obr::audit::Status::Denied);
-}
+@Fails deRfun obr::audit::pid(long index): long { return auditField(index, 1)?; }
 
-@Fails deRfun obr::audit::arg0(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::auditRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a3;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::audit::Status::Missing);
-  }
-  throw fail.of(obr::audit::Status::Denied);
-}
+@Fails deRfun obr::audit::kind(long index): long { return auditField(index, 2)?; }
 
-@Fails deRfun obr::audit::arg1(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::auditRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a4;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::audit::Status::Missing);
-  }
-  throw fail.of(obr::audit::Status::Denied);
-}
+@Fails deRfun obr::audit::arg0(long index): long { return auditField(index, 3)?; }
 
-@Fails deRfun obr::audit::result(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::auditRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a5;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::audit::Status::Missing);
-  }
-  throw fail.of(obr::audit::Status::Denied);
-}
+@Fails deRfun obr::audit::arg1(long index): long { return auditField(index, 4)?; }
+
+@Fails deRfun obr::audit::result(long index): long { return auditField(index, 5)?; }

@@ -1,16 +1,12 @@
-/* 客程序用库打开控制台并写一行。只用来确认库能编过，不放进引导。 */
+/* 打开控制台，写入 UTF-8，并关闭获得的描述符。 */
+#VERSION 2
+#DYN
 import obr.term.console;
-import obr.proc.proc;
-
+import obr.fs.fd;
 deRfun main(): int {
-  long home = obr::proc::home();
-  long opened = obr::con::open(home);
-  if (opened != 0L) {
-    return 0;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  if (obr::con::write(home, fd, "hi\n") != 0L) {
-    return 0;
-  }
-  return 1;
+  long fd = obr::con::open();
+  if (fd < 0L) return 1;
+  long written = obr::con::write(fd, "hi\n");
+  try { obr::fd::shut(fd)?; } catch (fail e) { return 2; }
+  return written == 3L ? 0 : 3;
 }

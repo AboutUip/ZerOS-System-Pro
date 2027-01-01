@@ -25,6 +25,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCliMain } from "./Build/CliMain.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const defaultRoot = path.resolve(here, "..");
@@ -786,9 +787,10 @@ function renderRust(model) {
   lines.push(`        assert_eq!(FORMAT_COUNT, ${String(identity.formatCount)});`);
   lines.push("        assert_eq!(FORMAT_SPECS.len(), FORMAT_COUNT);");
   lines.push("        assert_eq!(FORMAT_FIXTURES.len(), FORMAT_COUNT);");
-  lines.push("        assert_eq!(PROTOCOL_IDS[0], \"ZMP2\");");
-  lines.push("        assert_eq!(PROTOCOL_IDS[PROTOCOL_COUNT - 1], \"ZCLK2\");");
-  lines.push("        assert_eq!(PROTOCOL_CACHE_KEYS[0], \"ZMP2@2:e801809aed9b694d:ae19e8a2eb4a75bf\");");
+  for (const [index, protocol] of model.protocols.entries()) {
+    lines.push(`        assert_eq!(protocol_index("${protocol.id}"), Some(${index}));`);
+    lines.push(`        assert_eq!(PROTOCOL_CACHE_KEYS[${index}], "${protocol.cacheKey}");`);
+  }
   lines.push("        assert!(VECTORS_JSON.contains(\"zeros.protocol.vectors/1\"));");
   lines.push("        assert!(VECTORS_JSON.contains(VECTORS_SHA256));");
   lines.push("        assert!(VECTORS_JSON.contains(SOURCE_IDENTITY_SHA256));");
@@ -1060,7 +1062,7 @@ function main() {
   }
 }
 
-if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliMain(import.meta)) {
   main();
 }
 

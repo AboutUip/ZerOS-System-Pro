@@ -4,7 +4,7 @@ const vscode = require("vscode");
 const path = require("node:path");
 const { Client, supported, config, rootOf } = require("./client");
 const { registerProviders } = require("./providers");
-const { check, CompilerQueue, parseDiagnostic, executable } = require("./compiler");
+const { check, CompilerQueue, executable } = require("./compiler");
 const { key } = require("./project");
 
 function diagnostics(items, source) {
@@ -141,7 +141,7 @@ function activate(context) {
       update(file, { text: "Obr: 检查中", detail: "obrc lint", busy: true });
       const result = await check({ compiler: binary, file, dirs: info.dirs, signal, snapshot: doc.isDirty ? doc.getText() : undefined });
       if (!result || !valid()) return;
-      const items = result.diagnostics ?? parseDiagnostic(result.output, file, doc.getText().split(/\r\n|\r|\n/));
+      const items = result.diagnostics;
       if (result.ok) {
         if (items.length) compiler.set(doc.uri, diagnostics(items, "obrc"));
         const detail = result.mode === "lint-json" ? "obrc --lint 检查通过。" : "obrc 单文件检查通过，不含链接。";

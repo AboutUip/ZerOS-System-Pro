@@ -1,11 +1,6 @@
 /* 把十六进制字符串收成非负的有符号 long，或把非负 long 写成十六进制。
-   不替换 obr.text.num、obr.text.base、obr.fs.file、obr.text.text、obr.text.fmt、obr.sys.io、obr.proc.proc、obr.fs.path：
-   它们已有的入口签名保持原样。十进制仍在 obr.text.num。
-   也不改 obr.sys、obr.sys.os。
-   入参是字符串或 long，不是窗口里的八位组，调用方不传 home。
    可选前缀只有 0x 或 0X。数位是 0-9 和 a-f、A-F。
-   不认空白、下划线和小数点。正号和负号也不是数位。
-   这一片不是整库升级。 */
+   不认空白、下划线和小数点。正号和负号也不是数位。 */
 namespace obr {
 namespace hex {
 /* parse 或 text 失败时调用方能看见的状态。这是这一片自己的枚举。

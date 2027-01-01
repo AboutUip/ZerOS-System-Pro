@@ -1,3 +1,0 @@
-# 路径相对本文件。函数体和头文件在同一目录。
-module obr.stat.lmtime
-impl lmtime.obr

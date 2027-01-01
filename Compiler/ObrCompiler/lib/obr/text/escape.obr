@@ -6,7 +6,7 @@ import memory;
 import obr.text.escape;
 
 deRfun escU8(long addr, long index): long {
-  long value = memory::loadOctet(addr + index * 8L);
+  long value = memory::loadOctet(addr + index);
   if (value < 0L) {
     value = value + 256L;
   }
@@ -186,7 +186,7 @@ deRfun obr::escape::encode(long dest, long scalar): long {
   long packed = obr::escape::utf8Pack(scalar);
   long index = 0L;
   while (index < total) {
-    memory::storeOctet(packed % 256L, dest + index * 8L);
+    memory::storeOctet(packed % 256L, dest + index);
     packed = packed / 256L;
     index = index + 1L;
   }

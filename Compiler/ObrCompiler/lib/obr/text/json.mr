@@ -13,6 +13,9 @@ deRfun parse(string text): long;
 /* Reject an untrusted document before allocating more than maxNodes entries;
    the root counts as one. Invalid/non-positive limits reject the input. */
 deRfun parseLimited(string text, long maxNodes): long;
+/* Drop the document and reusable scratch references before rewinding their
+   allocation scope. All existing node numbers become invalid. */
+deRfun reset(): void;
 deRfun ok(): long;
 deRfun root(): long;
 deRfun kind(long node): long;

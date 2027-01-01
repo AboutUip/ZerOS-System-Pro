@@ -1,0 +1,5 @@
+module obr.proc.exit
+impl exit.obr
+impl ../abi/core.obr
+impl ../text/text.obr
+impl ../sys/status.obr

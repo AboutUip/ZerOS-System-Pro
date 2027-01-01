@@ -1,3 +1,4 @@
+import { commandCompleted } from "./ztrace-completion.mjs";
 /**
  * ZerOS 观测域（ObservationScope）工具侧第一步：按范围筛选 trace 记录。
  *
@@ -38,6 +39,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { protocolById } from "./protocol-constants.generated.mjs";
 
 /* -------------------------------------------------------------------------- */
 /* 1. 事件语义（每条都有源码出处）                                             */
@@ -62,7 +64,6 @@ export const TRACE_OPS = {
   3: { name: "exchange", a0: "扩展口下标", a1: "方向", span: "本次交换", source: "ZerOS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts:358" },
   4: { name: "exchange-reply", a0: "扩展口下标", a1: "方向", span: "同 exchange", source: "ZerOS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts:359" },
   5: { name: "core-stop", a0: "停机原因(0=halt 1=yield 2=svc 3=fail)", a1: "指令下标", source: "ZerOS-PRO/Hardware/Motherboard/Seat/CpuSeat.ts:465" },
-  6: { name: "prompt", span: "命令 span", source: "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts:1720" },
   7: { name: "command", span: "命令 span", source: "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts:1705" },
   8: { name: "command-end", span: "命令 span", source: "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts:1703" },
   9: { name: "install", a0: "目标核心", a1: "映像长度", span: "本次装入", source: "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts:4402" },
@@ -76,7 +77,7 @@ export const TRACE_OPS = {
   17: { name: "frame", span: "本次帧传输", source: "ZerOS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts:266" },
   18: { name: "frame-end", span: "同 frame", source: "ZerOS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts:272" },
   19: { name: "exec", a0: "本次执行条数", span: "所属命令 span", source: "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts:1658" },
-  20: { name: "insn", a0: "pc 或起始 pc", a1: "采样条数", source: "ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts:71 / Cpu/Host/CoreDispatch.ts:1829" },
+  20: { name: "insn", a0: "ZCP3 字节 PC（A0/A0High）", a1: "采样执行单位数", source: "ZerOS-PRO/Hardware/Diagnostics/Enum/TraceOp.ts" },
   21: { name: "wake", a0: "service", span: "被回复的 svc", source: "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts:1760" },
   22: { name: "host-message", a0: "板级消息种类", source: "ZerOS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts:426" },
   23: { name: "host-reject", a0: "来源", a1: "原因", source: "ZerOS-PRO/Hardware/Diagnostics/Host/WorkerTrace.ts:57" },
@@ -90,7 +91,7 @@ export const TRACE_OPS = {
   31: { name: "pointer-consumed", a0: "关联号", a1: "打包的指针载荷", source: "ZerOS-PRO/Hardware/Motherboard/Seat/CpuSeat.ts:270" },
   32: { name: "gpu-stage", a0: "场景命令数", a1: "加速命令数", source: "ZerOS-PRO/Hardware/Gpu/Host/GpuDispatch.ts:251" },
   33: { name: "gpu-phase", a0: "阶段", a1: "值（微秒）", source: "ZerOS-PRO/Hardware/Gpu/Host/GpuDispatch.ts:66" },
-  34: { name: "process-exit", a0: "退出码", coreNote: "Core 是核心号，不是 pid", source: "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts:4965 / Cpu/Native/NativeCore.ts:328" },
+  34: { name: "process-exit", a0: "退出码", coreNote: "Core 是核心号，不是 pid", source: "ZerOS-PRO/Hardware/Diagnostics/Enum/TraceOp.ts" },
 };
 
 const OPS_WITH_SERVICE = new Set([1, 2, 13, 21]);
@@ -410,10 +411,8 @@ export function selectStopsFaults(rows, filters, schema) {
  * 同核换任务会让在途 span 串号或漏闭合。有这种证据时标记 ambiguous，提示“先按记账缺口查，
  * 不要直接判定挂死”。
  */
-/** 按设计就不回复的服务：28 exit（ZerOS-PRO/Kernel/Init/start.obr 服务 28 分支“不再回复调用者”）。 */
-const NO_REPLY_SERVICES = new Map([
-  [28, "服务 28（exit）按设计不回复调用者；父任务 wait 时由 procExit 交回状态（Kernel/Init/start.obr）"],
-]);
+const EXIT_SERVICE = protocolById("ZKABI2").tables.find(({ name }) => name === "KABIOperation").rows
+  .find(({ name }) => name === "exit").code;
 export function analyzeSvcPairs(rows, filters, capture) {
   const scope = rows.filter((row) => {
     const entry = row.entry;
@@ -430,19 +429,19 @@ export function analyzeSvcPairs(rows, filters, capture) {
     if (row.commandIndex < 0) return null;
     const command = capture.commands[row.commandIndex];
     if (command === undefined) return null;
-    const prompts = command.status !== null && typeof command.status === "object" ? Number(command.status.Prompts ?? 0) : 0;
+    const completed = commandCompleted(command);
     return {
       error: typeof command.error === "string" ? command.error : null,
-      prompts,
+      completed,
       exitCode: command.exitCode ?? null,
     };
   };
   const verdictOf = (outcome) => {
     if (outcome === null) return "boot 窗口没有命令结果，只能看原始记录";
-    const succeeded = outcome.error === null && outcome.prompts >= 1;
+    const succeeded = outcome.error === null && outcome.completed;
     return succeeded
       ? "命令已成功回到提示符：更像 trace 记账缺口（同核任务切换），不是挂死"
-      : `命令本身没有成功（error=${outcome.error ?? "无"} prompts=${outcome.prompts}）：才值得怀疑真没回复`;
+      : `命令本身没有成功（error=${outcome.error ?? "无"} completed=${outcome.completed}）：才值得怀疑真没回复`;
   };
   const paired = [];
   const unreplied = [];
@@ -451,7 +450,7 @@ export function analyzeSvcPairs(rows, filters, capture) {
   for (const row of scope) {
     const entry = row.entry;
     if (entry.Op !== 2) continue;
-    const key = `${entry.Core}|${entry.Span}|${entry.A0}`;
+    const key = `${row.commandIndex}|${entry.Core}|${entry.Span}|${entry.A0}`;
     const list = replyIndex.get(key);
     if (list === undefined) replyIndex.set(key, [row]);
     else list.push(row);
@@ -459,7 +458,7 @@ export function analyzeSvcPairs(rows, filters, capture) {
   for (const row of scope) {
     const entry = row.entry;
     if (entry.Op !== 1) continue;
-    const candidates = replyIndex.get(`${entry.Core}|${entry.Span}|${entry.A0}`);
+    const candidates = replyIndex.get(`${row.commandIndex}|${entry.Core}|${entry.Span}|${entry.A0}`);
     const reply = candidates === undefined
       ? undefined
       : candidates.find((candidate) => candidate.entry.At > entry.At);
@@ -468,14 +467,15 @@ export function analyzeSvcPairs(rows, filters, capture) {
       continue;
     }
     const switchEvidence = scope.filter((candidate) => {
-      const later = candidate.entry.Core === entry.Core && candidate.entry.At > entry.At;
+      const later = candidate.commandIndex === row.commandIndex && candidate.entry.Core === entry.Core && candidate.entry.At > entry.At;
       if (!later) return false;
       if (candidate.entry.Op === 34) return true;
       if (candidate.entry.Op === 5 && candidate.entry.A0 !== 2) return true;
       return candidate.entry.Op === 1 && candidate.entry.Span !== entry.Span;
     });
     const outcome = outcomeOf(row);
-    const designNote = NO_REPLY_SERVICES.get(entry.A0) ?? null;
+    const designNote = capture.protocols?.syscall === "ZKABI2" && entry.A0 === EXIT_SERVICE
+      ? "ZKABI2 exit 按设计不回复调用者；父进程通过 wait 取得退出状态" : null;
     unreplied.push({
       span: entry.Span,
       core: entry.Core,
@@ -1010,7 +1010,7 @@ function usage() {
     "  --use-session               跑全部 active 的 scope，按 scope 分组并给重叠矩阵",
     "",
     "spec 语法：",
-    "  选择器：window=command:3;core=3-7;service=17;op=svc;pid=4;stop-op=core;since=…;until=…",
+    "  选择器：window=command:3;core=3-7;service=2;op=svc;pid=4;stop-op=svc;since=…;until=…",
     "  任务域：task=<pid|shell|init>;relation=self|descendants[;window=…]",
     "  注意：execChain/serviceClosure 留给 image/module/device 步，这里不猜。",
   ].join("\n");

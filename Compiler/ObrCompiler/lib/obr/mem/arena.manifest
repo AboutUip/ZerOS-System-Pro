@@ -1,3 +1,2 @@
 module obr.mem.arena
 impl arena.obr
-impl ../proc/proc.obr

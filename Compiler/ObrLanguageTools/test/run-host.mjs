@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 const here = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const windows = process.platform === "win32";
 const cli = process.env.OBR_TEST_EDITOR || (windows ? join(process.env.ProgramFiles, "cursor", "Cursor.exe") : "code");
+const compiler = process.env.OBRC || resolve(here, "../ObrCompiler", windows ? "obrc.exe" : "obrc");
 // 某些命令行启动器会立即退出。支持在确认隔离宿主退出后，再收取同一轮结果并清理。
 function collect(dir) {
   const marker = join(dir, "obr-smoke", "passed");
@@ -25,6 +26,12 @@ const folder = join(temp, "obr-smoke");
 mkdirSync(folder);
 writeFileSync(join(folder, "sample_api.mr"), "struct Pair { int left; int right; }\n/* 测试说明 */\ndeRfun sum(int x, int y): int;\n");
 writeFileSync(join(folder, "sample.obr"), "import sample_api;\ndeRfun main(): int {\n  Pair p;\n  int a =p.left;\n  return sum(p.left, 2);\n}\n");
+writeFileSync(join(temp, "preview.obr"), "#VERSION 2\ndeRfun main(): int { return 0; }\n");
+const image = spawnSync(compiler, ["preview.obr", "-debug", "-o", "obr-smoke/preview"], { cwd: temp, stdio: "inherit" });
+if (image.error || image.status !== 0) {
+  console.error("宿主用例无法生成 ZBIN 预览样本：", image.error ?? image.status);
+  process.exit(1);
+}
 const args = [
   "--new-window", "--disable-extensions", "--disable-updates", "--skip-welcome", "--skip-release-notes",
   `--user-data-dir=${join(temp, "user")}`, `--extensions-dir=${join(temp, "extensions")}`,

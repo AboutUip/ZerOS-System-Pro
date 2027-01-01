@@ -1,19 +1,23 @@
-/* 兼容入口：按读写打开已有路径统一走私有 ABI。 */
+/* 以读写方式打开已有路径。 */
 #VERSION 2
 import obr.fs.rw;
 import obr.abi.core;
 import obr.sys.status;
+import obr.fs.stream;
 
 @Fails deRfun obr::rw::open(long dirfd, string path): long {
-  long fd = obr::abi::openAt(dirfd, path, 2L);
+  long fd = obr::abi::openAt(dirfd, path, obr::stream::OpenReadWrite);
   if (fd >= 0L) {
     return fd;
   }
   if (fd == (long)obr::status::Status::Missing) {
     throw fail.of(obr::rw::Status::Missing);
   }
-  if (fd == (long)obr::status::Status::Full) {
+  if (fd == (long)obr::status::Status::Full || fd == -24L) {
     throw fail.of(obr::rw::Status::Full);
+  }
+  if (fd == (long)obr::status::Status::NotImplemented) {
+    throw fail.of(obr::rw::Status::NotImplemented);
   }
   throw fail.of(obr::rw::Status::Denied);
 }

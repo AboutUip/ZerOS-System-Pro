@@ -1,0 +1,404 @@
+#VERSION 2
+import obr.ime;
+import obr.abi.core;
+import obr.text.text;
+import memory;
+
+const long ImeMagic = 0x314d495aL; /* ZIM1 */
+
+export deRfun obr::ime::frameHeader(long frame, long op, long serial, long context, long epoch, long arg, long extra, long size): void {
+    memory::store64(ImeMagic, frame);
+    memory::store64(op, frame + 8L);
+    memory::store64(serial, frame + 16L);
+    memory::store64(context, frame + 24L);
+    memory::store64(epoch, frame + 32L);
+    memory::store64(arg, frame + 40L);
+    memory::store64(extra, frame + 48L);
+    memory::store64(size, frame + 56L);
+}
+
+deRfun imeReadExact(long handle, long at, long size, long deadline, boolean eof): long {
+    long done = 0L;
+    while (done < size) {
+        long n = obr::abi::readUntil(handle, at + done, size - done, deadline);
+        if (n < 0L) return n;
+        if (n == 0L) {
+            if (eof && done == 0L) return 0L;
+            return -32L; /* Peer closed after a partial frame. */
+        }
+        done = done + n;
+    }
+    return 1L;
+}
+
+deRfun imeReadHead(long handle, long frame, long deadline): long {
+    long status = imeReadExact(handle, frame, obr::ime::HeaderBytes, deadline, true);
+    if (status != 1L) return status;
+    long size = memory::load64(frame + 56L);
+    if (memory::load64(frame) != ImeMagic || size < 0L || size > obr::ime::BodyLimit) return -74L;
+    return 1L;
+}
+
+export deRfun obr::ime::readFrame(long handle, long frame, long deadline): long {
+    long status = imeReadHead(handle, frame, deadline);
+    if (status != 1L) return status;
+    return imeReadExact(handle, frame + obr::ime::HeaderBytes, memory::load64(frame + 56L), deadline, false);
+}
+
+export deRfun obr::ime::readRequest(long handle, long frame, long deadline): long {
+    long status = imeReadHead(handle, frame, deadline);
+    if (status == 1L && memory::load64(frame + 56L) != 0L) return -74L;
+    return status;
+}
+
+export deRfun obr::ime::writeFrame(long handle, long frame, long deadline): long {
+    long size = memory::load64(frame + 56L);
+    if (memory::load64(frame) != ImeMagic || size < 0L || size > obr::ime::BodyLimit) return -22L;
+    size = size + obr::ime::HeaderBytes;
+    long done = 0L;
+    while (done < size) {
+        long n = obr::abi::writeUntil(handle, frame + done, size - done, deadline);
+        if (n <= 0L) return n < 0L ? n : -67L;
+        done = done + n;
+    }
+    return 0L;
+}
+
+export deRfun obr::ime::connect(obr::ime::Client* c, long request, long reply, long frame): long {
+    if (request < 0L || reply < 0L || request == reply || frame <= 0L || frame % 8L != 0L) return -22L;
+    c.request = request;
+    c.reply = reply;
+    c.child = 0L;
+    c.frame = frame;
+    c.serial = 0L;
+    c.pending = 0L;
+    c.context = 0L;
+    c.epoch = 0L;
+    c.poisoned = 0L;
+    c.allowedContext = 0L; c.allowedEpoch = 0L;
+    c.sent = 0L; c.received = 0L; c.narrowWrite = false;
+    memory::store64(0L, frame + 56L);
+    return 0L;
+}
+
+export deRfun obr::ime::authorize(): long {
+    long uid = 0L; long gid = 0L; long effective = 0L; long effectiveGroup = 0L;
+    long status = obr::abi::credentials(&uid, &gid, &effective, &effectiveGroup);
+    if (status != 0L) return status;
+    if (uid < 0L || gid < 0L || uid != effective || gid != effectiveGroup) return -13L;
+    return 0L;
+}
+
+export deRfun obr::ime::offerStreams(long slave, long channel, long send, long receive): long {
+    if (slave < 0L || channel < 1L || channel > 65535L || send < 0L || receive < 0L || send == receive) return -22L;
+    array[long, 4] input;
+    array[long, 2] vector;
+    input[0] = slave; input[1] = channel; input[2] = send; input[3] = receive;
+    vector[0] = (long)&input[0]; vector[1] = 32L;
+    long used = 0L; long detail = 0L;
+    return obr::abi::requestStatus(obr::abi::request(86L, (long)&vector[0], 1L, 0L, 0L, 0L, &used, &detail));
+}
+
+export deRfun obr::ime::launch(obr::ime::Client* c, long frame, string stateDir): long {
+    if (frame <= 0L || frame % 8L != 0L) return -22L;
+    long status = obr::ime::authorize();
+    if (status != 0L) return status;
+    long input = -1L; long put = -1L; long get = -1L; long output = -1L;
+    status = obr::abi::pipePair(&input, &put);
+    if (status != 0L) return status;
+    status = obr::abi::pipePair(&get, &output);
+    if (status != 0L) {
+        obr::abi::close(input);
+        obr::abi::close(put);
+        return status;
+    }
+    int count = stateDir == "" ? 3 : 5;
+    array[string] args = new array[string](count);
+    args[0] = "/bin/ime";
+    if (count == 5) { args[1] = "--state-dir"; args[2] = stateDir; }
+    args[count - 2] = "serve";
+    args[count - 1] = "--inherited";
+    array[long] handles = new array[long](4);
+    handles[0] = input; handles[1] = 0L; handles[2] = output; handles[3] = 1L;
+    long child = obr::abi::spawnWithHandles("/bin/ime", args, null, handles);
+    obr::abi::close(input);
+    obr::abi::close(output);
+    if (child <= 0L) {
+        obr::abi::close(put);
+        obr::abi::close(get);
+        return child == 0L ? -67L : child;
+    }
+    obr::ime::connect(c, put, get, frame);
+    c.child = child;
+    return 0L;
+}
+
+export deRfun obr::ime::disconnect(obr::ime::Client* c): void {
+    if (c.request >= 0L) obr::abi::close(c.request);
+    if (c.reply >= 0L) obr::abi::close(c.reply);
+    c.request = -1L; c.reply = -1L; c.poisoned = 1L; c.pending = 0L;
+    c.allowedContext = 0L; c.allowedEpoch = 0L;
+    memory::repeat(c.frame, 0L, obr::ime::FrameBytes);
+}
+
+export deRfun obr::ime::cancelQueued(obr::ime::Client* c): long {
+    if (c.poisoned != 0L || c.pending == 0L || c.sent != 0L) return -16L;
+    c.pending = 0L;
+    obr::ime::invalidate(c);
+    return 0L;
+}
+
+export deRfun obr::ime::invalidate(obr::ime::Client* c): void {
+    c.allowedContext = 0L;
+    c.allowedEpoch = 0L;
+    if (c.pending == 1L) c.allowedEpoch = -1L;
+    if (c.pending == 0L) {
+        long size = memory::load64(c.frame + 56L);
+        memory::repeat(c.frame + 8L, 0L, size + 56L);
+    }
+}
+
+deRfun imeControl(long op): boolean { return op >= 16L && op <= 21L; }
+
+export deRfun obr::ime::queue(obr::ime::Client* c, long op, long context, long epoch, long arg, long extra): long {
+    if (c.poisoned != 0L) return -67L;
+    if (c.pending != 0L) return -16L;
+    long serial = 0L;
+    if (imeControl(op)) {
+        if (context != 0L || epoch != 0L || (op >= 20L ? arg <= 0L : arg != 0L) || extra != 0L) return -22L;
+    } else {
+        if (op < 1L || op > 7L || epoch <= 0L || (op == 2L ? context != 0L : context <= 0L)) return -22L;
+        if (op >= 3L && (context != c.allowedContext || epoch != c.allowedEpoch)) return -116L;
+        if (c.serial == 9223372036854775807L) return -75L;
+        serial = c.serial + 1L;
+        if (op <= 2L) obr::ime::invalidate(c);
+    }
+    long previous = memory::load64(c.frame + 56L);
+    if (previous > 0L) memory::repeat(c.frame + 64L, 0L, previous);
+    obr::ime::frameHeader(c.frame, op, serial, context, epoch, arg, extra, 0L);
+    if (serial != 0L) c.serial = serial;
+    c.pending = op;
+    c.context = context;
+    c.epoch = epoch;
+    c.sent = 0L; c.received = 0L; c.narrowWrite = false;
+    return 0L;
+}
+
+export deRfun obr::ime::send(obr::ime::Client* c, long op, long context, long epoch, long arg, long extra, long deadline): long {
+    long status = obr::ime::queue(c, op, context, epoch, arg, extra);
+    if (status != 0L) return status;
+    status = obr::ime::writeFrame(c.request, c.frame, deadline);
+    if (status != 0L) obr::ime::disconnect(c);
+    else c.sent = obr::ime::HeaderBytes;
+    return status;
+}
+
+deRfun imeWritePart(long handle, long address, long left, long deadline, boolean* narrow, boolean freshRequest): long {
+    if (left <= 0L || deadline <= 0L) return -22L;
+    // A writable pipe may have room for only one byte; an atomic small
+    // write can therefore park even after watch. Bound the attempt.
+    long count = *narrow ? 1L : left;
+    long n = obr::abi::writeUntil(handle, address, count, deadline);
+    if (n == -110L || n == -11L) { *narrow = n == -11L || !freshRequest; return 0L; }
+    if (n < 0L) return n;
+    if (n == 0L || n > count) return -67L;
+    *narrow = false;
+    return n;
+}
+
+export deRfun obr::ime::writeFragment(long handle, long address, long left, long deadline, boolean* narrow): long {
+    return imeWritePart(handle, address, left, deadline, narrow, false);
+}
+
+export deRfun obr::ime::sendStep(obr::ime::Client* c, long deadline): long {
+    if (c.pending == 0L || c.poisoned != 0L) return -67L;
+    if (c.sent == obr::ime::HeaderBytes) return 1L;
+    // A private request pipe has one outstanding frame and the preceding
+    // request was consumed before its reply. A scheduling timeout alone is
+    // not evidence of a full pipe. Do not turn an untouched atomic header
+    // into a one-byte prefix which cannot be withdrawn on a job change.
+    long n = imeWritePart(c.request, c.frame + c.sent, obr::ime::HeaderBytes - c.sent, deadline, &c.narrowWrite, c.sent == 0L);
+    if (n < 0L) { obr::ime::disconnect(c); return n; }
+    c.sent += n;
+    return c.sent == obr::ime::HeaderBytes ? 1L : 0L;
+}
+
+deRfun imeSafeText(long at, long size): boolean {
+    long pos = 0L;
+    long scalar = 0L;
+    while (pos < size) {
+        pos = obr::text::next(at, size, pos, &scalar);
+        if (pos < 0L || scalar < 32L || (scalar >= 127L && scalar <= 159L)) return false;
+    }
+    return true;
+}
+
+deRfun imeUpdateOk(long frame, long size): boolean {
+    long base = frame + 64L;
+    if (size < 64L) return false;
+    long key = memory::load64(base);
+    long page = memory::load64(base + 8L);
+    long total = memory::load64(base + 16L);
+    long count = memory::load64(base + 24L);
+    long flags = memory::load64(base + 32L);
+    if (key < 0L || key > 64L || key > size - 64L || page < 0L || count < 0L || count > 32L || total < count || flags < 0L || flags > 7L) return false;
+    if (!imeSafeText(base + 64L, key)) return false;
+    long at = 64L + key;
+    while (count > 0L) {
+        if (size - at < 8L) return false;
+        long chunk = memory::load64(base + at);
+        at = at + 8L;
+        if (chunk <= 0L || chunk > size - at) return false;
+        if (!imeSafeText(base + at, chunk)) return false;
+        at = at + chunk;
+        count = count - 1L;
+    }
+    return at == size;
+}
+
+export deRfun obr::ime::controlReply(long frame, long op, long* status, long* flags, long* aliasBytes): long {
+    if (!imeControl(op) || memory::load64(frame) != ImeMagic || memory::load64(frame + 8L) != op + 128L ||
+        memory::load64(frame + 16L) != 0L || memory::load64(frame + 24L) != 0L || memory::load64(frame + 32L) != 0L) return -74L;
+    long result = memory::load64(frame + 40L);
+    long bits = memory::load64(frame + 48L);
+    long size = memory::load64(frame + 56L);
+    if ((op == 19L || op == 20L) && result >= 0L) {
+        if ((result != obr::ime::Loading && result != obr::ime::Prepared) || bits <= 0L || size != 0L) return -74L;
+        *status = result; *flags = bits; *aliasBytes = 0L;
+        return 0L;
+    }
+    if (result > 0L || bits < 0L || bits > 7L || size < 0L || size > 64L) return -74L;
+    if (result < 0L || op == 18L || bits % 2L == 0L) {
+        if (size != 0L) return -74L;
+    } else {
+        if (size == 0L) return -74L;
+        long i = 0L;
+        while (i < size) {
+            long ch = memory::loadOctet(frame + 64L + i);
+            if (!((ch >= 48L && ch <= 57L) || (ch >= 65L && ch <= 90L) || (ch >= 97L && ch <= 122L) ||
+                ch == 45L || ch == 46L || ch == 95L) || (i == 0L && ch == 46L) || (size == 1L && ch == 45L)) return -74L;
+            i = i + 1L;
+        }
+    }
+    *status = result; *flags = bits; *aliasBytes = size;
+    return 0L;
+}
+
+deRfun imeFinishReply(obr::ime::Client* c, long context, long epoch, boolean eligible, long status): long {
+    long request = c.pending;
+    long frame = c.frame;
+    long serial = imeControl(request) ? 0L : c.serial;
+    if (status != 1L || memory::load64(frame + 8L) != request + 128L || memory::load64(frame + 16L) != serial ||
+        memory::load64(frame + 24L) != c.context || memory::load64(frame + 32L) != c.epoch) {
+        obr::ime::disconnect(c);
+        return status < 0L ? status : -67L;
+    }
+    c.pending = 0L;
+    long result = memory::load64(frame + 40L);
+    long size = memory::load64(frame + 56L);
+    boolean valid = size == 0L;
+    if (imeControl(request)) {
+        long bits = 0L; long aliasBytes = 0L;
+        valid = obr::ime::controlReply(frame, request, &result, &bits, &aliasBytes) == 0L;
+    } else if (result > 0L) {
+        if (result == 1L) valid = imeUpdateOk(frame, size);
+        else if (result == 2L && request == 4L) valid = size > 0L && size <= 16384L && imeSafeText(frame + 64L, size);
+        else valid = false;
+    }
+    if (!valid) {
+        obr::ime::disconnect(c);
+        return -74L;
+    }
+    if (context != c.context || epoch != c.epoch || (!eligible && context != 0L && !(request == 1L && result == 0L)) ||
+        (request == 1L && c.allowedEpoch < 0L) ||
+        (request >= 3L && request <= 7L && (context != c.allowedContext || epoch != c.allowedEpoch))) {
+        obr::ime::invalidate(c);
+        return -116L;
+    }
+    if (request == 1L && result == 1L) {
+        c.allowedContext = context;
+        c.allowedEpoch = epoch;
+    }
+    return result;
+}
+
+export deRfun obr::ime::receive(obr::ime::Client* c, long context, long epoch, boolean eligible, long deadline): long {
+    if (c.poisoned != 0L || c.pending == 0L || c.sent != obr::ime::HeaderBytes) return -67L;
+    return imeFinishReply(c, context, epoch, eligible, obr::ime::readFrame(c.reply, c.frame, deadline));
+}
+
+export deRfun obr::ime::receiveStep(obr::ime::Client* c, long context, long epoch, boolean eligible, long* result): long {
+    if (c.poisoned != 0L || c.pending == 0L || c.sent != obr::ime::HeaderBytes) return -67L;
+    long limit = obr::ime::HeaderBytes;
+    if (c.received >= limit) limit += memory::load64(c.frame + 56L);
+    long n = obr::abi::read(c.reply, c.frame + c.received, limit - c.received);
+    if (n == -11L) return 0L;
+    if (n <= 0L) return imeFinishReply(c, context, epoch, eligible, n == 0L && c.received > 0L ? -74L : n);
+    c.received += n;
+    if (c.received == obr::ime::HeaderBytes) {
+        long size = memory::load64(c.frame + 56L);
+        if (memory::load64(c.frame) != ImeMagic || size < 0L || size > obr::ime::BodyLimit) {
+            return imeFinishReply(c, context, epoch, eligible, -74L);
+        }
+        limit += size;
+    }
+    if (c.received < limit) return 0L;
+    *result = imeFinishReply(c, context, epoch, eligible, 1L);
+    return c.poisoned != 0L ? *result : 1L;
+}
+
+export deRfun obr::ime::takeCommit(obr::ime::Client* c, long context, long epoch, boolean eligible, long dest, long capacity): long {
+    if (c.pending != 0L || c.poisoned != 0L) return -67L;
+    if (memory::load64(c.frame + 40L) != 2L) return -22L;
+    if (!eligible || context != c.allowedContext || epoch != c.allowedEpoch || context != c.context || epoch != c.epoch) {
+        obr::ime::invalidate(c);
+        return -116L;
+    }
+    long size = memory::load64(c.frame + 56L);
+    if (capacity < size) return -34L;
+    if (dest <= 0L || dest > 9223372036854775807L - size ||
+        (dest < c.frame + obr::ime::FrameBytes && c.frame < dest + size)) return -22L;
+    long copied = memory::moveBytes(dest, c.frame + 64L, size);
+    if (copied != size) return -67L;
+    memory::repeat(c.frame + 40L, 0L, size + 24L);
+    return size;
+}
+
+export deRfun obr::ime::candidate(obr::ime::Client* c, long slot, long* size): long {
+    *size = 0L;
+    if (c.pending != 0L || c.poisoned != 0L || memory::load64(c.frame + 40L) != 1L) return 0L;
+    long base = c.frame + 64L;
+    if (slot < 0L || slot >= memory::load64(base + 24L)) return 0L;
+    long at = base + 64L + memory::load64(base);
+    while (slot > 0L) {
+        at = at + 8L + memory::load64(at);
+        slot = slot - 1L;
+    }
+    *size = memory::load64(at);
+    return at + 8L;
+}
+
+export deRfun obr::ime::updateView(obr::ime::Client* c, obr::ime::UpdateView* view): long {
+    if (c.pending != 0L || c.poisoned != 0L || memory::load64(c.frame + 40L) != 1L) return -22L;
+    view.revision = memory::load64(c.frame + 48L);
+    view.key = c.frame + 128L;
+    view.keyBytes = memory::load64(c.frame + 64L);
+    view.page = memory::load64(c.frame + 72L);
+    view.total = memory::load64(c.frame + 80L);
+    view.shown = memory::load64(c.frame + 88L);
+    view.flags = memory::load64(c.frame + 96L);
+    view.toggle = memory::load64(c.frame + 104L);
+    view.dictionary = memory::load64(c.frame + 112L);
+    view.scheme = memory::load64(c.frame + 120L);
+    return 0L;
+}
+
+export deRfun obr::ime::serviceState(obr::ime::Client* c, long* alias, long* aliasBytes): long {
+    *alias = 0L; *aliasBytes = 0L;
+    if (c.pending != 0L || c.poisoned != 0L || memory::load64(c.frame + 40L) != 0L) return -22L;
+    long op = memory::load64(c.frame + 8L);
+    if (op != 144L && op != 145L && op != 149L) return -22L;
+    *alias = c.frame + 64L;
+    *aliasBytes = memory::load64(c.frame + 56L);
+    return memory::load64(c.frame + 48L);
+}

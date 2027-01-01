@@ -1,0 +1,306 @@
+#VERSION 2
+import obr.keymap;
+
+// Table: [capacity, used, first mode node, nodes ...]. Node IDs start at 1.
+// Node: [key/mode, first child, next sibling, action]. An action of zero is absent.
+// State: [mode count, modes x8, held count, held events x8, node,
+//         fallback action, fallback length, deadline].
+
+export deRfun obr::keymap::storageBytes(long nodes): long {
+  if (nodes < 0L || nodes > 1048576L) return -1L;
+  return 24L + nodes * 32L;
+}
+
+export deRfun obr::keymap::stateBytes(): long { return 176L; }
+
+export deRfun obr::keymap::init(long* table, long nodes): long {
+  if (obr::keymap::storageBytes(nodes) < 0L) return -1L;
+  table[0] = nodes;
+  table[1] = 0L;
+  table[2] = 0L;
+  return 0L;
+}
+
+export deRfun obr::keymap::cancel(long* state): void {
+  state[9] = 0L;
+  state[18] = 0L;
+  state[19] = 0L;
+  state[20] = 0L;
+  state[21] = 0L;
+}
+
+export deRfun obr::keymap::reset(long* state, long baseMode): long {
+  if (baseMode < 0L) return -1L;
+  state[0] = 1L;
+  state[1] = baseMode;
+  obr::keymap::cancel(state);
+  return 0L;
+}
+
+export deRfun obr::keymap::push(long* state, long mode): long {
+  if (mode < 0L || state[0] == 8L) return -1L;
+  if (state[9] != 0L) return -2L;
+  state[0] += 1L;
+  state[state[0]] = mode;
+  return 0L;
+}
+
+export deRfun obr::keymap::pop(long* state): long {
+  if (state[0] == 1L) return -1L;
+  if (state[9] != 0L) return -2L;
+  state[0] -= 1L;
+  return 0L;
+}
+
+export deRfun obr::keymap::deadline(long* state): long {
+  return state[9] == 0L ? -1L : state[21];
+}
+
+export deRfun obr::keymap::event(long key, long mods, long phase): long {
+  if (key <= 0L || key > 2097151L || (key >= 55296L && key <= 57343L)) return -1L;
+  if (mods < 0L || mods > 255L || phase < 1L || phase > 3L) return -1L;
+  return key + mods * 2097152L + phase * 536870912L;
+}
+
+deRfun kmValid(long token): boolean {
+  return token >= 0L && token < 2147483648L &&
+    obr::keymap::event(token % 2097152L, token / 2097152L % 256L, token / 536870912L) == token;
+}
+
+deRfun kmFold(long c): long {
+  if (c >= 65L && c <= 90L) return c + 32L;
+  return c;
+}
+
+deRfun kmEquals(byte* text, long start, long end, string name): boolean {
+  if (end - start != (long)length(name)) return false;
+  for (long i = start; i < end; i += 1L) {
+    if (kmFold((long)text[i]) != (long)name[i - start]) return false;
+  }
+  return true;
+}
+
+deRfun kmModifier(byte* text, long start, long end): long {
+  if (kmEquals(text, start, end, "shift")) return 1L;
+  if (kmEquals(text, start, end, "alt")) return 2L;
+  if (kmEquals(text, start, end, "ctrl")) return 4L;
+  if (kmEquals(text, start, end, "super")) return 8L;
+  if (kmEquals(text, start, end, "hyper")) return 16L;
+  if (kmEquals(text, start, end, "meta")) return 32L;
+  if (kmEquals(text, start, end, "capslock")) return 64L;
+  if (kmEquals(text, start, end, "numlock")) return 128L;
+  return 0L;
+}
+
+deRfun kmHex(byte* text, long start, long end): long {
+  if (end - start < 1L || end - start > 6L) return -1L;
+  long value = 0L;
+  for (long i = start; i < end; i += 1L) {
+    long c = kmFold((long)text[i]);
+    if (c >= 48L && c <= 57L) value = value * 16L + c - 48L;
+    else if (c >= 97L && c <= 102L) value = value * 16L + c - 87L;
+    else return -1L;
+  }
+  return value;
+}
+
+deRfun kmName(byte* text, long start, long end): long {
+  long length = end - start;
+  if (length == 1L) {
+    long c = (long)text[start];
+    if (c >= 33L && c <= 126L) return kmFold(c);
+    return -1L;
+  }
+  if (length >= 3L && (long)text[start + 1L] == 58L) {
+    long kind = kmFold((long)text[start]);
+    long value = kmHex(text, start + 2L, end);
+    if (value < 0L) return -1L;
+    if (kind == 117L && value <= 1114111L) return value;
+    if (kind == 107L && value <= 2097151L) return value;
+    return -1L;
+  }
+  if ((length == 2L || length == 3L) && kmFold((long)text[start]) == 102L) {
+    long a = (long)text[start + 1L] - 48L;
+    if (a < 1L || a > 9L) return -1L;
+    if (length == 3L) {
+      long b = (long)text[start + 2L] - 48L;
+      if (b < 0L || b > 9L) return -1L;
+      a = a * 10L + b;
+    }
+    if (a <= 35L) return 57363L + a;
+  }
+  if (kmEquals(text, start, end, "esc")) return 27L;
+  if (kmEquals(text, start, end, "enter")) return 13L;
+  if (kmEquals(text, start, end, "tab")) return 9L;
+  if (kmEquals(text, start, end, "backspace")) return 127L;
+  if (kmEquals(text, start, end, "space")) return 32L;
+  if (kmEquals(text, start, end, "plus")) return 43L;
+  if (kmEquals(text, start, end, "insert")) return 57348L;
+  if (kmEquals(text, start, end, "delete")) return 57349L;
+  if (kmEquals(text, start, end, "left")) return 57350L;
+  if (kmEquals(text, start, end, "right")) return 57351L;
+  if (kmEquals(text, start, end, "up")) return 57352L;
+  if (kmEquals(text, start, end, "down")) return 57353L;
+  if (kmEquals(text, start, end, "pageup")) return 57354L;
+  if (kmEquals(text, start, end, "pagedown")) return 57355L;
+  if (kmEquals(text, start, end, "home")) return 57356L;
+  if (kmEquals(text, start, end, "end")) return 57357L;
+  if (kmEquals(text, start, end, "kpenter")) return 57414L;
+  if (kmEquals(text, start, end, "kpplus")) return 57413L;
+  if (length == 3L && kmEquals(text, start, start + 2L, "kp")) {
+    long digit = (long)text[start + 2L] - 48L;
+    if (digit >= 0L && digit <= 9L) return 57399L + digit;
+  }
+  return -1L;
+}
+
+deRfun kmSpace(long c): boolean { return c == 32L || c == 9L; }
+
+export deRfun obr::keymap::parse(byte* text, long length, long* scratch): long {
+  if (length < 1L || length > 1024L) return -1L;
+  long pos = 0L;
+  long count = 0L;
+  while (pos < length) {
+    while (pos < length && kmSpace((long)text[pos])) pos += 1L;
+    if (pos == length) break;
+    if (count == 8L) return -2L;
+    long mods = 0L;
+    long start = pos;
+    while (pos < length && !kmSpace((long)text[pos]) && (long)text[pos] != 64L) {
+      if ((long)text[pos] == 43L) {
+        long flag = kmModifier(text, start, pos);
+        if (flag == 0L || mods / flag % 2L != 0L) return -1L;
+        mods += flag;
+        start = pos + 1L;
+      }
+      pos += 1L;
+    }
+    long key = kmName(text, start, pos);
+    long phase = 1L;
+    if (pos < length && (long)text[pos] == 64L) {
+      pos += 1L;
+      start = pos;
+      while (pos < length && !kmSpace((long)text[pos])) pos += 1L;
+      if (kmEquals(text, start, pos, "repeat")) phase = 2L;
+      else if (kmEquals(text, start, pos, "release")) phase = 3L;
+      else if (!kmEquals(text, start, pos, "press")) return -1L;
+    }
+    long token = obr::keymap::event(key, mods, phase);
+    if (token < 0L) return -1L;
+    scratch[count] = token;
+    count += 1L;
+  }
+  if (count == 0L) return -1L;
+  return count;
+}
+
+deRfun kmNode(long* table, long id): long* { return table + 3L + (id - 1L) * 4L; }
+
+deRfun kmFind(long* table, long id, long key): long {
+  while (id != 0L) {
+    long* node = kmNode(table, id);
+    if (node[0] == key) return id;
+    id = node[2];
+  }
+  return 0L;
+}
+
+deRfun kmAdd(long* table, long* first, long key): long {
+  table[1] += 1L;
+  long id = table[1];
+  long* node = kmNode(table, id);
+  node[0] = key;
+  node[1] = 0L;
+  node[2] = *first;
+  node[3] = 0L;
+  *first = id;
+  return id;
+}
+
+export deRfun obr::keymap::bind(long* table, long mode, long* sequence, long count, long action): long {
+  if (mode < 0L || count < 1L || count > 8L || action <= 0L) return -1L;
+  for (long i = 0L; i < count; i += 1L) {
+    if (!kmValid(sequence[i])) return -1L;
+  }
+  long* first = table + 2L;
+  long node = kmFind(table, *first, mode);
+  long matched = -1L;
+  while (node != 0L) {
+    matched += 1L;
+    if (matched == count) {
+      long* entry = kmNode(table, node);
+      if (entry[3] != 0L) return -2L;
+      entry[3] = action;
+      return 0L;
+    }
+    first = kmNode(table, node) + 1L;
+    node = kmFind(table, *first, sequence[matched]);
+  }
+  if (count - matched > table[0] - table[1]) return -3L;
+  if (matched < 0L) {
+    node = kmAdd(table, first, mode);
+    first = kmNode(table, node) + 1L;
+    matched = 0L;
+  }
+  while (matched < count) {
+    node = kmAdd(table, first, sequence[matched]);
+    first = kmNode(table, node) + 1L;
+    matched += 1L;
+  }
+  kmNode(table, node)[3] = action;
+  return 0L;
+}
+
+deRfun kmResolve(long* state, long* out): long {
+  out[0] = state[19];
+  out[1] = state[9] - state[20];
+  for (long i = 0L; i < out[1]; i += 1L) out[2L + i] = state[10L + state[20] + i];
+  obr::keymap::cancel(state);
+  return 3L;
+}
+
+export deRfun obr::keymap::poll(long* state, long now, long* out): long {
+  out[0] = 0L;
+  out[1] = 0L;
+  if (now < 0L) return -1L;
+  if (state[9] != 0L && now >= state[21]) return kmResolve(state, out);
+  return 0L;
+}
+
+export deRfun obr::keymap::dispatch(long* table, long* state, long keyEvent, long now, long timeout, long* out): long {
+  out[0] = 0L;
+  out[1] = 0L;
+  if (!kmValid(keyEvent) || now < 0L || timeout < 1L || now > 9223372036854775807L - timeout) return -1L;
+  long node = 0L;
+  if (state[9] != 0L) {
+    if (now >= state[21]) return kmResolve(state, out);
+    node = kmFind(table, kmNode(table, state[18])[1], keyEvent);
+    if (node == 0L) {
+      if (keyEvent / 536870912L != 1L) return 0L;
+      return kmResolve(state, out);
+    }
+  } else {
+    long depth = state[0];
+    while (depth > 0L && node == 0L) {
+      long mode = kmFind(table, table[2], state[depth]);
+      if (mode != 0L) node = kmFind(table, kmNode(table, mode)[1], keyEvent);
+      depth -= 1L;
+    }
+    if (node == 0L) return 0L;
+  }
+  long* entry = kmNode(table, node);
+  if (entry[1] == 0L) {
+    out[0] = entry[3];
+    obr::keymap::cancel(state);
+    return 2L;
+  }
+  state[10L + state[9]] = keyEvent;
+  state[9] += 1L;
+  state[18] = node;
+  if (entry[3] != 0L) {
+    state[19] = entry[3];
+    state[20] = state[9];
+  }
+  state[21] = now + timeout;
+  return 1L;
+}

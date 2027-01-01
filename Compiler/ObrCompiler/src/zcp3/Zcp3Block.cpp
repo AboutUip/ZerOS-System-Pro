@@ -13,7 +13,9 @@ namespace obr {
 namespace zcp3 {
 namespace {
 
-constexpr uint64_t kMmioLimit = 64ull * 1024ull * 1024ull * 1024ull;
+// Conservative end of the ordinary low RAM region in bytes. Unproven
+// ranges keep the scalar loop, including device space and high mappings.
+constexpr uint64_t kRamEndBytes = 8ull * 1024ull * 1024ull * 1024ull;
 constexpr uint64_t kVectorByteLimit = 64ull * 1024ull * 1024ull;
 
 struct BaseRef {
@@ -149,7 +151,7 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
     if (expr.kind == Expr::Kind::LitInt) {
       if (expr.integer < 0) return false;
       const uint64_t address = static_cast<uint64_t>(expr.integer);
-      if (address >= kMmioLimit) return false;
+      if (address >= kRamEndBytes) return false;
       out = BaseRef{};
       out.literal = true;
       out.address = address;
@@ -211,7 +213,7 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
       if (inner.literal) {
         if (inner.address > UINT64_MAX - static_cast<uint64_t>(lit)) return false;
         inner.address += static_cast<uint64_t>(lit);
-        if (inner.address >= kMmioLimit) return false;
+        if (inner.address >= kRamEndBytes) return false;
       } else {
         inner.offset += static_cast<int>(lit);
         if (inner.local) {
@@ -609,6 +611,14 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
       if (base.local) maxFast = std::min<uint64_t>(maxFast, static_cast<uint64_t>(base.capacity));
     }
   }
+  // Bound the whole literal range, not just its starting address. Dynamic
+  // spans are guarded below after applying the byte offset and end index.
+  for (const BaseRef& base : bases) {
+    if (base.literal) {
+      const uint64_t stride = kind == Kind::Vector ? 4 : 1;
+      maxFast = std::min(maxFast, (kRamEndBytes - base.address) / stride);
+    }
+  }
   if (maxFast == 0) return false;
 
   long long nLiteral = 0;
@@ -751,7 +761,7 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
   // with different timing by a block instruction.
   for (const BaseRef& base : bases) {
     if (!base.span) continue;
-    emitConst(16, kMmioLimit);
+    emitConst(16, kRamEndBytes);
     emitRegOp(op::kUlt, 17, static_cast<uint8_t>(base.dataReg), 16);
     emitBranchIfZero(17, fallback);
     emitMov(17, static_cast<uint8_t>(base.dataReg));
@@ -763,7 +773,7 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
     }
     emitRegOp(op::kAdd, 17, 17, 10);
     emitRegOp(op::kAdd, 18, 18, 11);
-    emitConst(16, kMmioLimit);
+    emitConst(16, kRamEndBytes);
     emitRegOp(op::kUlt, 13, 16, 18);
     emitBranchIfNonZero(13, fallback);
     const std::size_t frameConst = emitConst(19, 0);

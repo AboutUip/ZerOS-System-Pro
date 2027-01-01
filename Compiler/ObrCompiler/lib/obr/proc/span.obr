@@ -1,4 +1,4 @@
-/* 兼容入口：页面大小查询统一走私有 ABI。 */
+/* 查询页面大小。 */
 #VERSION 2
 import obr.proc.span;
 import obr.abi.core;

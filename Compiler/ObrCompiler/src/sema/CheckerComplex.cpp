@@ -144,7 +144,7 @@ void Checker::checkVectorCtor(Expr& expr) {
   std::string elemDesc;
   long long count = 0;
   if (!splitVectorTypeText(expr.text, elemDesc, count)) fail("向量构造缺少类型参数");
-  if (!zcp3_) fail("向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
   validateVectorDesc(expr.text);
   const TypeKind elemKind = kindOfName(elemDesc);
   if (expr.kids.empty()) fail("vector[T, N] 构造至少需要一个实参（N 个元素或一个广播标量）");
@@ -179,7 +179,7 @@ bool Checker::tryBuiltinTypeConstructor(Expr& expr) {
       const std::string method = expr.text.substr(scope + 2);
       int frac = 0;
       if (splitFixedTypeText(head, frac)) {
-        if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
         if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
         if (method != "fromRaw") fail("fixed 只有 fromRaw 静态构造（fixed[F]::fromRaw(整数)）");
         if (expr.kids.size() != 1) fail("fixed[F]::fromRaw 需要一个整数原始值");
@@ -207,7 +207,7 @@ bool Checker::tryBuiltinTypeConstructor(Expr& expr) {
   }
   int fixedFrac = 0;
   if (splitFixedTypeText(expr.text, fixedFrac)) {
-    if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
     if (fixedFrac < 0 || fixedFrac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
     if (expr.kids.size() != 1) fail("fixed[F](值) 构造需要一个标量参数");
     Expr cast;
@@ -248,7 +248,7 @@ bool Checker::tryBuiltinTypeConstructor(Expr& expr) {
     if (!splitSyntheticTypeText(expr.text, cbase, cargs) || cbase != "complex") return false;
     complexDesc = expr.text;
   }
-  if (!zcp3_) fail("complex 复数值类型只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
   validateComplexDesc(complexDesc);
   std::string elemDesc;
   isComplexDesc(complexDesc, elemDesc);

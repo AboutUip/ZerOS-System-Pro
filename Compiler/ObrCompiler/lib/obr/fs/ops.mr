@@ -1,5 +1,4 @@
-/* 统一文件系统路径操作。调用方只给路径/模式/属主；消息窗口与旧服务状态
-   由私有 ABI 处理。失败是 @Fails，状态使用 obr.sys.status::Status。 */
+/* ZKABI2 文件系统路径操作。失败使用 obr.sys.status::Status。 */
 namespace obr {
 namespace ops {
 /* 与内核 Access 的模式字一致。 */

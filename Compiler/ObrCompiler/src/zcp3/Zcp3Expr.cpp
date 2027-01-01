@@ -452,7 +452,7 @@ void Generator::compileExpr(const Expr& expr) {
         failAt("function address is out of range");
       }
       const Function& target = unit_.functions[static_cast<std::size_t>(index)];
-      if (target.imported || !target.opcode.empty()) {
+      if (target.imported || target.intrinsic) {
         failAt("function address must refer to a local Obr function");
       }
       emitSymbolAddress(0, functionSymbol(index));
@@ -910,6 +910,91 @@ void Generator::compileStoreToLValue(const Expr& lhs, TypeKind type) {
   nextTemp_ = base;
 }
 
+// Capturing a list element means retaining its object and index. A push
+// during RHS evaluation may replace the payload without changing the object.
+// Inline fields move with that payload; pointers and class references do not.
+Generator::CompoundLocation Generator::captureCompoundLocation(const Expr& lhs) {
+  CompoundLocation location{reserveTemp()};
+  const Expr* root = &lhs;
+  std::vector<const Expr*> indices;
+  while (!root->kids.empty()) {
+    const auto baseType = root->kids[0].type;
+    if (root->kind == Expr::Kind::Member && root->prefix && aggregateType(baseType)) {
+      if (root->integer % 8 != 0) failAt("member offset is not byte aligned");
+      location.memberOffset += root->integer / 8;
+    } else if (root->kind == Expr::Kind::Binary && root->op == Tok::LBracket &&
+               (baseType == TypeKind::FixedArray || baseType == TypeKind::Vector)) {
+      indices.push_back(root);
+    } else {
+      break;
+    }
+    root = &root->kids[0];
+  }
+  if (root->kind == Expr::Kind::Binary && root->op == Tok::LBracket &&
+      root->kids.size() == 2 && root->kids[0].type == TypeKind::List) {
+    location.list = true;
+    location.index = reserveTemp();
+    compileExpr(root->kids[0]);
+    storeTemp(location.target, 0);
+    compileExpr(root->kids[1]);
+    normalizeType(TypeKind::Long);
+    storeTemp(location.index, 0);
+    loadCompoundAddress(location);
+    // Nested inline array/vector subscripts also move with the element.
+    // Evaluate them in source order after the outer bounds check. A selector
+    // can itself call push, so resolve the payload again before the first read.
+    if (!indices.empty()) {
+      location.indexedOffset = reserveTemp();
+      storeTemp(location.indexedOffset, kZeroReg);
+      for (auto it = indices.rbegin(); it != indices.rend(); ++it) {
+        const Expr& subscript = **it;
+        const Expr& array = subscript.kids[0];
+        long long count = 0;
+        int stride;
+        if (array.type == TypeKind::Vector) {
+          count = vectorLengthOf(array.typeName);
+          stride = vectorStrideOf(array.typeName);
+        } else {
+          std::string elem;
+          if (!splitFixedArrayText(array.typeName, elem, count)) failAt("invalid fixed array subscript");
+          stride = layoutValueBytes(subscript.type, subscript.typeName);
+        }
+        compileExpr(subscript.kids[1]);
+        normalizeType(subscript.kids[1].type);
+        emitConst(11, count);
+        emitBoundsRoute(0, 11);
+        emitConst(10, stride);
+        emitRegOp(op::kMul, 10, 0, 10);
+        loadTemp(9, location.indexedOffset);
+        emitRegOp(op::kAdd, 9, 9, 10);
+        storeTemp(location.indexedOffset, 9);
+      }
+      loadCompoundAddress(location);
+    }
+  } else {
+    compileAddress(lhs);
+    storeTemp(location.target, 0);
+  }
+  return location;
+}
+
+void Generator::loadCompoundAddress(const CompoundLocation& location) {
+  if (!location.list) {
+    loadTemp(0, location.target);
+    return;
+  }
+  // Revalidate length as well: pop may have removed the selected element.
+  emitIndexedAddress(location.target, location.index, true, 0);
+  if (location.indexedOffset != 0) {
+    loadTemp(9, location.indexedOffset);
+    emitRegOp(op::kAdd, 0, 0, 9);
+  }
+  if (location.memberOffset != 0) {
+    emitConst(9, static_cast<uint64_t>(location.memberOffset));
+    emitRegOp(op::kAdd, 0, 0, 9);
+  }
+}
+
 void Generator::compileAssignCompound(const Expr& expr, TypeKind lhsType) {
   const Expr& lhs = expr.kids[0];
   const Expr& rhs = expr.kids[1];
@@ -926,19 +1011,15 @@ void Generator::compileAssignCompound(const Expr& expr, TypeKind lhsType) {
     else if (expr.op == Tok::StarEq) subop = op::kFloatMul;
     else if (expr.op == Tok::SlashEq) subop = op::kFloatDiv;
     else failAt("long double compound assignment operator is not supported");
-    const std::size_t addrTemp = reserveTemp();
-    const std::size_t rhsTemp = reserveTemp();
-    compileAddress(lhs);
-    storeTemp(addrTemp, 0);
+    const auto location = captureCompoundLocation(lhs);
+    const std::size_t oldBlock = reserveTempBlock(2);
+    storeLongDoubleTempFromR0(oldBlock);
     compileLongDoubleSource(rhs);
-    storeTemp(rhsTemp, 0);
-    loadTemp(9, addrTemp);
-    emitLoadF128(20, 9, 0);
-    loadTemp(10, rhsTemp);
-    emitLoadF128(22, 10, 0);
+    emitLoadF128(20, 63, static_cast<int64_t>(tempOffset(oldBlock)));
+    emitLoadF128(22, 0, 0);
     emitF128Op(subop, 24, 20, 22);
-    loadTemp(9, addrTemp);
-    emitStoreF128(9, 24, 0);
+    loadCompoundAddress(location);
+    emitStoreF128(0, 24, 0);
     const std::size_t resultTemp = reserveTempBlock(2);
     const uint64_t offset = tempOffset(resultTemp);
     emitStore(63, 24, 8, static_cast<int64_t>(offset));
@@ -951,11 +1032,7 @@ void Generator::compileAssignCompound(const Expr& expr, TypeKind lhsType) {
     nextTemp_ = base;
     return;
   }
-  const std::size_t addrTemp = reserveTemp();
-  compileAddress(lhs);
-  storeTemp(addrTemp, 0);
-  loadTemp(9, addrTemp);
-  emitMov(0, 9);
+  const auto location = captureCompoundLocation(lhs);
   emitLoadValue(lhsType);
   const std::size_t oldTemp = reserveTemp();
   storeTemp(oldTemp, 0);
@@ -984,7 +1061,7 @@ void Generator::compileAssignCompound(const Expr& expr, TypeKind lhsType) {
   }
   const std::size_t resultTemp = reserveTemp();
   storeTemp(resultTemp, 0);
-  loadTemp(0, addrTemp);
+  loadCompoundAddress(location);
   loadTemp(9, resultTemp);
   if (lhs.kind == Expr::Kind::Binary && lhs.op == Tok::LBracket &&
       !lhs.kids.empty() && (lhs.kids[0].type == TypeKind::List || lhs.kids[0].type == TypeKind::Array)) {
@@ -1018,6 +1095,11 @@ void Generator::compileArrayElementAddress(const Expr& expr) {
   compileExpr(expr.kids[1]);
   normalizeType(TypeKind::Long);
   storeTemp(idxTemp, 0);
+  emitIndexedAddress(ptrTemp, idxTemp, isList, stride);
+  nextTemp_ = base;
+}
+
+void Generator::emitIndexedAddress(std::size_t ptrTemp, std::size_t idxTemp, bool isList, int stride) {
   loadTemp(9, ptrTemp);
   emitCheckNotNull(9);
   loadTemp(10, ptrTemp);
@@ -1040,7 +1122,6 @@ void Generator::compileArrayElementAddress(const Expr& expr) {
     emitRegOp(op::kAdd, 9, 9, 10);
   }
   emitMov(0, 9);
-  nextTemp_ = base;
 }
 
 void Generator::compileLongDoubleSource(const Expr& expr) {
@@ -1848,7 +1929,7 @@ void Generator::compileCall(const Expr& expr) {
       target.name == "obr::os::submit" || target.name == "obr::os::complete" ||
       target.name == "obr::os::waitAny" ||
       target.name == "obr::ui::clip" ||
-      !target.opcode.empty())) {
+      target.intrinsic)) {
     compileBuiltinCall(expr, target);
     return;
   }
@@ -1990,7 +2071,8 @@ void Generator::compileCall(const Expr& expr) {
 }
 
 bool Generator::inlineEligibility(int index) {
-  if (!bitMemory_) return false;
+  // Keep the system-image inline policy separate from address units.
+  if (!freestanding_ || !optimize_) return false;
   if (index < 0 || static_cast<std::size_t>(index) >= unit_.functions.size()) return false;
   if (inlineEligible_.size() < unit_.functions.size()) {
     inlineEligible_.assign(unit_.functions.size(), static_cast<char>(-1));
@@ -2010,7 +2092,7 @@ bool Generator::inlineEligibility(int index) {
       for (const Stmt& inner : stmt.other) countStmt(inner);
     };
     for (const Function& function : unit_.functions) {
-      if (function.imported || !function.opcode.empty()) continue;
+      if (function.imported || function.intrinsic) continue;
       for (const Stmt& stmt : function.body) countStmt(stmt);
     }
   }
@@ -2018,7 +2100,7 @@ bool Generator::inlineEligibility(int index) {
   if (cached != static_cast<char>(-1)) return cached == 1;
   const Function& fn = unit_.functions[static_cast<std::size_t>(index)];
   bool ok = true;
-  if (fn.imported || !fn.opcode.empty() || fn.body.empty() || fn.asyncFun || fn.fails ||
+  if (fn.imported || fn.intrinsic || fn.body.empty() || fn.asyncFun || fn.fails ||
       fn.destruct || fn.deferFrame || fn.dtorFrame || !fn.owner.empty() || fn.isClosure ||
       fn.name == "main" || aggregateType(fn.ret) || !supportedType(fn.ret, fn.retName) ||
       fn.words > 24 || functionMayUseVolatile(fn)) {
@@ -2099,7 +2181,6 @@ bool Generator::inlineEligibility(int index) {
 }
 
 bool Generator::tryInlineCall(const Expr& expr, const Function& target, int targetIndex) {
-  if (!bitMemory_) return false;
   if (!inlineEligibility(targetIndex)) return false;
   if (inlineFrames_.size() >= 4) return false;
   if (targetIndex == emittingFunctionIndex_) return false;
@@ -2675,6 +2756,10 @@ void Generator::compileClosureCall(const Expr& expr) {
 }
 
 void Generator::compileBuiltinCall(const Expr& expr, const Function& target) {
+  if (target.name == "obr::zcp3::threadBase" && expr.kids.empty()) {
+    emitMov(0, 61);
+    return;
+  }
   if (target.name == "memory::fence" && expr.kids.empty()) {
     Zcp3Instruction inst{};
     inst.opcode = op::kFence;
@@ -2682,14 +2767,14 @@ void Generator::compileBuiltinCall(const Expr& expr, const Function& target) {
     emitConst(0, 0);
     return;
   }
-  if ((target.opcode == "halt" || target.name == "halt") && expr.kids.empty()) {
+  if (target.name == "halt" && expr.kids.empty()) {
     Zcp3Instruction inst{};
     inst.opcode = op::kHalt;
     addInst(inst);
     emitConst(0, 0);
     return;
   }
-  if ((target.opcode == "yield" || target.name == "obr::os::yield" ||
+  if ((target.name == "obr::os::yield" ||
        target.name == "obr::zcp3::yield") && expr.kids.empty()) {
     Zcp3Instruction inst{};
     inst.opcode = op::kYield;
@@ -2697,7 +2782,7 @@ void Generator::compileBuiltinCall(const Expr& expr, const Function& target) {
     emitConst(0, 0);
     return;
   }
-  if (target.opcode == "svc" || target.name == "obr::os::svc") {
+  if (target.name == "obr::os::svc") {
     if (expr.kids.size() != 1) failAt("obr::os::svc requires one envelope pointer argument");
     compileExpr(expr.kids[0]);
     emitMov(9, 0);
@@ -3056,6 +3141,27 @@ void Generator::compileMemoryBuiltin(const Expr& expr, const Function& target) {
     compileMemoryFree(expr);
     return;
   }
+  if (name == "memory::heapAvailable") {
+    requireArgs(0);
+    ensureHeap();
+    emitSymbolAddress(9, heapPtrSymbol_);
+    emitLoad(10, 9, 8, 0);
+    emitSymbolAddress(9, heapBaseSymbol_, static_cast<int64_t>(heapBytes_));
+    emitRegOp(op::kSub, 0, 9, 10);
+    return;
+  }
+  if (name == "memory::heapMark") {
+    requireArgs(0);
+    helperCallSymbol("__zcp3_heap_mark");
+    return;
+  }
+  if (name == "memory::heapRewind") {
+    requireArgs(1);
+    compileExpr(expr.kids[0]);
+    emitMov(1, 0);
+    helperCallSymbol("__zcp3_heap_rewind");
+    return;
+  }
   if (name == "memory::fence") {
     requireArgs(0);
     Zcp3Instruction inst{};
@@ -3178,7 +3284,6 @@ void Generator::compileMemoryBuiltin(const Expr& expr, const Function& target) {
   }
   if (name == "memory::move" || name == "memory::moveBytes") {
     requireArgs(3);
-    const bool byteAddresses = name == "memory::moveBytes" && bitMemory_;
     const std::size_t base = nextTemp_;
     const std::size_t toTemp = reserveTemp();
     const std::size_t fromTemp = reserveTemp();
@@ -3198,18 +3303,6 @@ void Generator::compileMemoryBuiltin(const Expr& expr, const Function& target) {
     const int bad = newLabel();
     const int zero = newLabel();
     const int done = newLabel();
-    if (byteAddresses) {
-      /* memory::moveBytes keeps the legacy byte-u64 contract: addresses are
-         checked against 0..2^60-1 and folded to physical bit addresses with
-         <<3 before the existing move block instruction. Local system-image
-         pointers passed through the kernel's /8 conversion round-trip back
-         to the same byte address. */
-      emitConst(9, 1152921504606846975ULL);
-      emitRegOp(op::kUlt, 13, 9, 10);
-      emitBranchIfNonZero(13, bad);
-      emitRegOp(op::kUlt, 13, 9, 11);
-      emitBranchIfNonZero(13, bad);
-    }
     emitConst(9, 0);
     emitRegOp(op::kLt, 13, 12, 9);
     emitBranchIfNonZero(13, bad);
@@ -3219,11 +3312,6 @@ void Generator::compileMemoryBuiltin(const Expr& expr, const Function& target) {
     emitConst(9, 0);
     emitRegOp(op::kEq, 13, 12, 9);
     emitBranchIfNonZero(13, zero);
-    if (byteAddresses) {
-      emitConst(9, 3);
-      emitRegOp(op::kShl, 10, 10, 9);
-      emitRegOp(op::kShl, 11, 11, 9);
-    }
     emitBlockOp(op::kMove, 0, 10, 11, 12);
     emitJump(done);
     bindLabel(bad);
@@ -3418,7 +3506,7 @@ void Generator::compileMemoryBuiltin(const Expr& expr, const Function& target) {
     emitRegOp(op::kSub, 25, 21, 20);
     emitConst(9, 1);
     emitRegOp(op::kAdd, 25, 25, 9);
-    const uint64_t step = bitMemory_ ? 8u : 1u;
+    constexpr uint64_t step = 1;
     emitConst(9, step);
     emitRegOp(op::kMul, 23, 11, 9);           // count * step
     emitRegOp(op::kAdd, 23, 10, 23);          // end address
@@ -3435,10 +3523,6 @@ void Generator::compileMemoryBuiltin(const Expr& expr, const Function& target) {
     emitBranchIfNonZero(27, head);
     bindLabel(loopDone);
     emitRegOp(op::kSub, 26, 28, 10);
-    if (bitMemory_) {
-      emitConst(9, 3);
-      emitRegOp(op::kShr, 26, 26, 9);
-    }
     emitMov(0, 26);
     bindLabel(done);
     nextTemp_ = base;
@@ -3546,7 +3630,7 @@ void Generator::compileMemoryBuiltin(const Expr& expr, const Function& target) {
     loadTemp(2, countTemp);
     loadTemp(3, modeTemp);
     loadTemp(4, stateTemp);
-    helperCallSymbol("__zcp3_legacy_scan");
+    helperCallSymbol(kScanHelper);
     nextTemp_ = base;
     return;
   }

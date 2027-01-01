@@ -1,4 +1,4 @@
-/* 兼容入口：内存页数统计统一走私有 ABI。 */
+/* 内存预算统计使用 ZKABI2 字节。 */
 #VERSION 2
 import obr.proc.pages;
 import obr.abi.core;

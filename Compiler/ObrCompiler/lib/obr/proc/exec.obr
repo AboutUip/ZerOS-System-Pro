@@ -1,11 +1,13 @@
-/* 兼容入口：以路径替换当前映像统一走私有 ABI。 */
+/* 从指定路径装载映像，成功时替换当前进程映像。 */
 #VERSION 2
 import obr.proc.exec;
 import obr.abi.core;
 import obr.sys.status;
 
 @Fails deRfun obr::exec::start(string path): long {
-  long status = obr::abi::execRaw(path);
+  array[string] argv = new array[string](1);
+  argv[0] = path;
+  long status = obr::abi::exec(path, argv, null);
   if (status == 0L) {
     return 0L;
   }

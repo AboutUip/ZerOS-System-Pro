@@ -2,6 +2,5 @@
 module obr.fs.watch
 impl watch.obr
 impl ../abi/core.obr
-impl ../proc/proc.obr
 impl ../text/text.obr
 impl ../sys/status.obr

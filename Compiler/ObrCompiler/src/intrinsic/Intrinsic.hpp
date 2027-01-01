@@ -8,12 +8,8 @@ namespace obr {
 
 struct OpcodeSpec {
   const char* name;
-  const char* opcode;
   TypeKind ret;
   int count;
-  int arg0;
-  bool resultR6;
-  bool copyLast;
 };
 
 const OpcodeSpec* opcodeSpec(const std::string& name);

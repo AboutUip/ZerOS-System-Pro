@@ -1,30 +1,6 @@
-/* 开发者改当前目录。
-   沙盒替身从 "/" 开始。七次调用按这个顺序，结果必须是：
-   to("") 成功，目录仍是 "/"。
-   to("/bin") 成功，目录变成 "/bin"。
-   to("") 是 Missing，号码 79，目录仍是 "/bin"。
-   to("/bin/echo") 是 NotDirectory，号码 80，目录仍是 "/bin"。
-   to("/missing") 是 Missing，号码 79，目录仍是 "/bin"。
-   to(".") 成功，目录仍是 "/bin"。
-   to("/deny") 是 Denied，号码 -1，目录仍是 "/bin"。
-   "/deny" 是替身的选择。替身交回 -3，库收成 Denied。真实内核遇到未知路径会交回 -2。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   只 import obr.env.chdir。七次都对上时 main 才返回 0。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/chdir-to.obr examples/chdir-to-host.obr lib/obr/env/chdir.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o chdir-to
-   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
-   obrc examples/chdir-to.obr lib/obr/env/chdir.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-        -o chdir-to-link */
+/* 开发者改当前目录。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.env.chdir;
 
 deRfun main(): int {

@@ -1,55 +1,31 @@
-/* 流式输入输出。函数体编成 /lib/obr.sys.io.zdll：缓冲和设备状态不随程序编译，
-   调用方只拿到失败值。输出建在 obr.sys.print 的 262144 八位组缓冲上；
-   fd 读写优先直达调用方的 span（服务 78/79，单块最多 4 MiB，超过自动按块推进），
-   不能直接寻址时退回 home + 131072 的 262144 字节窗口。
-   每次 print/read/write/flush/lineOpen 都把描述符 0 和 1 换成非阻塞的 /dev/con
-   （方式 6 = 读写 + 非阻塞位）。同核换程序时 static 不会清，所以不靠旗标跳过。
-   没有字节或环满时内核回 14「暂无」，库收成 0 个八位组，
-   不睡、也不把它折进 101..107。打不开控制台时保持原来的描述符。
-   行读状态是 lineOpen 分配的堆块：+0 描述符、+64 文件偏移、+128 缓存起点、
-   +192 缓存终点、+256 到末尾、+512 起 262144 个八位组的缓存，与数据窗口同口径。
-   编 .zdll 时把 obr.sys.print、obr.proc.proc、obr.sys.oct、obr.text.text 的实现一起交给编译器
-   （examples/io-print.obr 的头注有命令）；本库自带一份 obr.sys.print 的缓冲，
-   同一程序不要同时用 obr.sys.print.zdll 和 obr.sys.io.zdll 写同一个流。
-   新 API 走失败值：1 输出失败；2 分配失败；8 没有完整行；9 参数、编码或容量不对；
-   10 行超过调用方缓冲区；101..107 内核 read/write 状态（100 + 状态，不含 14）。
-   失败时出参不写。 */
+/* 缓冲输出和带偏移字节 I/O。使用已有描述符，继承重定向。
+   参数、地址、偏移及 span 容量按字节计。I/O 错误使用 obr.sys.status 的负值；
+   1 输出失败、2 分配失败、8 没有整行、9 参数/进度错误、10 行太长。 */
 namespace obr {
 namespace io {
-/* 追加字符串并交出缓冲（obr.sys.print 的换行规则仍生效）。 */
-@Fails deRfun print(long home, string text): void;
-/* 追加字符串再加一个换行。 */
-@Fails deRfun println(long home, string text): void;
-/* 追加一段八位组（span 是位地址 + 个数）。 */
-@Fails deRfun printBytes(long home, span[byte] buf): void;
-/* 把 obr.sys.print 缓冲里剩下的字节写到描述符 1。 */
-@Fails deRfun flush(long home): void;
+@Fails deRfun print(string text): void;
+@Fails deRfun println(string text): void;
+@Fails deRfun printBytes(span[byte] buf): void;
+@Fails deRfun flush(): void;
 
-/* 从描述符 fd 的 offset（八位组）读一块，buf 的 .count 是容量。
-   返回实际读到的个数。没有输入时按非阻塞约定得到 0，不睡。
-   内核状态不是 0 也不是 14 时 fail.of(100 + 状态)。 */
-@Fails deRfun read(long home, long fd, long offset, span[byte] buf): long;
-/* 写一块，返回实际写出的个数。环满或对端暂不收时得到 0，不睡。 */
-@Fails deRfun write(long home, long fd, long offset, span[byte] buf): long;
-/* 反复写，直到写完或写不动；返回总个数。没有进展是 9。 */
-@Fails deRfun writeAll(long home, long fd, long offset, span[byte] buf): long;
-/* 把 string 按 UTF-8 写进窗口字节区再写到 fd。返回写出的八位组数。 */
-@Fails deRfun writeText(long home, long fd, long offset, string text): long;
+/* 从绝对偏移读写，不动描述符游标；短传输或 Again 返回完成的字节数。 */
+@Fails deRfun read(long fd, long offset, span[byte] buf): long;
+@Fails deRfun write(long fd, long offset, span[byte] buf): long;
+/* 写完整缓冲；无进展时抛出 9。 */
+@Fails deRfun writeAll(long fd, long offset, span[byte] buf): long;
+/* 从绝对偏移写 UTF-8，返回实际字节数。 */
+@Fails deRfun writeText(long fd, long offset, string text): long;
 
-/* 分配一份行读状态，从 fd 的 0 偏移开始。用完交给 lineClose。 */
-@Fails deRfun lineOpen(long home, long fd): long;
-/* 释放 lineOpen 的状态块。 */
-deRfun lineClose(long home, long state): void;
-/* 读一行到 line（容量 = .count），去掉行尾 \n 和紧邻的 \r。
-   返回 0 = 读到一行；1 = 文件末尾且没有更多字节（used 是最后一段残行）；
-   fail 9 = 参数错，fail 10 = 这一行比 line 能放的长（已消费的前缀不回退，
-   行缓冲要按最长行给足）。 */
-@Fails deRfun readLine(long home, long state, span[byte] line, out long used): long;
+/* 按绝对偏移从 0 开始缓存读取；描述符仍归调用方。 */
+@Fails deRfun lineOpen(long fd): long;
+deRfun lineClose(long state): void;
+/* 0 表示一行；1 表示 EOF，used 是末尾残行长度。去掉 LF 及紧邻的 CR。
+   错误时不写 used；已经消费的前缀不会回退。 */
+@Fails deRfun readLine(long state, span[byte] line, out long used): long;
 
-/* 纯函数：在 buf 的前 used 个八位组里找第一个换行，返回下标；没有或 used 越界是 -1。 */
+/* 返回 LF 下标；不存在或 used 越界时返回 -1。 */
 deRfun lineEnd(span[byte] buf, long used): long;
-/* 纯函数：交出第一行（去掉 \n 和紧邻的 \r），consumed 是包括换行在内的八位组数。
-   没有换行是 8，used 越界是 9。返回的 span 指向 buf 本身，不复制。 */
+/* 借用第一行，去掉 LF 及紧邻的 CR。consumed 包含行尾。 */
 @Fails deRfun lineFirst(span[byte] buf, long used, out long consumed): span[byte];
 }
 }

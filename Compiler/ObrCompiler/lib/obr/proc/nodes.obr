@@ -1,25 +1,23 @@
-/* 兼容入口：VFS 节点容量与已用数统一走私有 ABI。 */
 #VERSION 2
 import obr.proc.nodes;
 import obr.abi.core;
 import obr.sys.status;
 
+@Fails deRfun obr::nodes::sample(long* capacity, long* used): void {
+  if (capacity == null || used == null || capacity == used) { throw fail.of(obr::status::Status::Invalid); }
+  long usedBytes = 0L; long availableBytes = 0L;
+  long status = obr::abi::volumeUsage(&usedBytes, &availableBytes, capacity, used);
+  if (status != 0L) { throw fail.of(status); }
+}
+
 @Fails deRfun obr::nodes::limit(): long {
-  long limit = 0L;
-  long used = 0L;
-  long status = obr::abi::vfsInfo(&limit, &used);
-  if (status == 0L) {
-    return limit;
-  }
-  throw fail.of(obr::nodes::Status::Denied);
+  long capacity = 0L; long used = 0L;
+  obr::nodes::sample(&capacity, &used)?;
+  return capacity;
 }
 
 @Fails deRfun obr::nodes::used(): long {
-  long limit = 0L;
-  long used = 0L;
-  long status = obr::abi::vfsInfo(&limit, &used);
-  if (status == 0L) {
-    return used;
-  }
-  throw fail.of(obr::nodes::Status::Denied);
+  long capacity = 0L; long used = 0L;
+  obr::nodes::sample(&capacity, &used)?;
+  return used;
 }

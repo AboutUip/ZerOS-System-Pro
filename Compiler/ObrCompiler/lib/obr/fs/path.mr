@@ -1,5 +1,5 @@
-/* 把当前目录和相对路径收成绝对路径。成功返回 0，超过统一路径上限 8192 个八位组返回 7。
-   不访问文件系统。点目录和上一级按字面删掉。 */
+/* 规范化绝对路径，地址和长度按字节计。成功返回 0，超出 8192 字节返回 7。
+   dest 和 scratch 是调用方提供的独立缓冲区，各至少 8192 字节。 */
 namespace obr {
 namespace path {
 deRfun norm(long cwd, long cwdLen, long rel, long relLen, long dest, long scratch, long* outLen): long;

@@ -1,317 +1,255 @@
-#VERSION 2
 import obr.proc.job;
 import obr.proc.proc;
 import obr.abi.core;
+import obr.sys.status;
 import obr.text.text;
-import obr.sys.os;
 import memory;
 
-/* The ordinary ABI byte window is scratch. Its first bytes are used by
-   ioctl/clock calls. Reserve 64..112 KiB for this synchronous operation:
-   stdout, stderr and discard/input (16 KiB each). During launch the first
-   two regions hold a temporary backup of the argument block instead. */
-const long JobLimit = 16384L;
-const long JobArgBytes = 26656L;
-deRfun jobScratch(): long { return obr::abi::home() + 524288L; }
+const long JobOutputLimit = 8192L;
 
-deRfun jobReset(obr::job::Job* j): void {
-  j.output = ""; j.error = ""; j.code = 0L; j.truncated = false;
+private deRfun jobResult(obr::job::Job* j, long code, string error): void {
+  j.code = code; j.error = error; j.output = ""; j.truncated = false;
 }
+
 deRfun obr::job::init(obr::job::Job* j): void {
-  jobReset(j); j.pid = 0L; j.master = -1L; j.cwd = ""; j.utf8Tail = 0L;
-  j.protectedCount = 0;
+  jobResult(j, 0L, "");
+  j.pid = 0L; j.object = 0L; j.master = -1L; j.slave = -1L; j.cwd = ""; j.utf8Tail = 0L;
+  j.launchDenied = false; j.deniedPaths = null;
 }
-deRfun jobFail(obr::job::Job* j, long code, string message): void {
-  j.code = code; j.error = message;
+
+private deRfun jobActive(obr::job::Job* j): boolean {
+  return j.object > 0L || j.pid > 0L;
 }
-deRfun obr::job::now(): long {
-  long h = obr::abi::home();
-  memory::store64(0L, h + 128L);
-  if (obr::os::svc(179L) != 0L) { return -1L; }
-  return memory::load64(h + 320L);
-}
-deRfun jobCancelled(long bits): boolean {
-  return bits >= 0L && (bits / 4L % 2L == 1L || bits / 32768L % 2L == 1L);
-}
-deRfun jobValid(string text): boolean {
-  for (int i = 0; i < length(text); i++) { if ((long)text[i] == 0L) { return false; } }
-  return true;
-}
+
 deRfun obr::job::protect(obr::job::Job* j, array[string] paths): boolean {
-  j.protectedCount = -1;
-  if (length(paths) < 1 || length(paths) > 8) { return false; }
-  long room = 32760L;
-  for (string path in paths) {
-    long n = obr::text::span(path);
-    if (n < 2L || n >= 8192L || path[0] != '/' || !jobValid(path)) { return false; }
-    room -= 8L + ((n + 7L) / 8L) * 8L;
+  if (paths == null || length(paths) == 0) { return !j.launchDenied; }
+  if (j.launchDenied) { return false; }
+  j.launchDenied = true;
+  long state = 0L;
+  long code = 0L;
+  if (length(paths) > 16 || jobActive(j) || j.master >= 0L || j.slave >= 0L
+      || obr::abi::managedControl(0L, 0L, 0L, &state, &code) != 0L) {
+    jobResult(j, 125L, "Protected launch unavailable");
+    return false;
   }
-  if (room < 0L) { return false; }
-  j.protectedPaths = paths;
-  j.protectedCount = length(paths);
+  array[string] denied = new array[string](length(paths));
+  for (int i = 0; i < length(paths); i++) { denied[i] = paths[i]; }
+  j.deniedPaths = denied;
+  j.launchDenied = false;
   return true;
 }
 
-/* Launch-only extension at 32..64 KiB: count, then aligned counted UTF-8.
-   Bit 1 of the tty word makes a legacy kernel reject the entire request. */
-deRfun jobPolicy(obr::job::Job* j, long at): boolean {
-  if (j.protectedCount < 1 || !obr::job::protect(j, j.protectedPaths)) { return false; }
-  memory::store64((long)j.protectedCount, at);
-  at += 64L;
-  for (string path in j.protectedPaths) {
-    if (obr::text::put(at, path) != 0L) { return false; }
-    at += 64L + ((memory::load64(at) + 7L) / 8L) * 64L;
-  }
-  return true;
+deRfun obr::job::now(): long { return obr::abi::monotonicMs(); }
+
+private deRfun jobDeadline(long ms): long {
+  long now = 0L;
+  long wall = 0L;
+  if (obr::abi::clock(&now, &wall) != 0L || now < 0L || ms < 1L || ms > 120000L
+      || now > 9223372036854775807L - ms * 1000000L) { return -1L; }
+  return now + ms * 1000000L;
 }
-deRfun jobArgs(long base, array[string] argv): long {
-  if (length(argv) < 1 || length(argv) > 128) { return -7L; }
-  memory::repeat(base, 0L, JobArgBytes);
-  long total = 0L;
-  for (int i = 0; i < length(argv); i++) {
-    if (!jobValid(argv[i])) { return -22L; }
-    long n = obr::text::encode(base + 16640L + total * 8L, 8192L - total, argv[i]);
-    if (n < 0L) { return -7L; }
-    memory::store64(n, base + 256L + (long)i * 64L);
-    total = total + n;
+
+private deRfun jobReap(obr::job::Job* j, long deadline): long {
+  long code = 0L;
+  long status = 0L;
+  if (j.object > 0L) {
+    long state = 0L;
+    status = obr::abi::managedControl(3L, j.object, deadline, &state, &code);
+  } else {
+    status = obr::proc::reap(j.pid, deadline, &code);
   }
-  memory::store64((long)length(argv), base);
-  memory::store64(total, base + 128L);
+  if (status < 0L) { return status; }
+  j.object = 0L; j.pid = 0L;
+  j.code = code;
   return 0L;
 }
-deRfun jobLaunch(obr::job::Job* j, string path, array[string] argv, long input, long output, long err, long tty): long {
-  long h = obr::abi::home();
-  long cwdLen = obr::text::span(j.cwd);
-  if (cwdLen < 1L || cwdLen > 8192L || obr::text::span(path) > 8192L || !jobValid(path) || !jobValid(j.cwd)) { return -22L; }
-  if (obr::text::put(obr::proc::path(h), path) != 0L || obr::text::put(obr::abi::bytes(), j.cwd) != 0L) { return -22L; }
-  memory::storeOctet(0L, obr::abi::bytes() + 64L + cwdLen * 8L);
-  long args = obr::proc::args(h);
-  long backup = jobScratch();
-  memory::move(backup, args, JobArgBytes);
-  long status = jobArgs(args, argv);
-  if (status == 0L && j.protectedCount != 0) {
-    if (!jobPolicy(j, h + 262144L)) { status = -22L; }
-    tty += 2L;
-  }
-  if (status == 0L) {
-    memory::store64(input, h + 128L); memory::store64(output, h + 192L);
-    memory::store64(err, h + 256L); memory::store64(tty, h + 320L);
-    status = obr::os::svc(175L);
-  }
-  memory::move(args, backup, JobArgBytes);
-  memory::repeat(backup, 0L, JobArgBytes);
-  if (j.protectedCount != 0) { memory::repeat(h + 262144L, 0L, 32768L); }
-  return status;
+
+private deRfun jobWaitAfterEof(obr::job::Job* j, long deadline): void {
+  boolean managed = j.object > 0L;
+  long reaped = jobReap(j, deadline);
+  if (reaped >= 0L) { return; }
+  if (managed) {
+    if (reaped == -110L || reaped == (long)obr::status::Status::Interrupted) { return; }
+    j.code = 125L; j.error = "Protected job not reaped";
+  } else { j.error = "Child not reaped"; }
 }
 
-/* Poll/reap only this job, never another child of the caller. */
-deRfun jobPoll(obr::job::Job* j, long cancel): long {
-  long h = obr::abi::home();
-  memory::store64(j.pid, h + 128L); memory::store64(cancel, h + 256L);
-  long result = obr::os::svc(179L);
-  if (result == j.pid) { j.code = memory::load64(h + 192L); j.pid = 0L; }
-  return result;
+deRfun obr::job::stop(obr::job::Job* j): void {
+  if (j.slave >= 0L) {
+    if (obr::abi::close(j.slave) == 0L) { j.slave = -1L; }
+    else { j.error = "Cannot close local PTY slave"; }
+  }
+  if (j.master >= 0L) {
+    if (obr::abi::close(j.master) == 0L) { j.master = -1L; j.utf8Tail = 0L; }
+    else { j.error = "Cannot close PTY"; }
+  }
+  if (!jobActive(j)) { return; }
+  long until = jobDeadline(1000L);
+  if (until < 0L) { j.error = "Cannot establish cleanup deadline"; return; }
+  if (j.object > 0L) {
+    long state = 0L;
+    long code = 0L;
+    if (obr::abi::managedControl(2L, j.object, until, &state, &code) != 0L) {
+      j.code = 125L; j.error = "Cannot cancel protected job";
+      return;
+    }
+    if (jobReap(j, until) != 0L) { j.code = 125L; j.error = "Protected job not reaped"; }
+    return;
+  }
+  long signal = obr::proc::terminate(j.pid);
+  if (jobReap(j, until) < 0L) {
+    j.code = 125L;
+    j.error = signal < 0L ? "Cannot signal or reap child" : "Child not reaped";
+  }
 }
-deRfun jobTerminate(obr::job::Job* j): void {
-  if (j.pid > 0L) {
-    long result = jobPoll(j, 1L);
-    long began = memory::load64(obr::abi::home() + 320L);
-    long attempts = 0L;
-    /* A handled SIGINT interrupts blocking wait repeatedly until its owner
-       clears pending. Poll only our child and leave that decision to them. */
-    while (result == 0L) {
-      /* Pending handled signals interrupt parking. In that case each poll
-         itself yields to the supervisor, without arming another timer. */
-      if (!jobCancelled(memory::load64(obr::abi::home() + 384L))) { obr::abi::sleepNanos(0L, 1000000L); }
-      result = jobPoll(j, 0L);
-      attempts++;
-      if (result == 0L && (attempts >= 512L || memory::load64(obr::abi::home() + 320L) - began >= 500L)) {
-        result = jobPoll(j, 2L);
+
+/* Prefix stores 1–3 incomplete UTF-8 bytes between reads. Invalid input is
+   displayed as U+FFFD, without losing the next valid lead byte. */
+private deRfun jobText(obr::job::Job* j, long address, long count, boolean eof): string {
+  array[long] scalars = new array[long](count + 1L);
+  j.utf8Tail = 0L;
+  long filled = 0L;
+  for (long at = 0L; at < count;) {
+    long scalar = 0L;
+    long next = obr::text::next(address, count, at, &scalar);
+    if (next < 0L) {
+      long lead = memory::loadOctet(address + at) & 255L;
+      long width = lead >= 194L && lead <= 223L ? 2L : (lead >= 224L && lead <= 239L ? 3L : (lead >= 240L && lead <= 244L ? 4L : 0L));
+      boolean tail = !eof && width > count - at;
+      for (long i = at + 1L; tail && i < count; i++) {
+        long unit = memory::loadOctet(address + i) & 255L;
+        if (unit < 128L || unit > 191L) { tail = false; }
+      }
+      if (tail) {
+        for (long i = count - 1L; i >= at; i--) { j.utf8Tail = j.utf8Tail * 256L + (long)(memory::loadOctet(address + i) & 255L); }
         break;
       }
+      scalar = 65533L;
+      next = at + 1L;
     }
-    if (result < 0L) { jobFail(j, 125L, "cannot reap managed child"); }
-    j.pid = 0L;
+    scalars[filled++] = scalar;
+    at = next;
   }
+  return obr::text::from(scalars, filled);
 }
-deRfun jobCloseMaster(obr::job::Job* j): void {
-  j.utf8Tail = 0L;
-  if (j.master >= 0L) { obr::abi::close(j.master); j.master = -1L; }
-}
-deRfun jobRefreshCwd(obr::job::Job* j): void {
-  long h = obr::abi::home();
-  memory::store64(j.pid, h + 128L); memory::store64(3L, h + 256L);
-  long size = obr::os::svc(179L);
-  if (size > 0L && size <= 8192L) {
-    long ok = 0L;
-    string path = obr::text::decode(obr::abi::bytes(), size, &ok);
-    if (ok == 1L) { j.cwd = path; }
-  }
-}
-deRfun obr::job::stop(obr::job::Job* j): void {
-  jobReset(j); jobTerminate(j); jobCloseMaster(j);
-  if (j.code == 137L) { j.code = 0L; }
-}
-deRfun jobIo(long service, long fd, long bits, long size): long {
-  long h = obr::abi::home();
-  memory::store64(fd, h + 128L); memory::store64(bits / 8L, h + 192L); memory::store64(size, h + 256L);
-  return obr::os::svc(service);
-}
-/* Decode once after draining; keep good bytes around malformed sequences. */
-deRfun jobDecode(long bits, long count): string {
-  if (count == 0L) { return ""; }
-  array[long] data = new array[long](count);
-  long n = 0L; long pos = 0L;
-  while (pos < count) {
-    long value = memory::loadOctet(bits + pos * 8L) & 255L;
-    if (value < 128L) { pos++; }
-    else {
-      long next = obr::text::next(bits, count, pos, &value);
-      if (next < 0L) { value = 65533L; pos++; } else { pos = next; }
-    }
-    data[n] = value; n++;
-  }
-  return obr::text::from(data, n);
-}
-deRfun jobDrain(obr::job::Job* j, long fd, long bits, long* used, long other): long {
-  if (fd < 0L) { return 0L; }
-  long room = JobLimit - *used - other;
-  long dest = room > 0L ? bits + *used * 8L : jobScratch() + JobLimit * 16L;
-  long got = jobIo(177L, fd, dest, room > 0L ? room : JobLimit);
-  if (got == -11L) { return 0L; }
-  if (got > 0L) {
-    if (room == 0L) { j.truncated = true; } else { *used = *used + got; }
-  }
-  return got;
-}
-/* A live PTY may return half of a UTF-8 character. Save at most three
-   bytes, low byte first. Do not splice across a truncated response. */
-deRfun jobSaveTail(obr::job::Job* j, long bits, long count): long {
-  long pos = count;
-  while (pos > 0L && count - pos < 3L) {
-    pos--;
-    long lead = memory::loadOctet(bits + pos * 8L) & 255L;
-    if (lead < 128L || lead > 244L) { break; }
-    if (lead < 192L) { continue; }
-    long width = lead < 224L ? 2L : (lead < 240L ? 3L : 4L);
-    if (lead < 194L || count - pos >= width) { break; }
-    while (count > pos) {
-      count--;
-      long value = memory::loadOctet(bits + count * 8L) & 255L;
-      j.utf8Tail = j.utf8Tail * 256L + value;
-    }
-    break;
-  }
-  return count;
-}
-deRfun jobCollect(obr::job::Job* j, long outFd, long errFd, long started, long duration): void {
-  long outBits = jobScratch(); long errBits = outBits + JobLimit * 8L;
-  long a = 0L; long b = 0L; long reason = 0L;
-  boolean interactive = j.master >= 0L;
-  while (j.utf8Tail > 0L) {
-    memory::storeOctet(j.utf8Tail % 256L, outBits + a * 8L);
-    j.utf8Tail = j.utf8Tail / 256L; a++;
-  }
-  while (true) {
-    long first = jobDrain(j, outFd, outBits, &a, b);
-    long second = jobDrain(j, errFd, errBits, &b, a);
-    if (first < 0L || second < 0L) {
-      reason = jobCancelled(obr::abi::signalPending()) ? 130L : 125L;
+
+private deRfun jobCollect(obr::job::Job* j, long deadline, boolean full): void {
+  array[long, 1025] buffer;
+  array[long, 512] discard;
+  long addr = (long)&buffer[0];
+  long extra = (long)&discard[0];
+  long held = 0L;
+  long tail = j.utf8Tail;
+  while (tail > 0L) { memory::storeOctet(tail % 256L, addr + held++); tail /= 256L; }
+  boolean eof = false;
+  // A full PTY blocks the producer. Drain a one-shot job under the original
+  // deadline even after filling the retained prefix. Exactly 8192 bytes
+  // followed by EOF is not a truncated result.
+  while (full || held < JobOutputLimit) {
+    boolean overflow = held == JobOutputLimit;
+    long n = obr::abi::readUntil(j.master, overflow ? extra : addr + held, overflow ? 4096L : JobOutputLimit - held, deadline);
+    if (n < 0L) {
+      if (full && n == (long)obr::status::Status::Again) {
+        n = obr::abi::watch(j.master, 5L, deadline);
+        if (n > 0L) { continue; }
+      }
+      if (full && n == (long)obr::status::Status::Interrupted) { j.error = "Job interrupted"; }
+      else if (n != (long)obr::status::Status::Again && n != (long)obr::status::Status::Interrupted && n != -110L) {
+        j.error = "PTY read unavailable";
+      }
       break;
     }
-    if (j.pid == 0L) {
-      if (first + second == 0L || j.truncated) { break; }
-      continue;
-    }
-    long result = jobPoll(j, 0L);
-    long h = obr::abi::home();
-    if (jobCancelled(memory::load64(h + 384L))) { reason = 130L; break; }
-    if (result < 0L) { reason = 125L; break; }
-    if (result > 0L) { continue; }
-    long now = memory::load64(h + 320L);
-    if (now < 0L || started < 0L) { reason = 125L; break; }
-    if (now - started >= duration) {
-      if (!interactive) { reason = 124L; }
-      break;
-    }
-    if (first + second == 0L) { obr::abi::sleepNanos(0L, 1000000L); }
+    if (n == 0L) { eof = true; break; }
+    if (overflow) { j.truncated = true; }
+    else { held += n; }
+    if (!full) { break; }
   }
-  if (reason != 0L) { jobTerminate(j); j.code = reason; }
-  if (j.pid == 0L) { jobCloseMaster(j); }
-  if (interactive && j.pid > 0L && !j.truncated) { a = jobSaveTail(j, outBits, a); }
-  j.output = jobDecode(outBits, a); j.error = jobDecode(errBits, b);
-  if (reason == 125L && b == 0L) { j.error = "managed process I/O or wait failed"; }
-}
-deRfun jobPrepare(obr::job::Job* j, string cwd): boolean {
-  jobReset(j);
-  if (j.pid > 0L) { jobFail(j, 125L, "session already active"); return false; }
-  if (jobCancelled(obr::abi::signalPending())) { j.code = 130L; return false; }
-  if (length(cwd) == 0 && obr::abi::cwd(&cwd) != 0L) { jobFail(j, 125L, "cannot resolve cwd"); return false; }
-  j.cwd = cwd; return true;
-}
-deRfun jobStarted(obr::job::Job* j, long pid): boolean {
-  if (pid > 0L) { j.pid = pid; return true; }
-  if (pid == -7L) { jobFail(j, 125L, "argument list too long"); }
-  else if (pid == -2L || pid == -20L) { jobFail(j, 125L, "working directory or executable unavailable"); }
-  else if (pid == -13L && j.protectedCount != 0) { jobFail(j, 125L, "protected launch denied"); }
-  else if (pid == -22L && j.protectedCount != 0) { jobFail(j, 125L, "invalid or unsupported file protection"); }
-  else { jobFail(j, 125L, "managed spawn failed"); }
-  return false;
-}
-deRfun obr::job::run(obr::job::Job* j, string path, array[string] argv, string cwd, long timeoutMs): void {
-  if (!jobPrepare(j, cwd)) { return; }
-  long started = obr::job::now();
-  long a = -1L; long b = -1L; long c = -1L; long d = -1L;
-  long input = obr::abi::openAt(-100L, "/dev/null", 0L);
-  if (input < 0L || obr::abi::pipePair(&a, &b) != 0L || obr::abi::pipePair(&c, &d) != 0L) {
-    if (input >= 0L) { obr::abi::close(input); }
-    if (a >= 0L) { obr::abi::close(a); obr::abi::close(b); }
-    jobFail(j, 125L, "cannot open command streams"); return;
+  j.output = jobText(j, addr, held, eof && !j.truncated);
+  memory::repeat(addr, 0L, JobOutputLimit);
+  if (full) {
+    j.utf8Tail = 0L;
+    memory::repeat(extra, 0L, 4096L);
+  } else { j.truncated = held == JobOutputLimit; }
+  if (eof) {
+    if (obr::abi::close(j.master) == 0L) { j.master = -1L; }
+    else if (j.object > 0L) { j.error = "Cannot close PTY"; }
+    jobWaitAfterEof(j, deadline);
   }
-  long child = jobLaunch(j, path, argv, input, b, d, 0L);
-  obr::abi::close(input); obr::abi::close(b); obr::abi::close(d);
-  if (jobStarted(j, child)) { jobCollect(j, a, c, started, timeoutMs > 0L ? timeoutMs : 30000L); }
-  obr::abi::close(a); obr::abi::close(c);
 }
-deRfun jobPts(long id): string {
-  string digits = "";
-  while (true) {
-    digits = "" + (char)(48L + id % 10L) + digits;
-    id = id / 10L;
-    if (id == 0L) { return "/dev/pts/" + digits; }
-  }
-  return "";
-}
-deRfun obr::job::start(obr::job::Job* j, string path, array[string] argv, string cwd, long waitMs): void {
-  if (!jobPrepare(j, cwd)) { return; }
-  long number = 0L;
-  j.master = obr::abi::openAt(-100L, "/dev/ptmx", 2L);
+
+private deRfun jobStart(obr::job::Job* j, string path, array[string] argv, string cwd): boolean {
+  jobResult(j, 125L, "");
+  if (j.launchDenied) { j.error = "Protected launch unavailable"; return false; }
+  if (jobActive(j) || j.master >= 0L || j.slave >= 0L) { j.error = "Job already active"; return false; }
+  if (cwd != "" || obr::abi::cwd(&j.cwd) != 0L) { j.error = "Explicit child cwd unavailable"; return false; }
   long slave = -1L;
-  if (j.master >= 0L && obr::abi::ptyNumber(j.master, &number) == 0L && obr::abi::ptyLatch(j.master, 0L) == 0L) {
-    slave = obr::abi::openAt(-100L, jobPts(number), 2L);
+  long master = -1L;
+  if (obr::abi::pty(80L, 24L, &master, &slave) != 0L) { j.error = "Cannot create PTY"; return false; }
+  array[long] handles = new array[long](6);
+  handles[0] = slave; handles[1] = 0L; handles[2] = slave; handles[3] = 1L; handles[4] = slave; handles[5] = 2L;
+  array[string] env = new array[string](0);
+  boolean managed = j.deniedPaths != null;
+  if (managed) {
+    obr::abi::JobStage stage;
+    stage.path = path; stage.argv = argv; stage.env = env; stage.pairs = handles;
+    long generation = 0L;
+    long object = obr::abi::managedLaunch(-1L, j.deniedPaths, stage, &j.pid, &generation);
+    if (object > 0L) { j.object = object; }
+  } else {
+    long pid = obr::proc::launch(path, argv, env, handles);
+    if (pid > 0L) { j.pid = pid; }
   }
-  if (slave < 0L) { jobCloseMaster(j); jobFail(j, 125L, "cannot open PTY"); return; }
-  long child = jobLaunch(j, path, argv, slave, slave, slave, 1L);
-  obr::abi::close(slave);
-  if (!jobStarted(j, child)) { jobCloseMaster(j); return; }
-  obr::job::exchange(j, "", waitMs);
+  long closed = obr::abi::close(slave);
+  j.master = master;
+  if (closed != 0L) { j.slave = slave; }
+  if (!jobActive(j) || closed != 0L) {
+    obr::job::stop(j);
+    j.code = 125L; j.error = managed ? "Cannot launch protected PTY job" : "Cannot launch PTY child";
+    return false;
+  }
+  j.code = 0L; j.utf8Tail = 0L;
+  return true;
 }
-deRfun obr::job::exchange(obr::job::Job* j, string input, long waitMs): void {
-  jobReset(j);
-  if (j.pid < 1L || j.master < 0L) { jobFail(j, 125L, "no active PTY"); return; }
-  long started = obr::job::now();
-  long bits = jobScratch() + JobLimit * 16L;
-  long n = obr::text::encode(bits, JobLimit, input);
-  if (n < 0L) { jobFail(j, 125L, "PTY input exceeds 16 KiB"); return; }
-  if (n > 0L && !jobCancelled(obr::abi::signalPending())) {
-    /* A session may have finished between two approvals. Preserve its
-       final transcript and exit status instead of echoing unsent input. */
-    long ready = jobPoll(j, 0L);
-    if (ready < 0L) { jobCloseMaster(j); j.pid = 0L; jobFail(j, 125L, "lost PTY child"); return; }
-    if (ready == 0L && jobIo(178L, j.master, bits, n) != n) {
-      jobFail(j, 125L, "incomplete PTY write"); return;
-    }
+
+deRfun obr::job::run(obr::job::Job* j, string path, array[string] argv, string cwd, long timeoutMs): void {
+  if (j.launchDenied) { jobResult(j, 125L, "Protected launch unavailable"); return; }
+  long until = jobDeadline(timeoutMs <= 0L ? 30000L : timeoutMs);
+  if (until < 0L) { jobResult(j, 125L, "Cannot establish job deadline"); return; }
+  if (!jobStart(j, path, argv, cwd)) { return; }
+  jobCollect(j, until, true);
+  if (jobActive(j) || j.master >= 0L) {
+    obr::job::stop(j);
+    if (jobActive(j) || j.master >= 0L || j.slave >= 0L) { j.code = 125L; }
+    else if (j.error == "") { j.code = 124L; j.error = "Job timed out"; }
+    else if (j.error == "Job interrupted") { j.code = 130L; }
+    else { j.code = 125L; }
   }
-  jobCollect(j, j.master, -1L, started, waitMs);
-  if (j.pid > 0L) { jobRefreshCwd(j); }
+}
+
+deRfun obr::job::start(obr::job::Job* j, string path, array[string] argv, string cwd, long waitMs): void {
+  if (jobStart(j, path, argv, cwd)) { obr::job::exchange(j, "", waitMs); }
+}
+
+deRfun obr::job::exchange(obr::job::Job* j, string input, long waitMs): void {
+  jobResult(j, 0L, "");
+  if (!jobActive(j) || (j.master < 0L && (j.object <= 0L || input != ""))) {
+    jobResult(j, 125L, "No active PTY"); return;
+  }
+  long until = jobDeadline(waitMs <= 0L ? 350L : waitMs);
+  if (until < 0L) { jobResult(j, 125L, "Cannot establish PTY deadline"); return; }
+  if (j.master < 0L) {
+    jobWaitAfterEof(j, until);
+    return;
+  }
+  array[long, 1024] bytes;
+  long address = (long)&bytes[0];
+  long n = obr::text::encode(address, JobOutputLimit, input);
+  if (n < 0L) { memory::repeat(address, 0L, JobOutputLimit); jobResult(j, 125L, "Invalid or oversized PTY input"); return; }
+  for (long at = 0L; at < n;) {
+    long sent = obr::abi::writeUntil(j.master, address + at, n - at, until);
+    if (sent <= 0L) { memory::repeat(address, 0L, n); jobResult(j, 125L, "PTY write incomplete"); return; }
+    at += sent;
+  }
+  memory::repeat(address, 0L, n);
+  jobCollect(j, until, false);
 }

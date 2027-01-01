@@ -17,6 +17,7 @@ deRfun obr::sse::init(SseReader* r, long maxBytes): void {
   (*r).finished = false;
   (*r).skipLf = false;
   (*r).firstScalar = true;
+  (*r).strict = false;
   (*r).utfNeed = 0;
   (*r).utfScalar = 0L;
   (*r).utfLow = 128L;
@@ -31,6 +32,11 @@ deRfun obr::sse::init(SseReader* r, long maxBytes): void {
   (*r).queuedSize = 0L;
   (*r).events = null;
   (*r).sizes = null;
+}
+
+deRfun obr::sse::initStrict(SseReader* r, long maxBytes): void {
+  obr::sse::init(r, maxBytes);
+  if (r != null) { (*r).strict = true; }
 }
 
 deRfun sseReserve(SseReader* r, int required): array[long] {
@@ -82,7 +88,7 @@ deRfun sseAscii(SseReader* r, long address, long room): long {
   while (filled < required) {
     pending[filled] = memory::loadOctet(address);
     filled = filled + 1;
-    address = address + 8L;
+    address = address + 1L;
   }
   (*r).lineSize = (*r).lineSize + count;
   (*r).dataSize = (*r).dataSize + count;
@@ -181,6 +187,7 @@ deRfun sseByte(SseReader* r, long byte): long {
       if (need == 1) { return sseScalar(r, scalar); }
       return 0L;
     }
+    if ((*r).strict) { return SseInvalid; }
     (*r).utfNeed = 0;
     long status = sseScalar(r, 65533L);
     if (status < 0L) { return status; }
@@ -202,6 +209,7 @@ deRfun sseByte(SseReader* r, long byte): long {
     if (byte == 240L) { (*r).utfLow = 144L; }
     if (byte == 244L) { (*r).utfHigh = 143L; }
   } else {
+    if ((*r).strict) { return SseInvalid; }
     return sseScalar(r, 65533L);
   }
   return 0L;
@@ -211,17 +219,16 @@ deRfun obr::sse::feed(SseReader* r, long bytes, long count): long {
   if (r == null) { return SseInvalid; }
   if ((*r).status < 0L) { return (*r).status; }
   if ((*r).finished || (*r).limit <= 0L || count < 0L
-      || (count > 0L && (bytes < 0L || count - 1L > (9223372036854775807L - bytes) / 8L))) {
+      || (count > 0L && (bytes <= 0L || count - 1L > 9223372036854775807L - bytes))) {
     (*r).status = SseInvalid;
     return SseInvalid;
   }
   long added = 0L;
   long index = 0L;
-  boolean aligned = bytes % 8L == 0L;
   while (index < count) {
-    long address = bytes + index * 8L;
+    long address = bytes + index;
     long c = memory::loadOctet(address) & 255L;
-    if (c >= 32L && c < 128L && count - index >= 16L && aligned && (*r).field == 6 && (*r).utfNeed == 0) {
+    if (c >= 32L && c < 128L && count - index >= 16L && (*r).field == 6 && (*r).utfNeed == 0) {
       long copied = sseAscii(r, address, count - index);
       if (copied < 0L) {
         (*r).status = copied;
@@ -253,7 +260,16 @@ deRfun obr::sse::feed(SseReader* r, long bytes, long count): long {
 deRfun obr::sse::finish(SseReader* r): long {
   if (r == null) { return SseInvalid; }
   (*r).finished = true;
+  if ((*r).strict && (*r).status == 0L && ((*r).utfNeed != 0 || (*r).dataLength != 0 || (*r).field >= 4)) {
+    (*r).status = SseInvalid;
+  }
+  array[long] pending = (*r).pending;
+  if (pending != null && length(pending) != 0) {
+    memory::repeat((long)&pending[0], 0L, (long)length(pending) * 8L);
+    (*r).pending = null;
+  }
   (*r).utfNeed = 0;
+  (*r).utfScalar = 0L;
   (*r).lineSize = 0L;
   (*r).dataSize = 0L;
   (*r).dataLength = 0;

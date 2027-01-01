@@ -238,7 +238,7 @@ class FunctionLinter {
 support::LintResult run(const Unit& unit) {
   support::LintResult result;
   auto lintFunction = [&](const Function& function) {
-    if (function.imported || function.fromHeader || !function.opcode.empty() ||
+    if (function.imported || function.fromHeader || function.intrinsic ||
         function.isClosure || function.body.empty()) {
       return;
     }

@@ -1,26 +1,6 @@
-/* 从描述符读出八位组，收成字符串。
-   沙盒替身只接受系统调用 9，并且后三个参数是 0。别的号码不是这次调用。
-   read(1, 2) 写下 104 然后 105，交回 2。这一例必须看见 "hi"。看见 "h" 或 "" 则这一例失败。
-   read(1, 0) 交回 0，不必写下八位组。这一例必须看见 ""，并且不抛。
-   read(2, 1) 交回 -9。必须是 Denied，号码 -1。
-   read(1, -1) 交回 -9。必须是 Denied，号码 -1。负数个数原样送进去。
-   read(1, 4) 交回 -11。必须是 Again，号码 67。
-   read(3, 1) 交回 -22。必须是 Argument，号码 64。
-   原来的 -9、-11、-22 不能交出去。不收成 Full，也不收成 Guarded，也不收成 Missing。
-   个数 0 是空字符串，不是失败。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/fd-read.obr examples/fd-read-host.obr lib/obr/fs/fd.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-   和真实 obr.sys、obr.proc.proc、obr.text.text 一起编，只检查能编过，不启动机器：
-   obrc examples/fd-read.obr lib/obr/fs/fd.obr lib/obr/proc/proc.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 从描述符读出八位组，收成字符串。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.fs.fd;
 
 deRfun main(): int {

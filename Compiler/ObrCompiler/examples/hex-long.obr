@@ -1,16 +1,6 @@
-/* 开发者把十六进制字符串收成 long，再把 long 写回十六进制。
-   parse("ff") 和 parse("0xFF") 是 255。parse("0") 和 parse("0x0") 是 0。
-   text(255) 是 "ff"，不带前缀，也不带前导零。text(0) 是 "0"。字母是小写。
-   空输入、不是十六进制数位、放不进非负的有符号 64 位，try 接住，状态和枚举名比较。
-   text 收到负数也接住，不写出补码。不认空白、下划线和小数点。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   十进制仍在 obr.text.num。沙盒里要和 hex-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
-   编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/hex-long.obr examples/hex-host.obr lib/obr/text/hex.obr
-   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/hex-long.obr lib/obr/text/hex.obr lib/obr/proc/proc.obr
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者把十六进制字符串收成 long，再把 long 写回十六进制。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.text.hex;
 
 /* 这一条 parse 应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */

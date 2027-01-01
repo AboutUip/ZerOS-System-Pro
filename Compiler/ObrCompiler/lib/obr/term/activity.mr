@@ -1,10 +1,38 @@
 #VERSION 2
+
 namespace obr {
 namespace activity {
-/* 备用屏前台拥有者。frames 为位地址，逐帧逐格存储标量和属性两个 long。
-   count、width 各 1..32，periodMs 为 30..5000。调用时复制；同屏再次启动会替换。
-   stop 恢复底层格子。成功返回 0，失败返回负数。 */
-deRfun start(long row, long col, long frames, long count, long width, long periodMs): long;
-deRfun stop(): long;
+/* Zero-initialize once. The caller owns the PTY mode and screen lifetime. */
+struct State {
+  long fd;
+  long group;
+  long rows;
+  long columns;
+  long row;
+  long col;
+  long width;
+  long period;
+  long epoch;
+  long shown;
+  array[string] frames;
+  array[long] base;
+}
+
+/* Zero-based row/col. 1..32 frames of 1..32 cells, period 30..5000 ms.
+   Each cell is (single-column printable scalar, 0xRRGGBB background).
+   Inputs are copied. The baseline must describe the region to restore.
+   An active overlay must be stopped before starting another. */
+deRfun start(obr::activity::State* state, long fd, long row, long col, array[long] frames,
+             long count, long width, long periodMs, array[long] base): long;
+
+/* Read from the same PTY. While active, wait only until the next frame;
+   missed frames are skipped. Returns an ordinary read result, -116 after
+   restoring on resize, or -13 on loss of foreground. After losing foreground,
+   the caller should stop or repaint once it owns the terminal again. */
+deRfun read(obr::activity::State* state, long fd, long address, long count): long;
+
+/* Restore the baseline within the current viewport. Repeated stop is safe.
+   No output is sent while the PTY belongs to another foreground group. */
+deRfun stop(obr::activity::State* state): long;
 }
 }

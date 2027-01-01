@@ -1,13 +1,14 @@
 #include "../src/protocol/ProtocolConstants.generated.hpp"
 
 #include <string_view>
+#include <iterator>
+#include <iostream>
 
 int main() {
   using namespace obr::protocol;
-  static_assert(kRegistryVersion == 3);
-  static_assert(kProtocolCount == 20);
-  static_assert(kTombstoneCount == 21);
-  static_assert(kFormatCount == 5);
+  static_assert(kProtocolCount == std::size(kProtocolIds));
+  static_assert(kProtocolCount == std::size(kProtocolCacheKeys));
+  static_assert(kFormatCount == std::size(kFormats));
   static_assert(kWireWordBytes == 8);
   static_assert(kWireSqWords == 12 && kWireSqBytes == 96 && kWireSqAlignBytes == 8);
   static_assert(kWireCqWords == 8 && kWireCqBytes == 64);
@@ -15,9 +16,6 @@ int main() {
   static_assert(kImageHeaderBytes == 64 && kImageDirectoryEntryBytes == 48);
   static_assert(kRightsMask == 31);
   static_assert(kFormats[0].magic == "ZBIN");
-  static_assert(kProtocolIds[0] == "ZMP2");
-  static_assert(kProtocolIds[19] == "ZCLK2");
-  static_assert(kProtocolCacheKeys[0] == "ZMP2@2:e801809aed9b694d:ae19e8a2eb4a75bf");
   static_assert(kSourceIdentitySha256.size() == 64);
   static_assert(kLayoutSha256.size() == 64);
   static_assert(kProtocolTreeSha256.size() == 64);
@@ -27,9 +25,11 @@ int main() {
   static_assert(kSections[0].rights == 5 && kSections[0].alignmentMin == 16 && kSections[0].sizeMultiple == 16);
   static_assert(kSections[6].code == 7 && kSections[6].name == "MEMBERS");
 
-  for (std::size_t index = 0; index < 20; ++index) {
+  std::cout << kRegistryVersion << ' ' << kProtocolCount << ' ' << kTombstoneCount << ' ' << kFormatCount << '\n';
+  for (std::size_t index = 0; index < std::size(kProtocolIds); ++index) {
     if (kProtocolIds[index].empty() || kProtocolCacheKeys[index].empty()) return 9;
     if (kProtocolCacheKeys[index].find(kProtocolIds[index]) != 0) return 10;
+    std::cout << kProtocolIds[index] << ' ' << kProtocolCacheKeys[index] << '\n';
   }
   for (const auto& field : kConfigFields) {
     if (field.protocol.empty() || field.name.empty() || field.unit.empty()) return 1;

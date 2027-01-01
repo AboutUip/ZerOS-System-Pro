@@ -1,4 +1,4 @@
-/* 兼容入口：信号探测、发送、待处理位、掩码与动作统一走私有 ABI。 */
+/* 探测、发送信号，并访问待处理状态、掩码和信号动作。 */
 #VERSION 2
 import obr.proc.signal;
 import obr.abi.core;
@@ -41,7 +41,7 @@ deRfun obr::signal::pending(): long {
 
 @Fails deRfun obr::signal::clear(long sig): void {
   long status = obr::abi::signalClear(sig);
-  if (status == 0L) {
+  if (status >= 0L) {
     return;
   }
   if (status == (long)obr::status::Status::Invalid) {

@@ -1,4 +1,4 @@
-/* 内存指令。读出的数在 r0，写入时值在 r0、地址在 r1。 */
+/* 内存指令。地址、偏移和跨度均以字节计。读出的数在 r0，写入时值在 r0、地址在 r1。 */
 namespace memory {
 deRfun loadOctet(long address): long;
 deRfun load16(long address): long;
@@ -14,25 +14,24 @@ deRfun storeFloat32(long value, long address): void;
 deRfun storeFloat64(double value, long address): void;
 deRfun hertz(long hertz): void;
 deRfun metric(long kind): long;
-/* 一条指令把 count 个八位组从 from 搬到 to。地址是位地址，相邻八位组隔 8 位。
+/* 一条指令把 count 个八位组从 from 搬到 to。相邻八位组隔 1 字节。
    count 为 0 返回 0。count 为负或大于 268435456 返回 -22，并且不写存储。
    其余一次搬完，返回个数。搬完就到下一条，可以回到调度。 */
 deRfun move(long to, long from, long count): long;
-/* 字节 u64 地址版本：to/from 是字节地址，编译器先检查 0..2^60-1 再折成
-   memory::move 的位地址；越界返回 -22，不访问存储。不新增 CPU 指令。 */
+/* move 的等价入口；地址、count 和返回值约定相同。 */
 deRfun moveBytes(long to, long from, long count): long;
 /* 把 src 起的 count 个八位组展开成格子。每个八位组写成 cells 上的 32 位，
-   同一个 attr 写成 attrs 上的 64 位。格子步长 32 位，属性步长 64 位，源步长 8 位。
+   同一个 attr 写成 attrs 上的 64 位。格子步长 4 B，属性步长 8 B，源步长 1 B。
    count 为 0 返回 0。为负或大于 268435456 返回 -22，并且不写存储。客程序可以写。 */
 deRfun spread(long cells, long attrs, long src, long attr, long count): long;
-/* 把 value 的低 8 位写到 to 起的 count 个八位组。相邻八位组隔 8 位。
+/* 把 value 的低 8 位写到 to 起的 count 个八位组。相邻八位组隔 1 字节。
    count 为 0 返回 0。为负或大于 268435456 返回 -22，并且不写存储。客程序可以写。 */
 deRfun repeat(long to, long value, long count): long;
 /* 从 address 起数连续落在 low 到 high 之间的八位组，最多 count 个。两端都含在内。
    low 或 high 不在 0 到 255，或 count 为负、大于 268435456，返回 -22，不改存储。
    low 大于 high 时返回 0。客程序可以写。 */
 deRfun span(long address, long count, long low, long high): long;
-/* 从 address 起按 mode 扫 count 个八位组。地址是位地址，相邻八位组隔 8 位。
+/* 从 address 起按 mode 扫 count 个八位组。相邻八位组隔 1 字节。
    mode 0：数字节 10（行）。返回行数。
    mode 1：按空白（9、10、11、12、13、32）数词。state 最低位是上一个八位组是否在词里。
            返回 (词数 << 1) | 新状态。
@@ -46,31 +45,31 @@ deRfun span(long address, long count, long low, long high): long;
    mode 6：state 低 8 位是分隔符，state>>8 是目标序号（从 1 起）。
             一次扫完，返回 (分隔符总数 << 32) | 前缀长度；前缀长度是第目标个分隔符
             之后的字节数，没到目标时为 0。用于 head 不再二分重扫。
-   mode 7：state 是 7 个 64 位字的结果缓冲区位地址（按 64 位对齐、可读写）。
+   mode 7：state 是 7 个 64 位字的结果缓冲区字节地址（按 8 B 对齐、可读写）。
             字 0 是跨块的词状态，字 1 是当前行长度，字 2 是 UTF-8 状态；
             字 3..6 是累计的行、词、字符、最长行，本块结果加进去。
             一次扫描同时算完，返回 0。用于 wc 不再按指标重复扫描。
    count 为 0 返回 0。count 为负、大于 268435456，或 mode 不在 0..7，返回 -22，不读存储。
-   地址没按 8 位对齐时停机。客程序可以写。 */
+   客程序可以写。 */
 deRfun scan(long address, long count, long mode, long state): long;
 /* 按无符号八位组比较 left 和 right 各 count 个八位组。相等返回 0，left 较小返回 -1，
    left 较大返回 1。count 为 0 返回 0；为负或大于 268435456 返回 -22，不读存储。
-   两段地址没按 8 位对齐时停机。客程序可以写。 */
+   客程序可以写。 */
 deRfun compare(long left, long right, long count): long;
 /* ZCP3 的 scanv。一次扫描更新 12 个 64 位字：
    lines、words、longest、scalars、other、hits、inWord、column、
    need、partial、minCode、needle。
-   状态按 64 位对齐；need 非零允许跨块续传，调用方最后检查 need=0。
+   状态按 8 B 对齐；need 非零允许跨块续传，调用方最后检查 need=0。
    非法 UTF-8 返回 -22（INVALID），计数越界返回 -75（OVERFLOW），两者都不写状态。
-   count 为 0 返回 0；count 为负或大于 268435456 返回 -22。地址按 8 位对齐。 */
+   count 为 0 返回 0；count 为负或大于 268435456 返回 -22。 */
 deRfun scanv(long address, long count, long state, long needle): long;
 /* 通用 RFC1071 单补码 16 位校验和累加器（只累加，不取反）。
-   从 address 起读 count 个八位组；地址是位地址，相邻八位组隔 8 位。
+   从 address 起读 count 个八位组；相邻八位组隔 1 字节。
    输入按大端 16 位字解释，末尾奇数字节作为高八位、低八位为 0。
    所有 16 位字与进位都回卷加进无符号 64 位 seed（seed 可以大于 16 位），
    返回折叠后的 16 位值 0..65535（含 end-around carry）。
    count 为 0 返回 fold16(seed)，不读存储；count 为负或大于 268435456 返回 -22，
-   不读存储。地址未按 8 位对齐或越出存储时停机，结果寄存器保持原值。
+   不读存储。地址越出存储时停机，结果寄存器保持原值。
    客程序可以写，指令名 sum16。 */
 deRfun sum16(long address, long count, long seed): long;
 /* 显式运行时堆（仅 ZCP3/ZBIN 可执行/驱动；legacy 与 -shared 明确拒绝）。
@@ -80,4 +79,13 @@ deRfun sum16(long address, long count, long seed): long;
    只复用显式释放的块；free 不会回收字符串/集合/闭包/fail 等自动对象（无 GC）。 */
 deRfun alloc(long bytes): byte*;
 deRfun free(byte* block): long;
+/* 仅可在独占本编译单元语言堆时使用。heapMark 返回正票据或 0（失败）。
+   heapRewind 必须由原线程按逆序调用；成功清零并撤销该标记后的自动和显式分配，
+   返回 0；过期、乱序或异线程票据返回 -22。区间内不可释放外层分配。
+   调用者须先解除所有对临时对象的引用，包括静态缓存、集合扩容、返回值和闭包。
+   不回退原有对象的修改，不影响其它映像、匿名映射或文件句柄。
+   heapAvailable 返回尚未分配的连续字节数，不含显式空闲链表。 */
+deRfun heapMark(): long;
+deRfun heapRewind(long mark): long;
+deRfun heapAvailable(): long;
 }

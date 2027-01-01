@@ -1,0 +1,27 @@
+#VERSION 2
+
+namespace obr {
+namespace keymap {
+enum Phase : long { Press = 1, Repeat = 2, Release = 3 }
+enum Mods : long { Shift = 1, Alt = 2, Ctrl = 4, Super = 8, Hyper = 16, Meta = 32, CapsLock = 64, NumLock = 128 }
+enum Dispatch : long { Pass = 0, Pending = 1, Action = 2, Resolve = 3 }
+
+// All pointers are ZCP3 byte addresses. Sizes are bytes, independent of alignment padding.
+deRfun storageBytes(long nodes): long;
+deRfun stateBytes(): long;
+deRfun init(long* table, long nodes): long;
+deRfun reset(long* state, long baseMode): long;
+deRfun cancel(long* state): void;
+deRfun push(long* state, long mode): long;
+deRfun pop(long* state): long;
+deRfun deadline(long* state): long;
+// key | (mods << 21) | (phase << 29); phase: press=1, repeat=2, release=3.
+deRfun event(long key, long mods, long phase): long;
+// Compile up to eight chords; scratch has space for eight longs.
+deRfun parse(byte* text, long length, long* scratch): long;
+deRfun bind(long* table, long mode, long* sequence, long count, long action): long;
+// out = [action, replay count, up to eight replay events]. See Keyboard.md for retry.
+deRfun dispatch(long* table, long* state, long keyEvent, long now, long timeout, long* out): long;
+deRfun poll(long* state, long now, long* out): long;
+}
+}

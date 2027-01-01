@@ -1,30 +1,38 @@
-/* Guest-only managed jobs. One caller at a time per process (shared ABI
-   window). Keep the Job between PTY operations. Empty cwd inherits cwd. */
+/* Direct children or restricted trees with a combined PTY stream. Keep the
+   Job while it owns a child, control object or PTY handle. */
 #VERSION 2
 namespace obr {
 namespace job {
 struct Job {
   long pid;
+  long object;
   long master;
+  long slave;
   long code;
   string output;
   string error;
   boolean truncated;
   string cwd;
   long utf8Tail;
-  int protectedCount;
-  array[string] protectedPaths;
+  boolean launchDenied;
+  array[string] deniedPaths;
 }
 deRfun init(obr::job::Job* j): void;
-/* Optional absolute file names, resolved at launch. The caller retains the
-   array until run/start. Invalid policies prevent launch; init clears it. */
+/* Non-empty paths request restricted launch after a successful kernel probe.
+   A failed protection request latches launch denial until init. Empty paths
+   leave the current policy intact. cwd must be empty (inherit current cwd). */
 deRfun protect(obr::job::Job* j, array[string] paths): boolean;
 /* Same monotonic clock as kernel timers, in ms. */
 deRfun now(): long;
-/* Empty environment, explicit argv. timeoutMs <= 0 uses 30 seconds. */
+/* Empty environment, explicit argv. timeoutMs <= 0 uses 30 seconds.
+   A one-shot run retains the first 8192 bytes, drains the PTY to EOF under
+   the original deadline and reports omitted output via truncated. A timeout
+   requests cancellation; code 124 indicates cleanup succeeded. If cleanup
+   fails, keep the Job and use stop to retry against the original object. */
 deRfun run(obr::job::Job* j, string path, array[string] argv, string cwd, long timeoutMs): void;
 deRfun start(obr::job::Job* j, string path, array[string] argv, string cwd, long waitMs): void;
-/* Send input literally, then collect output. Empty input only reads. */
+/* Send input literally, then collect output. Empty input only reads or waits
+   after PTY EOF. An exchange timeout does not cancel or discard the job. */
 deRfun exchange(obr::job::Job* j, string input, long waitMs): void;
 deRfun stop(obr::job::Job* j): void;
 }

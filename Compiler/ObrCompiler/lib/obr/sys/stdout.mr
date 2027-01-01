@@ -1,10 +1,11 @@
-/* 标准输出的无 home 入口。保持 obr.sys.print 的缓冲和 flush 语义，
-   调用方不传 home，也不接触窗口缓冲。 */
+/* 标准输出：缓冲满或 flush 时顺序写入继承的描述符。返回 0 或负状态。
+   并发使用前，在启动线程中调用一次 flush 以初始化缓冲锁。 */
 namespace obr {
 namespace stdout {
-/* from 起 count 个八位组，相邻隔 8 位。返回 0 是成功。 */
+/* 从字节地址 from 追加 count 个字节。 */
 deRfun out(long from, long count): long;
 deRfun byte(long octet): long;
+/* 追加 UTF-8，不自动加换行。 */
 deRfun text(string text): long;
 deRfun fill(long octet, long count): long;
 deRfun flush(): long;

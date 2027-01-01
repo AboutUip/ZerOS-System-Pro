@@ -1,17 +1,11 @@
-/* 兼容入口：旧 Status 枚举值保持不变；路径、stat 缓冲和错误映射统一由私有 ABI 处理。 */
 #VERSION 2
 import obr.stat.blocks;
 import obr.abi.core;
 import obr.sys.status;
 
 @Fails deRfun obr::blocks::of(string path): long {
-  long value = 0L;
-  long status = obr::abi::statField(path, 0L, 56L, 8L, &value);
-  if (status == 0L) {
-    return value;
-  }
-  if (status == (long)obr::status::Status::Missing) {
-    throw fail.of(obr::blocks::Status::Missing);
-  }
-  throw fail.of(obr::blocks::Status::Denied);
+  long blocks = obr::abi::allocatedBlocks(path);
+  if (blocks >= 0L) { return blocks; }
+  if (blocks == (long)obr::status::Status::Missing) { throw fail.of(obr::blocks::Status::Missing); }
+  throw fail.of(blocks);
 }

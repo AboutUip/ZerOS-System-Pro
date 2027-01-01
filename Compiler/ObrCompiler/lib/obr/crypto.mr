@@ -1,0 +1,10 @@
+namespace obr {
+namespace crypto {
+/* Endpoint 10, bidirectional. Close with obr::abi::close. */
+deRfun open(): long;
+/* Submit one preformatted ZCR1 frame. Both addresses are byte addresses.
+   Publish only an exact successful reply; return its size or a negative error.
+   The caller owns its request (including any key material). */
+deRfun exchange(long frame, long bytes, long reply, long expected): long;
+}
+}

@@ -1,27 +1,6 @@
-/* 开发者按秒和纳秒暂停。
-   六次 span 按这个顺序：
-   span(0, 0) 必须成功，而且不抛。替身看见 0 和 0，把剩余时间写成 0 和 0，交回 0。
-   span(0, 1) 必须成功，而且不抛。替身看见 0 和 1，把剩余时间写成 0 和 0，交回 0。这次不空等。
-   span(-1, 0) 必须是 Argument，号码 87。替身交回 -22，不写剩余时间。
-   span(0, -1) 必须是 Argument，号码 87。替身交回 -22，不写剩余时间。
-   span(0, 1000000000) 必须是 Argument，号码 87。替身交回 -22，不写剩余时间。
-   span(1, 0) 必须是 Again，号码 88。替身交回 -11，并把剩余时间写成 0 和 0。
-   这一秒是替身选了满的睡眠表，不是内核规定 1 秒一定被拒绝。交回 -11 时仍写下剩余时间，这一点和内核一致。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   只 import obr.proc.doze。六次调用按这个顺序。都对上时 main 才返回 0。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/doze-span.obr examples/doze-span-host.obr lib/obr/proc/doze.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard
-   和真实 obr.sys 一起编，只检查能编过，不启动机器：
-   obrc examples/doze-span.obr lib/obr/proc/doze.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者按秒和纳秒暂停。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.proc.doze;
 
 deRfun main(): int {

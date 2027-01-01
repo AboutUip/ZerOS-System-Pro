@@ -80,12 +80,8 @@ assert.equal(js.PROTOCOL_VECTORS.vectorsSha256, model.vectorsSha256);
 const preview = require("../Compiler/ObrLanguageTools/src/preview.js");
 assert.deepEqual(preview.protocolConstants.PROTOCOL_SOURCE_IDENTITY, identity);
 assert.deepEqual(preview.protocolSourceIdentity, identity);
-const codecs = [
-  require("../Compiler/ObrLanguageTools/codecs/imageView.js"),
-  require("../Compiler/ObrLanguageTools/codecs/nativeView.js"),
-  require("../Compiler/ObrLanguageTools/codecs/objectView.js"),
-];
-for (const codec of codecs) assert.deepEqual(codec.protocolSourceIdentity, identity);
+const imageCodec = require("../Compiler/ObrLanguageTools/codecs/zbinView.js");
+assert.deepEqual(imageCodec.protocolSourceIdentity, identity, "ZBIN viewer uses the same registry as the compiler");
 const debugImage = await import(pathToFileURL(path.join(repo, "Compiler/Debugger/Tools/ztrace-perf-image.mjs")).href);
 assert.deepEqual(debugImage.protocolSourceIdentity, identity);
 
@@ -148,9 +144,8 @@ for (const src of ["Compiler/ObrCompiler/src/obrc.cpp", "Compiler/ObrCompiler/sr
 assert.ok(read("ZerOS-PRO/Hardware/Motherboard/Config/BoardSupport.ts").includes("ProtocolIds.ZMP2"));
 assert.ok(read("Compiler/ObrLanguageTools/src/preview.js").includes("protocolConstants.generated.js"));
 assert.ok(read("Compiler/Debugger/Tools/ztrace-perf-image.mjs").includes("protocol-constants.generated.mjs"));
-for (const codec of ["imageView.js", "nativeView.js", "objectView.js"]) {
-  assert.ok(read(`Compiler/ObrLanguageTools/codecs/${codec}`).includes("../src/protocolConstants.generated.js"), `${codec} consumes generated JS constants`);
-}
+assert.ok(read("Compiler/ObrLanguageTools/codecs/zbinView.js").includes("../src/protocolConstants.generated.js"),
+  "ZBIN viewer consumes generated JS constants");
 
 /* TS/JS validators execute every generated positive/negative vector. */
 for (const engine of [ts, js]) {
@@ -344,9 +339,10 @@ const treeHash = sha256(ts.ProtocolDirectoryLayout.map((file) => `${file.path}\0
 assert.equal(treeHash, identity.protocolTreeSha256);
 
 /* Obr compiler accepts the generated constants header. */
-const obrc = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-if (fs.existsSync(obrc)) {
-  const work = fs.mkdtempSync(path.join(repo, "Compiler/ObrCompiler/build/proto-source-"));
+const obrc = path.resolve(process.env.OBRC || path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc"));
+assert.ok(fs.existsSync(obrc), `Build the Obr compiler first: ${obrc}`);
+{
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-proto-source-"));
   try {
     const source = path.join(work, "probe.obr");
     fs.writeFileSync(source, [

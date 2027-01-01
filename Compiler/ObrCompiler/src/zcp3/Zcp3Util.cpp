@@ -159,22 +159,6 @@ void Generator::ensurePanicSymbols() {
                               lenOffset, 8);
 }
 
-std::size_t Generator::ensureGuestPanicSymbols() {
-  if (panicGuestReady_) return panicEnvSymbol_;
-  panicGuestReady_ = true;
-  auto addAligned = [&](const std::string& name, std::size_t bytes) {
-    const uint64_t offset = alignUp(data_.size(), 8);
-    data_.resize(static_cast<std::size_t>(offset) + bytes, 0);
-    return addSymbol(name, ZbinSymbolBinding::Local, ZbinSectionType::Data, offset, bytes);
-  };
-  panicEnvSymbol_ = addAligned(".panic.env", 96);
-  panicIovecSymbol_ = addAligned(".panic.iovec", 32);
-  panicIovecExitSymbol_ = addAligned(".panic.iovec.exit", 16);
-  panicCodeWriteSymbol_ = addAligned(".panic.code.write", 8);
-  panicCodeExitSymbol_ = addAligned(".panic.code.exit", 8);
-  return panicEnvSymbol_;
-}
-
 void Generator::ensureMemClockSymbols() {
   if (memClockReady_) return;
   memClockReady_ = true;
@@ -351,6 +335,13 @@ void Generator::finalizeData() {
 std::size_t Generator::requestHelper(const std::string& name) {
   if (name == "__zcp3_alloc") ensureHeap();
   if (name == "__zcp3_mem_alloc" || name == "__zcp3_mem_free") ensureMemoryHeap();
+  if (!heapScopesPrepared_ && (name == "__zcp3_heap_mark" || name == "__zcp3_heap_rewind")) {
+    ensureMemoryHeap();
+    heapScopesPrepared_ = true;
+    const auto offset = alignUp(data_.size(), 8);
+    data_.resize(static_cast<std::size_t>(offset) + 16u, 0);
+    heapScopesSymbol_ = addSymbol(".heap.scopes", ZbinSymbolBinding::Local, ZbinSectionType::Data, offset, 16);
+  }
   const auto found = helperSymbols_.find(name);
   if (found != helperSymbols_.end()) {
     helpersWanted_.insert(name);
@@ -1219,11 +1210,21 @@ void Generator::emitStoreValue(TypeKind type) {
 
 void Generator::emitEpilogue() {
   if (!inlineFrames_.empty()) failAt("inlined return used function epilogue");
-  emitLoad(62, 63, 8, 0);
+  const bool main = currentFn_ != nullptr && currentFn_->name == "main";
+  if (main && !freestanding_) {
+    if (mainReturnLabel_ >= 0) {
+      emitJump(mainReturnLabel_);
+      return;
+    }
+    // Use a single exit path even for main functions with many early returns.
+    emitProcessService(false);
+  } else {
+    emitLoad(62, 63, 8, 0);
+  }
   const std::size_t frameConst = emitConst(30, 0);
   frameConsts_.push_back(frameConst);
   emitRegOp(op::kAdd, 63, 63, 30);
-  if (currentFn_ != nullptr && currentFn_->name == "main") {
+  if (main) {
     Zcp3Instruction halt{};
     halt.opcode = op::kHalt;
     addInst(halt);
@@ -1303,6 +1304,8 @@ void Generator::emitHelper(const std::string& name) {
   if (name == "__zcp3_alloc") emitHelperAlloc();
   else if (name == "__zcp3_mem_alloc") emitHelperMemAlloc();
   else if (name == "__zcp3_mem_free") emitHelperMemFree();
+  else if (name == "__zcp3_heap_mark") emitHelperHeapMark();
+  else if (name == "__zcp3_heap_rewind") emitHelperHeapRewind();
   else if (name == "__zcp3_str_eq") emitHelperStrEq();
   else if (name == "__zcp3_str_at") emitHelperStrAt();
   else if (name == "__zcp3_char_box") emitHelperCharBox();
@@ -1329,7 +1332,7 @@ void Generator::emitHelper(const std::string& name) {
   else if (name == "__zcp3_set_add") emitHelperSetAdd();
   else if (name == "__zcp3_set_has") emitHelperSetHas();
   else if (name == "__zcp3_set_remove") emitHelperSetRemove();
-  else if (name == "__zcp3_legacy_scan") emitHelperLegacyScan();
+  else if (name == kScanHelper) emitHelperScan();
   else if (name == "__zcp3_spread_expand") emitHelperSpreadExpand();
   else if (name == "__zcp3_key_eq") emitHelperKeyEq();
   else if (name == "__zcp3_text_from") emitHelperTextFrom();
@@ -1361,7 +1364,7 @@ void Generator::emitHelpers() {
 }
 
 void Generator::emitHelperAlloc() {
-  // r1 = byte count -> r0 = pointer; halts with r0 = -1 when the 1 MiB heap is exhausted.
+  // r1 = byte count -> r0 = pointer; halts with r0 = -1 when the language heap is exhausted.
   emitConst(9, 7);
   emitRegOp(op::kAdd, 1, 1, 9);
   emitConst(9, static_cast<uint64_t>(-8));
@@ -1577,10 +1580,7 @@ void Generator::emitHelperStrSub() {
 
 void Generator::emitHelperPanic() {
   ensurePanicSymbols();
-  // r1 = address of the static message string (or 0), r2 = raw UTF-8 bytes (or 0),
-  // r3 = raw byte length. Store legacy pointer + scalar length; with --guest-panic
-  // write the message to KABI fd 2 (op 8) and exit with code 255 (op 4) through
-  // the 96-byte ZCP3 svc envelope before halting.
+  // Keep the scalar count for debuggers; r2/r3 carry UTF-8 bytes for write.
   emitSymbolAddress(9, panicPtrSymbol_);
   emitStore(9, 1, 8, 0);
   const int skip = newLabel();
@@ -1591,80 +1591,89 @@ void Generator::emitHelperPanic() {
   bindLabel(skip);
   emitSymbolAddress(9, panicLenSymbol_);
   emitStore(9, 10, 8, 0);
-  if (guestPanic_) {
-    const auto env = ensureGuestPanicSymbols();
-    (void)env;
-    // preserve r2 raw pointer and r3 raw byte count in scratch registers r20/r21
-    emitMov(20, 2);
-    emitMov(21, 3);
-    emitSymbolAddress(9, panicCodeExitSymbol_);
-    emitConst(10, 255);
-    emitStore(9, 10, 8, 0);
-    // iovec write: one (address,length) pair for the raw UTF-8 panic bytes.
-    emitSymbolAddress(9, panicIovecSymbol_);
-    emitStore(9, 20, 8, 0);
-    emitStore(9, 21, 8, 8);
-    // iovec exit: { &code255, 8 }
-    emitSymbolAddress(9, panicIovecExitSymbol_);
-    emitSymbolAddress(10, panicCodeExitSymbol_);
-    emitStore(9, 10, 8, 0);
-    emitConst(10, 8);
-    emitStore(9, 10, 8, 8);
-    // fill envelope: endpoint=1, generation=1, queue=0, tag=1, op=8(write),
-    // object=2(fd2), inPtr=iovec, inCount=1, outPtr=0, outCount=0, deadline=0, reply=0
-    emitSymbolAddress(9, panicEnvSymbol_);
-    emitConst(10, 1);
-    emitStore(9, 10, 8, 0);
-    emitConst(10, 1);
-    emitStore(9, 10, 8, 8);
-    emitConst(10, 0);
-    emitStore(9, 10, 8, 16);
-    emitConst(10, 1);
-    emitStore(9, 10, 8, 24);
-    emitConst(10, 8);
-    emitStore(9, 10, 8, 32);
-    emitConst(10, 2);
-    emitStore(9, 10, 8, 40);
-    emitSymbolAddress(11, panicIovecSymbol_);
-    emitStore(9, 11, 8, 48);
-    emitConst(10, 1);
-    emitStore(9, 10, 8, 56);
-    emitConst(10, 0);
-    for (int word = 8; word < 12; word += 1) emitStore(9, 10, 8, word * 8);
-    emitSymbolAddress(10, panicEnvSymbol_);
-    Zcp3Instruction svc{};
-    svc.opcode = op::kSvc;
-    svc.D = 0;
-    svc.A = 10;
-    addInst(svc);
-    // rewrite envelope for exit op 4, tag 2, object 0, inPtr=iovecExit, inCount=1
-    emitSymbolAddress(9, panicEnvSymbol_);
-    emitConst(10, 2);
-    emitStore(9, 10, 8, 24);
-    emitConst(10, 4);
-    emitStore(9, 10, 8, 32);
-    emitConst(10, 0);
-    emitStore(9, 10, 8, 40);
-    emitSymbolAddress(11, panicIovecExitSymbol_);
-    emitStore(9, 11, 8, 48);
-    emitConst(10, 1);
-    emitStore(9, 10, 8, 56);
-    emitConst(10, 0);
-    emitStore(9, 10, 8, 64);
-    emitStore(9, 10, 8, 72);
-    emitSymbolAddress(10, panicEnvSymbol_);
-    Zcp3Instruction svcExit{};
-    svcExit.opcode = op::kSvc;
-    svcExit.D = 0;
-    svcExit.A = 10;
-    addInst(svcExit);
+  if (!freestanding_) {
+    emitProcessService(true);
+    emitConst(0, 255);
+    emitProcessService(false);
   }
   emitHaltMinusOne();
 }
 
+// Wire.md: SQ[96], CQ[64], input vectors[32], output vector[16],
+// input header[16], written[8], alignment padding[8]. Each call owns its frame.
+// r0 is the exit code; write takes the immutable message in r2,r3.
+void Generator::emitProcessService(bool write) {
+  constexpr int frame = 240;
+  const int done = newLabel();
+  if (helperMode_) emitBranchIfZero(61, done);
+  emitLoad(10, 61, 8, 0);
+  emitBranchIfZero(10, done);
+  emitLoad(10, 10, 8, 32);
+  emitBranchIfZero(10, done);
+  emitLoad(11, 61, 8, 8);
+  emitConst(12, 1);
+  emitRegOp(op::kAdd, 11, 11, 12);
+  emitBranchIfZero(11, done);  // exhausted: never submit tag zero
+  emitStore(61, 11, 8, 8);
+  emitConst(13, frame);
+  emitRegOp(op::kSub, 63, 63, 13);
+  auto word = [&](int offset, uint64_t value) {
+    if (value == 1) {
+      emitStore(63, 12, 8, offset);
+    } else {
+      emitConst(9, value);
+      emitStore(63, 9, 8, offset);
+    }
+  };
+  auto pointer = [&](int offset, int target) {
+    emitConst(9, target);
+    emitRegOp(op::kAdd, 9, 63, 9);
+    emitStore(63, 9, 8, offset);
+  };
+  if (optimize_) {
+    emitConst(9, 24);
+    emitBlockOp(op::kMove, 14, 63, 10, 9);
+  } else {
+    for (int offset : {0, 8, 16}) {
+      emitLoad(9, 10, 8, offset);
+      emitStore(63, 9, 8, offset);
+    }
+  }
+  emitStore(63, 11, 8, 24);
+  word(32, write ? 8 : 4);
+  word(40, 0);
+  pointer(48, 160);
+  word(56, write ? 2 : 1);
+  word(80, 0);
+  pointer(88, 96);
+  pointer(160, 208);
+  word(168, write ? 16 : 8);
+  if (write) {
+    pointer(64, 192);
+    word(72, 1);
+    emitStore(63, 2, 8, 176);
+    emitStore(63, 3, 8, 184);
+    pointer(192, 224);
+    word(200, 8);
+    word(208, 2);
+    emitStore(63, 3, 8, 216);
+  } else {
+    word(64, 0);
+    word(72, 0);
+    emitStore(63, 0, 8, 208);
+  }
+  Zcp3Instruction svc{};
+  svc.opcode = op::kSvc;
+  svc.D = 9;
+  svc.A = 63;
+  addInst(svc);
+  emitRegOp(op::kAdd, 63, 63, 13);
+  bindLabel(done);
+}
+
 void Generator::emitHelperScanvCheck() {
   // r1 = input, r2 = count, r3 = state pointer -> r0 = 0 when state ranges and UTF-8 are valid, else -22.
-  // This mirrors Scanv.ts validation without writing state so the opt-in path preserves memory::scanv's
+  // This mirrors Scanv.ts validation without writing state so the helper preserves memory::scanv's
   // -22 error result instead of letting the CPU trap on an invalid sequence.
   emitMov(20, 1);
   emitMov(21, 2);
@@ -2656,71 +2665,12 @@ void Generator::emitHelperSpreadExpand() {
   emitConst(0, 0);
   emitJump(done);
   bindLabel(proceed);
-  if (bitMemory_) {
-    /* Fill the u64 attribute column with one repeated 8-byte pattern, then
-       expand source bytes into u32 cells eight at a time. */
-    emitStore(41, 43, 8, 0);
-    emitConst(51, 0xff);
-    emitConst(52, 8);
-    emitConst(53, 32);
-    emitMov(48, 41);
-    emitMov(49, 41);
-    emitRegOp(op::kMul, 50, 44, 52);
-    Zcp3Instruction attrsSpread{};
-    attrsSpread.opcode = op::kSpread;
-    attrsSpread.D = 9;
-    attrsSpread.A = 48;
-    attrsSpread.B = 49;
-    attrsSpread.C = 50;
-    attrsSpread.I = 8;
-    addInst(attrsSpread);
-    emitConst(45, 0);
-    const int loop8 = newLabel();
-    const int tail = newLabel();
-    const int finish = newLabel();
-    bindLabel(loop8);
-    emitRegOp(op::kAdd, 10, 45, 52);
-    emitRegOp(op::kUlt, 11, 44, 10);
-    emitBranchIfNonZero(11, tail);
-    emitRegOp(op::kMul, 12, 45, 52);
-    emitRegOp(op::kAdd, 12, 42, 12);
-    emitLoad(46, 12, 8, 0);
-    emitRegOp(op::kMul, 13, 45, 53);
-    emitRegOp(op::kAdd, 13, 40, 13);
-    for (int k = 0; k < 8; k += 1) {
-      emitRegOp(op::kAnd, 47, 46, 51);
-      emitStore(13, 47, 4, 0);
-      emitRegOp(op::kShr, 46, 46, 52);
-      emitRegOp(op::kAdd, 13, 13, 53);
-    }
-    emitRegOp(op::kAdd, 45, 45, 52);
-    emitJump(loop8);
-    bindLabel(tail);
-    const int tailLoop = newLabel();
-    bindLabel(tailLoop);
-    emitRegOp(op::kUlt, 9, 45, 44);
-    emitBranchIfZero(9, finish);
-    emitRegOp(op::kMul, 12, 45, 52);
-    emitRegOp(op::kAdd, 12, 42, 12);
-    emitLoad(46, 12, 1, 0);
-    emitRegOp(op::kMul, 13, 45, 53);
-    emitRegOp(op::kAdd, 13, 40, 13);
-    emitStore(13, 46, 4, 0);
-    emitConst(9, 1);
-    emitRegOp(op::kAdd, 45, 45, 9);
-    emitJump(tailLoop);
-    bindLabel(finish);
-    emitMov(0, 44);
-    bindLabel(done);
-    emitRetReg(38);
-    return;
-  }
   emitConst(45, 0);  // i
   const int loop = newLabel();
   const int finish = newLabel();
-  const uint64_t sourceStride = bitMemory_ ? 8u : 1u;
-  const uint64_t cellStride = bitMemory_ ? 32u : 4u;
-  const uint64_t attributeStride = bitMemory_ ? 64u : 8u;
+  const uint64_t sourceStride = 1u;
+  const uint64_t cellStride = 4u;
+  const uint64_t attributeStride = 8u;
   bindLabel(loop);
   emitRegOp(op::kUlt, 9, 45, 44);
   emitBranchIfZero(9, finish);
@@ -2745,7 +2695,7 @@ void Generator::emitHelperSpreadExpand() {
   emitRetReg(38);
 }
 
-void Generator::emitHelperLegacyScan() {
+void Generator::emitHelperScan() {
   // r1=address, r2=count, r3=mode, r4=state -> r0 result.
   emitMov(38, 62);
   emitMov(40, 1);
@@ -2782,13 +2732,7 @@ void Generator::emitHelperLegacyScan() {
   const int mode6 = newLabel();
   const int mode7 = newLabel();
   auto scanByteAt = [&](uint8_t dest, uint8_t index) {
-    if (bitMemory_) {
-      emitConst(11, 8);
-      emitRegOp(op::kMul, 11, index, 11);
-      emitRegOp(op::kAdd, dest, 40, 11);
-    } else {
-      emitRegOp(op::kAdd, dest, 40, index);
-    }
+    emitRegOp(op::kAdd, dest, 40, index);
   };
   for (int m = 0; m <= 6; m += 1) {
     const int* target = m == 0 ? &mode0 : m == 1 ? &mode1 : m == 2 ? &mode2 : m == 3 ? &mode3 : m == 4 ? &mode4 : m == 5 ? &mode5 : &mode6;
@@ -2912,7 +2856,7 @@ void Generator::emitHelperLegacyScan() {
   emitRegOp(op::kOr, 0, 45, 46);
   emitJump(done);
 
-  // Mode 3: UTF-8 scalar count with carry state (exact legacy state machine).
+  // Mode 3: UTF-8 scalar count with carry state (including incomplete sequences).
   bindLabel(mode3);
   emitConst(44, 0);  // i
   emitConst(45, 0);  // chars
@@ -3185,7 +3129,7 @@ void Generator::emitHelperLegacyScan() {
   bindLabel(mode7);
   // r43 points to 7 x u64 state words.
   const auto stateWordOffset = [&](int word) -> int64_t {
-    return static_cast<int64_t>(word) * (bitMemory_ ? 64 : 8);
+    return static_cast<int64_t>(word) * 8;
   };
   emitConst(9, 1);
   emitRegOp(op::kAnd, 55, 43, 9); // unused placeholder; we load state below

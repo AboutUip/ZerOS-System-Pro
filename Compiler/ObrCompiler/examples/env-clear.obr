@@ -1,19 +1,6 @@
-/* 开发者删掉一条已经发布的环境变量。
-   已发布的块里按存放顺序是 PATH、HOME、USER。
-   clear("HOME") 之后，get("HOME") 是 Missing。
-   names 是 PATH、USER。PATH 仍是 /bin:/os，USER 仍是 me。
-   没有 NOSUCH 时 try 接住 Missing。空名字是 Argument。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   不手写八位组。名字是字符串。
-   这一片不是整库升级。
-   沙盒宿主 examples/env-clear-host.obr 把 PATH、HOME、USER 种进 get 已经在读的那一截。
-   编译并跑宿主（在 Compiler/ObrCompiler）：
-   obrc examples/env-clear-host.obr lib/obr/env/env.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
-   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/env-clear.obr lib/obr/env/env.obr lib/obr/text/text.obr lib/obr/proc/proc.obr
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者删掉一条已经发布的环境变量。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.env.env;
 
 deRfun main(): int {

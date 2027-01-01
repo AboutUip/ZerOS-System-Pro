@@ -1,8 +1,8 @@
-/* Low-level zcp3 generic instruction forms. These declarations are lowered by
-   the opt-in -zbin backend to registered zcp3 instructions; no new opcodes are
-   introduced. All arguments are byte addresses/counts. */
+/* Low-level ZCP3 instruction forms. Addresses and lengths use bytes. */
 namespace obr {
 namespace zcp3 {
+/* Byte address of the shared thread header (entryAddress, lastTag). */
+deRfun threadBase(): long;
 /* Copy triples {to, from, bytes} (24 bytes each) from table; returns total bytes. */
 deRfun movev(long table, long tripleCount): long;
 /* Find nth (>=1) occurrence of needle byte in [address, address+count); returns offset or -1. */

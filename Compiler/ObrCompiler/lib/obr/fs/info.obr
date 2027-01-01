@@ -1,4 +1,4 @@
-/* 统一路径元数据；窗口、结果槽与旧服务状态转换都留在私有 ABI。 */
+/* ZKABI2 路径元数据。 */
 import obr.fs.info;
 import obr.abi.core;
 import obr.sys.status;
@@ -37,9 +37,10 @@ deRfun infoKind(long raw): obr::info::Kind {
   out.dev = dev;
   out.ino = ino;
   out.nlink = nlink;
-  out.access = access;
-  out.modify = modify;
-  out.change = change;
+  out.access = access == -1L ? -1L : access / 1000000L;
+  /* Wire metadata carries Unix nanoseconds; Info exposes milliseconds. */
+  out.modify = modify == -1L ? -1L : modify / 1000000L;
+  out.change = change == -1L ? -1L : change / 1000000L;
   out.context = context;
   return out;
 }

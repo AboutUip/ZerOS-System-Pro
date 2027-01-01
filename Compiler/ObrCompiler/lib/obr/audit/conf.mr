@@ -1,33 +1,11 @@
-/* 只按键读这一次配置。不改时钟，不改页大小函数，不写配置。
-   调用方写 ask(key)，不传 home，不 import obr.sys、obr.sys.os 或 memory。
-   系统调用 95 留在这一模块。a0 是 key，后五个参数是 0。
-   key 原样送进去。0、正数和负数调用前都不拒绝。
-   键 0 ARG_MAX、2 CLK_TCK、4 动态 OPEN_MAX、30 页大小、84 在线核数、
-   200 LINE_MAX、201 NAME_MAX、202 PATH_MAX；未知键交回 -22。
-   成功值按内核交回的非负数原样返回，不是固定白名单。
-   0 也原样交回，不抛出。
-   不调用 obr::clock::scale，也不调用 obr::span::octets。
-   这一片不是整库升级。 */
+/* 通过 ZKABI2 74 按选择子查询当前进程可见的系统配置。页大小和容量按字节计。 */
 #VERSION 2
 namespace obr {
 namespace conf {
-/* ask 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核交回的原号码。
-   Denied 是 -1。除 -22 以外的负数都收成这一个。
-   Argument 是 114，只对应内核交回的 -22。114 是新的，不复用 111。
-   不把 1 到 113 用来表示这两个状态。
-   成功时把交回的 long 原样返回，不抛出。
-   调用方把 fail.code 转成这个枚举，再用枚举名比较。 */
 enum Status : long {
   Denied = -1,
   Argument = 114
 }
-/* 按 key 读这一次配置。不收 home。调用方不写系统调用号。
-   走系统调用 95。第一个参数是 key，后五个参数是 0。
-   key 原样送进去，包括 0 和负数。调用前不拒绝。
-   成功时返回值 >= 0，原样返回，不抛出。
-   交回 -22 时是 Argument，号码 114。
-   其余负数收成 Denied，号码 -1。
-   调用方用 try 接。成功时拿到的是交回的 long。 */
 @Fails deRfun ask(long key): long;
 }
 }

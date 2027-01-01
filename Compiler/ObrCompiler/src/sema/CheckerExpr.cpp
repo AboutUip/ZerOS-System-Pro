@@ -96,10 +96,6 @@ namespace sema {
     out.readonly = pointer.constPointee;
   }
 
-  [[noreturn]] void rejectLegacyPointerArith() {
-    fail("指针算术/下标只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-  }
-
   [[noreturn]] void rejectUnsupportedPointerArith() {
     fail("只有一层 T*（指向标量、结构体、union 或指针）支持指针算术；类/接口/string/集合/函数指针不支持");
   }
@@ -155,10 +151,6 @@ namespace sema {
     if (expr.kind == Expr::Kind::Lambda) {
       checkExprLambda(expr);
       return;
-    }
-    if (expr.kind == Expr::Kind::LitFloat
-      && (expr.type == TypeKind::Float32 || expr.type == TypeKind::LongDouble) && !zcp3_) {
-      fail(std::string(nameOf(expr.type)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
     }
     if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitFloat || expr.kind == Expr::Kind::LitBool || expr.kind == Expr::Kind::LitChar || expr.kind == Expr::Kind::LitString || expr.kind == Expr::Kind::LitNull || expr.kind == Expr::Kind::LitUndefined) return;
     if (expr.kind == Expr::Kind::Name) {
@@ -233,7 +225,7 @@ namespace sema {
       }
       if (target.type == TypeKind::Ptr) {
         if (!pointerArithEligible(target)) rejectUnsupportedPointerArith();
-        if (!zcp3_) rejectLegacyPointerArith();
+
         expr.type = target.type;
         expr.typeName = target.typeName;
         expr.pointee = target.pointee;
@@ -410,8 +402,8 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         fail("没有这种集合操作 " + method);
       }
 
-  /* M-B：span[T](地址, 个数) 构造。地址来源须是指针或整数位址（沿 (long*)4096 强转口径），
-     个数是整数。两字值（元素位地址 + 元素个数）零分配；元素类型在 validateSpan 定死。 */
+  /* M-B：span[T](地址, 个数) 构造。地址来源须是指针或整数字节地址（沿 (long*)4096 强转口径），
+     个数是整数。两字值（元素字节地址 + 元素个数）零分配；元素类型在 validateSpan 定死。 */
   void Checker::checkExprSpanCtor(Expr& expr) {
     for (Expr& argument : expr.kids) checkExpr(argument);
     validateSpan(expr.pointee, expr.typeName);
@@ -419,7 +411,7 @@ void Checker::checkExprCollectionCall(Expr& expr) {
     const Expr& at = expr.kids[0];
     const Expr& count = expr.kids[1];
     if (at.type != TypeKind::Ptr && !integral(at.type) && at.type != TypeKind::Char) {
-      fail("span 构造的地址必须是整数位址或指针");
+      fail("span 构造的地址必须是整数字节地址或指针");
     }
     if (!integral(count.type) && count.type != TypeKind::Char) fail("span 构造的个数必须是整数");
     expr.type = TypeKind::Span;
@@ -697,10 +689,14 @@ void Checker::checkExprCall(Expr& expr) {
         fail(widenedCount > 1 ? "调用 " + expr.text + " 有多个可加宽的函数" : "没有函数 " + expr.text);
       }
       const Function& target = (*functions_)[static_cast<std::size_t>(chosen)];
-      /* 方向 2：显式堆分配只在 ZCP3/ZBIN 可执行映像（含驱动）提供；legacy/动态库明确拒绝。 */
+      /* 方向 2：显式堆分配只在 ZCP3/ZBIN 可执行映像（含驱动）提供；动态库明确拒绝。 */
       if (target.name == "memory::alloc" || target.name == "memory::free") {
-        if (!zcp3_) fail("memory::alloc/free 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
         if (shared_) fail("memory::alloc/free 不跨映像：动态库（-shared）不使用运行时显式堆");
+      }
+      if (shared_ && (target.name == "memory::heapMark" || target.name == "memory::heapRewind" ||
+                      target.name == "memory::heapAvailable")) {
+        fail("动态库（-shared）不能操作可执行程序的堆检查点");
       }
       /* M-E：obr::atomic::* / memory::fence 的编译期校验（64 位对齐、内存序标注参数）。 */
       if (target.name.rfind("obr::atomic::", 0) == 0 || target.name == "memory::fence") checkAtomicCall(target, expr);
@@ -825,7 +821,7 @@ void Checker::checkExprNew(Expr& expr) {
         expr.constPointee = false;
         expr.volatilePointee = false;
         repair(expr.type, expr.pointee, expr.ptrDepth, expr.alt, expr.typeName, expr.altName);
-        if (zcp3_ && (expr.type == TypeKind::Set || expr.type == TypeKind::Map) &&
+        if ((expr.type == TypeKind::Set || expr.type == TypeKind::Map) &&
             expr.pointee == TypeKind::Union) {
           fail("集合的键不能是 union");
         }
@@ -948,7 +944,7 @@ void Checker::checkExprMember(Expr& expr) {
           }
         }
       }
-      /* M-B：span 的 .data/.count 读两字（元素位地址 / 元素个数），只读不写。 */
+      /* M-B：span 的 .data/.count 读两字（元素字节地址 / 元素个数），只读不写。 */
       if (expr.kids[0].type == TypeKind::Span) {
         if (expr.text != "data" && expr.text != "count") fail("span 只有 .data、.count 和 sub");
         expr.prefix = true;
@@ -1288,7 +1284,7 @@ void Checker::checkExprUnary(Expr& expr) {
            不按新可声明多层指针目标限制校验；普通指针变量按层数递增并校验目标。 */
         const bool classRef = target.type == TypeKind::Ptr && target.pointee == TypeKind::None
           && !target.typeName.empty() && findClass(target.typeName) != nullptr;
-        const bool legacyAddressOnly = classRef || target.type == TypeKind::Interface
+        const bool referenceAddressOnly = classRef || target.type == TypeKind::Interface
           || target.type == TypeKind::Fn || target.type == TypeKind::Closure || collection(target.type);
         const bool targetReadonly = readonlyLValue(target);
         if (classRef) {
@@ -1318,7 +1314,7 @@ void Checker::checkExprUnary(Expr& expr) {
         expr.altName.clear();
         expr.readonly = false;
         expr.integer = target.integer;
-        if (!legacyAddressOnly) {
+        if (!referenceAddressOnly) {
           validatePointer(expr.type, expr.pointee, expr.typeName, expr.ptrDepth);
         }
         return;
@@ -1429,10 +1425,6 @@ void Checker::checkExprAssign(Expr& expr) {
           return;
         }
       }
-      /* M-B：legacy span 下标写元素只支持 `=`；ZCP3 起复合赋值落到元素地址。 */
-      if (index && expr.kids[0].kids[0].type == TypeKind::Span && expr.op != Tok::Assign && !zcp3_) {
-        fail("span 下标赋值只支持 =");
-      }
       /* 映射下标写入就是 put，只有 `=`。复合赋值要先读旧值，缺键时和 get 一样停机，这里不开放。 */
       if (index && expr.kids[0].kids[0].type == TypeKind::Map && expr.op != Tok::Assign) fail("map 下标赋值只支持 =");
       if (expr.op == Tok::Assign) {
@@ -1515,7 +1507,7 @@ void Checker::checkExprAssign(Expr& expr) {
         if (!pointerArithEligible(expr.kids[0])) rejectUnsupportedPointerArith();
         if (expr.op != Tok::PlusEq && expr.op != Tok::MinusEq) fail("指针只支持 += 和 -= 整数");
         if (!pointerOffsetType(expr.kids[1].type)) fail("指针只能加减整数/char");
-        if (!zcp3_) rejectLegacyPointerArith();
+
       } else if (findEnum(expr.kids[0].typeName) != nullptr) {
         fail("整数不能隐式赋给枚举，要写枚举名或显式转换");
       } else if (!numeric(expr.kids[0].type) || (expr.kids[0].type == TypeKind::Byte && expr.kids[1].type != TypeKind::Byte)) {
@@ -1531,10 +1523,6 @@ void Checker::checkExprAssign(Expr& expr) {
                  expr.kids[0].altName, ParamMode::None, expr.kids[0].pointee,
                  expr.kids[0].volatilePointee, expr.kids[0].constPointee, expr.kids[0].ptrDepth)) {
         fail("复合赋值右侧类型必须能加宽到目标 float32/long double 类型");
-      }
-      if (!zcp3_ && (expr.op == Tok::SlashEq || expr.op == Tok::PercentEq)
-        && expr.kids[0].type == TypeKind::ULong) {
-        fail("无符号 64 位除法/取余只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
       }
       if (isUnsigned(expr.kids[0].type)) {
         if (expr.kids[1].kind == Expr::Kind::LitInt && !isUnsigned(expr.kids[1].type)) {
@@ -1585,7 +1573,7 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
           fail("这种指针/引用不支持下标：只有一层 T*（指向标量、结构体、union 或指针）支持指针下标");
         }
         if (!pointerOffsetType(right)) fail("指针下标的索引必须是整数/char");
-        if (!zcp3_) rejectLegacyPointerArith();
+
         copyPointerDerefResult(expr, expr.kids[0]);
         return;
       }
@@ -1823,7 +1811,7 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
     }
     if (expr.op == Tok::Lt || expr.op == Tok::Le || expr.op == Tok::Gt || expr.op == Tok::Ge) {
       const bool sameChar = left == TypeKind::Char && right == TypeKind::Char;
-      const bool floatRelational = zcp3_ && left == right && floating(left);
+      const bool floatRelational = left == right && floating(left);
       const bool sameUnsigned = isUnsigned(left) && isUnsigned(right);
       if (!sameChar && !floatRelational && !sameUnsigned && (left != right || !integral(left))) {
         fail("关系运算只能比较相同的整数类型");
@@ -1842,9 +1830,6 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
     if (expr.op == Tok::BitAnd || expr.op == Tok::BitOr || expr.op == Tok::BitXor || expr.op == Tok::Shl || expr.op == Tok::Shr || expr.op == Tok::UShr) {
       if (!numeric(left) || !numeric(right)) fail("位运算只能用于数值");
       const bool shiftOp = expr.op == Tok::Shl || expr.op == Tok::Shr || expr.op == Tok::UShr;
-      if (!zcp3_ && shiftOp && left == TypeKind::ULong && expr.op != Tok::Shl) {
-        fail("无符号 64 位右移只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-      }
       if (isUnsigned(left) || isUnsigned(right)) {
         if (shiftOp && isUnsigned(left)) {
           if (!integral(right) && right != TypeKind::Char) fail("移位计数必须是整数");
@@ -1882,7 +1867,7 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
         const Expr& offset = left == TypeKind::Ptr ? expr.kids[1] : expr.kids[0];
         if (!pointerArithEligible(pointer)) rejectUnsupportedPointerArith();
         if (!pointerOffsetType(offset.type)) fail("指针只能加减整数/char（不能加浮点或指针）");
-        if (!zcp3_) rejectLegacyPointerArith();
+
         copyPointerResult(expr, pointer);
         return;
       }
@@ -1894,7 +1879,7 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
           if (!samePointerArithType(expr.kids[0], expr.kids[1])) {
             fail("指针相减要求两个指针指向相同的类型");
           }
-          if (!zcp3_) rejectLegacyPointerArith();
+
           expr.type = TypeKind::Long;
           expr.pointee = TypeKind::None;
           expr.ptrDepth = 0;
@@ -1909,7 +1894,7 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
         if (left == TypeKind::Ptr) {
           if (!pointerArithEligible(expr.kids[0])) rejectUnsupportedPointerArith();
           if (!pointerOffsetType(right)) fail("指针只能加减整数/char（不能减浮点或指针）");
-          if (!zcp3_) rejectLegacyPointerArith();
+
           copyPointerResult(expr, expr.kids[0]);
           return;
         }
@@ -1938,12 +1923,6 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
       && (left == TypeKind::Float32 || left == TypeKind::LongDouble
         || right == TypeKind::Float32 || right == TypeKind::LongDouble)) {
       fail("float32/long double 不支持 % 运算（ZCP3 后端未实现 fmod）");
-    }
-    if (!zcp3_) {
-      if ((expr.op == Tok::Slash || expr.op == Tok::Percent)
-        && (left == TypeKind::ULong || right == TypeKind::ULong)) {
-        fail("无符号 64 位除法/取余只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-      }
     }
     expr.type = promote(left, right);
   }

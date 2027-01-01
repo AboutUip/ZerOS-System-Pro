@@ -169,13 +169,10 @@ namespace sema {
   }
 
   void Checker::resolveType(TypeKind& kind, TypeKind& pointee, int& ptrDepth, const std::string& typeName) {
-    if ((kind == TypeKind::Float32 || kind == TypeKind::LongDouble) && !zcp3_) {
-      fail(std::string(nameOf(kind)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
-    }
     {
       int frac = 0;
       if (!typeName.empty() && !isSyntheticTypeDesc(typeName) && splitFixedTypeText(typeName, frac)) {
-        if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
         if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
         if (kind == TypeKind::None || kind == TypeKind::Fixed) {
           kind = TypeKind::Fixed;
@@ -193,7 +190,7 @@ namespace sema {
       std::string velem;
       long long vcount = 0;
       if (!typeName.empty() && !isSyntheticTypeDesc(typeName) && splitVectorTypeText(typeName, velem, vcount)) {
-        if (!zcp3_) fail("向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
         validateVectorDesc(typeName);
         if (kind == TypeKind::None || kind == TypeKind::Vector) {
           kind = TypeKind::Vector;
@@ -207,37 +204,24 @@ namespace sema {
       }
     }
     if (!typeName.empty() && isSyntheticTypeDesc(typeName)) {
-      if (!zcp3_) {
-        std::string cbase;
-        std::vector<std::string> cargs;
-        if (splitSyntheticTypeText(typeName, cbase, cargs) && cbase == "complex") {
-          fail("complex 复数值类型只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-        }
-        if (typeName.find("float32") != std::string::npos) {
-          fail("float32 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
-        }
-        if (typeName.find("long double") != std::string::npos) {
-          fail("long double 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
-        }
-      }
       if (kind == TypeKind::None || kind == TypeKind::Struct
         || (kind == TypeKind::Ptr && (pointee == TypeKind::Void || pointee == TypeKind::None))) {
         ensureSyntheticType(typeName);
       }
     }
     /* M-F：函数指针类型在解析期就以字符串成形（fn(...) / @Fails fn(...)），
-       不需要名字解析。动态库/PIE 的地址跨映像不通用，直接拒绝。 */
+       不需要名字解析。动态库 的地址跨映像不通用，直接拒绝。 */
     if (kind == TypeKind::Fn) {
       validateFnTypeText(typeName);
       if (version_ < 2) fail("fn 需要 #VERSION 2");
-      if (shared_ || pie_) fail("函数指针不能跨映像传递：动态库/PIE 不使用 fn");
+      if (shared_) fail("函数指针不能跨映像传递：动态库 不使用 fn");
       return;
     }
     if (kind == TypeKind::Closure) {
       if (version_ < 2) fail("closure 闭包需要 #VERSION 2");
-      if (!zcp3_) fail("closure 闭包只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
       validateFnTypeText(typeName);
-      if (shared_ || pie_) fail("闭包不能跨映像传递：动态库/PIE 不使用 closure");
+      if (shared_) fail("闭包不能跨映像传递：动态库 不使用 closure");
       return;
     }
     if (kind == TypeKind::Ptr && ptrDepth < 1) ptrDepth = 1;
@@ -379,7 +363,7 @@ namespace sema {
     {
       int frac = 0;
       if (splitFixedTypeText(desc, frac)) {
-        if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
         if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
         return;
       }
@@ -404,14 +388,14 @@ namespace sema {
     }
     if (closureTypeText(desc)) {
       if (version_ < 2) fail("闭包需要 #VERSION 2");
-      if (!zcp3_) fail("closure 闭包只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-      if (shared_ || pie_) fail("闭包不能跨映像传递：动态库/PIE 不使用 closure");
+
+      if (shared_) fail("闭包不能跨映像传递：动态库 不使用 closure");
       return;
     }
     /* M-G：union 是裸重解释的值，集合元素没有装箱通道。显式 -zbin 后端已实现
        array/list 的内联 union 元素搬运（值块拷贝、下标地址、for-in），set/map 键
        仍由各自的键类型检查拒绝。旧默认后端保持原拒绝语义。 */
-    if (!zcp3_ && findUnion(desc) != nullptr) fail("集合元素不能是 union");
+
     if (desc.rfind("array[", 0) == 0 || desc.rfind("list[", 0) == 0 || desc.rfind("set[", 0) == 0) {
       validateDesc(unwrap(desc));
       return;
@@ -448,7 +432,7 @@ namespace sema {
     {
       int frac = 0;
       if (splitFixedTypeText(desc, frac)) {
-        if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
         if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
         return;
       }
@@ -498,7 +482,7 @@ namespace sema {
   /* M-B：span[T] 元素类型 = 八位组区值宽度（M-A alignof）定得死的形态：标量、指针（含类
      引用与 `T*`）、枚举（底层 int/long）。方向 B：ZCP3 起还接受 struct、@Packed struct、
      union、long double（按真实布局字节步长）；string/集合/接口/void/嵌套 span/fn/closure/
-     定长数组拒绝。legacy 对新增聚合/long double/float32 元素明确拒绝。 */
+     定长数组拒绝。 */
   void Checker::validateSpan(TypeKind& pointee, const std::string& desc) {
     if (desc.empty()) fail("span 缺少元素类型");
     {
@@ -538,15 +522,6 @@ namespace sema {
       || pointee == TypeKind::FixedArray || pointee == TypeKind::Vector) {
       fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
     }
-    if (!zcp3_ && (pointee == TypeKind::Struct || pointee == TypeKind::Union)) {
-      fail("span 的 struct/union 元素只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-    }
-    if (!zcp3_ && (pointee == TypeKind::Float32 || pointee == TypeKind::LongDouble)) {
-      fail(std::string(nameOf(pointee)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
-    }
-    if (!zcp3_ && pointee == TypeKind::Fixed) {
-      fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
-    }
   }
 
   void Checker::repair(TypeKind kind, TypeKind& pointee, int& ptrDepth, TypeKind& alt, std::string& typeName, std::string& altName) {
@@ -557,14 +532,14 @@ namespace sema {
     if (kind == TypeKind::Fixed) {
       int frac = 0;
       if (!splitFixedTypeText(typeName, frac)) fail("fixed 类型不完整 " + typeName);
-      if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
       if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
       typeName = fixedTypeText(frac);
       ptrDepth = 0;
       return;
     }
     if (kind == TypeKind::Vector) {
-      if (!zcp3_) fail("向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
       validateVectorDesc(typeName);
       std::string elem;
       long long count = 0;
@@ -580,7 +555,7 @@ namespace sema {
       return;
     }
     if (kind == TypeKind::FixedArray) {
-      if (!zcp3_) fail("定长数组 array[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
       std::string elem;
       long long count = 0;
       if (!splitFixedArrayText(typeName, elem, count)) {
@@ -669,7 +644,7 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
         || baseText == "string") {
         baseKind = kindOfName(baseText);
       } else if (splitFixedTypeText(baseText, fixedFrac)) {
-        if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
         if (fixedFrac < 0 || fixedFrac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
         baseKind = TypeKind::Fixed;
         baseName = fixedTypeText(fixedFrac);
@@ -703,7 +678,7 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
     {
       int frac = 0;
       if (splitFixedTypeText(rest, frac)) {
-        if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
         if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
         expr.type = TypeKind::Fixed;
         expr.typeName = fixedTypeText(frac);
@@ -1066,7 +1041,7 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
     std::string elem;
     long long count = 0;
     if (!splitVectorTypeText(desc, elem, count)) fail("向量类型不完整 " + desc);
-    if (!zcp3_) fail("向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
     if (count < 2 || count > 16) {
       fail("vector 长度 N 必须在 2..16 之间（得到 " + std::to_string(count) + "）");
     }
@@ -1213,7 +1188,7 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
           if (field.words < 1) fail("向量字段没有大小 " + field.name);
         } else if (field.type == TypeKind::Span || field.type == TypeKind::Closure
           || field.type == TypeKind::LongDouble) {
-          /* M-B：span 字段是两字（元素位地址 + 元素个数）。
+          /* M-B：span 字段是两字（元素字节地址 + 元素个数）。
              方向 A：closure 字段是两字（代码入口 + 环境指针），值语义同 span。 */
           field.words = 2;
         } else if (field.type == TypeKind::Union) {

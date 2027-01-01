@@ -1,0 +1,6 @@
+# Static client for the authorized ZKABI2 descriptor listing.
+module obr.fs.opens
+impl opens.obr
+impl ../abi/core.obr
+impl ../text/text.obr
+impl ../sys/status.obr

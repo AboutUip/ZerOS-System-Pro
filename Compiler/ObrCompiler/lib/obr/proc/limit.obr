@@ -1,42 +1,26 @@
-/* 兼容入口：资源限制读写统一走私有 ABI。 */
 #VERSION 2
 import obr.proc.limit;
 import obr.abi.core;
 import obr.sys.status;
 
+private @Fails deRfun limitCheck(long resource, long action, long* current, long* maximum): void {
+  long status = obr::abi::resourceLimit(resource, action, current, maximum);
+  if (status == (long)obr::status::Status::Invalid) { throw fail.of(obr::limit::Status::Argument); }
+  if (status != 0L) { throw fail.of(status); }
+}
+
 @Fails deRfun obr::limit::current(long resource): long {
-  long value = 0L;
-  long maximum = 0L;
-  long status = obr::abi::getLimit(resource, &value, &maximum);
-  if (status == 0L) {
-    return value;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::limit::Status::Argument);
-  }
-  throw fail.of(obr::limit::Status::Denied);
+  long current = 0L; long maximum = 0L;
+  limitCheck(resource, 0L, &current, &maximum)?;
+  return current;
 }
 
 @Fails deRfun obr::limit::maximum(long resource): long {
-  long value = 0L;
-  long maximum = 0L;
-  long status = obr::abi::getLimit(resource, &value, &maximum);
-  if (status == 0L) {
-    return maximum;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::limit::Status::Argument);
-  }
-  throw fail.of(obr::limit::Status::Denied);
+  long current = 0L; long maximum = 0L;
+  limitCheck(resource, 0L, &current, &maximum)?;
+  return maximum;
 }
 
 @Fails deRfun obr::limit::place(long resource, long current, long maximum): void {
-  long status = obr::abi::setLimit(resource, current, maximum);
-  if (status == 0L) {
-    return;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::limit::Status::Argument);
-  }
-  throw fail.of(obr::limit::Status::Denied);
+  limitCheck(resource, 1L, &current, &maximum)?;
 }

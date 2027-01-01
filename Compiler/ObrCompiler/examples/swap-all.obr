@@ -1,17 +1,6 @@
-/* 开发者把一段字符串里每一处不重叠的另一段换成新的标量。
-   all("aaa", "a", "b") 是 "bbb"。all("hello", "l", "L") 是 "heLLo"。
-   all("aaa", "aa", "b") 是 "ba"。后一处从上一处结束之后再找，不从匹配里面再找。
-   空的要换段，或正文里没有这段，try 接住，状态和枚举名比较。对不上时不交回原文。
-   比较按 Unicode 标量，和字符串 == 相同。一个汉字是一个标量。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   不打开文件。沙盒里要和 swap-all-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
-   once 的签名和行为不变。这一片不是整库升级。
-   编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/swap-all.obr examples/swap-all-host.obr lib/obr/text/swap.obr
-   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/swap-all.obr lib/obr/text/swap.obr lib/obr/proc/proc.obr
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者把一段字符串里每一处不重叠的另一段换成新的标量。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.text.swap;
 
 /* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */

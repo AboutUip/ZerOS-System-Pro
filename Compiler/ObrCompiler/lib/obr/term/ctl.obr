@@ -1,4 +1,4 @@
-/* 兼容入口：控制台模式字与归属统一走私有 ABI。 */
+/* 读取或设置终端模式字。 */
 #VERSION 2
 import obr.term.ctl;
 import obr.abi.core;
@@ -27,40 +27,6 @@ import obr.sys.status;
   long status = obr::abi::setTermMode(fd, mode, &old);
   if (status == 0L) {
     return old;
-  }
-  if (status == (long)obr::status::Status::BadHandle) {
-    throw fail.of(obr::ctl::Status::Missing);
-  }
-  if (status == (long)obr::status::Status::NotTerminal) {
-    throw fail.of(obr::ctl::Status::NotTerminal);
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::ctl::Status::Argument);
-  }
-  throw fail.of(obr::ctl::Status::Denied);
-}
-
-@Fails deRfun obr::ctl::claim(long fd): void {
-  long status = obr::abi::claimTerminal(fd);
-  if (status == 0L) {
-    return;
-  }
-  if (status == (long)obr::status::Status::BadHandle) {
-    throw fail.of(obr::ctl::Status::Missing);
-  }
-  if (status == (long)obr::status::Status::NotTerminal) {
-    throw fail.of(obr::ctl::Status::NotTerminal);
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::ctl::Status::Argument);
-  }
-  throw fail.of(obr::ctl::Status::Denied);
-}
-
-@Fails deRfun obr::ctl::release(long fd): void {
-  long status = obr::abi::releaseTerminal(fd);
-  if (status == 0L) {
-    return;
   }
   if (status == (long)obr::status::Status::BadHandle) {
     throw fail.of(obr::ctl::Status::Missing);

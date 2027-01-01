@@ -1,0 +1,57 @@
+#VERSION 2
+import obr.crypto;
+import obr.abi.core;
+import memory;
+
+const long ZcrMax = 65536L;
+const long ZcrAddressMax = 9223372036854775807L;
+
+export deRfun obr::crypto::open(): long {
+  array[long, 2] args;
+  args[0] = 10L;
+  args[1] = 3L;
+  long fd = 0L;
+  array[long, 2] input;
+  input[0] = (long)&args[0];
+  input[1] = 16L;
+  array[long, 2] output;
+  output[0] = (long)&fd;
+  output[1] = 8L;
+  long used = 0L;
+  long detail = 0L;
+  long status = obr::abi::request(22L, (long)&input[0], 1L, (long)&output[0], 1L, 0L, &used, &detail);
+  if (status == 2L) return -95L;
+  if (status != 0L) return obr::abi::requestStatus(status);
+  return used == 8L && fd > 0L && fd % 4294967296L == 0x40000003L ? fd : -67L;
+}
+
+export deRfun obr::crypto::exchange(long frame, long bytes, long reply, long expected): long {
+  if (bytes < 16L || bytes > ZcrMax || expected < 0L || expected > ZcrMax) return -22L;
+  if (frame <= 0L || frame > ZcrAddressMax - bytes
+      || (expected > 0L && (reply <= 0L || reply > ZcrAddressMax - expected))) return -14L;
+  long fd = obr::crypto::open();
+  if (fd < 0L) return fd;
+  long capacity = expected > 0L ? expected : 1L;
+  long scratch = obr::abi::alloc(capacity);
+  long result = -12L;
+  if (scratch != 0L) {
+    result = obr::abi::write(fd, frame, bytes);
+    if (result == bytes) {
+      long operation = memory::load32(frame);
+      result = obr::abi::read(fd, scratch, capacity);
+      if (result == -34L || (result >= 0L && result != expected)) result = -5L;
+      if (result >= 0L && operation >= 10L && operation <= 21L
+          && (result != 1L || memory::loadOctet(scratch) != 1L)) result = -5L;
+    } else if (result >= 0L) result = -5L;
+    else if (result == -1L) result = -13L; // ZCR1 rejected the operation (Wire DENIED).
+    else if (result == -38L) result = -95L;
+  }
+  long closed = obr::abi::close(fd);
+  if (result >= 0L && closed != 0L) result = closed;
+  if (result > 0L && memory::moveBytes(reply, scratch, result) != result) result = -14L;
+  if (scratch != 0L) {
+    memory::repeat(scratch, 0L, capacity);
+    obr::abi::free(scratch, capacity);
+  }
+  return result;
+}

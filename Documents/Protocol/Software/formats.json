@@ -1,7 +1,7 @@
 {
   "schema": "zeros.protocol.formats/1",
-  "registryVersion": 3,
-  "updated": "2026-12-13",
+  "registryVersion": 4,
+  "updated": "2027-01-01",
   "naming": {
     "magicIsVersionBearing": false,
     "versionField": "formatVersion"
@@ -20,7 +20,7 @@
       "status": "current",
       "extensions": [
         "",
-        ".zap"
+        ".zbin"
       ],
       "fileLabel": "ZerOS ZAP Binary (ZBIN), version 1, executable",
       "mime": "application/x-zeros-zbin-executable",

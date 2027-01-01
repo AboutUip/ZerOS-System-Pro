@@ -13,21 +13,6 @@ namespace zcp3 {
 
 namespace {
 
-// Custom intrinsic-service envelope (96 bytes, 8-byte aligned):
-//   word 0  magic 0x4f4252 ("OBR")
-//   word 1  version 1
-//   word 2  reserved 0
-//   word 3  group  (OS=1, Query=2, Gpu=3, Port=4, Font=5, Ui=6)
-//   word 4  operation
-//   word 5  reserved 0
-//   word 6  pointer to dense u64 argument array (envelope + 96)
-//   word 7  argument count
-//   words 8..11 reserved 0
-// The registered `svc r0, r63` instruction carries the envelope in r0
-// and returns the single u64 result in r0.
-constexpr uint64_t kIntrinsicMagic = 0x4f4252ULL;
-constexpr uint64_t kIntrinsicVersion = 1;
-
 enum ServiceGroup : uint64_t {
   kGroupOs = 1,
   kGroupQuery = 2,
@@ -41,16 +26,10 @@ enum OsOperation : uint64_t {
   kOsSchedule = 1,
   kOsSlice = 2,
   kOsPass = 3,
-  kOsSetTag = 4,
-  kOsPassTask = 5,
   kOsTake = 6,
   kOsBound = 7,
   kOsGate = 8,
   kOsRelease = 9,
-  kOsTrapArm = 10,
-  kOsTrapDisarm = 11,
-  kOsApBoot = 12,
-  kOsApBootCore = 13,
   kOsApBootDirect = 14,
   kOsTvbrRead = 15,
   kOsTvbrWrite = 16,
@@ -64,18 +43,12 @@ enum OsOperation : uint64_t {
   kOsIrqWaitCancel = 24,
   kOsIrqWaitComplete = 25,
   kOsIrqWaitTake = 26,
-  kOsZapTrapLoad = 27,
-  kOsZapTrapArm = 28,
-  kOsZapTrapDisarm = 29,
-  kOsIpiSend = 30,
   kOsOnlineMask = 31,
-  kOsZapTrapStats = 32,
   kOsDwell = 33,
   kOsMmap = 34,
   kOsMunmap = 35,
   kOsCore = 36,
   kOsInstall = 37,
-  kOsAdmit = 38,
   kOsHertz = 39,
   kOsCapture = 40,
   kOsRestore = 41,
@@ -84,6 +57,15 @@ enum OsOperation : uint64_t {
   kOsSmpStore = 44,
   kOsSmpCas = 45,
   kOsSmpFetchAdd = 46,
+  kOsEntry = 47,
+  kOsRequest = 48,
+  kOsMapRange = 49,
+  kOsGpuQueue = 50,
+  kOsTaskTransfer = 51,
+  kOsTaskBranch = 52,
+  kOsDropContext = 53,
+  kOsModuleCommit = 54,
+  kOsModuleSymbol = 55,
 };
 
 constexpr uint64_t kGpuOpAccel = 1;
@@ -112,10 +94,10 @@ uint64_t doubleBits(double value) {
 }  // namespace
 
 bool isPlatformSkippedFunction(const Function& function) {
-  // obr.draw.ui::clip has a legacy __zap__ block followed by a normal call, so
+  // obr.draw.ui::clip has an intrinsic block followed by a normal call, so
   // Sema does not classify it as a single-Zap library helper. The backend
-  // lowers its call sites through the UI service and omits its legacy body.
-  if (function.imported || !function.opcode.empty()) return false;
+  // lowers its call sites through the UI service and omits the wrapper body.
+  if (function.imported || function.intrinsic) return false;
   if (function.name != "obr::ui::clip") return false;
   return !function.body.empty() && function.body[0].kind == Stmt::Kind::Zap;
 }
@@ -146,7 +128,7 @@ void Generator::emitGpuAccelService(uint64_t gpuOp, const std::vector<std::size_
   args.reserve(1 + doubleTemps.size());
   args.push_back(opTemp);
   args.insert(args.end(), doubleTemps.begin(), doubleTemps.end());
-  emitServiceCall(kGroupGpu, kGpuOpAccel, args, hasResult);
+  emitPlatformCall(kGroupGpu, kGpuOpAccel, args, hasResult);
   nextTemp_ = base;
 }
 
@@ -172,7 +154,7 @@ void Generator::emitGpuColorService(uint64_t gpuOp, std::size_t colorTemp, std::
     return slot;
   };
   // R = (color / 65536) / 255, G = ((color / 256) % 256) / 255,
-  // B = (color % 256) / 255, A = alpha / 255 (matching the legacy uiInk).
+  // B = (color % 256) / 255, A = alpha / 255 (matching uiInk).
   loadTemp(9, colorTemp);
   emitConst(10, 65536);
   emitRegOp(op::kUdiv, 0, 9, 10);
@@ -207,7 +189,7 @@ void Generator::emitUiQueryService(std::size_t fieldTemp, std::size_t slotTemp) 
   const std::size_t indexTemp = reserveTemp();
   emitConst(0, 0);
   storeTemp(indexTemp, 0);
-  emitServiceCall(kGroupQuery, 1, {seatTemp, fieldTemp, indexTemp}, true);
+  emitPlatformCall(kGroupQuery, 1, {seatTemp, fieldTemp, indexTemp}, true);
   loadTemp(9, slotTemp);
   emitStore(9, 0, 8, 0);
   emitConst(0, 0);
@@ -216,51 +198,39 @@ void Generator::emitUiQueryService(std::size_t fieldTemp, std::size_t slotTemp) 
 
 void Generator::emitPortStoredService(uint64_t operation, const std::vector<std::size_t>& args,
                                       std::size_t slotTemp) {
-  emitServiceCall(kGroupPort, operation, args, true);
+  emitPlatformCall(kGroupPort, operation, args, true);
   loadTemp(9, slotTemp);
   emitStore(9, 0, 8, 0);
   emitConst(0, 0);
 }
 
-void Generator::emitServiceCall(uint64_t group, uint64_t operation,
+void Generator::emitPlatformCall(uint64_t group, uint64_t operation,
                                 const std::vector<std::size_t>& args, bool hasResult) {
-  const uint64_t bytes = ((96u + static_cast<uint64_t>(args.size()) * 8u + 15u) / 16u) * 16u;
-  emitConst(9, bytes);
-  emitRegOp(op::kSub, 63, 63, 9);
-  auto word = [&](uint64_t offset, uint64_t value) {
-    emitConst(10, value);
-    emitStore(63, 10, 8, static_cast<int64_t>(offset));
-  };
-  word(0, kIntrinsicMagic);
-  word(8, kIntrinsicVersion);
-  word(16, 0);
-  word(24, group);
-  word(32, operation);
-  word(40, 0);
-  word(48, 0);  // argPtr rewritten below
-  word(56, static_cast<uint64_t>(args.size()));
-  word(64, 0);
-  word(72, 0);
-  word(80, 0);
-  word(88, 0);
-  emitMov(10, 63);
-  emitConst(11, 96);
-  emitRegOp(op::kAdd, 10, 10, 11);
-  emitStore(63, 10, 8, 48);
-  for (std::size_t index = 0; index < args.size(); index += 1) {
-    // Reading argument temps while r63 is lowered must include the temporary
-    // envelope size in the frame-relative offset.
-    emitLoad(10, 63, 8, static_cast<int64_t>(bytes + tempOffset(args[index])));
-    emitStore(63, 10, 8, static_cast<int64_t>(96u + index * 8u));
+  if (group > 0xffff || operation > 0xffff || args.size() > 128) {
+    failAt("invalid platform selector or argument count");
   }
-  emitMov(9, 63);
-  Zcp3Instruction svc{};
-  svc.opcode = op::kSvc;
-  svc.D = 0;
-  svc.A = 9;
-  addInst(svc);
-  emitConst(9, bytes);
-  emitRegOp(op::kAdd, 63, 63, 9);
+  const uint64_t bytes = (args.size() * 8u + 15u) & ~uint64_t{15};
+  if (bytes != 0) {
+    emitConst(9, bytes);
+    emitRegOp(op::kSub, 63, 63, 9);
+    for (std::size_t index = 0; index < args.size(); ++index) {
+      // Temps are relative to the original stack pointer.
+      emitLoad(10, 63, 8, static_cast<int64_t>(bytes + tempOffset(args[index])));
+      emitStore(63, 10, 8, static_cast<int64_t>(index * 8u));
+    }
+  }
+  emitConst(9, args.size());
+  Zcp3Instruction call{};
+  call.opcode = op::kPlatform;
+  call.D = 0;
+  call.A = args.empty() ? 9 : 63;
+  call.B = 9;
+  call.I = (group << 16) | operation;
+  addInst(call);
+  if (bytes != 0) {
+    emitConst(9, bytes);
+    emitRegOp(op::kAdd, 63, 63, 9);
+  }
   if (!hasResult) emitConst(0, 0);
 }
 
@@ -271,7 +241,7 @@ bool Generator::compileGpuOrPortIntrinsic(const Expr& expr, const Function& targ
       failAt(name + " requires " + std::to_string(count) + " arguments");
     }
   };
-  if (target.opcode == "gpu.accel" || name == "gpu::accel") {
+  if (name == "gpu::accel") {
     requireArgs(5);
     const std::size_t base = nextTemp_;
     std::vector<std::size_t> args;
@@ -284,54 +254,53 @@ bool Generator::compileGpuOrPortIntrinsic(const Expr& expr, const Function& targ
       storeTemp(slot, 0);
       args.push_back(slot);
     }
-    emitServiceCall(kGroupGpu, kGpuOpAccel, args, target.ret != TypeKind::Void);
+    emitPlatformCall(kGroupGpu, kGpuOpAccel, args, target.ret != TypeKind::Void);
     if (target.ret != TypeKind::Void) normalizeType(target.ret);
     nextTemp_ = base;
     return true;
   }
-  if (target.opcode == "gpu.present" || name == "gpu::present") {
+  if (name == "gpu::present") {
     requireArgs(0);
-    emitServiceCall(kGroupGpu, kGpuOpPresent, {}, target.ret != TypeKind::Void);
+    emitPlatformCall(kGroupGpu, kGpuOpPresent, {}, target.ret != TypeKind::Void);
     return true;
   }
-  if (target.opcode == "port.state" || name == "port::state") {
+  if (name == "port::state") {
     requireArgs(1);
     const std::size_t base = nextTemp_;
     const std::size_t portTemp = compileLongArgTemp(expr.kids[0]);
-    emitServiceCall(kGroupPort, kPortOpState, {portTemp}, true);
+    emitPlatformCall(kGroupPort, kPortOpState, {portTemp}, true);
     normalizeType(TypeKind::Long);
     nextTemp_ = base;
     return true;
   }
-  if (target.opcode == "port.char" || name == "port::char") {
+  if (name == "port::char") {
     requireArgs(2);
     const std::size_t base = nextTemp_;
     const std::size_t portTemp = compileLongArgTemp(expr.kids[0]);
     const std::size_t indexTemp = compileLongArgTemp(expr.kids[1]);
-    emitServiceCall(kGroupPort, kPortOpChar, {portTemp, indexTemp}, true);
+    emitPlatformCall(kGroupPort, kPortOpChar, {portTemp, indexTemp}, true);
     normalizeType(TypeKind::Long);
     nextTemp_ = base;
     return true;
   }
-  if (target.opcode == "xchg" || name == "xchg") {
+  if (name == "xchg") {
     requireArgs(3);
     const std::size_t base = nextTemp_;
     const std::size_t portTemp = compileLongArgTemp(expr.kids[0]);
     const std::size_t dirTemp = compileLongArgTemp(expr.kids[1]);
     const std::size_t dataTemp = compileLongArgTemp(expr.kids[2]);
-    emitServiceCall(kGroupPort, kPortOpXchg, {portTemp, dirTemp, dataTemp}, true);
+    emitPlatformCall(kGroupPort, kPortOpXchg, {portTemp, dirTemp, dataTemp}, true);
     normalizeType(TypeKind::Long);
     nextTemp_ = base;
     return true;
   }
-  if (target.opcode == "fill" || name == "bulk" || name == "offer" || name == "carry" ||
-      target.opcode == "offer" || target.opcode == "carry") {
+  if (name == "bulk" || name == "offer" || name == "carry") {
     uint64_t operation = 0;
     std::size_t count = 0;
-    if (name == "bulk" || target.opcode == "fill") {
+    if (name == "bulk") {
       operation = kPortOpBulk;
       count = 3;
-    } else if (name == "offer" || target.opcode == "offer") {
+    } else if (name == "offer") {
       operation = kPortOpOffer;
       count = 5;
     } else {
@@ -345,7 +314,7 @@ bool Generator::compileGpuOrPortIntrinsic(const Expr& expr, const Function& targ
     for (std::size_t index = 0; index < count; index += 1) {
       args.push_back(compileLongArgTemp(expr.kids[index]));
     }
-    emitServiceCall(kGroupPort, operation, args, true);
+    emitPlatformCall(kGroupPort, operation, args, true);
     normalizeType(TypeKind::Long);
     nextTemp_ = base;
     return true;
@@ -374,7 +343,7 @@ bool Generator::compileGpuOrPortIntrinsic(const Expr& expr, const Function& targ
     for (std::size_t index = 0; index < count; index += 1) {
       args.push_back(compileLongArgTemp(expr.kids[index]));
     }
-    emitServiceCall(kGroupFont, operation, args, hasResult);
+    emitPlatformCall(kGroupFont, operation, args, hasResult);
     if (hasResult) normalizeType(target.ret);
     nextTemp_ = base;
     return true;
@@ -390,16 +359,10 @@ bool Generator::compileOsIntrinsic(const Expr& expr, const Function& target) {
     if (shortName == "schedule") operation = kOsSchedule;
     else if (shortName == "slice") operation = kOsSlice;
     else if (shortName == "pass") operation = kOsPass;
-    else if (shortName == "setTag") operation = kOsSetTag;
-    else if (shortName == "passTask") operation = kOsPassTask;
     else if (shortName == "take") operation = kOsTake;
     else if (shortName == "bound") operation = kOsBound;
     else if (shortName == "gate") operation = kOsGate;
     else if (shortName == "release") operation = kOsRelease;
-    else if (shortName == "trapArm") operation = kOsTrapArm;
-    else if (shortName == "trapDisarm") operation = kOsTrapDisarm;
-    else if (shortName == "apBoot") operation = kOsApBoot;
-    else if (shortName == "apBootCore") operation = kOsApBootCore;
     else if (shortName == "apBootDirect") operation = kOsApBootDirect;
     else if (shortName == "tvbrRead") operation = kOsTvbrRead;
     else if (shortName == "tvbrWrite") operation = kOsTvbrWrite;
@@ -413,22 +376,25 @@ bool Generator::compileOsIntrinsic(const Expr& expr, const Function& target) {
     else if (shortName == "irqWaitCancel") operation = kOsIrqWaitCancel;
     else if (shortName == "irqWaitComplete") operation = kOsIrqWaitComplete;
     else if (shortName == "irqWaitTake") operation = kOsIrqWaitTake;
-    else if (shortName == "zapTrapLoad") operation = kOsZapTrapLoad;
-    else if (shortName == "zapTrapArm") operation = kOsZapTrapArm;
-    else if (shortName == "zapTrapDisarm") operation = kOsZapTrapDisarm;
-    else if (shortName == "ipiSend") operation = kOsIpiSend;
     else if (shortName == "onlineMask") operation = kOsOnlineMask;
-    else if (shortName == "zapTrapStats") operation = kOsZapTrapStats;
     else if (shortName == "dwell") operation = kOsDwell;
     else if (shortName == "mmap") operation = kOsMmap;
     else if (shortName == "munmap") operation = kOsMunmap;
     else if (shortName == "core") operation = kOsCore;
     else if (shortName == "install") operation = kOsInstall;
-    else if (shortName == "admit") operation = kOsAdmit;
     else if (shortName == "hertz") operation = kOsHertz;
     else if (shortName == "capture") operation = kOsCapture;
     else if (shortName == "restore") operation = kOsRestore;
     else if (shortName == "attach") operation = kOsAttach;
+    else if (shortName == "entry") operation = kOsEntry;
+    else if (shortName == "request") operation = kOsRequest;
+    else if (shortName == "mapRange") operation = kOsMapRange;
+    else if (shortName == "gpuQueue") operation = kOsGpuQueue;
+    else if (shortName == "taskTransfer") operation = kOsTaskTransfer;
+    else if (shortName == "taskBranch") operation = kOsTaskBranch;
+    else if (shortName == "dropContext") operation = kOsDropContext;
+    else if (shortName == "moduleCommit") operation = kOsModuleCommit;
+    else if (shortName == "moduleSymbol") operation = kOsModuleSymbol;
     else return false;
     if (expr.kids.size() != target.params.size()) {
       failAt(name + " argument count mismatch");
@@ -438,7 +404,7 @@ bool Generator::compileOsIntrinsic(const Expr& expr, const Function& target) {
     args.reserve(expr.kids.size());
     for (const Expr& arg : expr.kids) args.push_back(compileLongArgTemp(arg));
     const bool hasResult = target.ret != TypeKind::Void;
-    emitServiceCall(kGroupOs, operation, args, hasResult);
+    emitPlatformCall(kGroupOs, operation, args, hasResult);
     if (hasResult) normalizeType(target.ret);
     nextTemp_ = base;
     return true;
@@ -458,7 +424,7 @@ bool Generator::compileOsIntrinsic(const Expr& expr, const Function& target) {
     args.reserve(expr.kids.size());
     for (const Expr& arg : expr.kids) args.push_back(compileLongArgTemp(arg));
     const bool hasResult = target.ret != TypeKind::Void;
-    emitServiceCall(kGroupOs, operation, args, hasResult);
+    emitPlatformCall(kGroupOs, operation, args, hasResult);
     if (hasResult) normalizeType(target.ret);
     nextTemp_ = base;
     return true;
@@ -485,7 +451,7 @@ bool Generator::compileUiIntrinsic(const Expr& expr, const Function& target) {
     requireArgs(2);
     const std::size_t base = nextTemp_;
     const auto args = evalLongs(2);
-    emitServiceCall(kGroupUi, kUiOpClear, args, false);
+    emitPlatformCall(kGroupUi, kUiOpClear, args, false);
     nextTemp_ = base;
     return true;
   }
@@ -493,18 +459,18 @@ bool Generator::compileUiIntrinsic(const Expr& expr, const Function& target) {
     requireArgs(4);
     const std::size_t base = nextTemp_;
     const auto args = evalLongs(4);
-    emitServiceCall(kGroupUi, kUiOpClip, args, false);
+    emitPlatformCall(kGroupUi, kUiOpClip, args, false);
     nextTemp_ = base;
     return true;
   }
   if (name == "obr::ui::unclip") {
     requireArgs(0);
-    emitServiceCall(kGroupUi, kUiOpUnclip, {}, false);
+    emitPlatformCall(kGroupUi, kUiOpUnclip, {}, false);
     return true;
   }
   if (name == "obr::ui::present") {
     requireArgs(0);
-    emitServiceCall(kGroupUi, kUiOpPresent, {}, false);
+    emitPlatformCall(kGroupUi, kUiOpPresent, {}, false);
     return true;
   }
   if (name == "uiInk") {
@@ -589,13 +555,13 @@ bool Generator::tryCompilePlatformIntrinsic(const Expr& expr, const Function& ta
       failAt(name + " requires " + std::to_string(count) + " arguments");
     }
   };
-  if (name == "query" || target.opcode == "query") {
+  if (name == "query") {
     requireArgs(3);
     const std::size_t base = nextTemp_;
     const std::size_t seatTemp = compileLongArgTemp(expr.kids[0]);
     const std::size_t fieldTemp = compileLongArgTemp(expr.kids[1]);
     const std::size_t indexTemp = compileLongArgTemp(expr.kids[2]);
-    emitServiceCall(kGroupQuery, 1, {seatTemp, fieldTemp, indexTemp}, true);
+    emitPlatformCall(kGroupQuery, 1, {seatTemp, fieldTemp, indexTemp}, true);
     normalizeType(TypeKind::Long);
     nextTemp_ = base;
     return true;
@@ -998,152 +964,62 @@ void Generator::emitHelperUtf8String() {
 }
 
 void Generator::emitHelperMainArgs() {
-  // No arguments -> heap array[string] built from the kernel argument block at
-  // home + 524288 (byte address equivalent of the legacy 512 KiB bit offset).
+  // Private helpers: alloc uses r1,r9..13; utf8_string also uses r38..51.
+  // Keep the array cursor and link in r20..28 throughout both calls.
   emitMov(28, 62);
-  const std::size_t allocSymbol = requestHelper("__zcp3_alloc");
-  const std::size_t utf8Symbol = requestHelper("__zcp3_utf8_string");
-
-  // OS core() -> r26
-  {
-    const uint64_t bytes = 96;
-    emitConst(9, bytes);
-    emitRegOp(op::kSub, 63, 63, 9);
-    auto word = [&](uint64_t offset, uint64_t value) {
-      emitConst(10, value);
-      emitStore(63, 10, 8, static_cast<int64_t>(offset));
-    };
-    word(0, kIntrinsicMagic);
-    word(8, kIntrinsicVersion);
-    word(16, 0);
-    word(24, kGroupOs);
-    word(32, kOsCore);
-    word(40, 0);
-    word(48, 0);
-    emitMov(10, 63);
-    emitConst(11, 96);
-    emitRegOp(op::kAdd, 10, 10, 11);
-    emitStore(63, 10, 8, 48);
-    word(56, 0);
-    word(64, 0);
-    word(72, 0);
-    word(80, 0);
-    word(88, 0);
-    emitMov(9, 63);
-    Zcp3Instruction svc{};
-    svc.opcode = op::kSvc;
-    svc.D = 0;
-    svc.A = 9;
-    addInst(svc);
-    emitConst(9, bytes);
-    emitRegOp(op::kAdd, 63, 63, 9);
-  }
-  emitMov(26, 0);
-
-  // Query(1, 8, core()) -> r20 = home + 524288
-  {
-    const uint64_t bytes = 128;
-    emitConst(9, bytes);
-    emitRegOp(op::kSub, 63, 63, 9);
-    auto word = [&](uint64_t offset, uint64_t value) {
-      emitConst(10, value);
-      emitStore(63, 10, 8, static_cast<int64_t>(offset));
-    };
-    word(0, kIntrinsicMagic);
-    word(8, kIntrinsicVersion);
-    word(16, 0);
-    word(24, kGroupQuery);
-    word(32, 1);
-    word(40, 0);
-    emitMov(10, 63);
-    emitConst(11, 96);
-    emitRegOp(op::kAdd, 10, 10, 11);
-    emitStore(63, 10, 8, 48);
-    word(56, 3);
-    word(64, 0);
-    word(72, 0);
-    word(80, 0);
-    word(88, 0);
-    emitConst(10, 1);
-    emitStore(63, 10, 8, 96);
-    emitConst(10, 8);
-    emitStore(63, 10, 8, 104);
-    emitStore(63, 26, 8, 112);
-    emitMov(9, 63);
-    Zcp3Instruction svc{};
-    svc.opcode = op::kSvc;
-    svc.D = 0;
-    svc.A = 9;
-    addInst(svc);
-    emitConst(9, bytes);
-    emitRegOp(op::kAdd, 63, 63, 9);
-  }
-  emitConst(9, 524288);
-  emitRegOp(op::kAdd, 20, 0, 9);
-
   const int bad = newLabel();
-  const int argvLoop = newLabel();
-  const int argvDone = newLabel();
-  // argc at base + 0; valid range 0..128.
-  emitLoad(21, 20, 8, 0);
-  emitConst(9, 0);
-  emitRegOp(op::kLt, 10, 21, 9);
+  const int allocate = newLabel();
+  const int loop = newLabel();
+  const int done = newLabel();
+  const int decode = newLabel();
+  emitConst(21, 0);
+  emitLoad(20, 61, 8, 0);
+  emitBranchIfZero(20, allocate);
+  emitLoad(21, 20, 8, 0);  // argc
+  emitLoad(20, 20, 8, 8);  // argv: (byte address, byte count)[]
+  emitBranchIfZero(21, allocate);
+  emitBranchIfZero(20, bad);
+  emitConst(9, (heapBytes_ - 8) / 8);
+  emitRegOp(op::kUlt, 10, 9, 21);
   emitBranchIfNonZero(10, bad);
-  emitConst(9, 128);
-  emitRegOp(op::kLt, 10, 9, 21);
+  emitConst(9, 16);
+  emitRegOp(op::kMul, 10, 21, 9);
+  emitRegOp(op::kAdd, 10, 20, 10);
+  emitRegOp(op::kUlt, 10, 10, 20);
   emitBranchIfNonZero(10, bad);
-  // array[string] object: 8 + argc*8 bytes, length at +0, elements at +8.
+
+  bindLabel(allocate);
   emitConst(9, 8);
   emitRegOp(op::kMul, 1, 21, 9);
-  emitConst(9, 8);
   emitRegOp(op::kAdd, 1, 1, 9);
-  emitSymbolCall(62, allocSymbol, 12);
+  helperCallSymbol("__zcp3_alloc");
   emitMov(22, 0);
+  emitMov(23, 0);
   emitStore(22, 21, 8, 0);
-  emitConst(23, 0);  // index
-  emitConst(24, 0);  // filled byte count
-
-  bindLabel(argvLoop);
-  emitRegOp(op::kLt, 9, 23, 21);
-  emitBranchIfZero(9, argvDone);
-  // length at base + 32 + index*8
-  emitConst(9, 8);
-  emitRegOp(op::kMul, 10, 23, 9);
-  emitConst(9, 32);
-  emitRegOp(op::kAdd, 10, 10, 9);
-  emitRegOp(op::kAdd, 10, 20, 10);
-  emitLoad(25, 10, 8, 0);
-  emitConst(9, 0);
-  emitRegOp(op::kLt, 10, 25, 9);
+  bindLabel(loop);
+  emitBranchIfZero(21, done);
+  emitLoad(1, 20, 8, 0);
+  emitLoad(2, 20, 8, 8);
+  emitBranchIfZero(2, decode);
+  emitBranchIfZero(1, bad);
+  // Each Unicode scalar needs at most four UTF-8 bytes and four heap bytes.
+  emitConst(9, heapBytes_);
+  emitRegOp(op::kUlt, 10, 9, 2);
   emitBranchIfNonZero(10, bad);
-  emitConst(9, 8192);
-  emitRegOp(op::kLt, 10, 9, 25);
+  emitRegOp(op::kAdd, 10, 1, 2);
+  emitRegOp(op::kUlt, 10, 10, 1);
   emitBranchIfNonZero(10, bad);
-  emitRegOp(op::kAdd, 27, 24, 25);
-  emitConst(9, 8192);
-  emitRegOp(op::kLt, 10, 9, 27);
-  emitBranchIfNonZero(10, bad);
-  // text address = base + 2080 + filled
-  emitConst(9, 2080);
-  emitRegOp(op::kAdd, 26, 20, 9);
-  emitRegOp(op::kAdd, 26, 26, 24);
-  emitMov(1, 26);
-  emitMov(2, 25);
-  emitSymbolCall(62, utf8Symbol, 12);
-  emitMov(27, 0);
-  // elements[index] at array + 8 + index*8
+  bindLabel(decode);
+  helperCallSymbol("__zcp3_utf8_string");
+  emitStore(23, 0, 8, 8);
   emitConst(9, 8);
-  emitRegOp(op::kMul, 10, 23, 9);
-  emitConst(9, 8);
-  emitRegOp(op::kAdd, 10, 10, 9);
-  emitRegOp(op::kAdd, 10, 22, 10);
-  emitStore(10, 27, 8, 0);
-  emitRegOp(op::kAdd, 24, 24, 25);
-  emitConst(9, 1);
   emitRegOp(op::kAdd, 23, 23, 9);
-  emitJump(argvLoop);
-
-  bindLabel(argvDone);
+  emitConst(9, 16);
+  emitRegOp(op::kAdd, 20, 20, 9);
+  emitConst(9, 1);
+  emitRegOp(op::kSub, 21, 21, 9);
+  emitJump(loop);
+  bindLabel(done);
   emitMov(0, 22);
   emitRetReg(28);
   bindLabel(bad);

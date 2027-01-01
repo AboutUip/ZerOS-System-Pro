@@ -1,14 +1,13 @@
-/* 兼容入口：旧 Status 枚举值保持不变；路径、stat 缓冲和错误映射统一由私有 ABI 处理。 */
 #VERSION 2
 import obr.stat.stat;
 import obr.abi.core;
 import obr.sys.status;
 
 @Fails deRfun obr::stat::length(string path): long {
-  long value = 0L;
-  long status = obr::abi::statField(path, 0L, 40L, 8L, &value);
+  obr::abi::Meta meta;
+  long status = obr::abi::statPath(path, &meta);
   if (status == 0L) {
-    return value;
+    return meta.size;
   }
   if (status == (long)obr::status::Status::Missing) {
     throw fail.of(obr::stat::Status::Missing);

@@ -1,11 +1,11 @@
-/* 兼容入口：打开或创建且不截断统一走私有 ABI。 */
+/* 以不截断的方式打开或创建文件。 */
 #VERSION 2
 import obr.fs.keep;
 import obr.abi.core;
 import obr.sys.status;
 
 @Fails deRfun obr::keep::open(long dirfd, string path): long {
-  long fd = obr::abi::openAt(dirfd, path, 3L);
+  long fd = obr::abi::openAt(dirfd, path, 6L /* Write | Create, without Truncate */);
   if (fd >= 0L) {
     return fd;
   }
@@ -15,8 +15,11 @@ import obr.sys.status;
   if (fd == (long)obr::status::Status::Invalid) {
     throw fail.of(obr::keep::Status::Argument);
   }
-  if (fd == (long)obr::status::Status::Full) {
+  if (fd == (long)obr::status::Status::Full || fd == -24L) {
     throw fail.of(obr::keep::Status::Full);
+  }
+  if (fd == (long)obr::status::Status::NotImplemented) {
+    throw fail.of(obr::keep::Status::NotImplemented);
   }
   throw fail.of(obr::keep::Status::Denied);
 }

@@ -81,10 +81,6 @@ class Checker {
   std::vector<ConstStruct>* unitStructs_ = nullptr;
   std::vector<ConstClass>* unitClasses_ = nullptr;
   bool shared_ = false;
-  /** M-F：PIE 映像与动态库一样不允许函数指针（地址是装入期重定位，跨映像不通用）。 */
-  bool pie_ = false;
-  /** 显式 -zbin/-zcp3 后端：仅在该后端放开的语言扩展（旧默认后端保持原拒绝语义）。 */
-  bool zcp3_ = false;
   std::vector<StructDecl>* structs_ = nullptr;
   /** M-G：union 表（layoutUnions 之后 fields 全在偏移 0）。 */
   const std::vector<UnionDecl>* unions_ = nullptr;
@@ -532,7 +528,7 @@ class Checker {
   void appendComplexHelperBody(Function& fn, const std::string& desc, const std::string& op,
                                const std::string& fromDesc = std::string());
 
-  /* M-B：多字值类型的字数：struct = 字段数、span = 2（元素位地址 + 元素个数），
+  /* M-B：多字值类型的字数：struct = 字段数、span = 2（元素字节地址 + 元素个数），
      M-G：union = ceil(sizeof/64)、定长数组 = ceil(N × 元素步长 / 8)；其余一槽。 */
   int valueWords(TypeKind kind, const std::string& typeName) const {
     if (kind == TypeKind::Struct) return structWords(typeName);
@@ -643,12 +639,12 @@ class Checker {
   /* 调用候选里有 fn 形参、对应实参是 fn 值但失败性收窄——专门诊断（同 rejectOutArgShapes 口径）。 */
   void rejectFnArgShapes(const std::string& name, const std::vector<Expr>& args) const;
 
-  /* 跨映像：导入/导出函数的 fn 签名，以及动态库/PIE 的 fn 类型，编译拒绝。 */
+  /* 跨映像：导入/导出函数的 fn 签名，以及动态库的 fn 类型，编译拒绝。 */
   void validateFnTypes();
 
   /* ===== 方向 A：闭包 / lambda / 绑定方法 =====
      类型 closure(...):... 是两字值（代码入口 + 环境指针）；需要 #VERSION 2 且只在
-     ZCP3/ZBIN 后端支持（--legacy 明确拒绝）。lambda 捕获按值复制到堆上环境；
+     ZCP3/ZBIN 后端支持。lambda 捕获按值复制到堆上环境；
      &obj.method 捕获对象引用。 */
   struct PendingClosure {
     std::shared_ptr<LambdaDef> def;

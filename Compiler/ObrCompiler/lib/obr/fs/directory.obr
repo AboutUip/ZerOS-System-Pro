@@ -1,4 +1,4 @@
-/* 统一目录接口；分页窗口与旧服务状态转换留在私有 ABI。 */
+/* ZKABI2 目录快照与路径操作。 */
 import obr.fs.directory;
 import obr.fs.info;
 import obr.abi.core;
@@ -36,7 +36,8 @@ deRfun directoryKind(long raw): obr::info::Kind {
         entry.uid = fields[at * 8 + 3];
         entry.gid = fields[at * 8 + 4];
         entry.access = fields[at * 8 + 5];
-        entry.modify = fields[at * 8 + 6];
+        long modified = fields[at * 8 + 6];
+        entry.modify = modified == -1L ? -1L : modified / 1000000L;
         entry.change = fields[at * 8 + 7];
         out.push(entry);
         item = item + 1L;

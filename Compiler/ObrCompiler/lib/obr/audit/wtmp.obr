@@ -1,81 +1,33 @@
-/* 兼容入口：审计/登录记录读取统一走私有 ABI；旧 Status 枚举值保持不变。 */
 #VERSION 2
 import obr.audit.wtmp;
 import obr.abi.core;
 import obr.sys.status;
 
 deRfun obr::wtmp::count(): long {
-  return obr::abi::wtmpCount();
+  long count = 0L;
+  array[long, 7] fields;
+  long status = obr::abi::accountingRecord(3L, -1L, &count, &fields[0]);
+  return status == 0L ? count : status;
 }
 
-@Fails deRfun obr::wtmp::pid(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::wtmpRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a1;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::wtmp::Status::Missing);
-  }
-  throw fail.of(obr::wtmp::Status::Denied);
+private @Fails deRfun wtmpField(long index, int field): long {
+  if (index < 0L) { throw fail.of(obr::wtmp::Status::Missing); }
+  long count = 0L;
+  array[long, 7] fields;
+  long status = obr::abi::accountingRecord(3L, index, &count, &fields[0]);
+  if (status == (long)obr::status::Status::Missing) { throw fail.of(obr::wtmp::Status::Missing); }
+  if (status != 0L) { throw fail.of(status); }
+  return fields[field];
 }
 
-@Fails deRfun obr::wtmp::user(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::wtmpRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a1;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::wtmp::Status::Missing);
-  }
-  throw fail.of(obr::wtmp::Status::Denied);
-}
+@Fails deRfun obr::wtmp::pid(long index): long { return wtmpField(index, 0)?; }
 
-@Fails deRfun obr::wtmp::tty(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::wtmpRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a2;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::wtmp::Status::Missing);
-  }
-  throw fail.of(obr::wtmp::Status::Denied);
-}
+@Fails deRfun obr::wtmp::user(long index): long { return wtmpField(index, 1)?; }
 
-@Fails deRfun obr::wtmp::state(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::wtmpRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a3;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::wtmp::Status::Missing);
-  }
-  throw fail.of(obr::wtmp::Status::Denied);
-}
+@Fails deRfun obr::wtmp::tty(long index): long { return wtmpField(index, 2)?; }
 
-@Fails deRfun obr::wtmp::at(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::wtmpRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a4;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::wtmp::Status::Missing);
-  }
-  throw fail.of(obr::wtmp::Status::Denied);
-}
+@Fails deRfun obr::wtmp::state(long index): long { return wtmpField(index, 3)?; }
 
-@Fails deRfun obr::wtmp::seq(long index): long {
-  long a0 = 0L; long a1 = 0L; long a2 = 0L; long a3 = 0L; long a4 = 0L; long a5 = 0L;
-  long status = obr::abi::wtmpRead(index, &a0, &a1, &a2, &a3, &a4, &a5);
-  if (status == 0L) {
-    return a0;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::wtmp::Status::Missing);
-  }
-  throw fail.of(obr::wtmp::Status::Denied);
-}
+@Fails deRfun obr::wtmp::at(long index): long { return wtmpField(index, 4)?; }
+
+@Fails deRfun obr::wtmp::seq(long index): long { return wtmpField(index, 5)?; }

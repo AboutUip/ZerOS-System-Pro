@@ -5,7 +5,7 @@ import obr.text.number;
 import obr.text.text;
 import obr.sys.status;
 
-/* 浮点比较在旧后端不可用，这里用 union 重解释 IEEE 754 binary64 位模式，
+/* 用 union 重解释 IEEE 754 binary64 位模式，
    判断符号、NaN、无穷和十进制规格化边界，不访问裸内存或窗口。 */
 union ObrNumberFloatBits {
   double value;

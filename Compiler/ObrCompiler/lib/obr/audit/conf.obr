@@ -1,4 +1,4 @@
-/* 兼容入口：配置查询统一走私有 ABI；旧 Status 枚举值保持不变。 */
+/* 查询系统配置值，并把请求失败映射为本模块的 Status。 */
 #VERSION 2
 import obr.audit.conf;
 import obr.abi.core;

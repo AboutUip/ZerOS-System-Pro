@@ -1,20 +1,6 @@
-/* 开发者改一条已经发布的环境变量。
-   已发布的块里按存放顺序是 PATH、HOME。
-   set("HOME", "/tmp") 之后，get("HOME") 是 /tmp。
-   names 仍是 PATH、HOME，顺序不变。PATH 的值仍是 /bin:/os。
-   空名字是 Argument。没有 NOSUCH 时 try 接住 Missing。
-   新名字 USER 接在末尾。HOME 仍是 /tmp。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   不手写八位组。名字和值都是字符串。
-   这一片不是整库升级。
-   沙盒宿主 examples/env-set-host.obr 把 PATH 和 HOME 种进 get 已经在读的那一截。
-   编译并跑宿主（在 Compiler/ObrCompiler）：
-   obrc examples/env-set-host.obr lib/obr/env/env.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
-   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/env-set.obr lib/obr/env/env.obr lib/obr/text/text.obr lib/obr/proc/proc.obr
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者改一条已经发布的环境变量。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.env.env;
 
 deRfun main(): int {

@@ -1,4 +1,4 @@
-/* 公共描述符/句柄层；只调用私有 ABI，所有失败统一为规范负状态。 */
+/* 公开描述符操作：管道、复制、标志及文件元数据；错误使用规范负状态。 */
 import obr.fs.handle;
 import obr.abi.core;
 import obr.sys.status;
@@ -32,9 +32,6 @@ import obr.sys.status;
   if (result < 0L) {
     throw fail.of((obr::status::Status)result);
   }
-  if (result != target) {
-    throw fail.of(obr::status::Status::Io);
-  }
   return result;
 }
 
@@ -43,31 +40,12 @@ import obr.sys.status;
   if (result < 0L) {
     throw fail.of((obr::status::Status)result);
   }
-  if (result != target) {
-    throw fail.of(obr::status::Status::Io);
-  }
   return result;
 }
 
 @Fails deRfun obr::handle::setCloexec(long fd, boolean enabled): void {
-  long duplicate = obr::abi::dup(fd);
-  if (duplicate < 0L) {
-    throw fail.of((obr::status::Status)duplicate);
-  }
-  long flags = enabled ? obr::handle::Cloexec : 0L;
-  long result = obr::abi::dup3(duplicate, fd, flags);
-  if (result < 0L) {
-    obr::abi::close(duplicate);
-    throw fail.of((obr::status::Status)result);
-  }
-  if (result != fd) {
-    obr::abi::close(duplicate);
-    throw fail.of(obr::status::Status::Io);
-  }
-  long closed = obr::abi::close(duplicate);
-  if (closed < 0L) {
-    throw fail.of((obr::status::Status)closed);
-  }
+  long previous = obr::abi::descriptorFlags(fd, enabled ? 1L : 0L);
+  if (previous < 0L) { throw fail.of((obr::status::Status)previous); }
 }
 
 @Fails deRfun obr::handle::fstat(long fd): obr::handle::Stat {

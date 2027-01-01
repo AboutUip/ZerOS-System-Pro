@@ -8,12 +8,12 @@
  *   4. 切换 active 后对下一份 capture 立即生效；
  *   5. direct 与 core-attributed 分开计数，近似归属不冒充精确归属。
  *
- * 语料在本地工作区：ZEROS_DEV_ROOT 未设置时沿用仓库根已忽略的默认本地目录；
- * 语料缺失时整个测试跳过并说明，干净克隆不会因此失败。
+ * 用合成的任务事件测试筛选语义，不依赖采集现场。
  *
  * 用法：node Compiler/Debugger/Tools/ztrace-scope-session-test.mjs
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -48,22 +48,12 @@ function check(name, ok, detail = "") {
 }
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const devRoot = process.env.ZEROS_DEV_ROOT
-  ? path.resolve(process.env.ZEROS_DEV_ROOT)
-  : path.resolve(scriptDir, "../../../dev");
-const traceDir = path.join(devRoot, "Debug");
-const fixedPath = path.join(traceDir, "ztrace-corpus-sched2/capture.json");
-const hangLsPath = path.join(traceDir, "ztrace-current-ls/capture.json");
+const traceDir = fs.mkdtempSync(path.join(process.env.ZTRACE_TEST_TMP ?? os.tmpdir(), "ztrace-scope-"));
+process.on("exit", () => fs.rmSync(traceDir, { recursive: true, force: true }));
+const fixedPath = path.join(traceDir, "tree.json");
+const hangLsPath = path.join(traceDir, "missing-edges.json");
 const sessionFile = path.join(traceDir, "ztrace-scope-session-test.json");
-
-const missing = [fixedPath, hangLsPath].filter((file) => !fs.existsSync(file));
-if (missing.length > 0) {
-  process.stdout.write(
-    `SKIP ztrace-scope-session-test：缺少本地语料 ${missing.join(", ")}；` +
-    "设置 ZEROS_DEV_ROOT 指向本地工作区后可运行\n"
-  );
-  process.exit(0);
-}
+const cli = path.join(scriptDir, "ztrace-scope.mjs");
 
 /* -------------------------------------------------------------------------- */
 /* 1. 诊断字反解：A0 不是 pid                                                   */
@@ -99,7 +89,21 @@ check("非任务事件没有任务身份",
 /* 2. 任务图：缺边要报告                                                        */
 /* -------------------------------------------------------------------------- */
 
-const fixed = JSON.parse(fs.readFileSync(fixedPath, "utf8"));
+const svc = { Op: 1, Layer: 4, Core: 3, At: 3, A0: 8, A1: 0, Span: 5, Parent: 0 };
+const task = (Op, At, A0, A1) => ({ Op, At, A0, A1, Layer: 5, Core: -1, Span: 0, Parent: 0 });
+const command = (command, entries) => ({ command, entries, faults: [], stops: [], completion: "terminal-grid",
+  exitCodeSource: "shell-status", exitCode: 0, status: { Records: entries.length, Pending: 0, Dropped: 0 } });
+const fixture = (entries, bootEntries = []) => ({
+  schema: "zeros.ztrace.capture/2",
+  protocols: { image: "ZBIN", cpu: "ZCP3", syscall: "ZKABI2" },
+  boot: command("boot", bootEntries),
+  commands: [command("xargs echo", entries)],
+});
+const fixed = fixture([
+  task(28, 2, 3 * 4096 + 57, 3), svc, task(26, 5, (4 * 4096 + 5) * 65536, 4), { ...exitEntry, At: 6 },
+], [sleepEntry, wakeEntry]);
+fs.writeFileSync(fixedPath, JSON.stringify(fixed));
+fs.writeFileSync(hangLsPath, JSON.stringify(fixture([sleepEntry, svc])));
 const flat = flatten(fixed);
 const graph = buildTaskGraph(flat.rows);
 check("任务图里 shell pid=4 存在", graph.nodes.has(4));
@@ -125,7 +129,7 @@ check("self 关系只有 root", taskScopeMembers(graph, 4, "self").members.lengt
 
 const session = emptySession();
 defineScope(session, "xargs-tree", "task=shell;relation=descendants");
-defineScope(session, "core3", "core=3;window=command:53");
+defineScope(session, "core3", "core=3;window=command:1");
 const ctx = {
   rows: flat.rows,
   windows: flat.windows,
@@ -153,7 +157,7 @@ check("选择器 scope 命中 core 3 的 xargs 窗口记录",
 if (fs.existsSync(sessionFile)) fs.rmSync(sessionFile);
 const live = emptySession("2026-11-05T00:00:00.000Z");
 defineScope(live, "xargs-tree", "task=shell;relation=descendants");
-defineScope(live, "core3", "core=3;window=command:53");
+defineScope(live, "core3", "core=3;window=command:1");
 setActive(live, "xargs-tree", true);
 saveSession(sessionFile, live);
 const loaded = loadSession(sessionFile);
@@ -171,7 +175,7 @@ check("切换后 active 立即改变（xargs-tree 停用、core3 激活）",
 
 /* 端到端：CLI 用同一个会话文件跑两份 capture，输出必须跟着 active 走。 */
 const runCli = (capturePath) => spawnSync(process.execPath, [
-  "Compiler/Debugger/Tools/ztrace-scope.mjs",
+  cli,
   "--session", sessionFile,
   "--use-session",
   "--capture", capturePath,
@@ -229,7 +233,7 @@ fs.rmSync(sessionFile, { force: true });
 /* --out-file 写 UTF-8 + BOM：Windows 查看器按 ANSI 打开也不该乱码。 */
 const outFile = path.join(traceDir, "ztrace-scope-outfile-test.txt");
 const outRun = spawnSync(process.execPath, [
-  "Compiler/Debugger/Tools/ztrace-scope.mjs",
+  cli,
   "--capture", fixedPath,
   "--window", "boot",
   "--core", "3",

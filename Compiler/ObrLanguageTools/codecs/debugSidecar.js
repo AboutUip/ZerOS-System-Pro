@@ -1,7 +1,5 @@
 /**
- * 二进制旁边的 .debug 源映射。
- * 旧格式：obr-debug 1（第一列指令编号）与 obr-debug 2（第一列位地址）。
- * 新格式：obr-zbin-debug 1（ZBIN/ZCP3 严格 JSON 侧车，带 codeHash 交叉校验）。
+ * ZBIN/ZCP3 源映射：CODE JSON 侧车带 codeHash，归档侧车按成员名与指令数关联。
  */
 
 const ZBIN_DEBUG_HEADER = "obr-zbin-debug 1";
@@ -171,90 +169,36 @@ function parseZbinDebug(input) {
   };
 }
 
-function parseLegacyDebug(text) {
-  if (!text) return null;
-  const lines = text.replace(/^\uFEFF/, "").split("\n");
-  const head = (lines[0] || "").replace(/\r$/, "").trim();
-  const match = head.match(/^obr-debug\s+([12])$/);
-  if (!match) return null;
-  const version = Number(match[1]);
-  const sites = [];
-  for (let index = 1; index < lines.length; index += 1) {
-    const line = lines[index].replace(/\r$/, "");
-    if (!line) continue;
-    const parts = line.split("\t");
-    const at = Number(parts[0]);
-    if (!Number.isFinite(at)) continue;
-    sites.push({
-      at,
-      offset: version === 2 ? Math.trunc(at / 8) : at,
-      file: parts[1] || "",
-      line: Number(parts[2] || 0) || 0,
-      fn: parts[3] || "",
-    });
-  }
-  return { version, format: "legacy", sites };
-}
-
-function parseDebug(input) {
-  if (input === null || input === undefined) return null;
-  if (typeof input !== "string" && !(input instanceof Uint8Array)) {
-    throw new Error("debug sidecar: expected string or bytes");
-  }
-  if (typeof input === "string" && input.length === 0) return null;
-  if (input instanceof Uint8Array && input.length === 0) return null;
-  const text = decodeText(input, "debug sidecar").replace(/^\uFEFF/, "");
-  const firstLine = (text.split("\n", 1)[0] || "").replace(/\r$/, "").trim();
-  if (firstLine === ZBIN_DEBUG_HEADER || firstLine.startsWith("obr-zbin-debug")) {
-    return parseZbinDebug(input);
-  }
-  return parseLegacyDebug(text);
-}
-
-function siteFor(debug, step) {
-  if (!debug || !step) return null;
-  if (debug.format === "zbin") {
-    let pc = null;
-    if (step.pc !== undefined) pc = Number(step.pc);
-    else if (step.index !== undefined && Number.isInteger(step.index)) {
-      return debug.entries[step.index] || null;
-    } else if (step.offset !== undefined) pc = debug.basePc + Number(step.offset);
-    if (!Number.isFinite(pc)) return null;
-    const relative = pc - debug.basePc;
-    if (!Number.isInteger(relative) || relative < 0 || relative % 16 !== 0) return null;
-    const index = relative / 16;
-    return debug.entries[index] || null;
-  }
-  if (debug.version === 1) {
-    const site = debug.sites[step.index];
-    return site || null;
-  }
-  const sites = debug.sites;
-  let lo = 0;
-  let hi = sites.length - 1;
-  let found = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (sites[mid].offset <= step.offset) {
-      found = mid;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
+function parseZbinArchiveDebug(input, members) {
+  const label = "ZBIN archive debug sidecar";
+  const lines = decodeText(input, label).split(/\r?\n/);
+  if (lines.shift() !== "obr-zbin-archive-debug 1") throw new Error(`${label}: header mismatch`);
+  const codeByMember = new Map(members.map(member => [member.name, member.image.code.data]));
+  const maps = new Map();
+  const hexText = hex => decodeText(Buffer.from(hex, "hex"), label);
+  for (let at = 0; at < lines.length;) {
+    const header = lines[at++];
+    if (header === "" && at === lines.length) break;
+    const match = /^member ((?:[0-9a-f]{2})+) (\d+) (\d+)$/i.exec(header);
+    if (!match) throw new Error(`${label}: malformed member header at line ${at + 1}`);
+    const name = hexText(match[1]);
+    const code = codeByMember.get(name);
+    if (!code || maps.has(name)) throw new Error(`${label}: unknown or duplicate member ${JSON.stringify(name)}`);
+    const count = code.length / 16;
+    if (Number(match[2]) !== count || Number(match[3]) !== count) {
+      throw new Error(`${label}: instruction count mismatch for ${JSON.stringify(name)}`);
     }
+    const entries = [];
+    for (let index = 0; index < count; index += 1) {
+      const record = /^(\d+)\t(\d+)\t((?:[0-9a-f]{2})*)\t((?:[0-9a-f]{2})*)$/i.exec(lines[at++] ?? "");
+      if (!record || Number(record[1]) !== index || !Number.isSafeInteger(Number(record[2]))) {
+        throw new Error(`${label}: invalid or truncated instruction #${index} for ${JSON.stringify(name)}`);
+      }
+      entries.push({ line: Number(record[2]), file: hexText(record[3]), function: hexText(record[4]) });
+    }
+    maps.set(name, entries);
   }
-  if (found < 0) return null;
-  const site = sites[found];
-  const next = sites[found + 1];
-  if (next && step.offset >= next.offset) return null;
-  return site;
-}
-
-function formatSite(site) {
-  if (!site) return "";
-  const fn = site.fn || site.function || "";
-  if (!site.file && !site.line && !fn) return "";
-  const place = site.file ? `${site.file}:${site.line || 0}` : "";
-  return [place, fn].filter(Boolean).join("  ");
+  return maps;
 }
 
 module.exports = {
@@ -266,7 +210,5 @@ module.exports = {
   zbinCodeHash,
   formatZbinErrorLocation,
   parseZbinDebug,
-  parseDebug,
-  siteFor,
-  formatSite,
+  parseZbinArchiveDebug,
 };

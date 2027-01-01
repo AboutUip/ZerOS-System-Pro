@@ -1,24 +1,6 @@
-/* 开发者用信号 0 问进程在不在。
-   沙盒替身在系统调用 62、第二个参数是 0、后四个参数都是 0 时：
-   进程号 1000 交回 0，并记下没有置待处理位。
-   进程号 999 交回 -3。进程号 -1 交回 -22。
-   信号不是 0 时，替身不把这次当成探测。
-   probe(1000) 必须成功，调用方不检查返回的 0。
-   probe(999) 必须是 Missing，号码 50。
-   probe(-1) 必须是 Argument，号码 51。负数进程号必须送进调用。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   不改已有签名。
-   这一片不是整库升级。
-   编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/signal-probe.obr examples/signal-probe-host.obr lib/obr/proc/signal.obr
-        -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys 一起编，包含路径与 obr.proc.proc 相同（只检查能编过，不启动机器）：
-   obrc examples/signal-probe.obr lib/obr/proc/signal.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory
-        -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者用信号 0 问进程在不在。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.proc.signal;
 
 deRfun main(): int {

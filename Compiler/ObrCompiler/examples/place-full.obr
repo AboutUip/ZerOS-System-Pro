@@ -1,20 +1,6 @@
-/* 开发者把一条路径收成绝对路径。
-   以斜杠开头的不接当前目录。full("/usr/../bin") 是 "/bin"。
-   相对路径接在当前目录前面。沙盒里的当前目录是 "/tmp"。
-   full("b") 是 "/tmp/b"。full("a/../b") 是 "/tmp/b"。
-   full("") 和 full(".") 是 "/tmp"。不另交一条空结果。
-   超长是 obr::piece::Status::TooLong。空结果仍是 obr::piece::Status::Empty。
-   这两个数字不在 place 里再定义一份。
-   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
-   沙盒里要和 place-host.obr 一起编。替身只提供当前目录 "/tmp"。
-   编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/place-full.obr examples/place-host.obr lib/obr/fs/place.obr lib/obr/fs/piece.obr
-   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/place-full.obr lib/obr/fs/place.obr lib/obr/fs/piece.obr lib/obr/fs/dir.obr
-        lib/obr/proc/proc.obr lib/obr/text/text.obr ../../ZerOS-PRO/Resource/User/obr.sys.obr
-        -I ../../ZerOS-PRO/Resource/User
-        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+/* 开发者把一条路径收成绝对路径。示例的预置数据和返回条件见 main；需在隔离测试环境执行。 */
 #VERSION 2
+#DYN
 import obr.fs.place;
 import obr.fs.piece;
 

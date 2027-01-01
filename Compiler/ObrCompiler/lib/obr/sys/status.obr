@@ -1,4 +1,4 @@
-/* 公共状态映射和原因文本；不接触窗口、文件或进程状态。 */
+/* 公共状态映射和原因文本。 */
 import obr.sys.status;
 
 deRfun obr::status::fromKernel(long value): long {
@@ -7,9 +7,10 @@ deRfun obr::status::fromKernel(long value): long {
   if (value == -2L) { return (long)obr::status::Status::Missing; }
   if (value == -3L) { return (long)obr::status::Status::NoProcess; }
   if (value == -4L) { return (long)obr::status::Status::Interrupted; }
-  if (value == -5L || value == -8L) { return (long)obr::status::Status::Io; }
+  if (value == -5L) { return (long)obr::status::Status::Io; }
   if (value == -6L) { return (long)obr::status::Status::NoTerminal; }
   if (value == -7L) { return (long)obr::status::Status::TooBig; }
+  if (value == -8L) { return (long)obr::status::Status::ExecFormat; }
   if (value == -9L) { return (long)obr::status::Status::BadHandle; }
   if (value == -10L) { return (long)obr::status::Status::NoChild; }
   if (value == -11L) { return (long)obr::status::Status::Again; }
@@ -24,6 +25,7 @@ deRfun obr::status::fromKernel(long value): long {
   if (value == -21L) { return (long)obr::status::Status::IsDirectory; }
   if (value == -22L) { return (long)obr::status::Status::Invalid; }
   if (value == -23L) { return (long)obr::status::Status::Full; }
+  if (value == -24L) { return (long)obr::status::Status::TooManyFiles; }
   if (value == -25L) { return (long)obr::status::Status::NotTerminal; }
   if (value == -28L) { return (long)obr::status::Status::NoSpace; }
   if (value == -29L) { return (long)obr::status::Status::SeekPipe; }
@@ -33,54 +35,49 @@ deRfun obr::status::fromKernel(long value): long {
   if (value == -38L) { return (long)obr::status::Status::NotImplemented; }
   if (value == -39L) { return (long)obr::status::Status::NotEmpty; }
   if (value == -61L) { return (long)obr::status::Status::NoData; }
-  return (long)obr::status::Status::Io;
-}
-
-deRfun obr::status::fromLegacy(long value): long {
-  if (value < 0L) { return obr::status::fromKernel(value); }
-  if (value == 0L) { return (long)obr::status::Status::Ok; }
-  if (value == 2L) { return (long)obr::status::Status::Missing; }
-  if (value == 3L) { return (long)obr::status::Status::NotDirectory; }
-  if (value == 4L) { return (long)obr::status::Status::IsDirectory; }
-  if (value == 5L || value == 8L) { return (long)obr::status::Status::Io; }
-  if (value == 6L) { return (long)obr::status::Status::TooLong; }
-  if (value == 7L) { return (long)obr::status::Status::Full; }
-  if (value == 11L) { return (long)obr::status::Status::Exists; }
-  if (value == 12L) { return (long)obr::status::Status::NotEmpty; }
-  if (value == 13L) { return (long)obr::status::Status::Invalid; }
-  if (value == 14L) { return (long)obr::status::Status::Again; }
+  if (value == -67L) { return (long)obr::status::Status::Lost; }
+  if (value == -75L) { return (long)obr::status::Status::Overflow; }
+  if (value == -110L) { return (long)obr::status::Status::Timeout; }
+  if (value == -116L) { return (long)obr::status::Status::Stale; }
+  if (value == -125L) { return (long)obr::status::Status::Cancelled; }
   return (long)obr::status::Status::Io;
 }
 
 deRfun obr::status::reason(long value): string {
-  if (value == -1L || value == 1L || value == -13L) { return "Permission denied"; }
-  if (value == -2L || value == 2L) { return "No such file or directory"; }
+  if (value == -1L || value == -13L) { return "Permission denied"; }
+  if (value == -2L) { return "No such file or directory"; }
   if (value == -3L) { return "No such process"; }
-  if (value == 3L || value == -20L) { return "Not a directory"; }
-  if (value == 4L || value == -21L) { return "Is a directory"; }
+  if (value == -20L) { return "Not a directory"; }
+  if (value == -21L) { return "Is a directory"; }
   if (value == -4L) { return "Interrupted system call"; }
-  if (value == -5L || value == 5L || value == -8L || value == 8L) { return "Input/output error"; }
+  if (value == -5L) { return "Input/output error"; }
   if (value == -6L) { return "No such device or address"; }
   if (value == -7L) { return "Argument list too long"; }
+  if (value == -8L) { return "Exec format error"; }
   if (value == -9L) { return "Bad file descriptor"; }
   if (value == -10L) { return "No child processes"; }
   if (value == -11L) { return "Resource temporarily unavailable"; }
   if (value == -12L) { return "Out of memory"; }
   if (value == -14L) { return "Bad address"; }
   if (value == -16L) { return "Device or resource busy"; }
-  if (value == -17L || value == 11L) { return "File exists"; }
+  if (value == -17L) { return "File exists"; }
   if (value == -18L) { return "Invalid cross-device link"; }
   if (value == -19L) { return "No such device"; }
-  if (value == -22L || value == 13L) { return "Invalid argument"; }
-  if (value == -23L) { return "Too many open files"; }
+  if (value == -22L) { return "Invalid argument"; }
+  if (value == -23L || value == -24L) { return "Too many open files"; }
   if (value == -25L) { return "Inappropriate ioctl for device"; }
   if (value == -28L) { return "No space left on device"; }
   if (value == -29L) { return "Illegal seek"; }
   if (value == -32L) { return "Broken pipe"; }
   if (value == -34L) { return "Result too large"; }
-  if (value == -36L || value == 6L || value == 7L) { return "File name too long"; }
+  if (value == -36L) { return "File name too long"; }
   if (value == -38L) { return "Function not implemented"; }
-  if (value == -39L || value == 12L) { return "Directory not empty"; }
+  if (value == -39L) { return "Directory not empty"; }
   if (value == -61L) { return "No data available"; }
+  if (value == -67L) { return "Completion unknown"; }
+  if (value == -75L) { return "Value too large"; }
+  if (value == -110L) { return "Operation timed out"; }
+  if (value == -116L) { return "Stale object or cursor"; }
+  if (value == -125L) { return "Operation canceled"; }
   return "Input/output error";
 }

@@ -37,6 +37,23 @@ ZAP 统一指令、上下文与异步执行。声称兼容的实现必须同时�
 
 blockBytes 为每条块指令处理的逻辑源或目标净字节上限（取较大），vectors 为单表项数；内部段数不改变外部成功语义。先做区间与映射代检查，再提交；能在调度期限内完成的连续搬运必须整块直达。超长操作仅在需要响应抢占时保存进度，在下一次运行恢复；未完成不得提前退役，不得重复副作用。禁止固定模拟 Hz、指令数、每次跨页往返作为吞吐上限。
 
+### 3.2 监督态平台操作（platform）
+
+操作码 56 使用 `D,A,B,I`，`C` 和 `W` 保留为零。`I` 是无符号 32 位选择器，高 16 位为组号，低 16 位为组内操作号。高于 32 位的编码非法。执行前先检查监督态；用户态一律 `DENIED`，不得读取参数或产生任何设备操作。参数表是 `A` 指定的连续 `B` 个小端 u64，最多 128 个字；`B=0` 时 `A=0`，否则 `A` 非空、8 B 对齐且整表为可读普通内存。编码、参数或数量非法时 `INVALID`，不可读时 `FAULT`，未登记或未提供的操作 `UNSUPPORTED`。执行时以操作开始时的参数副本为准，完成后以 `D` 返回单个 64 位结果；有符号状态用二补码。异步等待期间保持同一次调用身份，恢复时只收取该次结果；同一条有副作用的指令只可提交和退役一次。
+
+此指令用于固件和内核的机器操作。`svc` 只接受内核服务请求及可写完成信封，禁止用任意标记字或空回执选择平台操作。参数中的地址、范围和长度以字节计，位掩码和设备原生字段遵循各自规范。门控、映射、队列、端口和中断授权仍须逐项检查；监督模式没有额外的应用或文件权限。
+
+下表列出 `操作号:名称(参数字数)`；各组独立编号，未列编号保留。组 1 完成核与上下文管理、入口和受控内存传送，组 2 查询硬件，组 3 至 6 提供设备原语。具体参数顺序和返回语义见[平台操作](./Platform.md)。
+
+|组|操作|
+|---|---|
+|1|1:schedule(1)、2:slice(1)、3:pass(2)、6:take(1)、7:bound(3)、8:gate(0)、9:release(1)、14:apBootDirect(1)、15:tvbrRead(0)、16:tvbrWrite(1)、17:irqMask(1)、18:irqUnmask(1)、19:irqEoi(1)、20:irqNesting(0)、21:irqWaitGeneration(2)、22:irqWaitActive(2)、23:irqWaitArm(5)、24:irqWaitCancel(1)、25:irqWaitComplete(2)、26:irqWaitTake(2)、31:onlineMask(0)、33:dwell(1)、34:mmap(3)、35:munmap(2)、36:core(0)、37:install(3)、39:hertz(2)、40:capture(2)、41:restore(2)、42:attach(5)、43:smpLoad(1)、44:smpStore(2)、45:smpCas(3)、46:smpFetchAdd(2)、47:entry(3)、48:request(1)、49:mapRange(5)、50:gpuQueue(4)、51:taskTransfer(5)、52:taskBranch(5)、53:dropContext(1)、54:moduleCommit(5)、55:moduleSymbol(4)|
+|2|1:query(3)|
+|3|1:accel(5)、2:present(0)|
+|4|1:state(1)、2:char(2)、3:xchg(3)、4:bulk(3)、5:offer(5)、6:carry(5)|
+|5|1:face(3)、2:select(3)、3:draw(2)|
+|6|1:clear(2)、2:clip(4)、3:unclip(0)、4:present(0)|
+
 ## 4. 本协议不规定
 
 不规定实现语言、内部分配算法、线程数或默认设备型号；不得将这些条件、模拟频率或未列公式当作符合性要求。

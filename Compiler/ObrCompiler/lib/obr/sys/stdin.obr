@@ -1,7 +1,13 @@
 /* 标准输入；块大小和标准描述符由 obr.fs.stream 统一拥有。 */
 import obr.sys.stdin;
 import obr.fs.stream;
+import obr.sys.status;
+
+deRfun obr::stdin::readInto(long address, long count): long {
+  return obr::stream::read(obr::stream::StandardIn, address, count);
+}
 
 deRfun obr::stdin::readInto(long offset, long address, long count): long {
-  return obr::stream::readInto(obr::stream::StandardIn, offset, address, count);
+  if (offset != 0L) { return (long)obr::status::Status::NotImplemented; }
+  return obr::stdin::readInto(address, count);
 }

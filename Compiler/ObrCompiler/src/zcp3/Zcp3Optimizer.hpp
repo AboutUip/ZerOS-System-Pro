@@ -34,8 +34,7 @@ struct PendingReloc {
 /**
  * Compute the conservative set of functions whose bodies must be emitted.
  *
- * For ZbinKind::Object all eligible functions are kept to match the legacy
- * backend's `-c` keepAll_ behavior (peephole optimization still runs).
+ * For ZbinKind::Object all eligible functions are kept for separate compilation (peephole optimization still runs).
  * Executable/driver/shared images prune using these roots: main, every
  * exported/separateExport symbol visible outside the unit, every function
  * whose address is taken (Function::addressed, including synthetic closure

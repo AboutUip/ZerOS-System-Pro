@@ -1,111 +1,22 @@
-/* 兼容入口：活动进程读取统一走私有 ABI。 */
 #VERSION 2
 import obr.proc.live;
 import obr.abi.core;
 import obr.sys.status;
 
-deRfun obr::live::count(): long {
-  return obr::abi::procCount();
+deRfun obr::live::count(): long { return obr::abi::procCount(); }
+
+private @Fails deRfun liveField(long index, int field): long {
+  if (index < 0L) { throw fail.of(obr::live::Status::Missing); }
+  array[long, 6] sample;
+  long status = obr::abi::procRead(index, &sample[0], &sample[1], &sample[2], &sample[3], &sample[4], &sample[5]);
+  if (status == (long)obr::status::Status::Missing) { throw fail.of(obr::live::Status::Missing); }
+  if (status != 0L) { throw fail.of(status); }
+  return sample[field];
 }
 
-@Fails deRfun obr::live::pid(long index): long {
-  long pid = 0L;
-  long ppid = 0L;
-  long user = 0L;
-  long state = 0L;
-  long core = 0L;
-  long code = 0L;
-  long status = obr::abi::procRead(index, &pid, &ppid, &user, &state, &core, &code);
-  if (status == 0L) {
-    return pid;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::live::Status::Missing);
-  }
-  throw fail.of(obr::live::Status::Denied);
-}
-
-@Fails deRfun obr::live::parent(long index): long {
-  long pid = 0L;
-  long ppid = 0L;
-  long user = 0L;
-  long state = 0L;
-  long core = 0L;
-  long code = 0L;
-  long status = obr::abi::procRead(index, &pid, &ppid, &user, &state, &core, &code);
-  if (status == 0L) {
-    return ppid;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::live::Status::Missing);
-  }
-  throw fail.of(obr::live::Status::Denied);
-}
-
-@Fails deRfun obr::live::user(long index): long {
-  long pid = 0L;
-  long ppid = 0L;
-  long user = 0L;
-  long state = 0L;
-  long core = 0L;
-  long code = 0L;
-  long status = obr::abi::procRead(index, &pid, &ppid, &user, &state, &core, &code);
-  if (status == 0L) {
-    return user;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::live::Status::Missing);
-  }
-  throw fail.of(obr::live::Status::Denied);
-}
-
-@Fails deRfun obr::live::state(long index): long {
-  long pid = 0L;
-  long ppid = 0L;
-  long user = 0L;
-  long state = 0L;
-  long core = 0L;
-  long code = 0L;
-  long status = obr::abi::procRead(index, &pid, &ppid, &user, &state, &core, &code);
-  if (status == 0L) {
-    return state;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::live::Status::Missing);
-  }
-  throw fail.of(obr::live::Status::Denied);
-}
-
-@Fails deRfun obr::live::core(long index): long {
-  long pid = 0L;
-  long ppid = 0L;
-  long user = 0L;
-  long state = 0L;
-  long core = 0L;
-  long code = 0L;
-  long status = obr::abi::procRead(index, &pid, &ppid, &user, &state, &core, &code);
-  if (status == 0L) {
-    return core;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::live::Status::Missing);
-  }
-  throw fail.of(obr::live::Status::Denied);
-}
-
-@Fails deRfun obr::live::code(long index): long {
-  long pid = 0L;
-  long ppid = 0L;
-  long user = 0L;
-  long state = 0L;
-  long core = 0L;
-  long code = 0L;
-  long status = obr::abi::procRead(index, &pid, &ppid, &user, &state, &core, &code);
-  if (status == 0L) {
-    return code;
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::live::Status::Missing);
-  }
-  throw fail.of(obr::live::Status::Denied);
-}
+@Fails deRfun obr::live::pid(long index): long { return liveField(index, 0)?; }
+@Fails deRfun obr::live::parent(long index): long { return liveField(index, 1)?; }
+@Fails deRfun obr::live::user(long index): long { return liveField(index, 2)?; }
+@Fails deRfun obr::live::state(long index): long { return liveField(index, 3)?; }
+@Fails deRfun obr::live::core(long index): long { return liveField(index, 4)?; }
+@Fails deRfun obr::live::code(long index): long { return liveField(index, 5)?; }

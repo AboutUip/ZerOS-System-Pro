@@ -1,11 +1,6 @@
 /* 把十进制字符串收成有符号 long，或把 long 写成十进制字符串。
-   不替换 obr.fs.file、obr.text.text、obr.text.fmt、obr.sys.io、obr.proc.proc、obr.fs.path：
-   它们已有的入口签名保持原样。
-   也不改 obr.sys、obr.sys.os、obr.text.base。
-   入参是字符串或 long，不是窗口里的八位组，调用方不传 home。
    只认十进制。开头的一个正号或负号算正常数字。
-   不认十六进制、下划线、空白和小数点。
-   这一片不是整库升级。 */
+   不认十六进制、下划线、空白和小数点。 */
 namespace obr {
 namespace num {
 /* parse 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。

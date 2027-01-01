@@ -1,38 +1,93 @@
-/* 私有 ABI 窗口运行时。只有这一层和旧 ABI 兼容模块接触 home；
-   公开库和命令只使用不透明操作，不传 home、窗口槽或请求缓冲地址。 */
+/* ZKABI2 同步客户库。缓冲地址和长度按字节计。 */
 namespace obr {
 namespace abi {
-/* 当前任务窗口起点。只供同一私有运行时层的模块使用。 */
-deRfun home(): long;
-/* 窗口字节区起点。只供私有运行时层的输出桥等模块使用。 */
-deRfun bytes(): long;
-/* 打开路径，返回描述符或负错误。路径由运行时写入窗口请求路径区。 */
-deRfun open(string path, long flags): long;
-/* 直接从调用方缓冲读；返回实际字节数、0（EOF）或负错误。 */
+/* NAS meta, exactly seven words; kind 1=file, 2=directory. */
+struct Meta {
+  long object; long kind; long size; long modified; long mode; long uid; long gid;
+}
+/* KABI 90. Timestamps are signed Unix nanoseconds. */
+struct ExtendedMeta {
+  Meta basic;
+  long accessed; long changed; long dev; long nlink; long generation;
+  string context;
+}
+deRfun statExtended(long handle, string path, obr::abi::ExtendedMeta* out): long;
+deRfun updateMetadata(long handle, long mask, long mode, long uid, long gid,
+                       long accessed, long modified, string path): long;
+deRfun descriptorFlags(long handle, long flags): long;
+/* flags: 1 = no replacement, 2 = match target identity/mtime, 4 = regular source. */
+deRfun renameChecked(string from, string to, long flags, long expectedObject, long expectedModified): long;
+/* KABI 110: type 1 regular file, 2 empty directory; 4 compares object and
+   8 (with 4) compares Unix modification ns. Unselected expected words are zero. */
+deRfun removeChecked(string path, long flags, long expectedObject, long expectedModified): long;
+deRfun statPath(string path, obr::abi::Meta* out): long;
+deRfun statHandle(long fd, obr::abi::Meta* out): long;
+deRfun listAt(string path, long snapshot, long cursor, long address, long capacity, long* used): long;
+deRfun releaseSnapshot(long snapshot): long;
+deRfun resize(long fd, long bytes): long;
+deRfun setMetadata(string path, long mode, long uid, long gid, long modified): long;
+deRfun syncDirectory(string path): long;
+deRfun clock(long* monotonic, long* wall): long;
+deRfun watch(long fd, long mask, long deadline): long;
+/* pairs 为 count 个 (handle,mask) 字对；events 为 count 个输出字，未就绪项为 0。
+   两个缓冲不重叠；deadline 是绝对单调纳秒，0 表示无显式截止。 */
+deRfun watchMany(long pairs, long count, long events, long deadline): long;
+deRfun randomInto(long address, long count): long;
+deRfun pty(long columns, long rows, long* master, long* slave): long;
+deRfun terminal(long fd, long* columns, long* rows, long* flags, long* foreground): long;
+deRfun setTerminal(long fd, long columns, long rows, long flags, long foreground): long;
+deRfun sessionCreate(long* session, long* group): long;
+/* ZKABI2 通用同步请求。向量表为连续的 (字节地址, 正字节长度)；空表用 0/0。
+   返回已登记的 Wire 状态（非负），used/detail 为完成字段。所有缓冲及两个结果字
+   在调用期间归调用线程独占；结果字须不同且与向量、表不重叠。 */
+deRfun request(long op, long input, long inputs, long output, long outputs,
+               long deadline, long* used, long* detail): long;
+deRfun requestStatus(long status): long;
+/* 只读启动块和数组元素的借用视图；字节地址，无结尾零。 */
+deRfun entryAddress(): long;
+deRfun entryCount(boolean environment): long;
+deRfun entryItem(boolean environment, long index, long* address, long* bytes): long;
+deRfun entryText(boolean environment, long index, string* text): long;
+deRfun identity(long* pid, long* parent, long* thread, long* uid, long* gid): long;
+deRfun credentials(long* ruid, long* rgid, long* euid, long* egid): long;
+/* 已编码 UTF-8 路径；长度不含终止符，mode 使用 ZNP2 位掩码。 */
+deRfun openBytes(long address, long count, long mode): long;
+/* 顺序读/写；使用共享打开说明的游标，适用于管道与终端。 */
+deRfun read(long fd, long address, long count): long;
+deRfun write(long fd, long address, long count): long;
+/* 有绝对单调纳秒截止时间的顺序读写；0 表示无显式截止。 */
+deRfun readUntil(long fd, long address, long count, long deadline): long;
+deRfun writeUntil(long fd, long address, long count, long deadline): long;
+deRfun writeAll(long fd, long address, long count): long;
+deRfun flush(long fd): long;
+/* 打开 UTF-8 路径，返回描述符或负错误。mode 使用 ZNP2 位掩码。 */
+deRfun open(string path, long mode): long;
+/* 从绝对字节偏移读取到调用方的字节地址；返回实际字节数、EOF 0 或负错误。 */
 deRfun readInto(long fd, long offset, long address, long count): long;
-/* 直接从调用方缓冲写；返回实际字节数或负错误，允许短写。 */
+/* 从调用方的字节地址写到绝对字节偏移；允许短写。 */
 deRfun writeFrom(long fd, long offset, long address, long count): long;
 /* 关闭描述符，返回 0 或负错误。 */
 deRfun close(long fd): long;
-/* 定位描述符，返回新偏移或负错误。 */
+/* 定位描述符，支持绝对字节偏移（whence=0）。 */
 deRfun seek(long fd, long offset, long whence): long;
-/* 任务窗口堆分配与释放。 */
+/* 私有匿名字节映射。alloc 失败返回 0；free 传入原始字节数。 */
 deRfun alloc(long size): long;
 deRfun free(long block, long size): long;
-/* 结束当前任务；调用不返回。 */
+deRfun mapMemory(long fd, long offset, long size, long rights, boolean privateMap): long;
+deRfun protectMemory(long address, long size, long rights): long;
+/* 结束当前任务；成功不返回，失败返回负状态。 */
 deRfun exit(long code): long;
 /* 把 UTF-8 文本写到 fd，返回总字节数或负错误。 */
 deRfun writeText(long fd, string text): long;
 
-/* 统一元数据：服务 102 的 statx 结果一次写进调用方字段和 context。
-   返回 0 或 obr.sys.status::Status 负状态。 */
+/* Projection of statExtended; all timestamps are Unix nanoseconds. */
 deRfun statInfo(string path, long* kind, long* size, long* mode, long* uid, long* gid,
                 long* dev, long* ino, long* nlink, long* access, long* modify, long* change,
                 string* context): long;
-/* 目录分页。每项向 fields 追加 8 个字：kind/size/mode/uid/gid/access/modify/change，
-   名字追加到 names。返回本页项数；0 表示目录结束；负数是状态。 */
+/* 兼容索引分页。每次单独获取和释放一个快照；连续快照请使用 listAt/releaseSnapshot。
+   每项追加 kind/size/mode/uid/gid/access/modify/change；未提供的时间为 -1。 */
 deRfun listPage(string path, long index, list[long] fields, list[string] names): long;
-/* 文件系统路径操作。成功返回 0，失败返回负状态。 */
+/* 文件系统路径操作。成功返回 0，失败返回负状态。单字段元数据更新须另行登记。 */
 deRfun makeDirectory(string path, long mode, long hasMode): long;
 deRfun makeDirectoryContext(string path, long mode, long hasMode, string context, long contextKind): long;
 deRfun remove(string path): long;
@@ -46,9 +101,9 @@ deRfun cwd(string* out): long;
 /* 元数据扩展：安全上下文、xattr、目录监视。返回 0 或负状态。 */
 deRfun getContext(string path, string* out): long;
 deRfun setContext(string path, string context): long;
-deRfun getXattr(string path, string name, long outBits, long capacity, long* got): long;
-deRfun setXattr(string path, string name, long valueBits, long valueLen, long flags): long;
-deRfun listXattr(string path, long outBits, long capacity, long* got): long;
+deRfun getXattr(string path, string name, long address, long capacity, long* got): long;
+deRfun setXattr(string path, string name, long address, long valueLen, long flags): long;
+deRfun listXattr(string path, long address, long capacity, long* got): long;
 deRfun removeXattr(string path, string name): long;
 deRfun watchSeq(): long;
 deRfun watchPoll(long seq, string path): long;
@@ -65,13 +120,53 @@ deRfun uid(): long;
 deRfun euid(): long;
 deRfun gid(): long;
 deRfun egid(): long;
-/* 进程控制。spawn/exec 使用私有参数块，返回子进程号、0（exec 成功）或负状态；
-   wait 返回取到的子进程号并把退出码写入 code；其余成功返回 0 或进程组/会话号。 */
+/* spawn/exec 使用计长 UTF-8 argv/env；null env 继承当前有效环境，空数组表示清空。
+   wait 等待指定子进程，成功返回其 ID 和退出码；exec 成功不返回。 */
 deRfun forkProcess(): long;
 deRfun spawn(string path, array[string] argv, array[string] env, long stdIn, long stdOut, long core): long;
+/* pairs 为交错的 (父句柄, 子句柄)，子句柄不能重复。 */
+deRfun spawnWithHandles(string path, array[string] argv, array[string] env, array[long] pairs): long;
+struct JobStage {
+  string path;
+  array[string] argv;
+  array[string] env;
+  array[long] pairs;
+}
+/* KABI 100. Stages and their arrays stay stable for this synchronous call.
+   placement: 0 inherit group, 1 new background group, 2 new foreground group.
+   Only placement 2 takes a controlling slave handle and a mode (0..7).
+   Returns a positive group ID or negative errno. Independent outputs: members has
+   room for 2*count words (PID, generation), generation for one word. With count
+   in 1..16, valid output storage is cleared before submitting and stays zero on failure. */
+deRfun launchJob(long placement, long tty, long mode, array[obr::abi::JobStage] stages,
+                 long count, long* members, long* generation): long;
+/* KABI 101. cwdHandle=-1 inherits cwd. Paths and stage arrays stay stable for
+   the call; pairs explicitly map the same PTY slave to 0, 1 and 2. Returns
+   a positive control object or negative errno. Independent outputs start at zero. */
+deRfun managedLaunch(long cwdHandle, array[string] paths, obr::abi::JobStage stage,
+                     long* pid, long* generation): long;
+/* KABI 102. Probe (0, object=0), query (1), cancel (2), wait and reap (3).
+   deadline is absolute monotonic ns (zero: no deadline). Independent outputs:
+   state 0 probe, 1 running, 2 complete; code is the root exit code in state 2.
+   Returns 0 or negative errno; outputs stay zero on error. */
+deRfun managedControl(long action, long object, long deadline, long* state, long* code): long;
+/* KABI 103. Probe (0), read (1), store (2), delete (3). Byte addresses;
+   empty inputs use count zero. Only read uses output/room, at most 4096 B.
+   The usable read buffer is cleared before publishing the validated value.
+   Returns read size, zero for other successes, or negative errno (LOST:
+   completion uncertain; do not retry automatically). */
+deRfun privateRecord(long action, long scope, long scopeBytes, long input, long bytes,
+                     long output, long room): long;
 deRfun exec(string path, array[string] argv, array[string] env): long;
+/* Wait for exit only; pid=0 waits for any child. Returns the reaped PID. */
 deRfun wait(long pid, long* code): long;
+/* pid=0: any child. Flags: 1 query without blocking, 2 include stop events.
+   Returns pid, zero for no event, or a negative error. State: 1 exit, 2 stop. */
+deRfun waitChild(long pid, long flags, long* state, long* code): long;
 deRfun kill(long pid, long sig): long;
+deRfun signal(long pid, long number): long;
+/* Current process only. Action (0 default, 1 ignore, 2 queue) and mask
+   exchanges return the previous value; clear returns 1 if a bit was consumed. */
 deRfun signalAction(long sig, long action): long;
 deRfun signalPending(): long;
 deRfun signalClear(long sig): long;
@@ -80,70 +175,57 @@ deRfun getpgid(long pid): long;
 deRfun setpgid(long pid, long pgid): long;
 deRfun getsid(long pid): long;
 deRfun setsid(): long;
-/* 终端基础操作：模式字、窗口大小、控制终端路径、前台组与控制终端归属。 */
+/* 终端模式、行列、路径与前台组。单字段更新先读再写，调用方须序列化变更。 */
 deRfun termMode(long fd, long* mode): long;
 deRfun setTermMode(long fd, long mode, long* old): long;
 deRfun termSize(long fd, long* rows, long* cols): long;
 deRfun termPath(string* out): long;
-/* termPathAt 使用 syscall159 的 fd 感知形式；termPath 保留控制终端语义。 */
+/* 指定句柄的终端路径，不查询当前进程的控制终端归属。 */
 deRfun termPathAt(long fd, string* out): long;
 deRfun termForeground(long fd, long* pgid): long;
 deRfun setTermForeground(long fd, long pgid): long;
-deRfun claimTerminal(long fd): long;
-deRfun releaseTerminal(long fd): long;
 
-/* 旧公共库适配所需的私有原语；新公共模块优先使用上面的标准接口。 */
-deRfun statField(string path, long useLstat, long byteOffset, long width, long* value): long;
-deRfun times(long* first, long* second, long* third, long* fourth): long;
+/* 系统配置、进程视图与运行时服务。 */
 deRfun sysconf(long name): long;
-deRfun usage(long who, long field, long* value): long;
-deRfun openAt(long dirfd, string path, long flags): long;
-deRfun unlinkPath(string path): long;
-deRfun mkdirRaw(string path): long;
-deRfun rmdirRaw(string path): long;
-deRfun yieldOnce(): long;
+/* ZKABI2 111: one public hardware value; leaves *value unchanged on failure. */
+deRfun hardwareInfo(long seat, long field, long index, long* value): long;
+/* ZKABI2 112: request fixed dimensions (0) or follow the window (1, 0, 0).
+   Success acknowledges submission, not application or persistence. */
+deRfun displayMode(long mode, long width, long height): long;
+/* Directory -1 selects cwd; absolute paths ignore the directory. Mode is as for open. */
+deRfun openAt(long dirfd, string path, long mode): long;
+deRfun openAtBytes(long dirfd, long address, long count, long mode): long;
 deRfun umask(long mode): long;
 deRfun pipePair(long* reading, long* writing): long;
+/* Sleep with zero remainder on success. Errors do not supply a remainder. */
 deRfun clockSleep(long seconds, long nanoseconds, long* leftSeconds, long* leftNanos): long;
-deRfun consoleLine(string* out): long;
-deRfun getLimit(long resource, long* current, long* maximum): long;
-deRfun setLimit(long resource, long current, long maximum): long;
-deRfun getAffinity(long selector, long* mask): long;
-deRfun setAffinity(long selector, long mask): long;
+/* ZKABI2 52/106: visible process count, or an atomic sample at a zero-based
+   PID-ordered index. Public state 5 is an exited child; core -1 is undisclosed
+   or nonresident. Outputs are assigned only on success. */
 deRfun procCount(): long;
 deRfun procRead(long index, long* pid, long* ppid, long* user, long* state, long* core, long* code): long;
-deRfun sessionCount(): long;
-deRfun sessionRead(long index, long* pid, long* user, long* tty, long* sid, long* state, long* start, long* end): long;
+/* ZKABI2 104/105: one volume/node sample and path allocation in 512 B blocks.
+   vfsInfo returns the byte sum (used + available) and the used bytes. */
+deRfun volumeUsage(long* usedBytes, long* availableBytes, long* nodeCapacity, long* usedNodes): long;
+deRfun allocatedBlocks(string path): long;
 deRfun vfsInfo(long* limit, long* used): long;
+/* ZKABI2 107: table 1 audit, 2 active sessions, 3 login history. Index -1
+   returns count and seven zeros. fields points to seven writable long words. */
+deRfun accountingRecord(long table, long index, long* count, long* fields): long;
+/* ZKABI2 108/109: 0 reads, 1 uses the pointed-to values to set. On success
+   outputs report the resulting values; on failure they are unchanged. */
+deRfun resourceLimit(long resource, long action, long* current, long* maximum): long;
+deRfun threadAffinity(long tid, long action, long* mask): long;
 deRfun memInfo(long* total, long* free): long;
-deRfun spawnRaw(string path, long stdIn, long stdOut, long core): long;
-deRfun execRaw(string path): long;
-deRfun reapLegacy(long* status): long;
-deRfun runLegacy(string path, array[string] argv, long* exitCode): long;
-deRfun ptyNumber(long fd, long* number): long;
-deRfun ptyLatch(long fd, long held): long;
-deRfun termSwap(long fd, long mode, long* old): long;
-deRfun termFlush(long fd, long mode, long* old): long;
-deRfun ptyForeground(long fd, long* group): long;
-deRfun ptySetForeground(long fd, long group): long;
-deRfun winSizeFields(long fd, long* rows, long* cols, long* third, long* fourth): long;
-deRfun winPlace(long fd, long rows, long cols): long;
 deRfun envCount(long* entries): long;
+deRfun envSnapshot(long* status): array[string];
 deRfun envNameAt(long index, string* out): long;
 deRfun envGet(string name, string* out): long;
 deRfun envSet(string name, string value): long;
 deRfun envClear(string name): long;
-deRfun auditCount(): long;
-deRfun auditRead(long index, long* seq, long* pid, long* kind, long* arg0, long* arg1, long* result): long;
-deRfun authMint(long uid, long gid, long ttyFd, long purpose): long;
-deRfun authCommit(long token, long flags, long sessionFd): long;
-deRfun wtmpCount(): long;
-deRfun wtmpRead(long index, long* pid, long* user, long* tty, long* state, long* at, long* seq): long;
 deRfun entropyRaw(long count, long flags): long;
 deRfun entropyTake(long count, long flags, string* out): long;
 deRfun entropyWord(long count, long flags, long wordIndex, long* word): long;
-deRfun writeTextDirect(long fd, string text): long;
-deRfun syscallRaw(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long;
 deRfun lockCreate(long* reader, long* writer): long;
 deRfun lockAcquire(long reader): long;
 deRfun lockRelease(long writer): long;
@@ -153,6 +235,7 @@ deRfun lockRelease(long writer): long;
 deRfun dup(long fd): long;
 deRfun dup2(long fd, long target): long;
 deRfun dup3(long fd, long target, long flags): long;
+deRfun redirect(long source, long target, long flags): long;
 deRfun fstat(long fd, long* dev, long* ino, long* mode, long* nlink,
              long* uid, long* gid, long* rdev, long* size,
              long* blockSize, long* blocks): long;

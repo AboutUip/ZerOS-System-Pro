@@ -1,13 +1,8 @@
 /* 把若干段路径接成一条，或从一条路径拆出上一级和最后一段。
-   不替换 obr.fs.path、obr.fs.file、obr.fs.dir、obr.fs.item、obr.text.base：
-   它们已有的入口签名保持原样。
-   也不改 obr.sys、obr.sys.os、obr.text.num。
-   入参是字符串，不是窗口里的八位组，调用方不传 home。
    不打开文件，不读目录，不改工作目录。
    点目录和上一级按字面删掉，与 obr.fs.path::norm 同一套删除，不访问文件系统。
    结果的 UTF-8 超过 obr.fs.path::norm 已经写明的八位组上限时失败。
-   上限的数字只在实现里写一次，这里不另定一个。
-   这一片不是整库升级。 */
+   上限的数字只在实现里写一次，这里不另定一个。 */
 namespace obr {
 namespace piece {
 /* join、parent、name 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。

@@ -273,7 +273,6 @@ struct Function {
   std::string retName;
   std::string retAltName;
   std::string name;
-  std::string label;
   std::string origin;
   /** M-J：顶层可见性（缺省 public）与所属模块（.mr 模块名 / .obr 实现模块名）。 */
   bool isPrivate = false;
@@ -283,11 +282,9 @@ struct Function {
   std::string file;
   bool fromHeader = false;
   bool exported = false;
-  /** 编译期是否被调用/取地址；对象只写真正用到的未定义符号。 */
-  bool used = false;
   /** `obrc -c`：本函数在源文件 import 的头文件里有同名同签名声明，需作为对象全局符号。 */
   bool separateExport = false;
-  /** 头文件里有声明、这份程序里没有函数体。调用先跳到 halt，等 attach 改成库里的编号。 */
+  /** Header-only declaration resolved by static or module-scoped ZBIN linkage. */
   bool imported = false;
   /** 该导入来自 #DYN 源文件可传递 import 的头文件，ZBIN 里按模块作用域导入保留。 */
   bool dynamicImport = false;
@@ -312,10 +309,7 @@ struct Function {
   bool deferFrame = false;
   std::string owner;
   std::vector<std::string> callfun;
-  std::string opcode;
-  int opcodeArg0 = 0;
-  bool opcodeResultR6 = false;
-  bool opcodeCopyLast = false;
+  bool intrinsic = false;
   std::vector<std::string> links;
   std::vector<int> visible;
   std::vector<Param> params;
@@ -345,13 +339,6 @@ struct InterfaceDecl {
   std::vector<std::string> typeParams;
   /** 与 typeParams 平行的约束（`T : Base`，空串 = 无约束）。 */
   std::vector<std::string> typeParamBounds;
-};
-
-struct LinkName {
-  std::string name;
-  std::string label;
-  /* 导入所属的模块名，就是 import 的名字。导出不用。 */
-  std::string module;
 };
 
 struct ConstDecl {
@@ -476,19 +463,10 @@ struct HeaderFile {
 struct Unit {
   int version = 1;
   bool shared = false;
-  bool pie = false;
   /** `obrc -c`：只验证并生成对象代码，不要求 main。 */
   bool compileOnly = false;
-  /** 显式 `-zbin`/`-zcp3` 后端：允许该后端已实现、旧后端仍保持原拒绝语义的语言子集。 */
-  bool zcp3 = false;
-  /** `obrld`：多对象合并链接；跨对象可见性按所有源文件的头文件 import 重算。 */
-  bool linking = false;
-  /** 本单元分配的 static 槽数；`.zlo` 元数据和链接布局用。 */
-  int staticCount = 0;
   std::vector<UsingDecl> usings;
   std::vector<std::string> namespaces;
-  std::vector<LinkName> exports;
-  std::vector<LinkName> imports;
   std::vector<Function> functions;
   std::vector<ClassDecl> classes;
   std::vector<InterfaceDecl> interfaces;

@@ -41,25 +41,6 @@ function diffPath(left, right) {
   return key(path.resolve(left)) === key(path.resolve(right));
 }
 
-// 旧版 obrc 常只发中文错误消息，不能把它猜成首行或名称的第一次出现。
-// 只接受当前翻译单元具名、可定位的结果；头文件或链接错误仍完整保留在输出通道。
-function parseLegacyDiagnostic(stderr, file, lines) {
-  const results = [];
-  for (const raw of String(stderr || "").split(/\r?\n/)) {
-    const match = /^(.+?\.(?:obr|mr)):(\d+)(?::(\d+))?:\s*(.*)$/i.exec(raw.trim());
-    if (!match) continue;
-    const [, origin, row, col, message] = match;
-    if (key(path.resolve(path.dirname(file), origin)) !== key(path.resolve(file))) continue;
-    const line = Number(row) - 1;
-    if (line < 0 || line >= lines.length || !message) continue;
-    const text = lines[line];
-    const start = col ? Number(col) - 1 : text.length - text.trimStart().length;
-    if (start < 0 || start > text.length) continue;
-    results.push({ line, start, end: col ? Math.min(start + 1, text.length) : text.length, message });
-  }
-  return results;
-}
-
 function jsonPayload(input) {
   if (input && typeof input === "object") {
     if (Array.isArray(input)) return input;
@@ -93,8 +74,7 @@ function jsonPayload(input) {
   return null;
 }
 
-// 新接口：obrc --lint --diagnostic-format=json <file> ...
-// 返回 null 表示输出不是可解析的 lint JSON（旧编译器或未知参数），调用方应回退旧路径。
+// 只将当前翻译单元内有可靠位置的 lint JSON 映射为编辑器诊断。
 function parseJsonDiagnostics(input, file, lines, options = {}) {
   const diagnostics = jsonPayload(input);
   if (diagnostics === null) return null;
@@ -133,13 +113,6 @@ function parseJsonDiagnostics(input, file, lines, options = {}) {
     results.push(item);
   }
   return results;
-}
-
-// 统一入口：JSON 输出走结构化映射，否则兼容旧版文件:行:列文本。
-function parseDiagnostic(stderr, file, lines, options = {}) {
-  const json = parseJsonDiagnostics(stderr, file, lines, options);
-  if (json !== null) return json;
-  return parseLegacyDiagnostic(stderr, file, lines);
 }
 
 function quoteCmd(value) {
@@ -184,7 +157,7 @@ async function check({ compiler, file, dirs = [], signal, snapshot }) {
     let lines;
     if (snapshot !== undefined) {
       // MinGW 的窄字符 argv 不能可靠表示中文用户目录。由系统设置工作目录，
-      // 快照和对象分别只传相对文件名，仍以原文件的父目录为第一条 -I。
+      // 快照只传相对文件名，仍以原文件的父目录为第一条 -I。
       input = "." + path.sep + path.basename(file);
       await fs.writeFile(path.join(temp, input), snapshot, "utf8");
       dirs = [...new Set([path.dirname(file), ...dirs])];
@@ -198,31 +171,25 @@ async function check({ compiler, file, dirs = [], signal, snapshot }) {
       cwd: temp, windowsHide: true, timeout: 15000, encoding: "utf8",
       maxBuffer: 4 * 1024 * 1024, signal
     };
-    // 1) 优先使用新版结构化 lint 接口；输出不能解析为 lint JSON 时再回退旧路径。
     const lintArgs = ["--lint", "--diagnostic-format=json", input, ...dirs.flatMap(dir => ["-I", dir])];
     const lint = await invoke(compiler, lintArgs, options);
     if (signal?.aborted || !lint) return undefined;
     if (lint.killed) return { ok: false, output: "obrc 超时，已终止。", diagnostics: [], mode: "lint-json" };
     let json = parseJsonDiagnostics(lint.stdout, file, lines, { aliases });
     if (json === null) json = parseJsonDiagnostics(lint.stderr, file, lines, { aliases });
+    const raw = [lint.stdout, lint.stderr].filter(Boolean).join("\n").trim();
+    const output = raw.replaceAll(input, file);
     if (json !== null) {
-      const raw = [lint.stdout, lint.stderr].filter(Boolean).join("\n").trim();
-      const output = raw.replaceAll(input, file);
       const hasError = json.some(item => item.severity === "error" || !["warning", "info", "hint"].includes(item.severity));
       const ok = lint.code === 0 && !hasError;
       const fallbackOutput = output || json.map(item => `${file}:${item.line + 1}: ${item.message}`).join("\n");
       return { ok, output: ok ? "" : fallbackOutput, diagnostics: json, mode: "lint-json", exitCode: lint.code };
     }
-    // 2) 旧版或拒绝 --lint 参数的编译器：保持原来的 --legacy -c -S 文本诊断路径。
-    /* -S 是旧后端的 source-object 模式；语言服务只做前端诊断，不需要 ZBIN 代码生成。 */
-    const args = ["--legacy", "-c", "-S", input, ...dirs.flatMap(dir => ["-I", dir]), "-o", "unit.zlo"];
-    const result = await invoke(compiler, args, options);
-    if (signal?.aborted || !result) return undefined;
-    if (result.code === 0) return { ok: true, output: "", diagnostics: [], mode: "legacy" };
-    const rawOutput = (result.stderr || result.stdout || result.message).trim();
-    const output = result.killed ? "obrc 超时，已终止。" : rawOutput.replaceAll(input, file);
-    const diagnostics = parseLegacyDiagnostic(output, file, lines);
-    return { ok: false, output, diagnostics, mode: "legacy", exitCode: result.code };
+    const detail = output || lint.message;
+    return {
+      ok: false, diagnostics: [], mode: "lint-json", exitCode: lint.code,
+      output: `obrc 未返回有效的 lint JSON。${detail ? `\n${detail}` : ""}`
+    };
   } finally {
     await fs.rm(temp, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 });
   }
@@ -261,8 +228,4 @@ class CompilerQueue {
   }
 }
 
-module.exports = {
-  CompilerQueue, check, parseDiagnostic, parseLegacyDiagnostic,
-  parseJsonDiagnostics, parseJsonDiagnostic: parseJsonDiagnostics,
-  parseCompilerDiagnostics: parseDiagnostic, executable
-};
+module.exports = { CompilerQueue, check, parseJsonDiagnostics, executable };

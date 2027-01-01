@@ -1,4 +1,4 @@
-/* 兼容入口：调度时钟与时钟单位走私有 ABI。 */
+/* 读取单调时钟毫秒值，或查询时钟单位。 */
 #VERSION 2
 import obr.time.clock;
 import obr.abi.core;

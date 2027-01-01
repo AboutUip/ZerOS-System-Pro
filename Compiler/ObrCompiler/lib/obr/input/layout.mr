@@ -1,0 +1,19 @@
+#VERSION 2
+
+namespace obr {
+namespace input {
+namespace layout {
+enum Lock : long { Caps = 64, Num = 128, Scroll = 256 }
+// Sides in USB HID order E0–E7. GUI is reported as Meta in this ZKP mapping.
+enum Side : long { LeftCtrl = 1, LeftShift = 2, LeftAlt = 4, LeftMeta = 8, RightCtrl = 16, RightShift = 32, RightAlt = 64, RightMeta = 128 }
+deRfun stateBytes(): long;
+deRfun reset(long* state, long locks): long;
+// Output layout entry [unshifted key, shifted key]; 0 means no binding.
+deRfun us(long hid, long* entry): long;
+// NULL entry uses US. No text events are generated; phases/modifiers use the shared key ABI.
+// The default layout maps unlocked keypad positions to Kitty keypad navigation.
+// out = [logical event, physical HID event, shifted, base-layout key, side mask, lock mask].
+deRfun convert(long* state, long hid, long action, long zkpMods, long* entry, long* out): long;
+}
+}
+}

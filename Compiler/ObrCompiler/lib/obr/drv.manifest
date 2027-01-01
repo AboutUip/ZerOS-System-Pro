@@ -1,5 +1,6 @@
 # 路径相对本文件。函数体和头文件在同一目录。
 module obr.drv
-version 1.0.0
+version 2.0.0
+# Obr module ABI (independent of ZKABI2 wire operations).
 abi 1
 impl drv.obr

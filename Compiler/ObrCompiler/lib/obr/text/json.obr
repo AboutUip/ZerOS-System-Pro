@@ -450,10 +450,15 @@ class Json {
   }
 }
 
-deRfun jsonDoc(): Json {
-  static Json value = new Json();
+private deRfun jsonDocument(boolean reset): Json {
+  static Json value = null;
+  if (reset) { value = null; }
+  else if (value == null) { value = new Json(); }
   return value;
 }
+
+deRfun jsonDoc(): Json { return jsonDocument(false); }
+deRfun obr::json::reset(): void { jsonDocument(true); }
 
 deRfun obr::json::parse(string text): long {
   return obr::json::parseLimited(text, 2147483647L);

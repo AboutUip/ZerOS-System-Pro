@@ -4,8 +4,8 @@
   "version": 2,
   "fullName": "ZerOS Kernel ABI",
   "document": "PhysicalHardware/Cpu/ZKABI2.md",
-  "documentSha256": "d08593e5f62df8f193bb15697a62de9debc0808f3097555185c69cb5444c70ad",
-  "fieldTableSha256": "84be24d49fb83a3aee56941877de05bcd0026a455517c547703f15ebabb808af",
+  "documentSha256": "7b2998f38a28cec10887d51df8c965f2d088c785e63cf35df4ce151b06d33a52",
+  "fieldTableSha256": "24713431befa25d9b6e9a0d4d8397750e531313d15fcf822bc4faee2dcecd28a",
   "tables": [
     {
       "name": "Config",
@@ -251,7 +251,7 @@
         {
           "code": 28,
           "name": "watch",
-          "contract": "handle mask -> events ; 位 0 可读、1 可写、2 对端关闭；等待任一选中项"
+          "contract": "(handle mask)... -> events... ; 等待任一选中项，按输入顺序每项返回一个事件字"
         },
         {
           "code": 29,
@@ -392,6 +392,281 @@
           "code": 56,
           "name": "umask",
           "contract": "mask -> previous ; 新建文件权限屏蔽，低 9 位"
+        },
+        {
+          "code": 60,
+          "name": "accountByName",
+          "contract": "name:text -> uid gid name:text home:text shell:text ; 按账户名查询公开记录"
+        },
+        {
+          "code": 61,
+          "name": "accountById",
+          "contract": "uid -> uid gid name:text home:text shell:text ; 按账户标识查询公开记录"
+        },
+        {
+          "code": 62,
+          "name": "credentialRecord",
+          "contract": "kind name:text -> data:text ; 按能力读取单项认证记录、组信息或调用者的策略"
+        },
+        {
+          "code": 63,
+          "name": "accountCreate",
+          "contract": "uid gid name:text home:text shell:text hash:text -> uid gid ; 管理员创建账户并返回实配身份"
+        },
+        {
+          "code": 64,
+          "name": "accountEdit",
+          "contract": "action name:text fields... -> - ; 按动作删除、改认证记录、锁定、修改账户或替换附加组"
+        },
+        {
+          "code": 65,
+          "name": "groupEdit",
+          "contract": "action name:text fields... -> result... ; 管理员创建、删除或修改组；仅创建返回 gid"
+        },
+        {
+          "code": 66,
+          "name": "credentialMint",
+          "contract": "uid gid purpose -> token ; 授权认证进程在控制终端上取得限时单次凭据"
+        },
+        {
+          "code": 67,
+          "name": "credentialCommit",
+          "contract": "token -> - ; 验证主体、终端及账户后消费凭据并切换身份"
+        },
+        {
+          "code": 70,
+          "name": "credentials",
+          "contract": "-> ruid rgid euid egid ; 本次调用主体的真实及有效身份快照"
+        },
+        {
+          "code": 71,
+          "name": "access",
+          "contract": "mode path:text -> - ; 按真实身份与路径策略检查，0 表示存在性，1 执行、2 写、4 读"
+        },
+        {
+          "code": 72,
+          "name": "ttyname",
+          "contract": "handle -> path:text ; 查询终端句柄的设备路径，全一表示查询本进程的控制终端"
+        },
+        {
+          "code": 73,
+          "name": "redirect",
+          "contract": "source target flags -> handle ; 将打开说明原子复制到指定描述符，位 0 为执行时关闭"
+        },
+        {
+          "code": 74,
+          "name": "sysconf",
+          "contract": "selector -> value ; 按调用者的实际可用资源查询系统配置"
+        },
+        {
+          "code": 75,
+          "name": "memoryInfo",
+          "contract": "-> total free ; 可向调用者公开的物理内存总量与空闲量，字节"
+        },
+        {
+          "code": 76,
+          "name": "setclock",
+          "contract": "wall:i64 -> - ; 授权设置客机实时钟，Unix 纳秒"
+        },
+        {
+          "code": 77,
+          "name": "selectConsole",
+          "contract": "slot -> - ; 可见控制台前端选择另一已登记会话，全一表示轮换"
+        },
+        {
+          "code": 78,
+          "name": "services",
+          "contract": "cursor name:text -> next end records ; 分页列出服务或按名取得服务状态"
+        },
+        {
+          "code": 79,
+          "name": "serviceControl",
+          "contract": "action name:text -> - ; 服务启停、重启、启用、禁用或重载配置"
+        },
+        {
+          "code": 80,
+          "name": "drivers",
+          "contract": "cursor path:text -> next end records ; 授权查询驱动实例或核准的包"
+        },
+        {
+          "code": 81,
+          "name": "driverControl",
+          "contract": "action instance level path:text -> instance ; 授权装入、终止、替换或回滚驱动"
+        },
+        {
+          "code": 82,
+          "name": "driverState",
+          "contract": "action version state:bytes -> version state:bytes ; 当前绑定驱动的版本化状态交接"
+        },
+        {
+          "code": 83,
+          "name": "waitChild",
+          "contract": "process flags -> process state code ; 等待退出或停止，可查询任一子任务或立即返回"
+        },
+        {
+          "code": 84,
+          "name": "signalState",
+          "contract": "action signal value -> value ; 当前进程的信号处置、待决状态和屏蔽操作"
+        },
+        {
+          "code": 85,
+          "name": "writeForeground",
+          "contract": "master subscription serial data:bytes -> written ; 核对授权与通知序号后向 PTY 主端提交字节"
+        },
+        {
+          "code": 86,
+          "name": "offerStreams",
+          "contract": "slave channel send receive -> - ; 当前前台向其控制前端提供一对匿名管道端点"
+        },
+        {
+          "code": 87,
+          "name": "takeStreams",
+          "contract": "master channel -> send receive uid ; PTY 创建前端接收已授权的流对及提供者身份"
+        },
+        {
+          "code": 88,
+          "name": "foregroundIdentity",
+          "contract": "master -> uid gid ; 查询当前 PTY 前台组的一致真实身份"
+        },
+        {
+          "code": 89,
+          "name": "processInfo",
+          "contract": "process -> generation parent uid gid euid egid group session state threads runNs blockedNs committedBytes name:text tty:text exe:text args:bytes ; 查询可见进程的身份、统计及获准读取的启动信息"
+        },
+        {
+          "code": 90,
+          "name": "statExtended",
+          "contract": "handle path:text -> meta accessed changed dev nlink generation context:text ; 查询路径或已打开对象的扩展元数据"
+        },
+        {
+          "code": 91,
+          "name": "updateMetadata",
+          "contract": "handle mask mode uid gid accessed modified path:text -> - ; 原子更新选定字段，未选字段保持"
+        },
+        {
+          "code": 92,
+          "name": "descriptorFlags",
+          "contract": "handle flags -> previous ; 原位交换描述符的执行时关闭标志"
+        },
+        {
+          "code": 93,
+          "name": "openAt",
+          "contract": "directory mode path:text -> handle ; 相对已授权目录对象打开路径"
+        },
+        {
+          "code": 94,
+          "name": "attribute",
+          "contract": "action flags path:text name:text value:bytes -> result:bytes ; 二进制扩展属性的读取、条件写入、列名和删除"
+        },
+        {
+          "code": 95,
+          "name": "securityContext",
+          "contract": "action path:text context:text -> result:text ; 权限校验后的安全标签读写"
+        },
+        {
+          "code": 96,
+          "name": "pathEvent",
+          "contract": "action sequence path:text -> sequence ; 查询路径变更序号和可见事件"
+        },
+        {
+          "code": 97,
+          "name": "makeDirectoryLabeled",
+          "contract": "permission path:text context:text -> - ; 创建目录时设置安全上下文"
+        },
+        {
+          "code": 98,
+          "name": "renameChecked",
+          "contract": "flags expectedObject expectedModified source:text target:text -> - ; 仅在对象及替换条件成立时原子改名"
+        },
+        {
+          "code": 99,
+          "name": "openFiles",
+          "contract": "cursor -> next end records ; 按进程及描述符序号分页列出获准查看的打开文件"
+        },
+        {
+          "code": 100,
+          "name": "launchJob",
+          "contract": "placement tty mode count stages:bytes[] -> group groupGeneration members ; 首条用户指令前原子建立作业、传递句柄并按需交接前台"
+        },
+        {
+          "code": 101,
+          "name": "managedLaunch",
+          "contract": "flags cwdHandle pathCount denied:text[] stage:bytes -> object pid processGeneration ; 在执行首条指令前建立有文件限制和独立控制终端的进程树"
+        },
+        {
+          "code": 102,
+          "name": "managedControl",
+          "contract": "action object -> state code ; 探测、查询、取消或等待并收割受限进程树"
+        },
+        {
+          "code": 103,
+          "name": "privateRecord",
+          "contract": "action scope:bytes value:bytes -> value:bytes ; 对当前主体的私有记录进行精确读取、原子存储或删除"
+        },
+        {
+          "code": 104,
+          "name": "volumeUsage",
+          "contract": "-> usedBytes availableBytes nodeCapacity usedNodes ; 查询卷使用量、可用量和客机文件节点表"
+        },
+        {
+          "code": 105,
+          "name": "allocatedBlocks",
+          "contract": "path:text -> blocks ; 返回对象已分配的 512 字节块数"
+        },
+        {
+          "code": 106,
+          "name": "processSample",
+          "contract": "index -> pid parent uid state core exitCode ; 依可见顺序读取同一实例的进程状态"
+        },
+        {
+          "code": 107,
+          "name": "accountingRecord",
+          "contract": "table index -> count w0 w1 w2 w3 w4 w5 w6 ; 受权读取数值审计、会话及登录历史记录"
+        },
+        {
+          "code": 108,
+          "name": "resourceLimit",
+          "contract": "resource action current maximum -> current maximum ; 查询或收紧本进程执行的资源限制"
+        },
+        {
+          "code": 109,
+          "name": "threadAffinity",
+          "contract": "tid action mask -> mask ; 查询或设置本进程线程的有效核心掩码"
+        },
+        {
+          "code": 110,
+          "name": "removeChecked",
+          "contract": "flags expectedObject expectedModified path:text -> - ; 按类型及可选的对象身份条件删除普通文件或空目录"
+        },
+        {
+          "code": 111,
+          "name": "hardwareInfo",
+          "contract": "seat field index -> value ; 只读公开的硬件标识、尺寸、端口状态和调用核信息"
+        },
+        {
+          "code": 112,
+          "name": "displayMode",
+          "contract": "mode width height -> - ; 可见控制终端的授权前台申请固定或自动显示尺寸"
+        },
+        {
+          "code": 113,
+          "name": "systemStats",
+          "contract": "-> sampleMonoNs count totalBytes availableBytes load1Milli load5Milli load15Milli sessions (coreId userNs systemNs idleNs)* ; 系统采样及在线用户核的累计时间"
+        },
+        {
+          "code": 114,
+          "name": "taskStats",
+          "contract": "pid generation -> generation sampleMonoNs bornMonoNs userNs systemNs blockedNs virtualBytes residentBytes sharedBytes nice priority lastCore state waitKind childUserNs childSystemNs ; 指定可见进程实例的资源与调度快照"
+        },
+        {
+          "code": 115,
+          "name": "digest",
+          "contract": "address byteCount -> sha256[32] ; 计算调用者私有可读内存快照的 SHA-256 原始摘要"
+        },
+        {
+          "code": 116,
+          "name": "threadStats",
+          "contract": "pid generation tid tidGeneration -> tid tidGeneration nextTid nextGeneration sampleMonoNs bornMonoNs userNs systemNs blockedNs lastCore state waitKind nice priority policy pending blockedMask ignored caught ; 按进程和线程代次取得一条可见线程快照"
         }
       ]
     }

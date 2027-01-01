@@ -220,7 +220,7 @@ void Checker::finishClosureExpr(Expr& expr, std::shared_ptr<LambdaDef> def) {
 }
 
 void Checker::checkExprLambda(Expr& expr) {
-  if (!zcp3_) fail("闭包 lambda 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+
   if (version_ < 2) fail("闭包/lambda 需要 #VERSION 2");
   if (expr.lambda == nullptr) fail("lambda 表达式缺少定义");
   if (expr.type == TypeKind::Closure && expr.integer > 0 && !expr.lambda->signature.empty()) return;
@@ -345,7 +345,7 @@ bool Checker::tryBoundMethodClosure(Expr& expr) {
     /* 结构体/union 字段或普通表达式：交给普通成员/取址路径处理。 */
     return false;
   }
-  if (!zcp3_) fail("绑定方法闭包只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
+
   if (version_ < 2) fail("绑定方法闭包需要 #VERSION 2");
     checkMethodAccess(*method);
   auto def = std::make_shared<LambdaDef>();

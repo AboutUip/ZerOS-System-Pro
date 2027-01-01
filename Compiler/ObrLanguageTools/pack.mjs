@@ -6,6 +6,7 @@ import { dirname, join, resolve, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { deflateRawSync } from "node:zlib";
+import { isCliMain } from "../../Toolchain/Build/CliMain.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -105,26 +106,37 @@ function writeDeterministicZip(outPath, root) {
   writeFileSync(outPath, Buffer.concat([...localParts, ...centralParts, end]));
 }
 
-const stage = mkdtempSync(join(tmpdir(), "obr-tools-"));
-const extract = mkdtempSync(join(tmpdir(), "obr-tools-extract-"));
-try {
-  const pkg = JSON.parse(readFileSync(join(here, "package.json"), "utf8"));
-  delete pkg.scripts;
-  for (const asset of ["src", "syntaxes", "codecs", "icons", "theme.json", "language.json", "README.md"]) {
-    cpSync(join(here, asset), join(stage, asset), { recursive: true });
+function pack(outputDir) {
+  const stage = mkdtempSync(join(tmpdir(), "obr-tools-"));
+  const extract = mkdtempSync(join(tmpdir(), "obr-tools-extract-"));
+  try {
+    const pkg = JSON.parse(readFileSync(join(here, "package.json"), "utf8"));
+    delete pkg.scripts;
+    for (const asset of ["src", "syntaxes", "codecs", "icons", "theme.json", "language.json", "README.md"]) {
+      cpSync(join(here, asset), join(stage, asset), { recursive: true });
+    }
+    cpSync(resolve(here, "../../LICENSE"), join(stage, "LICENSE"));
+    writeFileSync(join(stage, "package.json"), JSON.stringify(pkg, null, 2));
+    writeFileSync(join(stage, ".vscodeignore"), "**/*.vsix\n**/*.test.js\n**/*.log\n");
+    const args = ["package", "--no-dependencies", "--allow-missing-repository", "--out", "extension.vsix"];
+    const windows = process.platform === "win32";
+    execFileSync(windows ? "cmd.exe" : "vsce", windows ? ["/d", "/c", "vsce.cmd", ...args] : args,
+      { cwd: stage, stdio: "inherit" });
+    if (windows) execFileSync("tar.exe", ["-xf", join(stage, "extension.vsix"), "-C", extract], { stdio: "pipe" });
+    else execFileSync("unzip", ["-q", join(stage, "extension.vsix"), "-d", extract], { stdio: "pipe" });
+    const output = join(outputDir, `${pkg.name}-${pkg.version}.vsix`);
+    writeDeterministicZip(output, extract);
+    console.log(output);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+    rmSync(extract, { recursive: true, force: true });
   }
-  cpSync(resolve(here, "../../LICENSE"), join(stage, "LICENSE"));
-  writeFileSync(join(stage, "package.json"), JSON.stringify(pkg, null, 2));
-  writeFileSync(join(stage, ".vscodeignore"), "**/*.vsix\n**/*.test.js\n**/*.log\n");
-  const args = ["package", "--no-dependencies", "--allow-missing-repository", "--out", "extension.vsix"];
-  const windows = process.platform === "win32";
-  execFileSync(windows ? "cmd.exe" : "vsce", windows ? ["/d", "/c", "vsce.cmd", ...args] : args,
-    { cwd: stage, stdio: "inherit" });
-  execFileSync("tar.exe", ["-xf", join(stage, "extension.vsix"), "-C", extract], { stdio: "pipe" });
-  const output = join(here, `${pkg.name}-${pkg.version}.vsix`);
-  writeDeterministicZip(output, extract);
-  console.log(output);
-} finally {
-  rmSync(stage, { recursive: true, force: true });
-  rmSync(extract, { recursive: true, force: true });
+}
+
+if (isCliMain(import.meta)) {
+  const args = process.argv.slice(2);
+  const usage = "Usage: pack.mjs [output-directory]";
+  if (args.length > 1) throw new Error(usage);
+  if (args[0] === "--help" || args[0] === "-h") console.log(usage);
+  else pack(args[0] === undefined ? here : resolve(args[0]));
 }

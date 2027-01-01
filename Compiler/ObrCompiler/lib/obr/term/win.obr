@@ -1,4 +1,4 @@
-/* 兼容入口：终端窗口字与尺寸设置统一走私有 ABI。 */
+/* 查询终端窗口信息，并提供按行、列设置窗口尺寸的接口。 */
 #VERSION 2
 import obr.term.win;
 import obr.abi.core;
@@ -7,9 +7,7 @@ import obr.sys.status;
 @Fails deRfun obr::win::rows(long fd): long {
   long rows = 0L;
   long cols = 0L;
-  long third = 0L;
-  long fourth = 0L;
-  long status = obr::abi::winSizeFields(fd, &rows, &cols, &third, &fourth);
+  long status = obr::abi::termSize(fd, &rows, &cols);
   if (status == 0L) {
     return rows;
   }
@@ -28,9 +26,7 @@ import obr.sys.status;
 @Fails deRfun obr::win::cols(long fd): long {
   long rows = 0L;
   long cols = 0L;
-  long third = 0L;
-  long fourth = 0L;
-  long status = obr::abi::winSizeFields(fd, &rows, &cols, &third, &fourth);
+  long status = obr::abi::termSize(fd, &rows, &cols);
   if (status == 0L) {
     return cols;
   }
@@ -47,51 +43,11 @@ import obr.sys.status;
 }
 
 @Fails deRfun obr::win::place(long fd, long rows, long cols): void {
-  long status = obr::abi::winPlace(fd, rows, cols);
+  long oldCols = 0L; long oldRows = 0L; long mode = 0L; long group = 0L;
+  long status = obr::abi::terminal(fd, &oldCols, &oldRows, &mode, &group);
+  if (status == 0L) { status = obr::abi::setTerminal(fd, cols, rows, mode, group); }
   if (status == 0L) {
     return;
-  }
-  if (status == (long)obr::status::Status::BadHandle) {
-    throw fail.of(obr::win::Status::Missing);
-  }
-  if (status == (long)obr::status::Status::NotTerminal) {
-    throw fail.of(obr::win::Status::NotTerminal);
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::win::Status::Argument);
-  }
-  throw fail.of(obr::win::Status::Denied);
-}
-
-@Fails deRfun obr::win::third(long fd): long {
-  long rows = 0L;
-  long cols = 0L;
-  long third = 0L;
-  long fourth = 0L;
-  long status = obr::abi::winSizeFields(fd, &rows, &cols, &third, &fourth);
-  if (status == 0L) {
-    return third;
-  }
-  if (status == (long)obr::status::Status::BadHandle) {
-    throw fail.of(obr::win::Status::Missing);
-  }
-  if (status == (long)obr::status::Status::NotTerminal) {
-    throw fail.of(obr::win::Status::NotTerminal);
-  }
-  if (status == (long)obr::status::Status::Invalid) {
-    throw fail.of(obr::win::Status::Argument);
-  }
-  throw fail.of(obr::win::Status::Denied);
-}
-
-@Fails deRfun obr::win::fourth(long fd): long {
-  long rows = 0L;
-  long cols = 0L;
-  long third = 0L;
-  long fourth = 0L;
-  long status = obr::abi::winSizeFields(fd, &rows, &cols, &third, &fourth);
-  if (status == 0L) {
-    return fourth;
   }
   if (status == (long)obr::status::Status::BadHandle) {
     throw fail.of(obr::win::Status::Missing);

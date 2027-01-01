@@ -1,0 +1,77 @@
+#VERSION 2
+namespace obr {
+namespace ime {
+const long FrameBytes = 32832L;
+const long HeaderBytes = 64L;
+const long BodyLimit = 32768L;
+enum Op : long { Focus = 1, Blur = 2, Key = 3, Select = 4, Cancel = 5, Next = 6, Prev = 7, Status = 16, Reload = 17, Stop = 18, BeginLoad = 19, AdvanceLoad = 20, InstallLoad = 21 }
+/* 19 begins staging. 19/20 reply with a single-use positive ticket in extra,
+   no body, and one of these results. Echo ticket as arg to 20 or 21 respectively.
+   Only 21 may confirm installation with flags and an alias. */
+const long Loading = 3L;
+const long Prepared = 4L;
+enum Reply : long { Pass = 0, Update = 1, Commit = 2 }
+struct Client {
+    long request; long reply; long child; long frame;
+    long serial; long pending; long context; long epoch; long poisoned;
+    long allowedContext; long allowedEpoch;
+    long sent; long received;
+    boolean narrowWrite;
+}
+struct UpdateView {
+    long revision; long key; long keyBytes; long page; long total; long shown;
+    long flags; long toggle; long dictionary; long scheme;
+}
+/* Wire helpers use a caller-owned aligned FrameBytes-byte buffer. Read returns
+   1 frame, 0 clean EOF, or negative error. A failed stream must be discarded. */
+deRfun frameHeader(long frame, long op, long serial, long context, long epoch, long arg, long extra, long size): void;
+deRfun readFrame(long handle, long frame, long deadline): long;
+deRfun readRequest(long handle, long frame, long deadline): long;
+/* 0: valid envelope (operation result is returned separately); -74: bad frame. */
+deRfun controlReply(long frame, long op, long* status, long* flags, long* aliasBytes): long;
+deRfun writeFrame(long handle, long frame, long deadline): long;
+/* Refuse set-ID sessions; PTY authorization itself is performed by op 86. */
+deRfun authorize(): long;
+const long ClientChannel = 1L;
+const long ControlChannel = 2L;
+/* Neither direction is consumed by offerStreams; close caller duplicates only
+   after a successful handoff. The caller must be the authenticated foreground. */
+deRfun offerStreams(long slave, long channel, long send, long receive): long;
+/* Connect takes ownership of two handles. Launch creates two pipes and inherits
+   only the two child ends as 0/1. Caller owns its scratch and may wait on child. */
+deRfun connect(Client* c, long request, long reply, long frame): long;
+deRfun launch(Client* c, long frame, string stateDir): long;
+deRfun disconnect(Client* c): void;
+/* Immediately stop routing keys and revoke an outstanding display/commit, even
+   before Blur can be sent. No I/O. Next allowed context requires a new Focus. */
+deRfun invalidate(Client* c): void;
+/* Drop an unpublished request only. A published prefix cannot be retracted. */
+deRfun cancelQueued(Client* c): long;
+/* No text payload ever goes to the service. One in-flight request at a time. */
+deRfun send(Client* c, long op, long context, long epoch, long arg, long extra, long deadline): long;
+/* Watch-driven alternative to send/receive. Queue without I/O, then call
+   sendStep once per writable event with a positive absolute I/O deadline
+   (0 incomplete, 1 sent, negative failure).
+   Call receiveStep once per readable event (0 incomplete, 1 finished with
+   *result, negative transport failure). Never mix synchronous and stepped I/O
+   on the same request. Only the caller reads the reply and writes the request. */
+deRfun queue(Client* c, long op, long context, long epoch, long arg, long extra): long;
+deRfun sendStep(Client* c, long deadline): long;
+/* One bounded write after readiness. Returns acknowledged bytes, zero on
+   known no progress, or a negative error (discard the stream). After a
+   no-progress batch, try one byte at the next writable event. */
+deRfun writeFragment(long handle, long address, long left, long deadline, boolean* narrow): long;
+deRfun receiveStep(Client* c, long context, long epoch, boolean eligible, long* result): long;
+/* Check caller's CURRENT state; stale/forbidden content is cleared and -116 is returned.
+   Control/Blur use context 0; pass the epoch for Blur and zero for controls. */
+deRfun receive(Client* c, long context, long epoch, boolean eligible, long deadline): long;
+/* Recheck the target at the point of delivery. Success copies the complete
+   text and consumes it; -34 (small buffer) keeps it available for retry. */
+deRfun takeCommit(Client* c, long context, long epoch, boolean eligible, long dest, long capacity): long;
+/* An Update borrows the response buffer, until next send/receive. */
+deRfun candidate(Client* c, long slot, long* size): long;
+deRfun updateView(Client* c, UpdateView* view): long;
+/* Result flags and a borrowed alias slice from a successful Status/Reload. */
+deRfun serviceState(Client* c, long* alias, long* aliasBytes): long;
+}
+}

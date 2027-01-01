@@ -1,2 +1,3 @@
+# Statically linked PTY renderer; the calling application owns its event loop.
 module obr.term.activity
 impl activity.obr

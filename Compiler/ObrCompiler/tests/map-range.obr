@@ -1,0 +1,11 @@
+#VERSION 2
+import obr.sys.os;
+
+deRfun main(): long {
+  long core = 7L;
+  long address = obr::os::mapRange(core, 2L, 0L, 8192L, 3L);
+  if (address <= 0L) return 1L;
+  if (obr::os::mapRange(core, 3L, address, 4096L, 1L) != 0L) return 2L;
+  if (obr::os::mapRange(core, 4L, address, 8192L, 0L) != 0L) return 3L;
+  return obr::os::mapRange(core, 2L, address + 1L, 123L, 4L);
+}

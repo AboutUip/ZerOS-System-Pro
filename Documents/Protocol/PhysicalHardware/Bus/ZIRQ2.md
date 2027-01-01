@@ -5,7 +5,7 @@
 > 协议全名：ZerOS IRQ Protocol
 > 协议短名：`ZIRQ`
 > 协议标识：`ZIRQ2`
-> 参考实现（非规范）：ZerOS-PRO/Kernel/Sys/；迁移目标，不声明已交付。
+> 参考实现（非规范）：ZerOS-PRO/Kernel/Drv/；迁移目标，不声明已交付。
 
 ## 1. 责任与范围
 

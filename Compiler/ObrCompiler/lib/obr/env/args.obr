@@ -1,14 +1,11 @@
-/* 开发者认旗标。调用方交出 main 收到的 array[string]，不写 home，也不写八位组。
+/* 开发者认旗标。调用方交出 main 收到的 array[string]，
    这一文件不读目录，不画画面，不碰窗口。
-   不改 obr.term.out、obr.fs.dir、obr.fs.file、obr.fs.item、obr.sys、obr.proc.proc、obr.sys.io、obr.fs.path 的签名。
-   has、value、number、at 的签名保持原样。number 仍把下一项收成 long。
    at 按下标取出一项。下标 0 是程序名。
    rest 从起点交出后面的每一项，顺序不变。起点等于长度是空数组。
    这一份枚举没有新的码。起点为负、或起点大于长度，都用已有的 Missing。
    不用 NoValue。起点刚好等于长度不是失败。
    比较用字符串已有的标量相等。下标用已有的数组下标。
-   数字交给 obr::num::parse。空、非数字、溢出沿用那一份状态，不抄进本枚举。
-   不新增指令，也不改任何搬运上限。这一片不是整库升级。 */
+   数字交给 obr::num::parse。空、非数字、溢出沿用那一份状态，不抄进本枚举。 */
 #VERSION 2
 import obr.env.args;
 import obr.text.num;

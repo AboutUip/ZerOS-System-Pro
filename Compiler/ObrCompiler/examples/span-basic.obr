@@ -7,9 +7,10 @@ deRfun echo(span[byte] buf): span[byte] {
 }
 
 deRfun main(): long {
-  var[span[byte]] s = span[byte](1048576, 4L);
+  long storage = 0L;
+  var[span[byte]] s = span[byte]((long)&storage, 4L);
   /* 构造 + .data/.count 读两字。 */
-  if (s.data != 1048576L) return 1;
+  if (s.data != (long)&storage) return 1;
   if (s.count != 4L) return 2;
   if (sizeof(span[byte]) != 128L) return 3;
   if (alignof(span[byte]) != 64L) return 4;
@@ -20,7 +21,7 @@ deRfun main(): long {
   if ((long)s[3] != 67L) return 6;
   /* sub 子切片：两字新值（data + 起 × 步长、个数）。 */
   var[span[byte]] t = s.sub(1L, 2L);
-  if (t.data != s.data + 8L) return 7;
+  if (t.data != s.data + 1L) return 7;
   if (t.count != 2L) return 8;
   t[1] = (byte)66;
   if ((long)s[2] != 66L) return 9;
@@ -33,8 +34,9 @@ deRfun main(): long {
   v = s;
   if (v.data != s.data) return 12;
   if (v.count != 4L) return 13;
-  /* 长元素步长 64 位：写两字、按位地址读回。 */
-  var[span[long]] ls = span[long](2097152L, 2L);
+  /* 长元素步长 64 位：写两字、按字节地址读回。 */
+  array[long, 2] values;
+  var[span[long]] ls = span[long]((long)&values[0], 2L);
   ls[0] = 7L;
   ls[1] = 9L;
   if (ls[0] + ls[1] != 16L) return 14;
